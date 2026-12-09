@@ -70,3 +70,24 @@
 .oc-input-slot > .oc-toolbar-icon-button:not(:first-child) {
   margin-left: 0;
 }
+
+/*
+ * The chips of a sent message (FR-CTX-05, issue 195): read-only, in the lower part of the user's box
+ * below its text, so the text draws no bottom border and has square corners there (message.css) and the row closes
+ * the box with its own. The chips wrap onto as many rows as they need: a scroll region with no
+ * control to focus would not be reachable by keyboard, and at most 200 are sent. A chip has no
+ * remove button, so its right side is as far in as its left.
+ */
+.oc-message-user > .oc-chips-sent {
+  max-height: none;
+  padding: 0 var(--oc-box-padding-in-border) var(--oc-box-padding-in-border);
+  overflow: visible;
+  border: 1px solid var(--vscode-input-border, var(--vscode-contrastBorder, transparent));
+  border-top: 0;
+  border-radius: 0 0 var(--oc-radius) var(--oc-radius);
+  background: var(--vscode-input-background);
+}
+
+.oc-chip-sent {
+  padding-right: calc(var(--oc-control-gap) - var(--oc-line));
+}

@@ -191,6 +191,11 @@ export type ViewConnectionState = ConnectionState | 'restricted';
  * the turns of the history the chat editor shows. Saved state is unchanged. Review 1 of #254 added
  * `ChangesGroupQuery.all`, `ViewChangesGroup.unloaded`, `ViewChangesPage.cut`, four panel strings
  * and the element `chat.changes-group-show-all` (of `showAll`), all optional.
+ * Still 4 with the chips of a sent message (`ViewMessage.context`, `ViewChip`; SPEC-CHAT-09,
+ * FR-CTX-05, #195, unreleased 4): optional, set only for a user message that went with files,
+ * folders, lines or agents. A webview shows the read-only row only where its host sent the field,
+ * and an older webview ignores it, so the history shows the text alone. The chips carry no URI and
+ * name nothing to act on. Saved state is unchanged.
  */
 export const PROTOCOL = 4;
 
@@ -1709,11 +1714,33 @@ export type ViewPart =
   | ViewTool
   | { kind: 'unknown'; type: string; json: string };
 
+/**
+ * A chip of a sent message, display only (SPEC-CHAT-09, #195): no URI, nothing to act on. `label`
+ * is what the chip says (a path as the host's `relative` gives it, a folder ending with `/`, an
+ * agent's name without `@`); `start` and `end` (both, `end >= start`, from 1) name the lines of a
+ * `selection`, which the webview appends to the label.
+ */
+export interface ViewChip {
+  kind: 'file' | 'folder' | 'selection' | 'agent';
+  label: string;
+  start?: number;
+  end?: number;
+}
+
+/** A message shows at most this many chips: 100 files and 100 agents (`MAX_CONTEXT_ITEMS` each). */
+export const MAX_VIEW_CHIPS = 200;
+
 export interface ViewMessage {
   id: string;
   role: 'user' | 'assistant';
   /** The text of a user message. */
   text?: string;
+  /**
+   * A user message that went with files, folders, lines or agents (SPEC-CHAT-09, FR-CTX-05): its
+   * chips, files first, then agents, as the store keeps them; at most `MAX_VIEW_CHIPS`. Never set
+   * when it carried none, never an empty list.
+   */
+  context?: ViewChip[];
   /** The parts of an assistant message. */
   parts?: ViewPart[];
   /** The message is not complete yet and still streams; never with `incomplete`. */

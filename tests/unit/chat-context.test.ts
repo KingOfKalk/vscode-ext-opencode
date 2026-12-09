@@ -6,6 +6,7 @@ import {
   contextItemFor,
   contextUri,
   FOLDER_MIME,
+  historyChips,
   INLINE_MARGIN,
   MAX_CONTEXT_BYTES,
   MAX_CONTEXT_FILE_BYTES,
@@ -17,7 +18,12 @@ import {
   TextTooLargeError,
   textBlock,
 } from '../../src/chat/context';
-import { type ContextItem, MAX_CONTEXT_ITEMS, MAX_PROMPT_LENGTH } from '../../src/chat/protocol';
+import {
+  type ContextItem,
+  MAX_CONTEXT_ITEMS,
+  MAX_PROMPT_LENGTH,
+  MAX_VIEW_CHIPS,
+} from '../../src/chat/protocol';
 
 const ROOT = '/work/app';
 const t = (text: string, ...args: (string | number | boolean)[]) =>
@@ -714,5 +720,143 @@ describe('storedContextItems (Retry, SPEC-CHAT-16)', () => {
 
   it('reads nothing from a message without files', () => {
     expect(storedContextItems()).toEqual([]);
+  });
+});
+
+describe('historyChips (the chips of a sent message, SPEC-CHAT-09, #195)', () => {
+  /** The host's `relativeLabel` for the one workspace folder `/work/app`; `/work/app` itself is `app`. */
+  const relative = (path: string): string => {
+    if (path === ROOT) return 'app';
+    return path.startsWith(`${ROOT}/`) ? path.slice(ROOT.length + 1) : path;
+  };
+
+  it('is none for a message without files and agents (0)', () => {
+    expect(historyChips(undefined, undefined, relative)).toEqual([]);
+    expect(historyChips([], [], relative)).toEqual([]);
+  });
+
+  it('is one chip for one file, labelled relative to its workspace folder (1)', () => {
+    expect(
+      historyChips([{ uri: contextUri(`${ROOT}/src/a.ts`), name: 'a.ts' }], undefined, relative),
+    ).toEqual([{ kind: 'file', label: 'src/a.ts' }]);
+  });
+
+  it('labels a folder with a "/" at its end, the workspace folder itself too', () => {
+    expect(
+      historyChips(
+        [
+          { uri: contextUri(`${ROOT}/src`), name: 'src', mime: FOLDER_MIME },
+          { uri: contextUri(ROOT), name: 'app', mime: FOLDER_MIME },
+        ],
+        undefined,
+        relative,
+      ),
+    ).toEqual([
+      { kind: 'folder', label: 'src/' },
+      { kind: 'folder', label: 'app/' },
+    ]);
+  });
+
+  it('reads the lines of a line range URI, and drops them where they are no range', () => {
+    const a = contextUri(`${ROOT}/a.ts`);
+    expect(
+      historyChips(
+        [
+          { uri: `${a}?start=3&end=10`, name: 'a.ts' },
+          { uri: `${a}?start=10&end=3`, name: 'a.ts' },
+          { uri: `${a}?start=0&end=3`, name: 'a.ts' },
+        ],
+        undefined,
+        relative,
+      ),
+    ).toEqual([
+      { kind: 'selection', label: 'a.ts', start: 3, end: 10 },
+      { kind: 'file', label: 'a.ts' },
+      { kind: 'file', label: 'a.ts' },
+    ]);
+  });
+
+  it('shows an agent by its name, after the files', () => {
+    expect(
+      historyChips([{ uri: contextUri(`${ROOT}/a.ts`) }], ['reviewer', 'explore'], relative),
+    ).toEqual([
+      { kind: 'file', label: 'a.ts' },
+      { kind: 'agent', label: 'reviewer' },
+      { kind: 'agent', label: 'explore' },
+    ]);
+  });
+
+  it('labels a URI of another kind by its name, else by the URI, and never calls `relative` for it', () => {
+    const calls: string[] = [];
+    expect(
+      historyChips(
+        [{ uri: 'https://example.test/a.md', name: 'a.md' }, { uri: 'https://example.test/b.md' }],
+        undefined,
+        (path) => {
+          calls.push(path);
+          return path;
+        },
+      ),
+    ).toEqual([
+      { kind: 'file', label: 'a.md' },
+      { kind: 'file', label: 'https://example.test/b.md' },
+    ]);
+    expect(calls).toEqual([]);
+  });
+
+  it('keeps a path outside the workspace as `relative` gives it', () => {
+    expect(historyChips([{ uri: contextUri('/etc/hosts') }], undefined, relative)).toEqual([
+      { kind: 'file', label: '/etc/hosts' },
+    ]);
+  });
+
+  it('keeps the name of a file URI of another computer, which has no path here', () => {
+    expect(
+      historyChips([{ uri: 'file://other-host/share/a.ts', name: 'a.ts' }], undefined, relative),
+    ).toEqual([{ kind: 'file', label: 'a.ts' }]);
+  });
+
+  it('keeps the stored name where `relative` has no label', () => {
+    expect(
+      historyChips([{ uri: contextUri(`${ROOT}/a.ts`), name: 'a.ts' }], undefined, () => ''),
+    ).toEqual([{ kind: 'file', label: 'a.ts' }]);
+  });
+
+  it('is 100 files and 100 agents: 200 chips, files first (n, very large)', () => {
+    const files = Array.from({ length: 100 }, (_, index) => ({
+      uri: contextUri(`${ROOT}/f${String(index)}.ts`),
+    }));
+    const agents = Array.from({ length: 100 }, (_, index) => `agent${String(index)}`);
+    const chips = historyChips(files, agents, relative);
+    expect(chips).toHaveLength(200);
+    expect(chips[0]).toEqual({ kind: 'file', label: 'f0.ts' });
+    expect(chips[99]).toEqual({ kind: 'file', label: 'f99.ts' });
+    expect(chips[100]).toEqual({ kind: 'agent', label: 'agent0' });
+    expect(chips[199]).toEqual({ kind: 'agent', label: 'agent99' });
+  });
+
+  it('never gives more than MAX_VIEW_CHIPS chips', () => {
+    const files = Array.from({ length: 150 }, (_, index) => ({
+      uri: contextUri(`${ROOT}/f${String(index)}.ts`),
+    }));
+    const agents = Array.from({ length: 150 }, (_, index) => `agent${String(index)}`);
+    expect(historyChips(files, agents, relative)).toHaveLength(MAX_VIEW_CHIPS);
+  });
+
+  it('keeps a 4,096-character name whole and cuts a longer label with "…"', () => {
+    const name = 'n'.repeat(4096);
+    expect(historyChips(undefined, [name], relative)).toEqual([{ kind: 'agent', label: name }]);
+    const [folder] = historyChips(
+      [{ uri: contextUri(`${ROOT}/x`), mime: FOLDER_MIME }],
+      undefined,
+      () => 'f'.repeat(4096),
+    );
+    expect(folder?.label).toHaveLength(4096);
+    expect(folder?.label.endsWith('…')).toBe(true);
+  });
+
+  it('carries no URI', () => {
+    const chips = historyChips([{ uri: contextUri(`${ROOT}/a.ts`) }], ['x'], relative);
+    expect(JSON.stringify(chips)).not.toContain('file:');
   });
 });

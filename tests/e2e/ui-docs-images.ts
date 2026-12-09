@@ -503,6 +503,22 @@ export const IMAGES: Shot[] = [
     scope: 'chat.input-area',
   },
   {
+    name: 'sent-chips',
+    state: 'a sent message with its chips below the text: a file, lines, a folder and a subagent',
+    steps: states.SENT_CHIPS,
+    scope: 'chat.app',
+    height: 460,
+    only: [
+      'chat.history',
+      'chat.user-message',
+      'chat.user-text',
+      'chat.user-chips',
+      'chat.user-chip',
+      'chat.user-chip-icon',
+      'chat.user-chip-label',
+    ],
+  },
+  {
     name: 'usage',
     state: 'the usage of the session in the input toolbar',
     steps: states.USAGE,

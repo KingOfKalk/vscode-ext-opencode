@@ -266,6 +266,8 @@ export const EXPECTED_ICONS: Record<string, string[]> = {
     'chat.context-chip-remove-icon',
     'chat.status-icon',
   ],
+  // The chips of a sent message (SPEC-CHAT-09, issue 195): the icon of each kind.
+  'sent-chips': ['chat.user-chip-icon'],
   'file-links': [
     'chat.disclosure-icon',
     'chat.status-icon',

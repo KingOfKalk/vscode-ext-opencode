@@ -1606,4 +1606,121 @@ describe('history rendering', () => {
       expect(region().textContent).toBe('Answer finished. The fix is in a.ts.');
     });
   });
+
+  describe('the chips of a sent message (SPEC-CHAT-09, FR-CTX-05, #195)', () => {
+    const sent = (context: unknown, id = 'msg_u'): ViewMessage =>
+      ({
+        id,
+        role: 'user',
+        text: 'look at these',
+        ...(context === undefined ? {} : { context }),
+      }) as ViewMessage;
+    const many = (count: number): ViewMessage['context'] =>
+      Array.from({ length: count }, (_, index) => ({
+        kind: 'file' as const,
+        label: `src/file${String(index)}.ts`,
+      }));
+    const list = () => screen.queryByRole('list', { name: 'Context' });
+
+    it('1: a read-only list named "Context" below the text, one list item per chip in words', async () => {
+      await show([
+        sent([
+          { kind: 'file', label: 'src/a.ts' },
+          { kind: 'selection', label: 'src/b.ts', start: 3, end: 10 },
+          { kind: 'folder', label: 'docs/' },
+          { kind: 'agent', label: 'reviewer' },
+        ]),
+      ]);
+      const chips = list();
+      expect(chips?.getAttribute('data-oc-id')).toBe('chat.user-chips');
+      const items = within(chips as HTMLElement).getAllByRole('listitem');
+      expect(items.map((item) => item.getAttribute('aria-label'))).toEqual([
+        'src/a.ts',
+        'src/b.ts, lines 3 to 10',
+        'docs/',
+        'subagent reviewer',
+      ]);
+      expect(items.map((item) => item.getAttribute('title'))).toEqual([
+        'src/a.ts',
+        'src/b.ts:3-10',
+        'docs/',
+        '@reviewer',
+      ]);
+      expect(
+        items.map((item) => item.querySelector('[data-oc-id="chat.user-chip-label"]')?.textContent),
+      ).toEqual(['src/a.ts', 'src/b.ts:3-10', 'docs/', '@reviewer']);
+      expect(
+        items.map(
+          (item) =>
+            item.querySelector('[data-oc-id="chat.user-chip-icon"]')?.className.split(' ')[1],
+        ),
+      ).toEqual(['codicon-file', 'codicon-list-selection', 'codicon-folder', 'codicon-hubot']);
+      // Read-only: nothing to press, nothing to tab to; it follows the text, before the time.
+      expect(within(chips as HTMLElement).queryAllByRole('button')).toHaveLength(0);
+      expect(chips?.querySelectorAll('[tabindex]')).toHaveLength(0);
+      const article = chips?.closest('article');
+      const order = [...(article?.children ?? [])].map((child) => child.getAttribute('data-oc-id'));
+      expect(order.indexOf('chat.user-text')).toBe(order.indexOf('chat.user-chips') - 1);
+    });
+
+    it('1: a single line says "line"', async () => {
+      await show([sent([{ kind: 'selection', label: 'a.ts', start: 4, end: 4 }])]);
+      expect(screen.getByRole('listitem', { name: 'a.ts, line 4' })).toBeTruthy();
+    });
+
+    it('0: no `context`, an empty one or one without a chip shows no list', async () => {
+      await show([sent(undefined, 'msg_a'), sent([], 'msg_b'), sent([{ kind: 'nope' }], 'msg_c')]);
+      expect(list()).toBeNull();
+      expect(root.querySelector('[data-oc-id="chat.user-chips"]')).toBeNull();
+      expect(screen.getAllByText('look at these')).toHaveLength(3);
+    });
+
+    it('takes only chips that are chips: the rest is dropped, 201 become 200', async () => {
+      await show([
+        sent([
+          { kind: 'file', label: 'ok.ts' },
+          { kind: 'file', label: '' },
+          { kind: 'selection', label: 'bad.ts', start: 9, end: 2 },
+          { kind: 'file', label: 'x'.repeat(4097) },
+        ]),
+      ]);
+      expect(within(list() as HTMLElement).getAllByRole('listitem')).toHaveLength(1);
+      await patch([sent(many(201), 'msg_u')]);
+      expect(within(list() as HTMLElement).getAllByRole('listitem')).toHaveLength(200);
+    });
+
+    it('100 chips, and a 4,096-character label with its whole text as the tooltip', async () => {
+      const long = 'n'.repeat(4096);
+      await show([sent([...(many(100) ?? []), { kind: 'folder', label: long }])]);
+      const items = within(list() as HTMLElement).getAllByRole('listitem');
+      expect(items).toHaveLength(101);
+      expect(items[100]?.getAttribute('title')).toBe(long);
+      expect(items.at(-1)?.querySelector('.oc-chip-label')?.textContent).toBe(long);
+    });
+
+    it('a patch brings the chips of a new message, and the same message again keeps its list', async () => {
+      await show([sent(undefined)]);
+      expect(list()).toBeNull();
+      await patch([sent([{ kind: 'file', label: 'a.ts' }])]);
+      expect(within(list() as HTMLElement).getAllByRole('listitem')).toHaveLength(1);
+    });
+
+    it('shows no list where the host sent no strings of the chips', async () => {
+      const base = init([sent([{ kind: 'file', label: 'a.ts' }])]);
+      stop = start(api, root);
+      const strings = { ...base.strings, context: undefined };
+      await host({ ...base, strings });
+      expect(list()).toBeNull();
+      expect(screen.getByText('look at these')).toBeTruthy();
+    });
+
+    it('dims the chips of a reverted message with it', async () => {
+      const base = init([sent([{ kind: 'file', label: 'a.ts' }])]);
+      stop = start(api, root);
+      await host({ ...base, session: { ...base.session, revert: { messageID: 'msg_u' } } });
+      const article = root.querySelector('article');
+      expect(article?.getAttribute('data-oc-state')).toBe('reverted');
+      expect(article?.querySelector('[data-oc-id="chat.user-chips"]')).not.toBeNull();
+    });
+  });
 });

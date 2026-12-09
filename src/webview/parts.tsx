@@ -30,6 +30,7 @@ import { type ElementState, elementProps } from './elements';
 import { FILE_OF, Gap, Markdown, type MarkdownContext } from './markdown';
 import { type AnswerStatus, AnswerFooter, RowMeta, Stamp, stampDate, stampText } from './metrics';
 import * as fmt from './format';
+import { SentChips } from './input/chips';
 import { type DiffEntry, format } from './state';
 import { lineCounts, ToolDiffs } from './toolDiffs';
 
@@ -742,9 +743,19 @@ export class MessageView extends Component<MessageViewProps> {
           {reverted && context.revert ? format(context.revert.strings.reverted, who) : who}
         </h2>
         {message.role === 'user' ? (
-          <p {...elementProps('chat.user-text')} class="oc-text">
-            {message.text ?? ''}
-          </p>
+          <>
+            <p {...elementProps('chat.user-text')} class="oc-text">
+              {message.text ?? ''}
+            </p>
+            {/* FR-CTX-05: what the message went with, read-only, in the box below its text. */}
+            {message.context !== undefined && strings.context !== undefined && (
+              <SentChips
+                chips={message.context}
+                strings={strings.context}
+                language={context.language}
+              />
+            )}
+          </>
         ) : (
           (message.parts ?? []).map((part, index) => (
             <PartView

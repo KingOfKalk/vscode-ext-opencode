@@ -13,13 +13,30 @@
 // next chip's remove button, else the one before, else the text area. A long label is cut with "…",
 // its whole text in the tooltip. The `+` opens the host's Quick Pick (`opencode.chat.addContext`).
 // Both show only when the host sends the strings of the chips.
+//
+// A sent message shows its chips in the history too (`SentChips`, FR-CTX-05, issue 195): the same look
+// (`ChipFace`: icon, label), read-only, so no remove button and no tab stop. A list named "Context",
+// one list item per chip, which says it in words ("src/a.ts, lines 3 to 10", "subagent build").
+import type { ComponentChildren } from 'preact';
 import { useLayoutEffect, useRef, useState } from 'preact/hooks';
 import { contextKey } from '../../chat/contextItems';
-import { type ContextItem, type ContextStrings, WEBVIEW_ACTIONS } from '../../chat/protocol';
+import {
+  type ContextItem,
+  type ContextStrings,
+  type ViewChip,
+  WEBVIEW_ACTIONS,
+} from '../../chat/protocol';
 import { Codicon } from '../codicon';
 import { postCommand } from '../commands';
-import { elementProps } from '../elements';
-import { type ChatState, chipSpoken, chipText, format, type WebviewApi } from '../state';
+import { type ElementId, elementProps } from '../elements';
+import {
+  type ChatState,
+  type ChipFacts,
+  chipSpoken,
+  chipText,
+  format,
+  type WebviewApi,
+} from '../state';
 
 /** The codicon of each kind of chip. */
 const ICONS: Record<ContextItem['kind'], string> = {
@@ -37,6 +54,82 @@ const HINT_IDS = {
   agent: 'oc-chip-hint-agent',
 } as const;
 
+/**
+ * The look of a chip, shared by the chips row of the input box and the read-only row of a sent
+ * message: the icon of its kind and its label (`text`), then what the row adds (its badges).
+ */
+function ChipFace({
+  kind,
+  text,
+  icon,
+  label,
+  children,
+}: {
+  kind: ContextItem['kind'];
+  text: string;
+  icon: ElementId;
+  label: ElementId;
+  children?: ComponentChildren;
+}) {
+  return (
+    <>
+      <Codicon id={icon} name={ICONS[kind]} />
+      <span {...elementProps(label)} class="oc-chip-label">
+        {text}
+      </span>
+      {children}
+    </>
+  );
+}
+
+/**
+ * The chips a sent user message went with (SPEC-CHAT-09, FR-CTX-05, issue 195), below its text: display
+ * only, so no remove button, no tab stop and nothing to act on. A list named by `strings.list`
+ * ("Context"), one list item per chip, in words as `chipSpoken` says them, with the whole label as its
+ * tooltip; a long label is cut with "…". Nothing without chips.
+ */
+export function SentChips({
+  chips,
+  strings,
+  language,
+}: {
+  chips: readonly ViewChip[];
+  strings: ContextStrings;
+  language: string;
+}) {
+  if (chips.length === 0) return null;
+  return (
+    <div
+      {...elementProps('chat.user-chips')}
+      class="oc-chips oc-chips-sent"
+      role="list"
+      aria-label={strings.list}
+    >
+      {chips.map((chip, index) => {
+        const facts: ChipFacts = chip;
+        const text = chipText(facts);
+        return (
+          <div
+            {...elementProps('chat.user-chip')}
+            // A message may carry the same file twice (a path and its lines): the place tells them apart.
+            key={`${String(index)}\u0000${text}`}
+            class="oc-chip oc-chip-sent"
+            role="listitem"
+            aria-label={chipSpoken(facts, strings, language)}
+            title={text}
+          >
+            <ChipFace
+              kind={chip.kind}
+              text={text}
+              icon="chat.user-chip-icon"
+              label="chat.user-chip-label"
+            />
+          </div>
+        );
+      })}
+    </div>
+  );
+}
 /** A chip's name in a `removeContext` (its `block`): 1 to 11 of `0-9` and `a-z`. */
 const CHIP_ID = /^[0-9a-z]{1,11}$/;
 
@@ -191,28 +284,31 @@ export function ContextChips({ state, api, strings }: ChipsProps) {
             class="oc-chip"
             title={agent ? `${text}\n${agentHint}` : text}
           >
-            <Codicon id="chat.context-chip-icon" name={ICONS[item.kind]} />
-            <span {...elementProps('chat.context-chip-label')} class="oc-chip-label">
-              {text}
-            </span>
-            {ignored && (
-              <span
-                {...elementProps('chat.context-chip-badge', 'ignored')}
-                class="oc-chip-badge"
-                title={strings.ignoredHint}
-              >
-                {strings.ignored}
-              </span>
-            )}
-            {unsaved && (
-              <span
-                {...elementProps('chat.context-chip-badge', 'unsaved')}
-                class="oc-chip-badge"
-                title={strings.unsavedHint}
-              >
-                {strings.unsaved}
-              </span>
-            )}
+            <ChipFace
+              kind={item.kind}
+              text={text}
+              icon="chat.context-chip-icon"
+              label="chat.context-chip-label"
+            >
+              {ignored && (
+                <span
+                  {...elementProps('chat.context-chip-badge', 'ignored')}
+                  class="oc-chip-badge"
+                  title={strings.ignoredHint}
+                >
+                  {strings.ignored}
+                </span>
+              )}
+              {unsaved && (
+                <span
+                  {...elementProps('chat.context-chip-badge', 'unsaved')}
+                  class="oc-chip-badge"
+                  title={strings.unsavedHint}
+                >
+                  {strings.unsaved}
+                </span>
+              )}
+            </ChipFace>
             <button
               {...elementProps('chat.context-chip-remove')}
               class="oc-icon-button oc-chip-remove"

@@ -42,7 +42,7 @@ import type { Translate } from '../instance/messages';
 import type { UserFile } from '../store/model';
 import { escapeHidden, notifyText } from '../ui/safeText';
 import { type CheckedPath, inGitFolder } from './files';
-import { type ContextItem, MAX_PROMPT_LENGTH } from './protocol';
+import { type ContextItem, MAX_PROMPT_LENGTH, MAX_VIEW_CHIPS, type ViewChip } from './protocol';
 
 /** A file sent as context is at most this large on disk, or as text (1 MiB). */
 export const MAX_CONTEXT_FILE_BYTES = 1024 * 1024;
@@ -500,4 +500,51 @@ export function storedContextItems(
   }
   for (const name of agents) items.push({ kind: 'agent', name, label: name });
   return items;
+}
+
+/** The longest label of a history chip, as the webview takes it (`MAX_CONTEXT_FIELD_LENGTH`). */
+const MAX_CHIP_LABEL = 4096;
+
+/** `label` as a history chip says it: the whole of it, or cut with "…" to the longest label. */
+const chipLabel = (label: string): string =>
+  label.length <= MAX_CHIP_LABEL ? label : `${label.slice(0, MAX_CHIP_LABEL - 1)}…`;
+
+/**
+ * The chips a sent user message shows in the history (SPEC-CHAT-09, FR-CTX-05, #195), display only:
+ * its stored files, then its agents, one chip each (`storedContextItems`: a folder by its type, lines
+ * by `?start=&end=`), at most `MAX_VIEW_CHIPS`; none for a message with neither. A `file:` URI is
+ * labelled with its path as `relative` says it (relative to its workspace folder, a path outside it
+ * as it is); a folder's label ends with `/`. Any other URI (a file of another client) keeps OpenCode's
+ * name, else the URI. No URI goes to the webview: nothing in a chip can be acted on.
+ */
+export function historyChips(
+  files: readonly UserFile[] | undefined,
+  agents: readonly string[] | undefined,
+  relative: (path: string) => string,
+): ViewChip[] {
+  const chips: ViewChip[] = [];
+  for (const item of storedContextItems(files, agents)) {
+    if (chips.length >= MAX_VIEW_CHIPS) break;
+    if (item.kind === 'agent') {
+      chips.push({ kind: 'agent', label: chipLabel(item.name) });
+      continue;
+    }
+    let label = item.label;
+    if (item.uri.startsWith('file:')) {
+      try {
+        const shown = relative(fileURLToPath(item.uri));
+        if (shown !== '') label = shown;
+      } catch {
+        // A `file:` URI of another computer (a host name): its name, else the URI, as stored.
+      }
+    }
+    if (item.kind === 'folder' && !label.endsWith('/')) label = `${label}/`;
+    const chip: ViewChip = { kind: item.kind, label: chipLabel(label) };
+    if (item.kind === 'selection') {
+      chip.start = item.start;
+      chip.end = item.end;
+    }
+    chips.push(chip);
+  }
+  return chips;
 }
