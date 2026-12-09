@@ -213,7 +213,7 @@ describe('session overview', () => {
       });
       expect(first).toMatchObject({
         label: 'Alpha',
-        description: 'vor 5 Min.',
+        description: '· 5 Min.',
         detail: 'Wartet auf Berechtigung',
       });
     });
@@ -269,7 +269,7 @@ describe('session overview', () => {
         id: 'wait',
         icon: 'shield',
         label: 'Waits',
-        description: '2 hr. ago',
+        description: '· 2 hr',
         detail: 'Waiting for permission',
         waiting: true,
       });
@@ -278,7 +278,7 @@ describe('session overview', () => {
         detail: 'Working',
         waiting: false,
       });
-      expect(entries(waits)[2]).toMatchObject({ waiting: false, description: '1 min. ago' });
+      expect(entries(waits)[2]).toMatchObject({ waiting: false, description: '· 1 min' });
     });
 
     it('lists the longest waiting first, whatever the last activity', () => {
@@ -306,7 +306,7 @@ describe('session overview', () => {
           id: 'C',
           icon: 'circle-outline',
           label: 'Look around',
-          description: 'explore · 5 min. ago',
+          description: '· explore · 5 min',
           detail: 'Idle',
           waiting: false,
         },
@@ -314,7 +314,7 @@ describe('session overview', () => {
           id: 'R',
           icon: 'circle-outline',
           label: 'Parent',
-          description: '10 min. ago',
+          description: '· 10 min',
           detail: 'Idle',
           waiting: false,
         },
