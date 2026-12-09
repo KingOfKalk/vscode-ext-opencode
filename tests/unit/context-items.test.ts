@@ -1,8 +1,11 @@
 // SPEC-CHAT-09 (#168): the chips row holds each item once and at most 100.
 import { describe, expect, it } from 'vitest';
 import {
+  contextItemOf,
+  contextItemsOf,
   contextKey,
   mergeContextItems,
+  sentContextItems,
   viewChipOf,
   viewChipsOf,
 } from '../../src/chat/contextItems';
@@ -57,6 +60,59 @@ describe('mergeContextItems', () => {
     const huge = mergeContextItems([file(-1)], files(0, 1000));
     expect(huge.items).toHaveLength(MAX_CONTEXT_ITEMS);
     expect(huge.dropped).toBe(1000 - (MAX_CONTEXT_ITEMS - 1));
+  });
+});
+
+describe('the sensitive badge in contextItemOf and viewChipOf (#196)', () => {
+  const env = { kind: 'file', uri: 'file:///work/.env', label: '.env' };
+
+  it('keeps it from a saved state, and only as true', () => {
+    expect(contextItemOf({ ...env, sensitive: true })).toEqual({ ...env, sensitive: true });
+    expect(contextItemOf({ ...env, ignored: true, unsaved: true, sensitive: true })).toEqual({
+      ...env,
+      ignored: true,
+      unsaved: true,
+      sensitive: true,
+    });
+    for (const value of [false, 'true', 1, null, {}, []]) {
+      expect(contextItemOf({ ...env, sensitive: value }), JSON.stringify(value)).toEqual(env);
+    }
+    expect(contextItemOf(env)).toEqual(env);
+  });
+
+  it('keeps it on folders and lines, and never on an agent', () => {
+    expect(
+      contextItemOf({ kind: 'folder', uri: 'file:///work/.ssh', label: '.ssh/', sensitive: true }),
+    ).toEqual({ kind: 'folder', uri: 'file:///work/.ssh', label: '.ssh/', sensitive: true });
+    expect(contextItemOf({ ...env, kind: 'selection', start: 1, end: 2, sensitive: true })).toEqual(
+      { ...env, kind: 'selection', start: 1, end: 2, sensitive: true },
+    );
+    expect(
+      contextItemOf({ kind: 'agent', name: 'build', label: 'build', sensitive: true }),
+    ).toEqual({ kind: 'agent', name: 'build', label: 'build' });
+  });
+
+  it('is kept by a list of items, a send and a sent chip, and does not tell items apart', () => {
+    const item = { ...env, sensitive: true };
+    expect(contextItemsOf([item, file(1)])).toEqual([item, file(1)]);
+    expect(sentContextItems([item])).toEqual([item]);
+    expect(contextKey(item as ContextItem)).toBe(contextKey(env as ContextItem));
+    expect(viewChipOf({ kind: 'file', label: '.env', sensitive: true })).toEqual({
+      kind: 'file',
+      label: '.env',
+      sensitive: true,
+    });
+    expect(
+      viewChipOf({ kind: 'selection', label: '.env', start: 1, end: 2, sensitive: true }),
+    ).toEqual({ kind: 'selection', label: '.env', start: 1, end: 2, sensitive: true });
+    expect(viewChipOf({ kind: 'file', label: '.env', sensitive: 'yes' })).toEqual({
+      kind: 'file',
+      label: '.env',
+    });
+    expect(viewChipOf({ kind: 'agent', label: 'build', sensitive: true })).toEqual({
+      kind: 'agent',
+      label: 'build',
+    });
   });
 });
 

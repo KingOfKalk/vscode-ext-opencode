@@ -2745,7 +2745,8 @@ export const CONTEXT_CHIPS: ContextItem[] = [
   chip('src/build.ts'),
   chip('src', { kind: 'folder', label: 'src/' }),
   { kind: 'selection', uri: fileUri('src/my file.ts'), label: 'src/my file.ts', start: 3, end: 10 },
-  chip('.env', { ignored: true }),
+  chip('.env', { ignored: true, sensitive: true }),
+  chip('keys/server.pem', { sensitive: true }),
   chip('docs/Übersicht.md', { unsaved: true }),
   { kind: 'agent', name: 'explore', label: 'explore' },
 ];
@@ -2780,11 +2781,15 @@ export const contextChips: Fixture = {
       shows: expectChips(1),
     },
     {
-      label: 'n: a file, a folder, lines, an ignored and an unsaved file, a subagent; Fix: text',
+      label:
+        'n: a file, a folder, lines, an ignored and sensitive, a sensitive, an unsaved file, a subagent; Fix: text',
       message: addContext(CONTEXT_CHIPS, 'Fix: Cannot find name build.'),
       shows: async (page) => {
         await expectChips(CONTEXT_CHIPS.length)(page);
-        await expect(page.locator('[data-oc-id="chat.context-chip-badge"]')).toHaveCount(2);
+        await expect(page.locator('[data-oc-id="chat.context-chip-badge"]')).toHaveCount(4);
+        await expect(
+          page.locator('[data-oc-id="chat.context-chip-badge"][data-oc-state="sensitive"]'),
+        ).toHaveCount(2);
         await expect(page.locator('[data-oc-id="chat.input"]')).toHaveValue(
           'Fix: Cannot find name build.',
         );
@@ -2818,6 +2823,7 @@ export const SENT_CHIPS: ViewChip[] = [
   { kind: 'selection', label: 'src/my file.ts', start: 3, end: 10 },
   { kind: 'selection', label: 'docs/Übersicht.md', start: 7, end: 7 },
   { kind: 'folder', label: 'src/' },
+  { kind: 'file', label: '.env', sensitive: true },
   { kind: 'file', label: `src/${'deep/'.repeat(119)}x.ts` },
   { kind: 'agent', label: 'explore' },
 ];

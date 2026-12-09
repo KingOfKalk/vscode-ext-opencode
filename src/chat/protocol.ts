@@ -203,6 +203,11 @@ export type ViewConnectionState = ConnectionState | 'restricted';
  * folders, lines or agents. A webview shows the read-only row only where its host sent the field,
  * and an older webview ignores it, so the history shows the text alone. The chips carry no URI and
  * name nothing to act on. Saved state is unchanged.
+ * Still 4 with the name-based badge (`ContextItem.sensitive`, `ViewChip.sensitive`,
+ * `ContextStrings.sensitive`, `sensitiveHint`; SPEC-CHAT-09, #196, unreleased 4): optional or new.
+ * The host sets `sensitive` (only `true`) on a chip whose file name says it may hold secrets; a
+ * webview shows the badge for it, an older one ignores the field (the chip shows no badge), and a
+ * saved state keeps it like `ignored`.
  * Still 4 with the provider of a step (`ViewStep.provider`; SPEC-CHAT-15, FR-CHAT-17, #191,
  * unreleased 4): optional, set only where the step's model names a provider. A webview reads the
  * models of an answer by provider and ID; a step without it (an older host or record) is a model
@@ -370,6 +375,10 @@ export interface ContextStrings {
   unsaved: string;
   /** Its tooltip: the editor's text is sent, not the file on disk. */
   unsavedHint: string;
+  /** "sensitive": the badge of a file or folder whose name says it may hold secrets (#196). */
+  sensitive: string;
+  /** Its tooltip: a hint by the name, not a block; sent because you added it. */
+  sensitiveHint: string;
   /**
    * "Context added: {0}": the polite announcement when Send to OpenCode adds up to three chips, {0}
    * what they name; "{0} context items added" for more.
@@ -1784,13 +1793,15 @@ export type ViewPart =
  * A chip of a sent message, display only (SPEC-CHAT-09, #195): no URI, nothing to act on. `label`
  * is what the chip says (a path as the host's `relative` gives it, a folder ending with `/`, an
  * agent's name without `@`); `start` and `end` (both, `end >= start`, from 1) name the lines of a
- * `selection`, which the webview appends to the label.
+ * `selection`, which the webview appends to the label. `sensitive`: the file's name says it may hold
+ * secrets (`chat/sensitive.ts`, #196); only `true`.
  */
 export interface ViewChip {
   kind: 'file' | 'folder' | 'selection' | 'agent';
   label: string;
   start?: number;
   end?: number;
+  sensitive?: true;
 }
 
 /** A message shows at most this many chips: 100 files and 100 agents (`MAX_CONTEXT_ITEMS` each). */
@@ -2556,10 +2567,19 @@ export interface ScrollAnchor {
  * what the chip says (a selection's lines follow it). The chips row of the input box shows them
  * (SPEC-CHAT-02); Send to OpenCode (#168) and the @-mentions add them. `ignored`: the repository's
  * ignore rules match the file (FR-CTX-07); `unsaved`: its editor had unsaved changes when it was
- * added. Both are what the host found then, for the chip's badge; the host checks again at send.
+ * added; `sensitive`: its name, or its link target's, says it may hold secrets (`.env`, `*.pem`;
+ * `chat/sensitive.ts`, #196), with or without Git. All three are what the host found then, for the
+ * chip's badge; the host checks again at send. `sensitive` is a hint, never a block.
  */
 export type ContextItem =
-  | { kind: 'file' | 'folder'; uri: string; label: string; ignored?: true; unsaved?: true }
+  | {
+      kind: 'file' | 'folder';
+      uri: string;
+      label: string;
+      ignored?: true;
+      unsaved?: true;
+      sensitive?: true;
+    }
   | {
       kind: 'selection';
       uri: string;
@@ -2568,6 +2588,7 @@ export type ContextItem =
       end: number;
       ignored?: true;
       unsaved?: true;
+      sensitive?: true;
     }
   | { kind: 'agent'; name: string; label: string };
 
