@@ -97,7 +97,14 @@ describe('isSensitivePath (the name list)', () => {
   });
 
   it('ignores case', () => {
-    for (const path of ['.ENV', 'Server.PEM', 'ID_RSA', '.Env.Local', '.SSH/Config', 'Secrets.JSON']) {
+    for (const path of [
+      '.ENV',
+      'Server.PEM',
+      'ID_RSA',
+      '.Env.Local',
+      '.SSH/Config',
+      'Secrets.JSON',
+    ]) {
       expect(isSensitivePath(path), path).toBe(true);
     }
     expect(isSensitivePath('.ENV.EXAMPLE')).toBe(false);

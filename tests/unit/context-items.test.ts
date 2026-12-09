@@ -102,8 +102,9 @@ describe('the sensitive badge in contextItemOf and viewChipOf (#196)', () => {
       label: '.env',
       sensitive: true,
     });
-    expect(viewChipOf({ kind: 'selection', label: '.env', start: 1, end: 2, sensitive: true }))
-      .toEqual({ kind: 'selection', label: '.env', start: 1, end: 2, sensitive: true });
+    expect(
+      viewChipOf({ kind: 'selection', label: '.env', start: 1, end: 2, sensitive: true }),
+    ).toEqual({ kind: 'selection', label: '.env', start: 1, end: 2, sensitive: true });
     expect(viewChipOf({ kind: 'file', label: '.env', sensitive: 'yes' })).toEqual({
       kind: 'file',
       label: '.env',

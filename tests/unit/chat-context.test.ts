@@ -410,11 +410,13 @@ describe('contextItemFor (adding a chip)', () => {
       const home: ContextHost = {
         ...fake,
         check: (path, kind) =>
-          fake.check(path, kind).then((found) =>
-            found === undefined
-              ? undefined
-              : { ...found, path: `/home/me/.ssh/proj/${found.relative}`, relative: 'a.ts' },
-          ),
+          fake
+            .check(path, kind)
+            .then((found) =>
+              found === undefined
+                ? undefined
+                : { ...found, path: `/home/me/.ssh/proj/${found.relative}`, relative: 'a.ts' },
+            ),
       };
       expect(sensitive(await contextItemFor({ kind: 'file', path: `${ROOT}/a.ts` }, home))).toBe(
         undefined,

@@ -558,7 +558,13 @@ describe('context chips (SPEC-CHAT-09, #168)', () => {
       await host(
         addContext([
           { ...env, sensitive: true },
-          { ...env, uri: 'file:///work/.env.local', label: '.env.local', ignored: true, sensitive: true },
+          {
+            ...env,
+            uri: 'file:///work/.env.local',
+            label: '.env.local',
+            ignored: true,
+            sensitive: true,
+          },
           file(1),
         ]),
       );
@@ -567,7 +573,11 @@ describe('context chips (SPEC-CHAT-09, #168)', () => {
           (badge) => `${badge.getAttribute('data-oc-state') ?? ''}:${badge.textContent ?? ''}`,
         ),
       );
-      expect(badges).toEqual([['sensitive:sensitive'], ['ignored:ignored', 'sensitive:sensitive'], []]);
+      expect(badges).toEqual([
+        ['sensitive:sensitive'],
+        ['ignored:ignored', 'sensitive:sensitive'],
+        [],
+      ]);
       expect(removeButtons().map((button) => button.getAttribute('aria-label'))).toEqual([
         'Remove .env, sensitive',
         'Remove .env.local, ignored, sensitive',
@@ -611,12 +621,17 @@ describe('context chips (SPEC-CHAT-09, #168)', () => {
         ),
       );
       expect(chips()).toHaveLength(MAX_CONTEXT_ITEMS);
-      expect(root.querySelectorAll('[data-oc-state="sensitive"][data-oc-id="chat.context-chip-badge"]').length).toBeGreaterThan(90);
+      expect(
+        root.querySelectorAll('[data-oc-state="sensitive"][data-oc-id="chat.context-chip-badge"]')
+          .length,
+      ).toBeGreaterThan(90);
       expect(hints()).toHaveLength(1);
     });
 
     it('says the sensitive badge in the announcement', async () => {
-      await host(addContext([{ kind: 'file', uri: 'file:///work/.env', label: '.env', sensitive: true }]));
+      await host(
+        addContext([{ kind: 'file', uri: 'file:///work/.env', label: '.env', sensitive: true }]),
+      );
       expect(await said()).toContain('Context added: .env, sensitive');
     });
 

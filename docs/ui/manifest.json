@@ -1312,7 +1312,7 @@
       ]
     },
     "context-chips.png": {
-      "state": "chips of every kind, two with a badge, and the text of Fix with OpenCode",
+      "state": "chips of every kind, three with a badge (ignored, unsaved, sensitive), and the text of Fix with OpenCode",
       "ids": [
         "chat.approval",
         "chat.approval-chevron-icon",
@@ -1347,10 +1347,11 @@
       ]
     },
     "sent-chips.png": {
-      "state": "a sent message with its chips below the text: a file, lines, a folder and a subagent",
+      "state": "a sent message with its chips below the text: a file, lines, a folder, a file with a sensitive name and a subagent",
       "ids": [
         "chat.history",
         "chat.user-chip",
+        "chat.user-chip-badge",
         "chat.user-chip-icon",
         "chat.user-chip-label",
         "chat.user-chip-spoken",

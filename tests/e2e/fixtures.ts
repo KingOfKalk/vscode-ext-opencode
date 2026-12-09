@@ -2781,11 +2781,15 @@ export const contextChips: Fixture = {
       shows: expectChips(1),
     },
     {
-      label: 'n: a file, a folder, lines, an ignored and an unsaved file, a subagent; Fix: text',
+      label:
+        'n: a file, a folder, lines, an ignored and sensitive, a sensitive, an unsaved file, a subagent; Fix: text',
       message: addContext(CONTEXT_CHIPS, 'Fix: Cannot find name build.'),
       shows: async (page) => {
         await expectChips(CONTEXT_CHIPS.length)(page);
-        await expect(page.locator('[data-oc-id="chat.context-chip-badge"]')).toHaveCount(2);
+        await expect(page.locator('[data-oc-id="chat.context-chip-badge"]')).toHaveCount(4);
+        await expect(
+          page.locator('[data-oc-id="chat.context-chip-badge"][data-oc-state="sensitive"]'),
+        ).toHaveCount(2);
         await expect(page.locator('[data-oc-id="chat.input"]')).toHaveValue(
           'Fix: Cannot find name build.',
         );

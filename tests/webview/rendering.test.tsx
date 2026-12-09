@@ -1698,7 +1698,9 @@ describe('history rendering', () => {
       ]);
       const items = within(list() as HTMLElement).getAllByRole('listitem');
       expect(
-        items.map((item) => item.querySelector('[data-oc-id="chat.user-chip-spoken"]')?.textContent),
+        items.map(
+          (item) => item.querySelector('[data-oc-id="chat.user-chip-spoken"]')?.textContent,
+        ),
       ).toEqual([
         '.env, sensitive',
         'keys/a.pem, lines 3 to 10, sensitive',
@@ -1706,9 +1708,7 @@ describe('history rendering', () => {
         'b.ts',
         'subagent build',
       ]);
-      const badges = items.map((item) =>
-        item.querySelector('[data-oc-id="chat.user-chip-badge"]'),
-      );
+      const badges = items.map((item) => item.querySelector('[data-oc-id="chat.user-chip-badge"]'));
       expect(badges.map((badge) => badge?.textContent ?? null)).toEqual([
         'sensitive',
         'sensitive',

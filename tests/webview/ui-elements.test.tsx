@@ -593,6 +593,7 @@ const FIXTURES: (HostMessage | (() => void))[] = [
         text: 'Look at these',
         context: [
           { kind: 'file', label: 'a.ts' },
+          { kind: 'file', label: '.env', sensitive: true },
           { kind: 'selection', label: 'b.ts', start: 3, end: 10 },
           { kind: 'folder', label: 'src/' },
           { kind: 'agent', label: 'reviewer' },
@@ -952,12 +953,13 @@ const FIXTURES: (HostMessage | (() => void))[] = [
   typeInInput('Look at @'),
   typeInInput('/zzz'),
   typeInInput('/loading'),
-  // Context chips of every kind, with both badges (SPEC-CHAT-09, #168).
+  // Context chips of every kind, with every badge (SPEC-CHAT-09, #168, #196).
   {
     type: 'addContext',
     protocol: PROTOCOL,
     items: [
       { kind: 'file', uri: 'file:///w/a.ts', label: 'a.ts', ignored: true },
+      { kind: 'file', uri: 'file:///w/.env', label: '.env', sensitive: true },
       { kind: 'folder', uri: 'file:///w/src', label: 'src/' },
       { kind: 'selection', uri: 'file:///w/b.ts', label: 'b.ts', start: 3, end: 10, unsaved: true },
       { kind: 'agent', name: 'explore', label: 'explore' },
