@@ -25,7 +25,8 @@
   gap: var(--oc-control-gap);
   align-items: center;
   min-width: 0;
-  max-width: 100%;
+  /* The chip is a content box: its padding on the left and its border come off the whole width. */
+  max-width: calc(100% - var(--oc-control-gap) - var(--oc-line));
   min-height: var(--oc-row-height);
   /* Its icon one gap in from its border; the remove button closes it on the right. */
   padding: 0 0 0 calc(var(--oc-control-gap) - var(--oc-line));
@@ -41,6 +42,8 @@
   overflow: hidden;
   white-space: nowrap;
   text-overflow: ellipsis;
+  /* A name with a right-to-left character does not reorder what stands next to it. */
+  unicode-bidi: isolate;
 }
 
 /* "ignored" and "unsaved": muted words after the label. */

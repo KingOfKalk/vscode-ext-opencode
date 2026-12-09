@@ -1634,18 +1634,33 @@ describe('history rendering', () => {
       const chips = list();
       expect(chips?.getAttribute('data-oc-id')).toBe('chat.user-chips');
       const items = within(chips as HTMLElement).getAllByRole('listitem');
+      // The words come from a visually hidden span a browse mode reads; the item has no name of its own.
+      expect(
+        items.map(
+          (item) => item.querySelector('[data-oc-id="chat.user-chip-spoken"]')?.textContent,
+        ),
+      ).toEqual(['src/a.ts', 'src/b.ts, lines 3 to 10', 'docs/', 'subagent reviewer']);
       expect(items.map((item) => item.getAttribute('aria-label'))).toEqual([
-        'src/a.ts',
-        'src/b.ts, lines 3 to 10',
-        'docs/',
-        'subagent reviewer',
+        null,
+        null,
+        null,
+        null,
       ]);
-      expect(items.map((item) => item.getAttribute('title'))).toEqual([
+      // The visible label is hidden from screen readers (heard once) and holds the tooltip.
+      const labels = items.map((item) => item.querySelector('[data-oc-id="chat.user-chip-label"]'));
+      expect(labels.map((label) => label?.getAttribute('aria-hidden'))).toEqual([
+        'true',
+        'true',
+        'true',
+        'true',
+      ]);
+      expect(labels.map((label) => label?.getAttribute('title'))).toEqual([
         'src/a.ts',
         'src/b.ts:3-10',
         'docs/',
         '@reviewer',
       ]);
+      expect(items.map((item) => item.getAttribute('title'))).toEqual([null, null, null, null]);
       expect(
         items.map((item) => item.querySelector('[data-oc-id="chat.user-chip-label"]')?.textContent),
       ).toEqual(['src/a.ts', 'src/b.ts:3-10', 'docs/', '@reviewer']);
@@ -1665,7 +1680,9 @@ describe('history rendering', () => {
 
     it('1: a single line says "line"', async () => {
       await show([sent([{ kind: 'selection', label: 'a.ts', start: 4, end: 4 }])]);
-      expect(screen.getByRole('listitem', { name: 'a.ts, line 4' })).toBeTruthy();
+      expect(root.querySelector('[data-oc-id="chat.user-chip-spoken"]')?.textContent).toBe(
+        'a.ts, line 4',
+      );
     });
 
     it('0: no `context`, an empty one or one without a chip shows no list', async () => {
@@ -1694,14 +1711,21 @@ describe('history rendering', () => {
       await show([sent([...(many(100) ?? []), { kind: 'folder', label: long }])]);
       const items = within(list() as HTMLElement).getAllByRole('listitem');
       expect(items).toHaveLength(101);
-      expect(items[100]?.getAttribute('title')).toBe(long);
+      expect(items[100]?.querySelector('.oc-chip-label')?.getAttribute('title')).toBe(long);
       expect(items.at(-1)?.querySelector('.oc-chip-label')?.textContent).toBe(long);
     });
 
     it('a patch brings the chips of a new message, and the same message again keeps its list', async () => {
+      const chips = [{ kind: 'file', label: 'a.ts' }];
       await show([sent(undefined)]);
       expect(list()).toBeNull();
-      await patch([sent([{ kind: 'file', label: 'a.ts' }])]);
+      await patch([sent(chips)]);
+      expect(within(list() as HTMLElement).getAllByRole('listitem')).toHaveLength(1);
+      // The same message again, and with another text: the list stays, once.
+      await patch([sent(chips)]);
+      await patch([{ ...sent(chips), text: 'another text' }]);
+      expect(screen.getByText('another text')).toBeTruthy();
+      expect(screen.getAllByRole('list', { name: 'Context' })).toHaveLength(1);
       expect(within(list() as HTMLElement).getAllByRole('listitem')).toHaveLength(1);
     });
 

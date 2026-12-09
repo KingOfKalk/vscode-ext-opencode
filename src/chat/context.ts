@@ -505,17 +505,60 @@ export function storedContextItems(
 /** The longest label of a history chip, as the webview takes it (`MAX_CONTEXT_FIELD_LENGTH`). */
 const MAX_CHIP_LABEL = 4096;
 
-/** `label` as a history chip says it: the whole of it, or cut with "…" to the longest label. */
-const chipLabel = (label: string): string =>
-  label.length <= MAX_CHIP_LABEL ? label : `${label.slice(0, MAX_CHIP_LABEL - 1)}…`;
+/**
+ * `label` as a history chip says it: every hidden character (control, bidi, zero-width, tag) as an
+ * escape (`escapeHidden`: a stored name is another client's text, and a file name may hold any
+ * of them), then the whole of it, or cut with "…" to the longest label, never inside a surrogate
+ * pair.
+ */
+function chipLabel(label: string): string {
+  const shown = [...label].map(escapeHidden).join('');
+  if (shown.length <= MAX_CHIP_LABEL) return shown;
+  let cut = shown.slice(0, MAX_CHIP_LABEL - 1);
+  const last = cut.charCodeAt(cut.length - 1);
+  if (last >= 0xd800 && last <= 0xdbff) cut = cut.slice(0, -1);
+  return `${cut}…`;
+}
 
 /**
- * The chips a sent user message shows in the history (SPEC-CHAT-09, FR-CTX-05, #195), display only:
- * its stored files, then its agents, one chip each (`storedContextItems`: a folder by its type, lines
- * by `?start=&end=`), at most `MAX_VIEW_CHIPS`; none for a message with neither. A `file:` URI is
- * labelled with its path as `relative` says it (relative to its workspace folder, a path outside it
- * as it is); a folder's label ends with `/`. Any other URI (a file of another client) keeps OpenCode's
- * name, else the URI. No URI goes to the webview: nothing in a chip can be acted on.
+ * What a file chip says when its path cannot be shown: OpenCode's name for it, else its URI without
+ * credentials, query and fragment (a pre-signed link keeps its secret in them; so does a line
+ * range, which the chip shows as lines).
+ */
+function fallbackLabel(file: UserFile | undefined, uri: string): string {
+  if (file?.name !== undefined && file.name !== '') return file.name;
+  try {
+    const url = new URL(uri);
+    url.username = '';
+    url.password = '';
+    url.search = '';
+    url.hash = '';
+    return url.href;
+  } catch {
+    return uri.split(/[?#]/, 1)[0] ?? uri;
+  }
+}
+
+/** A `file:` URI of this computer: no host, or `localhost`; any other host is another computer's. */
+function isLocalFileUri(uri: string): boolean {
+  try {
+    const url = new URL(uri);
+    return url.protocol === 'file:' && (url.host === '' || url.host === 'localhost');
+  } catch {
+    return false;
+  }
+}
+
+/**
+ * The chips a sent user message shows in the history (SPEC-CHAT-09, FR-CTX-05, issue 195), display
+ * only: its stored files, then its agents, one chip each (`storedContextItems`: a folder by its
+ * type, lines by `?start=&end=`), at most `MAX_VIEW_CHIPS`; none for a message with neither. A
+ * `file:` URI of this computer is labelled with its path as `relative` says it (relative to its
+ * workspace folder, a path outside it as it is); a folder's label ends with a separator. Any
+ * other URI (a file of another client, a `file:` URI of another computer, also on Windows, where
+ * it would become a UNC path) keeps OpenCode's name, else the URI without credentials, query and
+ * fragment (`fallbackLabel`). No URI is a field of a chip; hidden characters show as escapes
+ * (`chipLabel`).
  */
 export function historyChips(
   files: readonly UserFile[] | undefined,
@@ -523,28 +566,32 @@ export function historyChips(
   relative: (path: string) => string,
 ): ViewChip[] {
   const chips: ViewChip[] = [];
-  for (const item of storedContextItems(files, agents)) {
-    if (chips.length >= MAX_VIEW_CHIPS) break;
+  const items = storedContextItems(files, agents);
+  items.forEach((item, index) => {
+    if (chips.length >= MAX_VIEW_CHIPS) return;
     if (item.kind === 'agent') {
       chips.push({ kind: 'agent', label: chipLabel(item.name) });
-      continue;
+      return;
     }
-    let label = item.label;
-    if (item.uri.startsWith('file:')) {
+    let label = fallbackLabel(files?.[index], item.uri);
+    if (isLocalFileUri(item.uri)) {
       try {
         const shown = relative(fileURLToPath(item.uri));
         if (shown !== '') label = shown;
       } catch {
-        // A `file:` URI of another computer (a host name): its name, else the URI, as stored.
+        // A path this computer cannot name: the name, else the URI, as above.
       }
     }
-    if (item.kind === 'folder' && !label.endsWith('/')) label = `${label}/`;
+    if (item.kind === 'folder' && !/[\\/]$/.test(label)) {
+      // The platform's own separator: `C:\x\y\` for a folder outside the workspace on Windows.
+      label += label.includes('\\') && !label.includes('/') ? '\\' : '/';
+    }
     const chip: ViewChip = { kind: item.kind, label: chipLabel(label) };
     if (item.kind === 'selection') {
       chip.start = item.start;
       chip.end = item.end;
     }
     chips.push(chip);
-  }
+  });
   return chips;
 }

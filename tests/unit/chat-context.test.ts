@@ -859,4 +859,95 @@ describe('historyChips (the chips of a sent message, SPEC-CHAT-09, #195)', () =>
     const chips = historyChips([{ uri: contextUri(`${ROOT}/a.ts`) }], ['x'], relative);
     expect(JSON.stringify(chips)).not.toContain('file:');
   });
+
+  it('carries no URI field, whichever way the label was found', () => {
+    const chips = historyChips(
+      [
+        { uri: contextUri(`${ROOT}/a.ts`) },
+        { uri: 'https://example.test/b.md', name: 'b.md' },
+        { uri: 'https://example.test/c.md?x=1' },
+        { uri: 'file://other-host/share/d.ts' },
+      ],
+      ['x'],
+      relative,
+    );
+    for (const chip of chips) {
+      expect(Object.keys(chip).sort()).toEqual(['kind', 'label']);
+    }
+    expect(JSON.stringify(chips)).not.toContain('file:///');
+  });
+
+  it('shows hidden characters of a name as escapes (a bidi override, a zero-width space)', () => {
+    const chips = historyChips(
+      [
+        { uri: 'https://example.test/a', name: 'a\u202Eb\u200Bc.ts' },
+        { uri: contextUri(`${ROOT}/x\u202Ey.ts`) },
+      ],
+      ['re\u2066viewer'],
+      relative,
+    );
+    expect(chips.map((chip) => chip.label)).toEqual([
+      'a\\u{202E}b\\u{200B}c.ts',
+      'x\\u{202E}y.ts',
+      're\\u{2066}viewer',
+    ]);
+    for (const chip of chips) expect(chip.label).not.toMatch(/[\u202E\u200B\u2066]/u);
+  });
+
+  it('keeps a pre-signed link secret out of the label of a file without a name', () => {
+    expect(
+      historyChips(
+        [{ uri: 'https://user:pass@example.test/a.png?X-Amz-Signature=secret#frag' }],
+        undefined,
+        relative,
+      ),
+    ).toEqual([{ kind: 'file', label: 'https://example.test/a.png' }]);
+    expect(historyChips([{ uri: 'not a url?token=secret#x' }], undefined, relative)).toEqual([
+      { kind: 'file', label: 'not a url' },
+    ]);
+  });
+
+  it('labels a line-range URI without a name by the URI alone, the lines as lines', () => {
+    expect(
+      historyChips(
+        [{ uri: 'https://example.test/a.md?start=3&end=4&sig=secret' }],
+        undefined,
+        relative,
+      ),
+    ).toEqual([{ kind: 'selection', label: 'https://example.test/a.md', start: 3, end: 4 }]);
+  });
+
+  it('never asks for the path of a file URI of another computer, so Windows shows no UNC path', () => {
+    const asked: string[] = [];
+    expect(
+      historyChips(
+        [
+          { uri: 'file://other-host/share/a.ts', name: 'a.ts' },
+          { uri: 'file://other-host/share/b.ts' },
+        ],
+        undefined,
+        (path) => {
+          asked.push(path);
+          return path;
+        },
+      ),
+    ).toEqual([
+      { kind: 'file', label: 'a.ts' },
+      { kind: 'file', label: 'file://other-host/share/b.ts' },
+    ]);
+    expect(asked).toEqual([]);
+  });
+
+  it('never cuts a label inside a surrogate pair', () => {
+    const [chip] = historyChips(undefined, ['a'.repeat(4094) + '\u{1F600}\u{1F600}'], relative);
+    expect(chip?.label).toBe(`${'a'.repeat(4094)}…`);
+    expect(chip?.label).not.toMatch(/[\uD800-\uDBFF](?![\uDC00-\uDFFF])/);
+  });
+
+  it('ends a folder outside the workspace on Windows with a backslash', () => {
+    const folder = { uri: contextUri(`${ROOT}/x`), mime: FOLDER_MIME };
+    expect(historyChips([folder], undefined, () => 'C:\\x\\y')[0]?.label).toBe('C:\\x\\y\\');
+    expect(historyChips([folder], undefined, () => 'C:\\x\\y\\')[0]?.label).toBe('C:\\x\\y\\');
+    expect(historyChips([folder], undefined, () => 'src/x')[0]?.label).toBe('src/x/');
+  });
 });

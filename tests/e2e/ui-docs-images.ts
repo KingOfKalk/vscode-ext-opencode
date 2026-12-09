@@ -516,6 +516,7 @@ export const IMAGES: Shot[] = [
       'chat.user-chip',
       'chat.user-chip-icon',
       'chat.user-chip-label',
+      'chat.user-chip-spoken',
     ],
   },
   {

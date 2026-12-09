@@ -4,7 +4,12 @@
 // each side), every chip is inside it, the time stays in the line below the box, and the page does
 // not scroll sideways.
 import { expect, test, type Page } from '@playwright/test';
-import { type HostMessage, type ViewChip, type ViewMessage } from '../../src/chat/protocol';
+import {
+  type HostMessage,
+  PROTOCOL,
+  type ViewChip,
+  type ViewMessage,
+} from '../../src/chat/protocol';
 import { pendingMessage } from './fixtures';
 import { openChat } from './harness';
 import { DARK_MODERN } from './themes';
@@ -154,6 +159,86 @@ test.describe('the chips of a sent message are the lower part of its box (issue 
           2 * layout.line,
           0,
         );
+      });
+    }
+  }
+});
+
+test.describe('the chips of a reverted message are dimmed (issue 195, review)', () => {
+  test('their colour is the description colour of the text, not the input colour', async ({
+    page,
+  }) => {
+    const chat = await openChat(page, DARK_MODERN);
+    const base = withMessage({
+      id: 'msg_u',
+      role: 'user',
+      text: 'Fix the build, look at these',
+      context: [file('src/a.ts')],
+    });
+    if (base.type !== 'init') throw new Error('not an init');
+    await chat.send(base);
+    const colours = () =>
+      page.evaluate(() => ({
+        chip: getComputedStyle(document.querySelector('[data-oc-id="chat.user-chip"]') as Element)
+          .color,
+        text: getComputedStyle(document.querySelector('[data-oc-id="chat.user-text"]') as Element)
+          .color,
+      }));
+    const normal = await colours();
+    await chat.send({
+      type: 'patch',
+      protocol: PROTOCOL,
+      session: { ...base.session, revert: { messageID: 'msg_u' } },
+    });
+    await expect(
+      page.locator('[data-oc-id="chat.user-message"][data-oc-state="reverted"]'),
+    ).toHaveCount(1);
+    const dimmed = await colours();
+    expect(dimmed.chip, 'the chip changed colour').not.toBe(normal.chip);
+    expect(dimmed.chip, 'as dim as the text of the message').toBe(dimmed.text);
+  });
+});
+
+test.describe('a long chip of the input row stays in its row (issue 195, review)', () => {
+  for (const width of [320, 1600]) {
+    for (const length of [6, 600]) {
+      test(`a label of ${String(length)} characters, ${String(width)} px: inside the row, no sideways scroll`, async ({
+        page,
+      }) => {
+        await page.setViewportSize({ width, height: 1000 });
+        const chat = await openChat(page, DARK_MODERN);
+        const base = pendingMessage([], true);
+        if (base.type !== 'init') throw new Error('not an init');
+        await chat.send({ ...base, messages: [] });
+        const label = `src/${'deep/'.repeat(Math.ceil(length / 5))}x.ts`.slice(
+          0,
+          Math.max(length, 6),
+        );
+        await chat.send({
+          type: 'addContext',
+          protocol: PROTOCOL,
+          items: [{ kind: 'file', uri: 'file:///work/app/a.ts', label }],
+        });
+        await page.locator('[data-oc-id="chat.context-chip"]').waitFor();
+        const measured = await page.evaluate(() => {
+          const row = document.querySelector<HTMLElement>('[data-oc-id="chat.context-chips"]');
+          const chip = document.querySelector<HTMLElement>('[data-oc-id="chat.context-chip"]');
+          if (!row || !chip) throw new Error('no chips');
+          const style = getComputedStyle(row);
+          const box = row.getBoundingClientRect();
+          return {
+            right: chip.getBoundingClientRect().right,
+            contentRight:
+              box.right - parseFloat(style.borderRightWidth) - parseFloat(style.paddingRight),
+            sideways: row.scrollWidth > row.clientWidth,
+            page: document.documentElement.scrollWidth > document.documentElement.clientWidth,
+          };
+        });
+        expect(measured.right, 'the chip ends inside the row').toBeLessThanOrEqual(
+          measured.contentRight + 0.5,
+        );
+        expect(measured.sideways, 'the row does not scroll sideways').toBe(false);
+        expect(measured.page, 'the page does not scroll sideways').toBe(false);
       });
     }
   }

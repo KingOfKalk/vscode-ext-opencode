@@ -63,18 +63,26 @@ function ChipFace({
   text,
   icon,
   label,
+  tooltip,
   children,
 }: {
   kind: ContextItem['kind'];
   text: string;
   icon: ElementId;
   label: ElementId;
+  /** The label as a tooltip, and hidden from screen readers, which hear the spoken words instead. */
+  tooltip?: string;
   children?: ComponentChildren;
 }) {
   return (
     <>
       <Codicon id={icon} name={ICONS[kind]} />
-      <span {...elementProps(label)} class="oc-chip-label">
+      <span
+        {...elementProps(label)}
+        class="oc-chip-label"
+        title={tooltip}
+        aria-hidden={tooltip === undefined ? undefined : 'true'}
+      >
         {text}
       </span>
       {children}
@@ -85,8 +93,11 @@ function ChipFace({
 /**
  * The chips a sent user message went with (SPEC-CHAT-09, FR-CTX-05, issue 195), below its text: display
  * only, so no remove button, no tab stop and nothing to act on. A list named by `strings.list`
- * ("Context"), one list item per chip, in words as `chipSpoken` says them, with the whole label as its
- * tooltip; a long label is cut with "…". Nothing without chips.
+ * ("Context"), one list item per chip. A screen reader hears the words of `chipSpoken` from a
+ * visually hidden span, not from an `aria-label` (a browse mode reads the text of an item), and the
+ * visible label is hidden from it. The whole label is the tooltip of the visible label only: a
+ * `title` on the item would be read a second time as its description. A long label is cut with "…".
+ * Nothing without chips.
  */
 export function SentChips({
   chips,
@@ -115,15 +126,17 @@ export function SentChips({
             key={`${String(index)}\u0000${text}`}
             class="oc-chip oc-chip-sent"
             role="listitem"
-            aria-label={chipSpoken(facts, strings, language)}
-            title={text}
           >
             <ChipFace
               kind={chip.kind}
               text={text}
               icon="chat.user-chip-icon"
               label="chat.user-chip-label"
+              tooltip={text}
             />
+            <span {...elementProps('chat.user-chip-spoken')} class="oc-visually-hidden">
+              {chipSpoken(facts, strings, language)}
+            </span>
           </div>
         );
       })}
