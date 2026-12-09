@@ -175,6 +175,17 @@
 }
 
 /*
+ * A note ("Binary", "Too large for a diff", "Changed again after this task") is text that can be
+ * wider than the row at 320 px: the one piece that wraps within itself, between words (and inside
+ * a word too long for the row), instead of lying past the row's edge. It is never cut.
+ */
+.oc-change-meta > .oc-change-note {
+  min-width: 0;
+  white-space: normal;
+  overflow-wrap: anywhere;
+}
+
+/*
  * The "·" after a piece but the last, as at the end of a tool row (metrics.css): where the meta
  * wraps it ends a line and never starts one.
  */

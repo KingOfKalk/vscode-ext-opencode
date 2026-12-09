@@ -7,7 +7,7 @@
 // out page for 0, 1, 30 and 1,000 files, a file name and a folder of 1,000 characters, a row with
 // every piece of meta, and the font sizes 13 and 16.
 import { expect, test, type Page } from '@playwright/test';
-import { PROTOCOL } from '../../src/chat/protocol';
+import { PROTOCOL, type ViewChange } from '../../src/chat/protocol';
 import {
   CHANGED_FILES,
   changedFile,
@@ -284,6 +284,100 @@ test.describe('the changed-file rows at every width and font size (#281)', () =>
       expect(found.rows).toBe(6);
       expect(found.wrapped.some(Boolean), 'a meta wrapped').toBe(true);
     });
+
+    // "Changed again after this task" (#286, #288) is a safety cue: it is shown whole, inside its
+    // row, at every width: beside the other pieces, below them, or wrapped within itself.
+    for (const width of WIDTHS) {
+      const at = `font size ${String(size)}, ${String(width)} px`;
+      const again = (path: string, extra: Partial<ViewChange> = {}) =>
+        changedFile(path, { changedAgain: true, ...extra });
+      const cases: [string, ViewChange[], number][] = [
+        // 0 marks: a row that did not change again shows none.
+        ['0 marked rows', [changedFile('src/a.ts')], 0],
+        // 1 mark: the least meta (kind, lines, state) and the most (note, size too).
+        ['1 marked row, the least meta', [again('src/a.ts')], 1],
+        [
+          '1 marked row, every piece of meta',
+          [
+            again('data/fixtures.json', {
+              added: 9000,
+              removed: 120,
+              size: 900_000,
+              tooLarge: true,
+            }),
+          ],
+          1,
+        ],
+        [
+          '1 marked row, a binary file',
+          [again('media/logo.png', { added: 0, removed: 0, binary: true, size: 2_097_152 })],
+          1,
+        ],
+        // n marks, and a name of 1,000 characters.
+        [
+          '30 marked rows',
+          Array.from({ length: 30 }, (_, index) =>
+            index % 2 === 0
+              ? again(`src/module-${String(index)}/file.ts`)
+              : again(`src/m-${String(index)}.json`, { size: 900_000, tooLarge: true }),
+          ),
+          30,
+        ],
+        ['1 marked row, a name of 1,000 characters', [again(`src/${'n'.repeat(1000)}.ts`)], 1],
+      ];
+      for (const [label, files, marks] of cases) {
+        test(`the mark of a file that changed again stays in its row, ${label}: ${at}`, async ({
+          page,
+        }) => {
+          await open(
+            page,
+            width,
+            size,
+            init({ messages: taskTurns({ files, unresolved: files.length, changedAgain: marks }) }),
+          );
+          await expect(page.locator('[data-oc-id="chat.task-result"]')).toHaveAttribute(
+            'data-oc-state',
+            'ready',
+          );
+          await expect(page.locator('[data-oc-id="chat.change-again"]')).toHaveCount(marks);
+          const found = await measure(page);
+          expect(found.problems).toEqual([]);
+          expect(found.scrollsSideways).toBe(false);
+          // Each mark: its whole text, inside its row, not cut.
+          const marked = await page.evaluate(() =>
+            [...document.querySelectorAll<HTMLElement>('[data-oc-id="chat.change-again"]')].map(
+              (mark) => {
+                const row = mark.closest(
+                  '[data-oc-id="chat.change-toggle"], [data-oc-id="chat.change-row"]',
+                );
+                const box = mark.getBoundingClientRect();
+                const frame = row?.getBoundingClientRect();
+                return {
+                  text: mark.textContent,
+                  shown: box.width > 1 && box.height > 1,
+                  inside:
+                    frame !== undefined &&
+                    box.left >= frame.left - 1 &&
+                    box.right <= frame.right + 1 &&
+                    box.top >= frame.top - 1 &&
+                    box.bottom <= frame.bottom + 1,
+                  cut: mark.scrollWidth > mark.clientWidth + 1,
+                };
+              },
+            ),
+          );
+          expect(marked).toHaveLength(marks);
+          for (const mark of marked) {
+            expect(mark).toEqual({
+              text: 'Changed again after this task',
+              shown: true,
+              inside: true,
+              cut: false,
+            });
+          }
+        });
+      }
+    }
 
     test(`the rows of the changes panel at 320 px: font size ${String(size)}`, async ({ page }) => {
       const session = { ...init().session, changes: 7 };
