@@ -205,6 +205,13 @@ The review manager lists what the agent changed, shows it as diffs, lets the use
 
 - AC-1 Given "per task" and a finished task with 3 changed files, then the session shows "waiting for review" until all 3 are accepted or discarded, then "done" or "idle".
 
+**How v0.5.0 builds it** (#235; `src/review/summary.ts` the flag and the records, `src/review/states.ts` the records in the metadata, `src/notify/signals.ts` the task end):
+
+- **Task end, one source:** the task-end detector of the notifier (SPEC-SUB-04) calls the summary for every root task that ended, also one that was stopped or failed, before it checks the `review` flag. In "per task", when the review index names any path in the task's turns, the flag is set right there, so the notification says "<session>: waits for review" and never also "finished"; the read of the task's changes then clears it if nothing is left to review. 0 files, or "none": "finished" as before.
+- **Resolved:** a file of the task is resolved when its state under the task's first user turn (`from`) is set, or when every turn of the task that lists it has one (`accepted` or `discarded`). The flag goes when every file is resolved, when the mode switches to "none" (it comes back on a switch to "per task"), when a staged revert takes back the task's first turn (Undo revert brings it back), when a commit drops the task, or when the session is deleted. Sending while files are unreviewed is allowed; the flag stays (AC-2 of SPEC-CHG-10).
+- **Kept across reloads and windows:** `vscodeExt.review.tasks = {[from]: {to?, at, done?: true}}` in the session's metadata, written at task end in both modes, at most 100 per session (`MAX_REVIEW_TASKS`; the oldest go). Keyed by `from`, so two windows write the same entry. `done` goes with the states write that resolves the task's last file, in the same metadata write. On load and on `session.metadata.updated`, the flags are rebuilt from the records that are not `done`, without a diff read; a task at or before `acceptedBefore` (decision 5) counts as done. Unknown keys stay as they came.
+- **Limits:** records 0, 1, 100 and 101 (the oldest goes); Accept all of 1,000 files is one metadata write. Logs name session IDs and counts, never a path.
+
 ## SPEC-CHG-07 Revert and undo revert
 
 **Traces:** FR-CHG-04, FR-CHG-05, FR-CHG-19, FR-CHG-20
@@ -296,8 +303,17 @@ The review manager lists what the agent changed, shows it as diffs, lets the use
 
 **Acceptance criteria**
 
-- AC-1 Given a task where the parent edits `a.ts` and a subagent edits `a.ts` and `b.ts`, then the result summary lists `a.ts` once and `b.ts`, each diffed from the state before the task.
+- AC-1 Given a task where the parent edits `a.ts` and, during a step of the parent, a subagent edits `a.ts` and `b.ts`, then the result summary lists `a.ts` once and `b.ts`, each diffed from the state before the task. (Corrected for decision 2 of #16 and P4: the root's diffs hold a child's writes only when they happened during a step of the root; a background child's own writes after that come with v0.6.0.)
 - AC-2 Given "per task", then the user can send a new message while the summary has unreviewed files; the session stays "waiting for review" in the Sessions view until reviewed.
+
+**How v0.5.0 builds it** (#235; `src/review/summary.ts` the task and its view, `src/review/manager.ts` the range, `src/review/discard.ts` the batch, `src/chat/editors.ts` the commands and the placement, `src/webview/taskResult.tsx` the block):
+
+- **The task's turns:** the root's turns of the review index since the previous task end, in index order: user turns and turns a subagent's result started. Unnamed turns are named first. `from` is the first user turn, `to` the last one if it is not the first. A task without a user turn (the message went straight to a subagent, or the root did not run) has no block.
+- **The combined set:** one user turn is that turn's own changes (no read of its own). Several are one range read `GET …/diff?from&to`, compact and then whole, cached with the turns under `rangeKey(from, to)`; a turn that a subagent's result started between `from` and `to` is in it (contract test). Files that such a turn after `to` changed and that no diff lists (the store's index) get rows of their own: Accept and Open file only, Discard disabled with "Use Revert to before this message" and a note under the list. The host takes a `to` from the webview (`command`, its `change`, `diffQuery`) only for a task the summary recorded, and only paths its entry lists.
+- **Where it shows:** `ViewMessage.taskResult` on the task's last assistant message, in place of that answer's own "Changed files" (no file listed twice); the final answer is not copied, it sits right above. "Task result: N files changed, M to review" heads it ("…, reverted" while a staged revert takes back its first turn: dimmed, no review). 0 files: "No files changed."; without snapshots: #228's note. Rows as under an answer (50 first, then Show all; at most 1,000, then "N more"), with Open diff, Accept and Discard on the task's key. For all: **Accept all** (off once nothing is left to review), **Discard all** (off while the agent works) and **Open all** (SPEC-CHG-04). Commands `opencode.review.acceptAll` and `opencode.review.discardAll`; from the Command Palette, the task result that has the focus. `PROTOCOL` stays 4 (unreleased): all fields are optional or new.
+- **States:** Accept and Discard on a task row write the path's state in every turn of the task that lists it, a path no single turn lists under `from`; all of it in one metadata write per burst.
+- **Discard all:** a modal names the count first (decision 7: "Discard the changes to N files of this task?"). Files that need Revert (binary, no content before) are not tried; files that conflict or have unsaved changes are skipped, not asked about one by one. The rest go in one burst of SPEC-CHG-05, with one synthetic note (the first 50 paths, then "and N more") and one states write. The result: "N files discarded, M not discarded: a, b, c and K more. Undo puts them back."
+- **Known limits:** the unlisted rows are those of tasks this window saw end; after a reload a task's placement is found again from its turns. "None": the block, no flag (SPEC-CHG-06).
 
 ## SPEC-CHG-11 Review mode per session and defaults
 
