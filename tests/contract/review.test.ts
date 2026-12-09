@@ -9,6 +9,7 @@ import { existsSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
 import { join } from 'node:path';
 import { afterEach, beforeAll, describe, expect, it } from 'vitest';
 import { BusyError } from '../../src/api/errors';
+import { rangeKey } from '../../src/chat/protocol';
 import { MetadataWriter } from '../../src/permissions/modes';
 import { type DiscardFiles, ReviewActions } from '../../src/review/discard';
 import { ReviewManager } from '../../src/review/manager';
@@ -345,6 +346,80 @@ describe.each(TARGETS)('OpenCode $version: the review manager', ({ binary, versi
         () => manager.changes(id, turn)?.state === 'snapshotsOff',
       );
       expect(manager.viewChanges(id, turn)).toEqual({ turn, state: 'snapshotsOff', files: [] });
+    } finally {
+      manager.dispose();
+    }
+  });
+
+  it('a task of two user turns with a subagent’s result turn between them: one range diff lists the files of all three (SPEC-CHG-10, #235)', async () => {
+    const setup = await connect(binary, version, { beforeStart: repo });
+    const { store, mock, sandbox } = setup;
+    const manager = managerOf(setup);
+    try {
+      const id = await newSession(setup);
+      store.registerOpenSessions(() => [id]);
+      let answerChild = () => {};
+      const childMayAnswer = new Promise<void>((resolve) => {
+        answerChild = resolve;
+      });
+      mock.script(
+        {
+          kind: 'tools',
+          when: both(fromUser('FIRST'), notAfterTool),
+          calls: [
+            { name: 'write', args: { path: 'one.txt', content: 'one\n' } },
+            {
+              name: 'subagent',
+              args: { agent: 'general', description: 'Child task', prompt: 'CHILD' },
+            },
+          ],
+        },
+        { kind: 'text', when: both(fromUser('FIRST'), afterTool), text: 'Started.' },
+        // The result of the background subagent starts a root turn that writes a file.
+        {
+          kind: 'tools',
+          when: both(fromUser('background-result'), notAfterTool),
+          calls: [{ name: 'write', args: { path: 'mid.txt', content: 'mid\n' } }],
+        },
+        { kind: 'text', when: both(fromUser('background-result'), afterTool), text: 'Noted.' },
+        { kind: 'text', when: fromUser('CHILD'), text: 'Child result.', after: childMayAnswer },
+      );
+      toolTurn(setup, 'SECOND', [
+        { name: 'edit', args: { path: 'a.txt', oldString: 'alpha', newString: 'beta' } },
+      ]);
+      const first = await send(setup, id, 'FIRST write and a subagent');
+      answerChild();
+      await until(
+        'the result turn ended',
+        () =>
+          !store.treeBusy(id) &&
+          mock.turns().some(both(fromUser('background-result'), afterTool)) &&
+          existsSync(join(sandbox.work, 'mid.txt')),
+      );
+      const second = await send(setup, id, 'SECOND edit');
+      const key = rangeKey(first, second);
+
+      // Unrecorded, the range is no turn: nothing is read.
+      expect(await manager.listed(id, key)).toBeUndefined();
+
+      manager.tasks = {
+        has: (sessionID, from, to) => sessionID === id && from === first && to === second,
+        unlisted: () => new Set(),
+      };
+      const listed = await manager.listed(id, key);
+      expect(listed?.map((change) => change.path)).toEqual(['a.txt', 'mid.txt', 'one.txt']);
+      expect(manager.hasChange(id, key, 'mid.txt')).toBe(true);
+      expect((await manager.diff(id, key, 'mid.txt', 'compact'))?.patch).toContain('+mid');
+      // The first turn alone does not list the second turn's edit.
+      await until('the first turn is read', () => manager.changes(id, first)?.reading === false);
+      expect(manager.changes(id, first)?.changes.map((change) => change.path)).not.toContain(
+        'a.txt',
+      );
+
+      // A task row's state: set once, read back for the range.
+      await manager.setStates(id, key, new Map([['one.txt', 'accepted']]));
+      await until('the state is back', () => manager.stateOf(id, key, 'one.txt') === 'accepted');
+      expect(manager.stateOf(id, key, 'a.txt')).toBe('unreviewed');
     } finally {
       manager.dispose();
     }
