@@ -310,6 +310,7 @@ export function chatStrings(t: Translate): ChatStrings {
       removedAll: t('Queued messages removed.'),
       noText: t('(no text)'),
       editTooLong: t('The draft would be too long: {0} characters at most.', '{0}'),
+      editTooManyItems: t('The input box would have too many context items: {0} at most.', '{0}'),
       emptyDraft: t('The input box is empty.'),
     },
     context: {

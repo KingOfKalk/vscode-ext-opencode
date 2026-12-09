@@ -23,7 +23,10 @@ import {
   relativeLabel,
   stayedWarning,
 } from '../../src/chat/contextCommands';
+import { type ActionClient, ChatActionRunner } from '../../src/chat/actions';
 import type { ContextItem } from '../../src/chat/protocol';
+import { SessionStore } from '../../src/store/store';
+import { format } from './l10n-format';
 import { COMMANDS } from '../../src/ids';
 import {
   type FakeDiagnostic,
@@ -851,6 +854,87 @@ describe('Send to OpenCode (SPEC-CHAT-09, SPEC-CHAT-19)', () => {
         { item: web, error: `a/${NOT_IN_WORKSPACE}` },
       ]);
       expect(fsCalls).toEqual([]);
+    });
+
+    it('Edit of a queued message with this check (#194): a file outside the workspace, of another computer or behind a link refuses it and nothing is removed; those that pass come back', async () => {
+      const store = new SessionStore({ debug: () => undefined, warn: () => undefined });
+      store.registerOpenSessions(() => ['ses_q']);
+      store.applySnapshot({
+        sessions: [{ id: 'ses_q', time: { created: 1, updated: 1 } }],
+        active: {},
+        permissions: [],
+        forms: [],
+        messages: new Map([['ses_q', []]]),
+        inbox: new Map(),
+      });
+      const event = (type: string, data: Record<string, unknown>) =>
+        store.applyEvent({
+          type,
+          id: `evt_${type}_${String(data.inboxID)}`,
+          created: 2,
+          data,
+          raw: {},
+        });
+      const removed: string[] = [];
+      const client = {
+        cancelInbox: (sessionID: string, inboxID: string) => {
+          removed.push(inboxID);
+          event('session.inbox.cancelled', { sessionID, inboxID });
+          return Promise.resolve();
+        },
+        inbox: () => Promise.resolve([]),
+      } as unknown as ActionClient;
+      const runner = new ChatActionRunner({
+        store,
+        client: () => client,
+        log: { debug: () => undefined, warn: () => undefined },
+        t: format,
+        restore: (items) => recheckContext(items),
+      });
+      const enqueue = (inboxID: string, files: Record<string, unknown>[]) =>
+        event('session.inbox.enqueued', {
+          sessionID: 'ses_q',
+          inboxID,
+          item: { type: 'user', payload: { text: 'Look', files }, delivery: 'queue' },
+        });
+      const byUri = (uri: string) => ({ source: { type: 'uri', uri } });
+      enqueue('msg_q1', [
+        byUri(uriOf(file('src', 'a.ts'))),
+        byUri(uriOf(path.join(outside, 'secret.txt'))),
+      ]);
+      enqueue('msg_q2', [byUri('file://host/x')]);
+      enqueue('msg_q3', [byUri(uriOf(file('leak.txt')))]);
+      enqueue('msg_q4', [
+        byUri(uriOf(file('src', 'a.ts'), '?start=2&end=3')),
+        { mime: 'application/x-directory', source: { type: 'uri', uri: uriOf(file('src')) } },
+      ]);
+      for (const id of ['msg_q1', 'msg_q2', 'msg_q3']) {
+        expect(await runner.editQueued('ses_q', id)).toMatchObject({
+          ok: false,
+          error: expect.stringMatching(
+            /in the workspace.* The message stays in the queue\.$/,
+          ) as string,
+          item: id,
+        });
+      }
+      expect(removed).toEqual([]);
+      expect(await runner.editQueued('ses_q', 'msg_q4')).toEqual({
+        ok: true,
+        text: 'Look',
+        item: 'msg_q4',
+        context: [
+          {
+            kind: 'selection',
+            uri: uriOf(file('src', 'a.ts')),
+            label: 'src/a.ts',
+            start: 2,
+            end: 3,
+          },
+          { kind: 'folder', uri: uriOf(file('src')), label: 'src/' },
+        ],
+      });
+      expect(removed).toEqual(['msg_q4']);
+      runner.dispose();
     });
 
     it('names the first failure and the count of failures', () => {

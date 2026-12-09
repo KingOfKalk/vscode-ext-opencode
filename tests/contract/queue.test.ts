@@ -5,6 +5,7 @@
 import { mkdirSync, writeFileSync } from 'node:fs';
 import { join } from 'node:path';
 import { afterEach, describe, expect, it } from 'vitest';
+import type { ContextItem } from '../../src/chat/protocol';
 import { viewSession } from '../../src/chat/view';
 import { format } from '../unit/l10n-format';
 import { cleanUp, sleep } from './harness';
@@ -104,9 +105,22 @@ describe.each(TARGETS)('OpenCode $version: the queue', ({ binary, version }) => 
     expect(userTexts(setup, again.id)).toEqual(['BUSY']);
   });
 
-  it('SPEC-CHAT-05 AC-3: Edit gives back the text of a plain message; one with files and a subagent is refused and can be removed', async () => {
-    const setup = await connect(binary, version);
+  it('SPEC-CHAT-05 AC-3: Edit gives back the text of a plain message, and of one with files, a folder, lines and a subagent its chips too, once they pass the check (#194)', async () => {
+    // The extension's check needs VS Code: this one fails a.txt once, then passes all.
+    let refuse: string | undefined = 'a.txt is gone.';
+    const asked: ContextItem[][] = [];
+    const setup = await connect(binary, version, {
+      restore: (items) => {
+        asked.push([...items]);
+        const [first] = items;
+        if (refuse !== undefined && first) {
+          return Promise.resolve({ moved: [], failed: [{ item: first, error: refuse }] });
+        }
+        return Promise.resolve({ moved: items.map((item) => ({ item, from: item })), failed: [] });
+      },
+    });
     const { sandbox } = setup;
+    const uri = (name: string) => new URL(`file://${join(sandbox.work, name)}`).href;
     writeFileSync(join(sandbox.work, 'a.txt'), 'a\n');
     writeFileSync(join(sandbox.work, 'lines.txt'), 'one\ntwo\nthree\n');
     mkdirSync(join(sandbox.work, 'src'), { recursive: true });
@@ -128,21 +142,33 @@ describe.each(TARGETS)('OpenCode $version: the queue', ({ binary, version }) => 
     expect(await setup.actions.send(id, 'PLAIN-END')).toEqual({ ok: true, queued: true });
     await until('both are queued', () => setup.store.inbox(id).length === 2);
     const plain = setup.store.inbox(id).find((item) => item.text === 'PLAIN-END')?.id;
-    // Refused before the DELETE: the message is still queued, with its files.
+    // A failed check refuses before the DELETE: the message is still queued, with its files.
     expect(await setup.actions.editQueued(id, withFiles)).toEqual({
       ok: false,
-      error: 'A message with attachments can only be removed for now, not edited.',
+      error: 'a.txt is gone. The message stays in the queue.',
       item: withFiles,
     });
     await sleep(300);
     expect(setup.store.inbox(id)).toHaveLength(2);
-    // A plain message gives its text back, and the row goes.
+    // A plain message gives its text back, and the row goes; nothing is checked for it.
     expect(await setup.actions.editQueued(id, plain)).toEqual({
       ok: true,
       text: 'PLAIN-END',
       item: plain,
     });
-    expect(await setup.actions.removeQueued(id, withFiles)).toEqual({ ok: true, item: withFiles });
+    expect(asked).toHaveLength(1);
+    // Checked again and passed: the text and the four items, as the inbox item kept them.
+    refuse = undefined;
+    const edited = await setup.actions.editQueued(id, withFiles);
+    const items = [
+      { kind: 'file', uri: uri('a.txt') },
+      { kind: 'folder', uri: uri('src') },
+      { kind: 'selection', uri: uri('lines.txt'), start: 2, end: 3 },
+      { kind: 'agent', name: 'general' },
+    ];
+    expect(edited).toMatchObject({ ok: true, text: 'EDIT-ME', item: withFiles, context: items });
+    expect(edited).not.toHaveProperty('warning');
+    expect(asked[1]).toMatchObject(items);
     await until('the queue is empty', () => setup.store.inbox(id).length === 0);
     end();
     await until('the turn ended', idle(setup, id));

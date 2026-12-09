@@ -13,9 +13,16 @@ import { notifyText, safeType } from '../ui/safeText';
 import { CancelCascade } from './cancel';
 import type { PreparedContext } from './context';
 import { storedContextItems } from './context';
+import type { ContextRecheck } from './contextCommands';
+import { contextKey } from './contextItems';
 import { ABORTED } from './errors';
-import { type ContextItem, type HeldChoice, MAX_PROMPT_LENGTH } from './protocol';
-import { attachmentCount, queuedItems } from './queue';
+import {
+  type ContextItem,
+  type HeldChoice,
+  MAX_CONTEXT_ITEMS,
+  MAX_PROMPT_LENGTH,
+} from './protocol';
+import { attachmentCount, queuedItems, restorableAttachments } from './queue';
 
 export type ActionOutcome = { ok: true } | { ok: false; error: string };
 
@@ -34,13 +41,21 @@ export type QueueOutcome =
   { ok: true; item?: string } | { ok: false; error: string; item?: string };
 
 /**
- * How an Edit of a queued message ended: its text goes back to the draft. `warning`: it is not
- * certain the message was removed (it may have been sent), the user is told. Files and subagents do
- * not go back: a message with any is refused (SPEC-CHAT-05).
+ * How an Edit of a queued message ended: its text goes back to the draft, and `context`, its files
+ * and subagents as checked copies (`ActionDeps.restore`), to the chips row (SPEC-CHAT-05, -09,
+ * #194); never set when it had none. `warning`: it is not certain the message was removed (it may
+ * have been sent), the user is told; text and chips come back all the same. A message whose
+ * attachments cannot all come back is refused (`restorableAttachments`).
  */
 export type EditOutcome =
-  | { ok: true; text: string; item: string; warning?: string }
+  | { ok: true; text: string; item: string; context?: ContextItem[]; warning?: string }
   | { ok: false; error: string; item?: string };
+
+/**
+ * The check of the files and subagents of a queued message before Edit removes it (SPEC-CHAT-09,
+ * #194): `recheckContext` of chat/contextCommands.ts, the check of an add on disk.
+ */
+export type ContextRestorer = (items: readonly ContextItem[]) => Promise<ContextRecheck>;
 
 /** What the actions need of the API client. */
 export type ActionClient = Pick<
@@ -124,6 +139,11 @@ export interface ActionDeps {
   editWaitMs?: number;
   /** The check of context items; without it a message with items is refused. */
   context?: ContextPreparer;
+  /**
+   * The check of the files and subagents of a queued message that Edit puts back as chips
+   * (SPEC-CHAT-05, #194); without it Edit refuses a message that has any.
+   */
+  restore?: ContextRestorer;
 }
 
 /** The body of a prompt: the text, the files by URI and the agents (SPEC-CHAT-05, -09). */
@@ -169,10 +189,17 @@ export class ChatActionRunner {
   /**
    * Per session, the queued messages whose text an Edit gave back although its row stays (the
    * outcome was not certain and the list failed): a second Edit would give the text back again.
+   * The value says whether its chips came back too (#194).
    */
-  private readonly givenBack = new Map<string, Set<string>>();
+  private readonly givenBack = new Map<string, Map<string, boolean>>();
   /** The sessions a "Remove all" is on its way for: a second one is refused. */
   private readonly removingAll = new Set<string>();
+  /**
+   * Per session, the queued messages a "Remove all" or "Remove held and send" removes or removed
+   * (review 1 of #194): an Edit of one is refused, also when its check ended after the removal but
+   * before the event. One whose removal failed leaves the set; the rest leave it with the inbox.
+   */
+  private readonly bulkRemoved = new Map<string, Set<string>>();
   /** Ends the waits of "Compact and retry" and of Edit on dispose. */
   private readonly waits = new Set<() => void>();
 
@@ -576,18 +603,30 @@ export class ChatActionRunner {
 
   /**
    * SPEC-CHAT-05 "Edit" (F3 of #15): OpenCode cannot change an item, so Edit removes it and gives
-   * back its text for the draft. A message with files, subagents or skills is refused before anything is
-   * removed: no send path takes them yet, so Edit would lose them (they can be removed only). One
-   * Edit or Remove per message at a time. The text is given back unless the message is confirmed
+   * back its text for the draft, and its files and subagents for the chips row (#194). Before
+   * anything is removed, each of them is checked again as an add is (`restore`): they come from
+   * OpenCode's inbox, which any client may have filled, and become grants of the chat editor. A
+   * message with an attachment that cannot come back (`restorableAttachments`: a skill, an inline
+   * or `http` file, a range it would widen, more than the store kept or than 100) or that fails the
+   * check is refused and stays (it can be removed); only the checked copies go back. So is one a
+   * "Remove all" took (`bulkRemoved`). One Edit or Remove per message at a time. The text is given
+   * back unless the message is confirmed
    * still queued (its removal failed and `GET .../inbox` lists it) or confirmed delivered (the
    * history has the user message of the same ID). A removal can come too late: `DELETE` of a
    * delivered item is 204 as well, without an event (probe P3). So Edit waits for the item to leave
    * the inbox, which tells the two apart by the history. After {@link EDIT_WAIT_MS} without the
    * event, or after a failed removal, it asks OpenCode for the inbox; when that says the item is
    * gone, the store drops it (its event was missed), and when it fails the outcome is uncertain: the
-   * text is given back with a `warning`. Without an ID, the newest queued message.
+   * text is given back with a `warning`. Without an ID, the newest queued message. `room`: how many
+   * chips the chips row can still take (the chat editor's last saved state, review 1): asked again
+   * right before the `DELETE`, so chips added during the check count; a message with more
+   * attachments than that is refused and stays. Without it, no limit but `MAX_CONTEXT_ITEMS`.
    */
-  async editQueued(sessionID: string, inboxID: string | undefined): Promise<EditOutcome> {
+  async editQueued(
+    sessionID: string,
+    inboxID: string | undefined,
+    room?: () => number,
+  ): Promise<EditOutcome> {
     const { t } = this.deps;
     const client = this.deps.client();
     if (!client) return { ok: false, error: t('Not connected to OpenCode.'), ...named(inboxID) };
@@ -595,42 +634,134 @@ export class ChatActionRunner {
     if (!item) {
       return { ok: false, error: t('This message is no longer queued.'), ...named(inboxID) };
     }
-    if (attachmentCount(item) > 0) {
-      return {
-        ok: false,
-        error: t('A message with attachments can only be removed for now, not edited.'),
-        item: item.id,
-      };
-    }
-    if (this.wasGivenBack(sessionID, item.id)) {
+    if (attachmentCount(item) > MAX_CONTEXT_ITEMS) {
       return {
         ok: false,
         error: t(
-          'The text of this message is already in the input box. Remove the message, or wait until it is gone.',
+          'A message with more than {0} attachments can only be removed, not edited.',
+          MAX_CONTEXT_ITEMS.toLocaleString(),
         ),
         item: item.id,
       };
     }
-    const key = queueKey(sessionID, item.id);
-    if (this.queueBusy.has(key)) {
+    const restorable = restorableAttachments(item);
+    if (restorable === undefined) return { ok: false, error: this.notRestorable(), item: item.id };
+    const given = this.wasGivenBack(sessionID, item.id);
+    if (given !== undefined) {
       return {
         ok: false,
-        error: t('This message is already being edited or removed.'),
+        error: given
+          ? t(
+              'The text and attachments of this message are already in the input box. Remove the message, or wait until it is gone.',
+            )
+          : t(
+              'The text of this message is already in the input box. Remove the message, or wait until it is gone.',
+            ),
         item: item.id,
       };
     }
+    const key = queueKey(sessionID, item.id);
+    const busy = {
+      ok: false as const,
+      error: t('This message is already being edited or removed.'),
+      item: item.id,
+    };
+    if (this.queueBusy.has(key) || this.isBulkRemoved(sessionID, item.id)) return busy;
+    const full = () =>
+      room !== undefined && restorable.length > 0 && restorable.length > room()
+        ? {
+            ok: false as const,
+            error: t(
+              'The input box would have too many context items: {0} at most.',
+              MAX_CONTEXT_ITEMS.toLocaleString(),
+            ),
+            item: item.id,
+          }
+        : undefined;
+    const before = full();
+    if (before) return before;
     this.queueBusy.add(key);
     try {
-      return await this.edit(client, sessionID, item);
+      if (restorable.length === 0) return await this.edit(client, sessionID, item, []);
+      // Checked before the DELETE, which cannot be undone: a failure leaves the message queued.
+      const checked = await this.restoreContext(restorable);
+      if (!checked.ok) return { ok: false, error: checked.error, item: item.id };
+      // The check takes a while: the message may have gone (sent, or removed elsewhere, also by a
+      // "Remove all" whose event has not come yet), the connection with it, or the row may have
+      // filled up; then nothing is removed and nothing comes back.
+      const now = this.deps.client();
+      if (!now) return { ok: false, error: t('Not connected to OpenCode.'), item: item.id };
+      if (!this.queuedItem(sessionID, item.id)) {
+        return { ok: false, error: t('This message is no longer queued.'), item: item.id };
+      }
+      if (this.isBulkRemoved(sessionID, item.id)) return busy;
+      const after = full();
+      if (after) return after;
+      return await this.edit(now, sessionID, item, checked.items);
     } finally {
       this.queueBusy.delete(key);
     }
+  }
+
+  /** The refusal of an Edit whose attachments cannot all come back as chips (#194). */
+  private notRestorable(): string {
+    return this.deps.t(
+      'A message with skills or with files from outside the workspace can only be removed, not edited.',
+    );
+  }
+
+  /**
+   * The files and subagents of a queued message, checked again as an add is (`restore`, SPEC-CHAT-09,
+   * #194): the checked copies, in order, only when every one passed; else the error, which names the
+   * first that failed. Without `restore` none can come back.
+   */
+  private async restoreContext(
+    items: readonly ContextItem[],
+  ): Promise<{ ok: true; items: ContextItem[] } | { ok: false; error: string }> {
+    const { t, restore, log } = this.deps;
+    if (!restore) return { ok: false, error: this.notRestorable() };
+    let checked: ContextRecheck;
+    try {
+      checked = await restore(items);
+    } catch (error) {
+      log.warn(`Checking the attachments of a queued message failed: ${describe(error).type}`);
+      return {
+        ok: false,
+        error: t('The attachments of this message could not be checked. It stays in the queue.'),
+      };
+    }
+    const [first] = checked.failed;
+    if (first !== undefined) {
+      log.debug(`Edit: ${String(checked.failed.length)} attachments failed the check`);
+      return {
+        ok: false,
+        error:
+          checked.failed.length === 1
+            ? t('{0} The message stays in the queue.', first.error)
+            : t(
+                '{0} attachments did not pass the check; the message stays in the queue. The first: {1}',
+                checked.failed.length.toLocaleString(),
+                first.error,
+              ),
+      };
+    }
+    // Each one passed, once and in order; anything else grants nothing.
+    const { moved } = checked;
+    const whole =
+      moved.length === items.length &&
+      moved.every((one, index) => {
+        const asked = items[index];
+        return asked !== undefined && contextKey(one.from) === contextKey(asked);
+      });
+    if (!whole) return { ok: false, error: this.notRestorable() };
+    return { ok: true, items: moved.map((one) => one.item) };
   }
 
   private async edit(
     client: ActionClient,
     sessionID: string,
     item: InboxItem,
+    context: ContextItem[],
   ): Promise<EditOutcome> {
     const { t, store, log } = this.deps;
     // Watched from before the call: the event may come before its response.
@@ -688,13 +819,19 @@ export class ChatActionRunner {
       }
       // Gone from OpenCode without the event: the row goes now (an older list never adds one).
       if (listed) store.withdrawInbox(sessionID, [item.id], listed);
-      // Neither confirmed removed nor confirmed delivered: the text goes back, and the user hears it.
-      warning = t(
-        'It is not certain that the queued message was removed, it may have been sent. Its text is in the input box.',
-      );
+      // Neither confirmed removed nor confirmed delivered: the text (and the chips) go back, and the
+      // user hears it; with chips, that a send may send them twice (review 1 of #194).
+      warning =
+        context.length > 0
+          ? t(
+              'It is not certain that the queued message was removed, it may have been sent. Its text and attachments are in the input box: check them before you send, or they may go twice.',
+            )
+          : t(
+              'It is not certain that the queued message was removed, it may have been sent. Its text is in the input box.',
+            );
       // The row may stay (the list failed): a second Edit would give the text back again.
       if (store.inbox(sessionID).some((each) => each.id === item.id)) {
-        this.rememberGivenBack(sessionID, item.id);
+        this.rememberGivenBack(sessionID, item.id, context.length > 0);
       }
     }
     if (store.messages(sessionID).some((message) => message.id === item.id)) {
@@ -705,9 +842,13 @@ export class ChatActionRunner {
       };
     }
     const text = item.text ?? '';
-    return warning === undefined
-      ? { ok: true, text, item: item.id }
-      : { ok: true, text, item: item.id, warning };
+    return {
+      ok: true,
+      text,
+      item: item.id,
+      ...(context.length > 0 ? { context } : {}),
+      ...(warning === undefined ? {} : { warning }),
+    };
   }
 
   /**
@@ -938,6 +1079,10 @@ export class ChatActionRunner {
     let next = 0;
     let failed = 0;
     let firstError: string | undefined;
+    // An Edit of one of them, also one whose check is on its way, gives nothing back (#194).
+    const taken = this.bulkRemoved.get(sessionID) ?? new Set<string>();
+    for (const id of ids) taken.add(id);
+    this.bulkRemoved.set(sessionID, taken);
     const worker = async () => {
       while (next < ids.length) {
         const id = ids[next++];
@@ -947,6 +1092,8 @@ export class ChatActionRunner {
         } catch (error) {
           failed++;
           firstError ??= describe(error).type;
+          // Still queued: it can be edited again.
+          taken.delete(id);
         }
       }
     };
@@ -961,20 +1108,31 @@ export class ChatActionRunner {
     return failed;
   }
 
-  private wasGivenBack(sessionID: string, inboxID: string): boolean {
+  /** Undefined if no Edit gave the message back; else whether its chips came back too. */
+  private wasGivenBack(sessionID: string, inboxID: string): boolean | undefined {
     const given = this.givenBack.get(sessionID);
-    if (!given) return false;
+    if (!given) return undefined;
     // What left the inbox needs no memory any more.
     const inbox = new Set(this.deps.store.inbox(sessionID).map((item) => item.id));
-    for (const id of given) if (!inbox.has(id)) given.delete(id);
+    for (const id of given.keys()) if (!inbox.has(id)) given.delete(id);
     if (given.size === 0) this.givenBack.delete(sessionID);
-    return given.has(inboxID);
+    return given.get(inboxID);
   }
 
-  private rememberGivenBack(sessionID: string, inboxID: string): void {
-    const given = this.givenBack.get(sessionID) ?? new Set<string>();
-    given.add(inboxID);
+  private rememberGivenBack(sessionID: string, inboxID: string, chips: boolean): void {
+    const given = this.givenBack.get(sessionID) ?? new Map<string, boolean>();
+    given.set(inboxID, chips);
     this.givenBack.set(sessionID, given);
+  }
+
+  /** Whether a bulk removal took the message (`bulkRemoved`), as long as the inbox lists it. */
+  private isBulkRemoved(sessionID: string, inboxID: string): boolean {
+    const taken = this.bulkRemoved.get(sessionID);
+    if (!taken) return false;
+    const inbox = new Set(this.deps.store.inbox(sessionID).map((item) => item.id));
+    for (const id of taken) if (!inbox.has(id)) taken.delete(id);
+    if (taken.size === 0) this.bulkRemoved.delete(sessionID);
+    return taken.has(inboxID);
   }
 
   /** The queued message `inboxID` of the session, or without an ID its newest one. */

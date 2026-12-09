@@ -102,7 +102,7 @@ Status: "specified" = covered by spec items with acceptance criteria; "extension
 | FR-CTX-02 | Must | SPEC-CHAT-09 | specified |
 | FR-CTX-03 | Should | - | extension point (chat-editor) |
 | FR-CTX-04 | Should | - | extension point (chat-editor) |
-| FR-CTX-05 | Must | SPEC-CHAT-05, SPEC-CHAT-09 | specified |
+| FR-CTX-05 | Must | SPEC-CHAT-05, SPEC-CHAT-09 | specified; Edit of a queued message gives back its files and subagents as chips, checked again before the removal, built in v0.5.0 (#194; `tests/unit/chat-actions.test.ts`, `tests/unit/chat-editors.test.ts`, `tests/webview/app.test.tsx`, `tests/contract/queue.test.ts`) |
 | FR-CTX-06 | Could | - | extension point (chat-editor) |
 | FR-CTX-07 | Must | SPEC-CHAT-09 | specified; the name-based "sensitive" badge, independent of Git, built in v0.5.0 (#196; `tests/unit/sensitive.test.ts`, `tests/unit/chat-context.test.ts`, `tests/webview/context-chips.test.tsx`) |
 | FR-CHG-01 | Must | SPEC-CHG-01, SPEC-CHG-02 | specified; the review manager (changes per turn, review states, revert state) built in v0.5.0 (#227), the lists under the answers (#228; `tests/unit/chat-changes.test.ts`, `tests/webview/changes.test.tsx`); the session's changes panel in the chat editor (#254; `tests/unit/chat-changes.test.ts`, `tests/webview/changes-panel.test.tsx`) |
