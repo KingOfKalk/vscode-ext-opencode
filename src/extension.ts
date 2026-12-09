@@ -30,6 +30,7 @@ import { SaveRecorder } from './review/saves';
 import { OpenEditorGuard } from './review/openEditors';
 import { vscodeOpenEditorsHost } from './review/openEditorsHost';
 import { ReviewStates } from './review/states';
+import { TaskResults } from './review/summary';
 import {
   registerSessionCommands,
   type SessionCommandDeps,
@@ -85,13 +86,14 @@ export function activate(context: vscode.ExtensionContext): void {
   // What the agent changed per session and turn (SPEC-CHG-01, -02; F5), from OpenCode's turn
   // diffs, with the review states in each session's metadata (decision 5 of #16); logs name
   // session IDs and counts, never a path or a patch.
+  const reviewStates = new ReviewStates(metadataWriter);
   const review = new ReviewManager({
     store: instance.store,
     client: connectedClient,
     log: instance.logger,
     maxTextBytes: () =>
       maxTextBytes(vscode.workspace.getConfiguration().get<unknown>(SETTINGS.diffMaxTextSizeKB)),
-    states: new ReviewStates(metadataWriter),
+    states: reviewStates,
   });
   // Revert to before a message, Undo revert, `/undo` and `/redo` (SPEC-CHG-07): the pre-checks
   // compare the files of the turns at stake with the turn diffs (FR-CHG-19); logs name session IDs
@@ -273,6 +275,24 @@ export function activate(context: vscode.ExtensionContext): void {
     log: instance.logger,
     defaultMode: readReviewDefault,
   });
+  // The task result at each task end and the wait for review (SPEC-CHG-06, -10; #235): records in
+  // the session's metadata beside the review states, the flag rebuilt from them; logs name session
+  // IDs and counts, never a path.
+  const taskResults = new TaskResults({
+    store: instance.store,
+    review,
+    states: reviewStates,
+    mode: (sessionID) => reviewModes.mode(sessionID),
+    actions: reviewActions,
+    confirm: (message, detail, action) => discardUi.confirm(message, detail, action),
+    treeBusy: (sessionID) => instance.store.treeBusy(sessionID),
+    info: (message) => void discardUi.info(message),
+    log: instance.logger,
+    t: vscode.l10n.t,
+    language: vscode.env.language,
+  });
+  review.tasks = taskResults;
+  reviewStates.finish = (sessionID, metadata) => taskResults.finish(sessionID, metadata);
   // The slash commands of the chat editors and the reset of their answers (SPEC-CHAT-08, #170).
   const slash = slashCommandSetup({
     catalog: instance.commands,
@@ -327,6 +347,8 @@ export function activate(context: vscode.ExtensionContext): void {
     diffs,
     // Accept and Discard per file (SPEC-CHG-05, #233).
     reviewActions,
+    // The task result and Accept all, Discard all (SPEC-CHG-10, #235).
+    tasks: taskResults,
   });
   // The model and agent of a session: the model picker, the agent key and the agent switch
   // (SPEC-CFG-07); logs name session IDs only.
@@ -351,6 +373,9 @@ export function activate(context: vscode.ExtensionContext): void {
     openers: instance.openers,
     logger: instance.logger,
     refused: unattended,
+    // A task end makes its task result, and only a flag it set is news (#235).
+    taskEnded: (rootID, taskStart) => taskResults.ended(rootID, taskStart),
+    reviewNews: (sessionID) => taskResults.reviewNews(sessionID),
   });
   const sessionDeps: SessionCommandDeps = {
     connection: host.connection,
@@ -405,6 +430,9 @@ export function activate(context: vscode.ExtensionContext): void {
     { dispose: () => unattended.dispose() },
     { dispose: () => approval.dispose() },
     { dispose: () => reviewModes.dispose() },
+    { dispose: () => taskResults.dispose() },
+    // A switch of the review mode sets or clears the wait for review (SPEC-CHG-06, #235).
+    reviewModes.onDidChange(() => taskResults.refreshAll()),
     // Sessions without a review mode of their own follow the setting (SPEC-CHG-11).
     vscode.workspace.onDidChangeConfiguration((event) => {
       if (event.affectsConfiguration(SETTINGS.reviewModeDefault)) reviewModes.defaultChanged();

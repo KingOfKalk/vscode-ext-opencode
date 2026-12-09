@@ -29,6 +29,8 @@
   "command.review.openAll.title": "Alle geänderten Dateien im Diff-Editor öffnen",
   "command.review.accept.title": "Geänderte Datei annehmen",
   "command.review.discard.title": "Geänderte Datei verwerfen",
+  "command.review.acceptAll.title": "Alle Änderungen der Aufgabe annehmen",
+  "command.review.discardAll.title": "Alle Änderungen der Aufgabe verwerfen",
   "command.review.showChanges.title": "Änderungen der Sitzung ein- oder ausblenden",
   "command.chat.loadOlder.title": "Frühere Nachrichten laden",
   "command.chat.jumpToLatest.title": "Zum Neuesten springen",

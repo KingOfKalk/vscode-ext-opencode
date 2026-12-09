@@ -116,6 +116,19 @@ export const COMMANDS = {
    */
   reviewDiscard: 'opencode.review.discard',
   /**
+   * SPEC-CHG-10, FR-CHG-11: accepts every file of a task result that is not reviewed yet
+   * (arguments: the session ID and `{turn, to?}`, a task the summary recorded), in one metadata
+   * write. Without them, the task result that has the focus in the active chat editor.
+   */
+  reviewAcceptAll: 'opencode.review.acceptAll',
+  /**
+   * SPEC-CHG-10, FR-CHG-11: discards every file of a task result that can be discarded (arguments:
+   * the session ID and `{turn, to?}`), after a modal that names the count; files that conflict,
+   * have unsaved changes or that Revert must restore are skipped. Without them, the task result
+   * that has the focus in the active chat editor.
+   */
+  reviewDiscardAll: 'opencode.review.discardAll',
+  /**
    * SPEC-CHG-02 (per session), FR-CHG-01: opens or closes the session's changes panel of a chat
    * editor (argument: the session ID, else the active chat editor); with `{block}`
    * (`<turn>/page/<n>`) it opens at that turn's group and page.

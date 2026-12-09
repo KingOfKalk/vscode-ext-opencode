@@ -66,6 +66,16 @@ export interface NotifierDeps {
     granted?(requestID: string): boolean;
     onDidRefuse(listener: (sessionID: string) => void): { dispose(): void };
   };
+  /**
+   * A task of a root ended (SPEC-CHG-10, #235: the task result), before the notifier decides
+   * "finished"; the one source of task ends.
+   */
+  taskEnded?: (rootID: string, taskStart: number) => void;
+  /**
+   * Whether a `review` flag that appeared is news: a task end in this window set it, not a reload,
+   * another window or a mode switch (#235). Without it, every one is.
+   */
+  reviewNews?: (sessionID: string) => boolean;
 }
 
 export class Notifier implements vscode.Disposable {
@@ -78,15 +88,17 @@ export class Notifier implements vscode.Disposable {
   private readonly pending = new Map<string, { root?: string; kind?: SignalKind; at: number }>();
 
   constructor(private readonly deps: NotifierDeps) {
-    const { refused } = deps;
-    this.detector = new SignalDetector(
-      refused
+    const { refused, taskEnded, reviewNews } = deps;
+    this.detector = new SignalDetector({
+      ...(refused
         ? {
-            refused: (requestID) => refused.refused(requestID),
-            granted: (requestID) => refused.granted?.(requestID) === true,
+            refused: (requestID: string) => refused.refused(requestID),
+            granted: (requestID: string) => refused.granted?.(requestID) === true,
           }
-        : {},
-    );
+        : {}),
+      ...(taskEnded ? { ended: (rootID: string, start: number) => taskEnded(rootID, start) } : {}),
+      ...(reviewNews ? { reviewNews: (id: string) => reviewNews(id) } : {}),
+    });
     this.snapshotSeen = deps.store.sessions().length > 0;
     this.detector.update(deps.store, Date.now(), { quiet: true });
     this.subscriptions = [

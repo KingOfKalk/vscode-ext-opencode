@@ -7,11 +7,13 @@ import type { Json } from '../../src/api/json';
 import { MetadataWriter } from '../../src/permissions/modes';
 import {
   MAX_REVIEW_ENTRIES,
+  MAX_REVIEW_TASKS,
   REVIEW_KEY,
   type ReviewState,
   ReviewStates,
   reviewOf,
   stateOf,
+  taskDone,
   type TurnStates,
   withStates,
 } from '../../src/review/states';
@@ -405,5 +407,100 @@ describe('verification 2 of the review states', () => {
       1_000,
     );
     expect(reviewOf(written, 1_000).acceptedBefore).toBe(10);
+  });
+});
+
+describe('task records (SPEC-CHG-10, #235)', () => {
+  const tasksOf = (metadata: Json | undefined) => reviewOf(metadata).tasks;
+
+  it('reads 0 records from no metadata and keeps a record of another shape as it is', () => {
+    expect(tasksOf(undefined)).toEqual({});
+    const metadata: Json = {
+      [REVIEW_KEY]: {
+        tasks: { t1: { at: 'x' }, t2: { at: 5, to: 7 }, t3: { at: 5, done: 'yes' } },
+      },
+    };
+    expect(tasksOf(metadata)).toEqual({});
+    // A write keeps them as they were.
+    const next = withStates(metadata, new Map(), 10, new Map([['t9', { at: 9 }]]));
+    expect((next as Record<string, Record<string, Json>>)[REVIEW_KEY]?.tasks).toMatchObject({
+      t1: { at: 'x' },
+      t2: { at: 5, to: 7 },
+      t3: { at: 5, done: 'yes' },
+      t9: { at: 9 },
+    });
+  });
+
+  it('writes 1 record with to and done, replaces it, and removes it with null', () => {
+    const first = withStates({}, new Map(), 10, new Map([['t1', { at: 5, to: 't3' }]]));
+    expect(tasksOf(first)).toEqual({ t1: { at: 5, to: 't3' } });
+    const done = withStates(
+      first ?? {},
+      new Map(),
+      10,
+      new Map([['t1', { at: 5, to: 't3', done: true }]]),
+    );
+    expect(tasksOf(done)).toEqual({ t1: { at: 5, to: 't3', done: true } });
+    // The same record again: no write.
+    expect(
+      withStates(done ?? {}, new Map(), 10, new Map([['t1', { at: 5, to: 't3', done: true }]])),
+    ).toBeUndefined();
+    const gone = withStates(done ?? {}, new Map(), 10, new Map([['t1', null]]));
+    expect(tasksOf(gone)).toEqual({});
+    // Removing a record that is not there: no write.
+    expect(withStates({}, new Map(), 10, new Map([['t1', null]]))).toBeUndefined();
+  });
+
+  it('keeps 100 records; the 101st drops the oldest, never one written now', () => {
+    let metadata: Json = {};
+    for (let i = 0; i < MAX_REVIEW_TASKS; i++) {
+      metadata =
+        withStates(metadata, new Map(), 10, new Map([[`t${String(i)}`, { at: i }]])) ?? metadata;
+    }
+    expect(Object.keys(tasksOf(metadata))).toHaveLength(100);
+    const next = withStates(metadata, new Map(), 10, new Map([['old', { at: -1 }]]));
+    const kept = tasksOf(next);
+    expect(Object.keys(kept)).toHaveLength(100);
+    expect(kept.old).toEqual({ at: -1 });
+    expect(kept.t0).toBeUndefined();
+    expect(kept.t1).toEqual({ at: 1 });
+  });
+
+  it('a task at or before acceptedBefore counts as done', () => {
+    const review = reviewOf({
+      [REVIEW_KEY]: {
+        tasks: { t1: { at: 5 }, t2: { at: 20 }, t3: { at: 30, done: true } },
+        acceptedBefore: 10,
+      },
+    });
+    expect(taskDone(review, { at: 5 })).toBe(true);
+    expect(taskDone(review, { at: 20 })).toBe(false);
+    expect(taskDone(review, { at: 30, done: true })).toBe(true);
+  });
+
+  it('states and records set in one burst are one write; Accept all of 1,000 files too', async () => {
+    const opencode = fakeOpenCode({ 'other.client': { x: 1 } });
+    const states = new ReviewStates(new MetadataWriter(() => opencode.client));
+    await Promise.all([
+      states.setTasks('ses_a', new Map([['t1', { at: 5, to: 't2' }]])),
+      ...paths(1000).map((path) => states.set('ses_a', 't1', 5, new Map([[path, 'accepted']]))),
+    ]);
+    expect(opencode.writes).toHaveLength(1);
+    const review = reviewOf(opencode.metadata());
+    expect(Object.keys(review.turns.t1?.files ?? {})).toHaveLength(1000);
+    expect(review.tasks).toEqual({ t1: { at: 5, to: 't2' } });
+    expect(opencode.metadata()).toMatchObject({ 'other.client': { x: 1 } });
+  });
+
+  it('the finish hook adds to the write it is about to send, in the same write', async () => {
+    const opencode = fakeOpenCode({ [REVIEW_KEY]: { tasks: { t1: { at: 5 } } } });
+    const states = new ReviewStates(new MetadataWriter(() => opencode.client));
+    states.finish = (_id, metadata) =>
+      withStates(metadata, new Map(), 10, new Map([['t1', { at: 5, done: true }]]));
+    await states.set('ses_a', 't1', 5, new Map([['a.ts', 'accepted']]));
+    expect(opencode.writes).toHaveLength(1);
+    const review = reviewOf(opencode.metadata());
+    expect(review.tasks.t1).toEqual({ at: 5, done: true });
+    expect(review.turns.t1?.files).toEqual({ 'a.ts': 'accepted' });
   });
 });

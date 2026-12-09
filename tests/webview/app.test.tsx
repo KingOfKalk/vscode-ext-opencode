@@ -271,6 +271,8 @@ describe('chat editor webview', () => {
         model,
         change,
         turn: turnID,
+        to,
+        path,
         ...rest
       } = posted[0] as {
         text?: unknown;
@@ -287,6 +289,8 @@ describe('chat editor webview', () => {
         model?: unknown;
         change?: unknown;
         turn?: unknown;
+        to?: unknown;
+        path?: unknown;
       };
       expect(rest).toEqual({ type: 'command', command: action?.command, sessionID: 'ses_a' });
       const arg = action && 'arg' in action ? action.arg : undefined;
@@ -295,6 +299,9 @@ describe('chat editor webview', () => {
       // Open diff names its change, Open all its turn (SPEC-CHG-04, issue 232).
       expect(typeof change, element).toBe(arg === 'change' ? 'object' : 'undefined');
       expect(typeof turnID, element).toBe(arg === 'turn' ? 'string' : 'undefined');
+      // A task result names its last user turn too (issue 235); a file no diff lists its path.
+      expect(to === undefined || arg === 'turn', element).toBe(true);
+      expect(typeof path, element).toBe(arg === 'path' ? 'string' : 'undefined');
       // An option of the model list names its model: provider and ID (issue 204).
       expect(typeof model, element).toBe(arg === 'model' ? 'object' : 'undefined');
       expect(typeof form, element).toBe(
@@ -398,6 +405,32 @@ describe('chat editor webview', () => {
       init({
         session: { ...init().session, revert: { messageID: 'msg_2' } },
         messages: MESSAGES.slice(0, 2),
+      }),
+    );
+    check();
+    // A task result (SPEC-CHG-10, issue 235): Accept all, Discard all, Open all, its rows, and the
+    // Open file of a file no diff lists.
+    await host(
+      init({
+        messages: [
+          { id: 'msg_t1', role: 'user', text: 'Do it.' },
+          { id: 'msg_t2', role: 'user', text: 'And more.' },
+          {
+            id: 'msg_t3',
+            role: 'assistant',
+            parts: [{ kind: 'text', text: 'Done.', state: 'done' }],
+            taskResult: {
+              from: 'msg_t1',
+              to: 'msg_t2',
+              state: 'ready',
+              files: [
+                { path: 'a.ts', kind: 'modified', added: 1, removed: 1, state: 'unreviewed' },
+              ],
+              unlisted: [{ path: 'gen/b.ts', state: 'unreviewed' }],
+              unresolved: 2,
+            },
+          },
+        ],
       }),
     );
     check();

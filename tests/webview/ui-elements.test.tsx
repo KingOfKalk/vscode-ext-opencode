@@ -16,6 +16,7 @@ import type {
   ViewSession,
   ViewChange,
   ViewChangesGroup,
+  ViewTaskResult,
   ViewTool,
 } from '../../src/chat/protocol';
 import { MAX_PROMPT_LENGTH, PROTOCOL } from '../../src/chat/protocol';
@@ -389,6 +390,42 @@ const CHANGES_NOTES: ViewMessage[][] = [
       changes: { turn: 'msg_ch9', state: 'ready', files: [change('d.ts')], reverted: true },
     }),
   ],
+];
+/** The task results (SPEC-CHG-10, #235): every state, note and button state, each in an init. */
+const taskTurn = (n: number, task: Partial<ViewTaskResult>): ViewMessage[] => [
+  { id: `msg_tr${String(n)}a`, role: 'user', text: 'Do the task.' },
+  { id: `msg_tr${String(n)}b`, role: 'user', text: 'And more.' },
+  assistant(`msg_tr${String(n)}c`, {
+    parts: [{ kind: 'text', text: 'Done.', state: 'done' }],
+    taskResult: {
+      from: `msg_tr${String(n)}a`,
+      to: `msg_tr${String(n)}b`,
+      state: 'ready',
+      files: [],
+      unresolved: 0,
+      ...task,
+    },
+  }),
+];
+const TASK_RESULTS: ViewMessage[][] = [
+  // Rows, rows no diff lists, files past the rows: every note of a full result.
+  taskTurn(1, {
+    files: [change('src/a.ts'), change('src/b.ts', { state: 'accepted' })],
+    unlisted: [
+      { path: 'gen/out.ts', state: 'unreviewed' },
+      { path: 'gen/done.ts', state: 'accepted' },
+    ],
+    moreChanges: 2,
+    unresolved: 4,
+  }),
+  taskTurn(2, { state: 'loading' }),
+  taskTurn(3, { state: 'failed', files: [change('c.ts')], unresolved: 1 }),
+  taskTurn(4, { files: [change('d.ts')], unresolved: 1, reverted: true }),
+  // A task that changed no file.
+  taskTurn(5, {}),
+  taskTurn(6, { state: 'snapshotsOff' }),
+  // Everything reviewed: Accept all off.
+  taskTurn(7, { files: [change('e.ts', { state: 'accepted' })] }),
 ];
 /** The diffs in the rows of edit, patch and write calls (SPEC-CHAT-04, decision 8 of #16, #234). */
 const TOOL_DIFFS: ViewMessage[] = [
@@ -848,6 +885,12 @@ const FIXTURES: (HostMessage | (() => void))[] = [
   // One still on its way.
   expand(CHANGE('f4.ts')),
   ...CHANGES_NOTES.map((messages) => init({ messages })),
+  ...TASK_RESULTS.map((messages) => init({ messages })),
+  // Discard all off while the agent works (#235).
+  init({
+    messages: taskTurn(8, { files: [change('f.ts')], unresolved: 1 }),
+    session: session({ busy: true }),
+  }),
   // Discard off while the agent works (SPEC-CHG-05, #233).
   init({
     messages: [

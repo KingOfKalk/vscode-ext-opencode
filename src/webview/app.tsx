@@ -12,8 +12,10 @@ import {
   type ChatStrings,
   MAX_PROMPT_LENGTH,
   PROTOCOL,
+  rangeKey,
   SHOWN_CHANGES,
   type RunMessage,
+  splitRange,
   type ViewMessage,
   type ViewPending,
   type ViewRetry,
@@ -25,7 +27,8 @@ import {
 import type { DisplayStatus } from '../store/status';
 import { UnattendedBadge } from './approval';
 import { blockKey, panelTarget } from './blocks';
-import { CHANGE_OF, discardBlock, openDiffBlock, TURN_OF } from './changes';
+import { CHANGE_OF, changeRef, discardBlock, openDiffBlock, TURN_OF } from './changes';
+import { TASK_OF } from './taskResult';
 import { CHANGES_PANEL_ID, ChangesPanel } from './changesPanel';
 import { postCommand } from './commands';
 import { elementProps } from './elements';
@@ -1016,7 +1019,7 @@ function revealChange(block: string, state: ChatState, root: HTMLElement): void 
   const at = block.indexOf('/change/');
   const message = state.messages.peek().find((one) => block.startsWith(`${one.id}/change/`));
   if (at < 0 || !message) return;
-  const index = message.changes?.files.findIndex(
+  const index = (message.changes ?? message.taskResult)?.files.findIndex(
     (change) => block === blockKey(message.id, 'change', change.path),
   );
   if (index !== undefined && index >= SHOWN_CHANGES) {
@@ -1064,12 +1067,13 @@ function focusedOf<T>(map: WeakMap<Element, T>): T | undefined {
 
 /**
  * A change as the page shows it: in the list of an answer, else in a group of the changes panel
- * (issue 254), whose page may hold a file past the answer's first 1,000.
+ * (issue 254), whose page may hold a file past the answer's first 1,000; or in a task result
+ * (issue 235), whose rows' turn is the task's key (`rangeKey`). `running`: its turn still runs.
  */
 function shownChange(
   state: ChatState,
   change: { turn: string; path: string },
-): { turn: ViewTurnChanges; file: ViewTurnChanges['files'][number] } | undefined {
+): { running: boolean; file: ViewTurnChanges['files'][number] } | undefined {
   const turns = [
     ...state.messages.peek().map((message) => message.changes),
     ...(state.sessionChanges.peek()?.groups ?? []).map((group) => group.rows?.changes),
@@ -1077,7 +1081,14 @@ function shownChange(
   for (const turn of turns) {
     if (turn?.turn !== change.turn) continue;
     const file = turn.files.find((one) => one.path === change.path);
-    if (file) return { turn, file };
+    if (file) return { running: turn.running === true, file };
+  }
+  for (const message of state.messages.peek()) {
+    const task = message.taskResult;
+    if (!task || rangeKey(task.from, task.to) !== change.turn) continue;
+    const file = task.files.find((one) => one.path === change.path);
+    // A task a staged revert took back offers no review: as a running turn.
+    if (file) return { running: task.reverted === true, file };
   }
   return undefined;
 }
@@ -1205,13 +1216,16 @@ function run(
     }
     // SPEC-CHG-04 (issue 232): from the Command Palette, the change row or the block of changed files
     // that has the focus posts its command, as its button would; a disabled Open diff posts nothing.
+    // A task result's row (issue 235) names its task (`changeRef`).
     case 'openDiff': {
       const change = focusedOf(CHANGE_OF);
       const sessionID = state.sessionID.peek();
       if (change === undefined || sessionID === undefined) return;
       const shown = shownChange(state, change)?.file;
       if (shown !== undefined && openDiffBlock(shown) !== undefined) return;
-      postCommand(api, sessionID, WEBVIEW_ACTIONS.openDiff, { change });
+      postCommand(api, sessionID, WEBVIEW_ACTIONS.openDiff, {
+        change: changeRef(change.turn, change.path),
+      });
       return;
     }
     // SPEC-CHG-05 (issue 233): from the Command Palette, the change row that has the focus posts
@@ -1222,21 +1236,35 @@ function run(
       const change = focusedOf(CHANGE_OF);
       const sessionID = state.sessionID.peek();
       if (change === undefined || sessionID === undefined) return;
-      const { turn, file: shown } = shownChange(state, change) ?? {};
-      if (!turn || !shown || turn.running === true) return;
+      const { running, file: shown } = shownChange(state, change) ?? {};
+      if (!shown || running === true) return;
       const blocked =
         message.action === 'accept'
           ? shown.state !== 'unreviewed'
           : discardBlock(shown, false) !== undefined;
       if (blocked) return;
-      postCommand(api, sessionID, WEBVIEW_ACTIONS[message.action], { change });
+      postCommand(api, sessionID, WEBVIEW_ACTIONS[message.action], {
+        change: changeRef(change.turn, change.path),
+      });
       return;
     }
     case 'openAll': {
       const turn = focusedOf(TURN_OF);
       const sessionID = state.sessionID.peek();
       if (turn !== undefined && sessionID !== undefined) {
-        postCommand(api, sessionID, WEBVIEW_ACTIONS.openAll, { turn });
+        postCommand(api, sessionID, WEBVIEW_ACTIONS.openAll, splitRange(turn));
+      }
+      return;
+    }
+    // SPEC-CHG-10 (issue 235): from the Command Palette, the task result that has the focus posts
+    // Accept all or Discard all, as its button would; the host checks again (the task, whether
+    // the session works) and Discard all asks first.
+    case 'acceptAll':
+    case 'discardAll': {
+      const task = focusedOf(TASK_OF);
+      const sessionID = state.sessionID.peek();
+      if (task !== undefined && sessionID !== undefined) {
+        postCommand(api, sessionID, WEBVIEW_ACTIONS[message.action], task);
       }
       return;
     }

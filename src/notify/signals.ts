@@ -61,12 +61,18 @@ export class SignalDetector {
    * `refused`: whether OpenCode refused the automatic reply to a request of an unattended session
    * or one a session grant covers (unattended.ts): its card waits for the user, so it needs their
    * approval like any other. `granted`: whether a session grant answers the request by itself
-   * (#86), so it needs no approval.
+   * (#86), so it needs no approval. `ended`: a task of the root ended (SPEC-CHG-10, #235), with the
+   * execution start it began with; called in `due` for every task that ended, also one that was
+   * stopped or failed, before its review check, so that the task result's `review` flag counts.
+   * `reviewNews`: whether a `review` flag that appeared is news (a task end in this window set it).
+   * Without it, every one is.
    */
   constructor(
     private readonly options: {
       refused?: (requestID: string) => boolean;
       granted?: (requestID: string) => boolean;
+      ended?: (rootID: string, taskStart: number) => void;
+      reviewNews?: (sessionID: string) => boolean;
     } = {},
   ) {}
 
@@ -123,7 +129,9 @@ export class SignalDetector {
     const inspect = (session: SessionRecord) => {
       const { id } = session;
       if (source.hasFlag(id, 'review')) {
-        if (!this.reviewing.has(id)) add('review', id);
+        // A wait for review the task result restored (a reload, another window, a mode switch)
+        // is no news: only one a task end in this window set (#235).
+        if (!this.reviewing.has(id) && this.options.reviewNews?.(id) !== false) add('review', id);
         this.reviewing.add(id);
       } else {
         this.reviewing.delete(id);
@@ -185,10 +193,17 @@ export class SignalDetector {
    * idle is not older than the task's start: not after the instance ended mid-task, nor when a
    * message went straight to a subagent) and its last turn succeeded. A task whose last turn failed
    * has told so already, one that was stopped needs no word (the user is there), and one that waits
-   * for review, anywhere in its tree, says so instead.
+   * for review, anywhere in its tree, says so instead. `ended` hears of every task first (#235): the
+   * task result sets the `review` flag there, so such a task says "waits for review" and never also
+   * "finished".
    */
   due(source: SignalSource, now: number): Signal[] {
     return this.tasks.poll(now).flatMap((rootID) => {
+      try {
+        this.options.ended?.(rootID, this.tasks.startOf(rootID));
+      } catch {
+        // The task result's failure must not cost the notification.
+      }
       const root = source.session(rootID);
       if (
         root?.outcome !== 'succeeded' ||

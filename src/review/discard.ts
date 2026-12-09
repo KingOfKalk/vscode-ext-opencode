@@ -464,6 +464,9 @@ export function undoNote(paths: readonly string[]): string | undefined {
 /** At most this many problems are named in one warning; the rest are counted. */
 const MAX_PROBLEMS = 10;
 
+/** Discard all (#235) names at most this many of the files it left; the rest are counted. */
+export const MAX_BATCH_NAMED = 3;
+
 /** A change one discard took out, and what puts it back. */
 interface Discarded {
   turn: string;
@@ -570,11 +573,22 @@ export class ReviewActions {
    * one note and one metadata write for those it took out, one warning that names every problem,
    * and a message with Undo. A change that fails on its way does not stop the ones before it from
    * being recorded.
+   *
+   * `batch` (Discard all of a task result, #235): a change that conflicts is skipped, not asked
+   * about, and so is every change that cannot be discarded (unsaved changes, Revert must restore
+   * it); `skipped` names the files the caller left out for that reason. The message then says "N
+   * discarded, M not discarded" and names up to `MAX_BATCH_NAMED` of them; only what stops the
+   * burst (busy, not connected) and what happened to a discarded file (format on save) warn.
    */
-  async discard(sessionID: string, changes: readonly ChangeRef[]): Promise<void> {
+  async discard(
+    sessionID: string,
+    changes: readonly ChangeRef[],
+    options: { batch?: { skipped: readonly string[] } } = {},
+  ): Promise<void> {
     const { ui } = this.deps;
     const t = this.deps.t;
-    if (changes.length === 0) return;
+    const { batch } = options;
+    if (changes.length === 0 && !batch) return;
     if (this.running.has(sessionID)) {
       ui.warn(t('A discard in this session is already on its way.'));
       return;
@@ -582,11 +596,19 @@ export class ReviewActions {
     this.running.add(sessionID);
     const done: Discarded[] = [];
     const problems: string[] = [];
+    const left: string[] = [...(batch?.skipped ?? [])];
     try {
-      await this.discardAll(sessionID, burstOrder(changes), done, problems);
+      await this.discardAll(
+        sessionID,
+        burstOrder(changes),
+        done,
+        problems,
+        batch ? left : undefined,
+      );
     } finally {
       try {
-        if (done.length > 0) await this.finish(sessionID, done);
+        if (batch) await this.finishBatch(sessionID, done, left);
+        else if (done.length > 0) await this.finish(sessionID, done);
       } finally {
         this.warnAll(problems);
         this.running.delete(sessionID);
@@ -658,6 +680,8 @@ export class ReviewActions {
     changes: readonly ChangeRef[],
     done: Discarded[],
     problems: string[],
+    /** Batch (#235): the paths not discarded go here, their problems are not warned of. */
+    left?: string[],
   ): Promise<void> {
     const { log } = this.deps;
     const t = this.deps.t;
@@ -667,19 +691,29 @@ export class ReviewActions {
       return;
     }
     const resolve = await this.lookup(sessionID);
-    for (const change of changes) {
+    for (const [index, change] of changes.entries()) {
       const stop = this.refusal(sessionID);
       if (stop !== undefined) {
         problems.push(stop);
+        left?.push(...changes.slice(index).map((each) => each.path));
         break;
       }
+      const before = { done: done.length, problems: problems.length };
       try {
-        await this.discardOne(sessionID, change, resolve, done, problems);
+        await this.discardOne(sessionID, change, resolve, done, problems, left !== undefined);
       } catch (error) {
         log.warn(
           `Discard in session ${sessionID} failed: ${error instanceof Error ? error.name : 'error'}`,
         );
         problems.push(t('Could not write {0}.', nameOf(change.path)));
+      }
+      const taken = done
+        .slice(before.done)
+        .some((each) => each.also !== true && each.path === change.path);
+      if (left && !taken) {
+        // Not discarded: named in the batch's message, not warned of one by one.
+        problems.splice(before.problems);
+        left.push(change.path);
       }
     }
     log.debug(
@@ -694,6 +728,8 @@ export class ReviewActions {
     resolve: ((path: string) => Promise<WorkspaceFile | undefined>) | undefined,
     done: Discarded[],
     problems: string[],
+    /** Discard all (#235): a conflict is skipped, not asked about. */
+    batch = false,
   ): Promise<void> {
     const { source, files, ui } = this.deps;
     const t = this.deps.t;
@@ -716,6 +752,7 @@ export class ReviewActions {
       problems.push(this.refusalText(plan.reason, name));
       return;
     }
+    if (plan.kind === 'conflict' && batch) return;
     // A restore of the whole "before" side also takes out the changes of later turns to the file:
     // they are discarded with it, and the modal says so (review 2 of #279).
     const later =
@@ -861,8 +898,56 @@ export class ReviewActions {
     }
   }
 
+  /**
+   * The end of Discard all (#235): as `finish`, with the message "N discarded, M not discarded"
+   * naming up to `MAX_BATCH_NAMED` of those left; nothing discarded, only that message.
+   */
+  private async finishBatch(
+    sessionID: string,
+    done: readonly Discarded[],
+    left: readonly string[],
+  ): Promise<void> {
+    if (done.length > 0) {
+      await this.finish(sessionID, done, left);
+      return;
+    }
+    void this.deps.ui.info(this.batchMessage(0, left, false));
+  }
+
+  /** "3 files discarded, 2 not discarded: a.ts, b.ts." (#235); Undo's hint if it can undo. */
+  private batchMessage(count: number, left: readonly string[], undoable: boolean): string {
+    const t = this.deps.t;
+    const language = this.deps.language ?? 'en';
+    const names = left.slice(0, MAX_BATCH_NAMED).map(nameOf).join(', ');
+    const named =
+      left.length > MAX_BATCH_NAMED
+        ? t('{0} and {1} more', names, left.length - MAX_BATCH_NAMED)
+        : names;
+    const text =
+      left.length === 0
+        ? plural(
+            count,
+            { one: t('{0} file discarded.', count), other: t('{0} files discarded.', count) },
+            language,
+          )
+        : plural(
+            count,
+            {
+              one: t('{0} file discarded, {1} not discarded: {2}.', count, left.length, named),
+              other: t('{0} files discarded, {1} not discarded: {2}.', count, left.length, named),
+            },
+            language,
+          );
+    return undoable ? `${text} ${t('Undo puts them back.')}` : text;
+  }
+
   /** The states, the note, and the message with Undo, for the changes a discard took out. */
-  private async finish(sessionID: string, done: readonly Discarded[]): Promise<void> {
+  private async finish(
+    sessionID: string,
+    done: readonly Discarded[],
+    /** Discard all (#235): the paths left; its message says how many. */
+    left?: readonly string[],
+  ): Promise<void> {
     const { ui, log } = this.deps;
     const t = this.deps.t;
     const language = this.deps.language ?? 'en';
@@ -893,8 +978,9 @@ export class ReviewActions {
     }
     const undoable = done.some((each) => each.undo !== undefined);
     const first = own[0];
-    const message =
-      own.length === 1 && first
+    const message = left
+      ? this.batchMessage(own.length, left, undoable)
+      : own.length === 1 && first
         ? first.step?.kind === 'edit' && undoable
           ? t(
               'Discarded the changes to {0}. Undo, or Ctrl+Z in its editor, puts them back.',

@@ -23,9 +23,11 @@ import {
   MAX_MENTION_RESULTS,
   MAX_QUERY_GROUPS,
   PROTOCOL,
+  rangeKey,
   type ResolvePathsMessage,
   type SavedState,
   type ScrollAnchor,
+  splitRange,
   type ThemeKind,
   type ToolDiffCall,
   type ViewAgentList,
@@ -89,7 +91,7 @@ export function diffOf(
   value: unknown,
 ): { seq: number; turn: string; path: string; answer: DiffAnswer } | undefined {
   if (!isRecord(value)) return undefined;
-  const { seq, turn, path, view, patch, moreLines, cutLine, reason } = value;
+  const { seq, turn, path, view, patch, moreLines, cutLine, reason, to } = value;
   if (typeof seq !== 'number' || !Number.isSafeInteger(seq)) return undefined;
   if (typeof turn !== 'string' || typeof path !== 'string') return undefined;
   if (typeof view !== 'string' || !DIFF_VIEWS.has(view)) return undefined;
@@ -101,7 +103,9 @@ export function diffOf(
   }
   if (cutLine === true) answer.cutLine = true;
   if (typeof reason === 'string' && DIFF_REASONS.has(reason)) answer.reason = reason as DiffReason;
-  return { seq, turn, path, answer };
+  // The answer for a task result's row (issue 235) names its task: its key is the row's.
+  const key = typeof to === 'string' && to !== '' ? rangeKey(turn, to) : turn;
+  return { seq, turn: key, path, answer };
 }
 
 /** The answer of the host the session's changes panel shows (`sessionChanges`, issue 254). */
@@ -585,9 +589,12 @@ export class ChatState {
       diffs.delete(old);
     }
     this.diffs.value = diffs;
-    return call === undefined
+    if (call !== undefined) return { type: 'diffQuery', sessionID, turn, path, view, seq, call };
+    // A task result's row (issue 235) names its task: the first user turn and the last.
+    const range = splitRange(turn);
+    return range.to === undefined
       ? { type: 'diffQuery', sessionID, turn, path, view, seq }
-      : { type: 'diffQuery', sessionID, turn, path, view, seq, call };
+      : { type: 'diffQuery', sessionID, turn: range.turn, to: range.to, path, view, seq };
   }
 
   /** A diff panel shows the diff (it mounted, or switched view): its entry stays until it goes. */

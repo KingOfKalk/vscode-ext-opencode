@@ -66,6 +66,7 @@ import {
   type HeldChoice,
   type HostMessage,
   PROTOCOL,
+  rangeKey,
   type ResultAction,
   type ResultMessage,
   type RunMessage,
@@ -77,6 +78,7 @@ import {
   type ViewMessage,
   type ViewReviewMode,
   type ViewSlashCommand,
+  type ViewTaskResult,
   type ViewTurnChanges,
   type WebviewMessage,
   type WebviewRunAction,
@@ -87,6 +89,7 @@ import { toolFile } from './tools';
 import { type ClientCommand, slashCall, viewCommands } from './slash';
 import type { CommandRun, Confirmation } from './slashCommands';
 import type { RevertControl } from '../review/revertCommands';
+import type { TaskPlacement } from '../review/summary';
 import { chatStrings } from './strings';
 import icons from './tab-icons.json';
 import {
@@ -347,6 +350,29 @@ export interface ChatEditorDeps {
    * neither button and the commands do nothing.
    */
   reviewActions?: ChangeReview;
+  /**
+   * The task results (SPEC-CHG-10, #235; review/summary.ts): a task's combined changes under its
+   * last answer, with Accept all and Discard all. Without it, no task results.
+   */
+  tasks?: TaskResultSource;
+}
+
+/** What the chat editors need of the task results (`TaskResults` has all of it; #235). */
+export interface TaskResultSource {
+  placements(
+    sessionID: string,
+    messages: readonly Message[],
+    starts: ReadonlySet<string>,
+  ): ReadonlyMap<string, TaskPlacement>;
+  view(
+    sessionID: string,
+    placement: TaskPlacement,
+    size?: (path: string) => number | undefined,
+  ): ViewTaskResult;
+  has(sessionID: string, from: string, to: string): boolean;
+  acceptAll(sessionID: string, from: string, to?: string): Promise<void>;
+  discardAll(sessionID: string, from: string, to?: string): Promise<void>;
+  onDidChange(listener: (sessionID: string) => void): { dispose(): void };
 }
 
 /** What the chat editors need for Accept and Discard (`ReviewActions` has both; #233). */
@@ -520,6 +546,12 @@ class ChatPanel {
    * them, or none; `changesAll` keeps only these (#249).
    */
   turnEndIDs: ReadonlySet<string> = new Set();
+  /**
+   * Where the tasks' results show (SPEC-CHG-10, #235): the placement by the ID of the answer it goes
+   * under, made at every patch; and how often the session's tasks changed (a record, the flag).
+   */
+  placements: ReadonlyMap<string, TaskPlacement> = new Map();
+  tasksRevision = 0;
   /** Diff queries waiting, the newest per row (`MAX_DIFF_QUERIES_WAITING`), and the rows running. */
   readonly diffsWaiting = new Map<string, DiffQueryMessage>();
   readonly diffsRunning = new Set<string>();
@@ -657,6 +689,9 @@ export class ChatEditors implements vscode.Disposable {
         deps.review.onDidChange((sessionID, turn) => this.changesChanged(sessionID, turn)),
       );
     }
+    if (deps.tasks) {
+      this.disposables.push(deps.tasks.onDidChange((sessionID) => this.tasksChanged(sessionID)));
+    }
     this.disposables.push(
       this.activeEmitter,
       this.openEmitter,
@@ -713,6 +748,17 @@ export class ChatEditors implements vscode.Disposable {
       vscode.commands.registerCommand(
         COMMANDS.reviewDiscard,
         (sessionID?: unknown, args?: unknown) => this.review('discard', sessionID, args),
+      ),
+      // SPEC-CHG-10, FR-CHG-11 (#235): Accept all and Discard all of the task `{turn, to}` of a
+      // session, else of the focused task result of the active chat editor. Only a task the summary
+      // recorded (review/summary.ts).
+      vscode.commands.registerCommand(
+        COMMANDS.reviewAcceptAll,
+        (sessionID?: unknown, args?: unknown) => this.taskAll('acceptAll', sessionID, args),
+      ),
+      vscode.commands.registerCommand(
+        COMMANDS.reviewDiscardAll,
+        (sessionID?: unknown, args?: unknown) => this.taskAll('discardAll', sessionID, args),
       ),
       // SPEC-CHG-02 per session (#254): the chat editor opens or closes its changes panel, at the
       // group and page `{block}` names. The page asks for what it shows (`changesQuery`).
@@ -1257,16 +1303,22 @@ export class ChatEditors implements vscode.Disposable {
       const [row, query] = next;
       chat.diffsWaiting.delete(row);
       chat.diffsRunning.add(row);
-      const { turn, path, view, seq, call } = query;
+      const { turn, path, view, seq, call, to } = query;
       // A tool call's diff comes from the call's part in the store (#234), the others from the review
-      // manager; only a change the manager lists is read.
+      // manager; only a change the manager lists is read. A task result's row (#235) reads the
+      // task's combined set; its answer names the row as the query did.
+      const named = to === undefined ? {} : { to };
       const read = call
         ? Promise.resolve(this.toolDiff(chat.sessionID, query, call))
-        : (review?.diff(chat.sessionID, turn, path, view) ?? Promise.resolve(undefined));
+        : (review?.diff(chat.sessionID, rangeKey(turn, to), path, view) ??
+          Promise.resolve(undefined));
       void read
         .then(
-          (answer) => answer ?? { turn, path, view, reason: 'gone' as const },
-          () => ({ turn, path, view, reason: 'failed' as const }),
+          (answer) =>
+            answer
+              ? { ...answer, turn, ...named }
+              : { turn, path, view, ...named, reason: 'gone' as const },
+          () => ({ turn, path, view, ...named, reason: 'failed' as const }),
         )
         .then((answer) => {
           chat.diffsRunning.delete(row);
@@ -1306,9 +1358,18 @@ export class ChatEditors implements vscode.Disposable {
     if (chat.ready) chat.throttle.trigger();
   }
 
+  /** A session's tasks changed (a record, the flag, a mode; #235): its task results show anew. */
+  private tasksChanged(sessionID: string): void {
+    const chat = this.panels.get(sessionID);
+    if (!chat) return;
+    chat.tasksRevision++;
+    if (chat.ready) chat.throttle.trigger();
+  }
+
   /**
    * The store version of a message for the patch (SPEC-API-10), with what its turn's changes are at
-   * for the message that ends a turn (#228): a new read, state or size sends it again.
+   * for the message that ends a turn (#228): a new read, state or size sends it again. The answer a
+   * task result goes under (#235) adds the task's rows' key, their changes and the session's tasks.
    */
   private versionOf(
     chat: ChatPanel,
@@ -1317,10 +1378,14 @@ export class ChatEditors implements vscode.Disposable {
   ): number | string {
     const version = this.deps.store.messageVersion(chat.sessionID, id);
     const end = this.deps.review ? ends.get(id) : undefined;
-    if (!end) return version;
+    const placement = chat.placements.get(id);
+    const task = placement
+      ? `:task:${placement.key}:${String(chat.changesRevision.get(placement.key) ?? 0)}:${String(chat.tasksRevision)}`
+      : '';
+    if (!end) return task === '' ? version : `${String(version)}${task}`;
     const all = chat.changesAll.has(id) ? 1 : 0;
     const flags = `${end.files ? 1 : 0}${end.tools ? 1 : 0}${end.reverted ? 1 : 0}${all}`;
-    return `${version}:${end.turn}:${flags}:${chat.changesRevision.get(end.turn) ?? 0}`;
+    return `${version}:${end.turn}:${flags}:${chat.changesRevision.get(end.turn) ?? 0}${task}`;
   }
 
   /** The message a staged revert of the chat editor's session goes back to (SPEC-CHG-07), if any. */
@@ -1433,8 +1498,17 @@ export class ChatEditors implements vscode.Disposable {
     );
     const end = ends.get(message.id);
     const review = this.deps.review;
-    if (!view || !end || !review) return view;
+    if (!view || !review) return view;
     const { sessionID } = chat;
+    // The task result (SPEC-CHG-10, #235) takes the place of the answer's own list.
+    const placement = chat.placements.get(message.id);
+    if (placement && this.deps.tasks) {
+      view.taskResult = this.deps.tasks.view(sessionID, placement, (path) =>
+        this.sizes.get(sessionID, placement.key, path),
+      );
+      return view;
+    }
+    if (!end) return view;
     const changes = shownChanges(
       review.viewChanges(sessionID, end.turn),
       end,
@@ -1624,63 +1698,89 @@ export class ChatEditors implements vscode.Disposable {
   }
 
   /**
-   * SPEC-CHG-04, FR-CHG-02: Open diff of the change `{turn, path}` of a session (any caller: the
-   * review manager opens only a change it lists); without them, the change row that has the focus
-   * in the active chat editor posts it. The diff opens beside the chat editor, as a file link does.
+   * SPEC-CHG-04, -05 (#232, #233): the change `{turn, path}` of a session, else the focused row of
+   * the active chat editor posts it. A task result's row (#235) adds the task's last user turn
+   * (`to`): its key is the task's combined set (`rangeKey`), only for a task the summary recorded.
+   * Undefined for anything else.
    */
-  private async openDiff(sessionID: unknown, args: unknown): Promise<void> {
+  private changeOf(
+    sessionID: unknown,
+    args: unknown,
+  ): { sessionID: string; turn: string; path: string } | 'focused' | undefined {
     const turn = isRecord(args) ? args.turn : undefined;
     const path = isRecord(args) ? args.path : undefined;
-    if (turn === undefined && path === undefined) {
-      this.run('openDiff', sessionID, undefined);
-      return;
-    }
-    const { diffs } = this.deps;
+    if (turn === undefined && path === undefined) return 'focused';
     if (
-      !diffs ||
       typeof sessionID !== 'string' ||
-      !isId(turn) ||
       typeof path !== 'string' ||
       path === '' ||
       path.length > MAX_PATH_LENGTH
     ) {
-      return;
+      return undefined;
     }
-    const chat = this.panels.get(sessionID);
-    await diffs.openDiff(sessionID, turn, path, chat ? this.fileColumn(chat) : undefined);
+    const key = this.taskKey(sessionID, turn, isRecord(args) ? args.to : undefined);
+    return key === undefined ? undefined : { sessionID, turn: key, path };
   }
 
   /**
-   * SPEC-CHG-05, FR-CHG-03: Accept or Discard of the change `{turn, path}` of a session (any caller:
-   * review/discard.ts acts only on a change the review manager lists); without them, the change
-   * row that has the focus in the active chat editor posts it.
+   * The rows' key of the turn `turn`, or of the task from `turn` to `to` if `to` is given (#235):
+   * only an ID, and only a task the summary recorded.
+   */
+  private taskKey(sessionID: string, turn: unknown, to: unknown): string | undefined {
+    if (!isId(turn)) return undefined;
+    if (to === undefined) return turn;
+    return isId(to) && this.deps.tasks?.has(sessionID, turn, to) === true
+      ? rangeKey(turn, to)
+      : undefined;
+  }
+
+  /**
+   * SPEC-CHG-04, FR-CHG-02: Open diff of the change `{turn, path}` (or `{turn, to, path}`) of a
+   * session (any caller: the review manager opens only a change it lists); without them, the change
+   * row that has the focus in the active chat editor posts it. The diff opens beside the chat
+   * editor, as a file link does.
+   */
+  private async openDiff(sessionID: unknown, args: unknown): Promise<void> {
+    const change = this.changeOf(sessionID, args);
+    if (change === 'focused') {
+      this.run('openDiff', sessionID, undefined);
+      return;
+    }
+    const { diffs } = this.deps;
+    if (!diffs || !change) return;
+    const chat = this.panels.get(change.sessionID);
+    await diffs.openDiff(
+      change.sessionID,
+      change.turn,
+      change.path,
+      chat ? this.fileColumn(chat) : undefined,
+    );
+  }
+
+  /**
+   * SPEC-CHG-05, FR-CHG-03: Accept or Discard of the change `{turn, path}` (or `{turn, to, path}`)
+   * of a session (any caller: review/discard.ts acts only on a change the review manager lists);
+   * without them, the change row that has the focus in the active chat editor posts it.
    */
   private async review(
     action: 'accept' | 'discard',
     sessionID: unknown,
     args: unknown,
   ): Promise<void> {
-    const turn = isRecord(args) ? args.turn : undefined;
-    const path = isRecord(args) ? args.path : undefined;
-    if (turn === undefined && path === undefined) {
+    const change = this.changeOf(sessionID, args);
+    if (change === 'focused') {
       this.run(action, sessionID, undefined);
       return;
     }
     const { reviewActions } = this.deps;
-    if (
-      !reviewActions ||
-      typeof sessionID !== 'string' ||
-      !isId(turn) ||
-      typeof path !== 'string' ||
-      path === '' ||
-      path.length > MAX_PATH_LENGTH
-    ) {
-      return;
-    }
-    await reviewActions[action](sessionID, [{ turn, path }]);
+    if (!reviewActions || !change) return;
+    await reviewActions[action](change.sessionID, [{ turn: change.turn, path: change.path }]);
   }
 
-  /** SPEC-CHG-04, FR-CHG-11: Open all of the turn `{turn}`; without it, the focused block's. */
+  /**
+   * SPEC-CHG-04, FR-CHG-11: Open all of the turn `{turn}` or the task `{turn, to}` (#235); without
+   * them, the focused block's.
+   */
   private async openAll(sessionID: unknown, args: unknown): Promise<void> {
     const turn = isRecord(args) ? args.turn : undefined;
     if (turn === undefined) {
@@ -1688,8 +1788,31 @@ export class ChatEditors implements vscode.Disposable {
       return;
     }
     const { diffs } = this.deps;
-    if (!diffs || typeof sessionID !== 'string' || !isId(turn)) return;
-    await diffs.openAll(sessionID, turn);
+    if (!diffs || typeof sessionID !== 'string') return;
+    const key = this.taskKey(sessionID, turn, isRecord(args) ? args.to : undefined);
+    if (key !== undefined) await diffs.openAll(sessionID, key);
+  }
+
+  /**
+   * SPEC-CHG-10, FR-CHG-11 (#235): Accept all or Discard all of the task `{turn, to}` of a session
+   * (`to` only for a task of several user turns); without them, the focused task result's. The
+   * summary acts only on a task it recorded.
+   */
+  private async taskAll(
+    action: 'acceptAll' | 'discardAll',
+    sessionID: unknown,
+    args: unknown,
+  ): Promise<void> {
+    const turn = isRecord(args) ? args.turn : undefined;
+    if (turn === undefined) {
+      this.run(action, sessionID, undefined);
+      return;
+    }
+    const { tasks } = this.deps;
+    const to = isRecord(args) ? args.to : undefined;
+    if (!tasks || typeof sessionID !== 'string' || !isId(turn)) return;
+    if (to !== undefined && !isId(to)) return;
+    await tasks[action](sessionID, turn, to);
   }
 
   /**
@@ -2579,6 +2702,15 @@ export class ChatEditors implements vscode.Disposable {
     for (const id of chat.changesAll) if (!ends.has(id)) chat.changesAll.delete(id);
   }
 
+  /** Where the session's task results show (SPEC-CHG-10, #235); reads nothing. */
+  private setPlacements(chat: ChatPanel, messages: readonly Message[]): void {
+    const { tasks } = this.deps;
+    chat.placements =
+      tasks && this.deps.review
+        ? tasks.placements(chat.sessionID, messages, this.turnStarts(chat))
+        : new Map<string, TaskPlacement>();
+  }
+
   /** The patch: the head anew, and of the messages only those that changed (SPEC-API-10). */
   private flush(chat: ChatPanel): void {
     if (!chat.ready) return;
@@ -2587,6 +2719,7 @@ export class ChatEditors implements vscode.Disposable {
       ? turnEnds(messages, this.revertBoundary(chat), this.turnStarts(chat))
       : new Map<string, TurnEnd>();
     this.setTurns(chat, ends);
+    this.setPlacements(chat, messages);
     this.refreshChanges(chat, messages, ends);
     const patch = chat.tracker.patch(this.viewHead(chat), {
       messages,
@@ -2639,10 +2772,16 @@ export class ChatEditors implements vscode.Disposable {
         queuedItems(this.deps.store.inbox(id)).some((item) => item.id === inboxID),
       // SPEC-CHG-03 (#228): only a change the review manager lists, of a turn the chat editor
       // shows (#249: a page cannot make the manager read any turn it knows).
-      hasChange: (id, turn, path) =>
-        chat.turns.has(turn) && (this.deps.review?.hasChange(id, turn, path) ?? false),
-      // SPEC-CHG-04 (#232): Open all of a turn of an answer the chat editor shows.
-      hasTurn: (_id, turn) => this.deps.review !== undefined && chat.turns.has(turn),
+      hasChange: (id, turn, path, to) =>
+        chat.turns.has(turn) &&
+        (to === undefined || this.deps.tasks?.has(id, turn, to) === true) &&
+        (this.deps.review?.hasChange(id, rangeKey(turn, to), path) ?? false),
+      // SPEC-CHG-04 (#232): Open all of a turn of an answer the chat editor shows; of a task (#235),
+      // only one the summary recorded.
+      hasTurn: (id, turn, to) =>
+        this.deps.review !== undefined &&
+        chat.turns.has(turn) &&
+        (to === undefined || this.deps.tasks?.has(id, turn, to) === true),
     });
     if (!checked.ok) {
       const type =
@@ -2656,8 +2795,17 @@ export class ChatEditors implements vscode.Disposable {
       // diff..." for good. Nothing is read for it.
       const { query } = checked;
       if (query && this.deps.review && chat.ready) {
-        const { turn, path, view, seq } = query;
-        chat.post({ type: 'diff', protocol: PROTOCOL, seq, turn, path, view, reason: 'gone' });
+        const { turn, path, view, seq, to } = query;
+        chat.post({
+          type: 'diff',
+          protocol: PROTOCOL,
+          seq,
+          turn,
+          path,
+          view,
+          ...(to === undefined ? {} : { to }),
+          reason: 'gone',
+        });
       }
       return;
     }
@@ -2811,9 +2959,13 @@ export class ChatEditors implements vscode.Disposable {
           await vscode.commands.executeCommand(command, sessionID, {
             turn: message.change.turn,
             path: message.change.path,
+            ...(message.change.to === undefined ? {} : { to: message.change.to }),
           });
         else if (message.turn !== undefined)
-          await vscode.commands.executeCommand(command, sessionID, { turn: message.turn });
+          await vscode.commands.executeCommand(command, sessionID, {
+            turn: message.turn,
+            ...(message.to === undefined ? {} : { to: message.to }),
+          });
         else await vscode.commands.executeCommand(command, sessionID);
         return;
       }
@@ -2908,7 +3060,7 @@ export class ChatEditors implements vscode.Disposable {
         if (!this.deps.review && call === undefined) return;
         const row = JSON.stringify(
           call === undefined
-            ? [message.turn, message.path]
+            ? [message.turn, message.path, message.to ?? null]
             : ['call', call.messageID, call.callID, call.index],
         );
         chat.diffsWaiting.delete(row);
@@ -2916,7 +3068,7 @@ export class ChatEditors implements vscode.Disposable {
         for (const [oldest, query] of chat.diffsWaiting) {
           if (chat.diffsWaiting.size <= MAX_DIFF_QUERIES_WAITING) break;
           chat.diffsWaiting.delete(oldest);
-          const { turn, path, view, seq } = query;
+          const { turn, path, view, seq, to } = query;
           if (chat.ready) {
             chat.post({
               type: 'diff',
@@ -2924,6 +3076,7 @@ export class ChatEditors implements vscode.Disposable {
               seq,
               turn,
               path,
+              ...(to === undefined ? {} : { to }),
               view,
               reason: 'failed',
             });
@@ -2957,6 +3110,7 @@ export class ChatEditors implements vscode.Disposable {
         )
       : new Map<string, TurnEnd>();
     this.setTurns(chat, ends);
+    this.setPlacements(chat, this.deps.store.messages(chat.sessionID));
     // A page that (re)loaded has its panel closed (#254); the count is made anew.
     chat.panelQuery = undefined;
     chat.panelKey = '';
@@ -2981,6 +3135,12 @@ export class ChatEditors implements vscode.Disposable {
       delete changes.discard;
       delete changes.useRevert;
       delete changes.stopToDiscard;
+      rest.changes = changes;
+    }
+    // Without the task results, no task strings (#235): the webview shows no task result.
+    if (!this.deps.tasks && rest.changes?.task) {
+      const changes = { ...rest.changes };
+      delete changes.task;
       rest.changes = changes;
     }
     // Without what the panel needs, no "Changes" button and no link to it (#254).

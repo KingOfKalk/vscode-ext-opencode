@@ -43,6 +43,14 @@
 //   sent: no path of the webview is ever read. The native diff editor (documents.ts, SPEC-CHG-04)
 //   asks for a change's patches uncut (`patches`) by the same rule, with the whole files read.
 // - Review states (decision 5 of #16) live in the session's metadata (states.ts).
+// - A task of several user turns (SPEC-CHG-10, #235) is one more kind of entry: the range from its
+//   first to its last user turn, keyed by `rangeKey(from, to)` and read as one diff
+//   (`GET …/diff?from&to`), compact and then whole, in the same cache. Only a range the task
+//   summary recorded (`tasks.has`) is known. A task row's state is set in every turn of the range
+//   that lists the path (the index, a cached list) and under `from`, in one write; it counts as
+//   resolved when its entry under `from` is set, or every such turn has one (`stateOf`). Paths no
+//   diff lists (`tasks.unlisted`: root turns a subagent's result started after the last user
+//   turn) take states under the task's key too.
 // Logs name session IDs and counts, never a path or a patch. No VS Code API here: the unit tests
 // drive it with a real store and a fake client.
 import type { DiffQuery } from '../api/client';
@@ -54,6 +62,7 @@ import {
   MAX_DIFF_LINES,
   MAX_VIEW_CHANGES,
   type DiffView,
+  splitRange,
   type ViewChange,
   type ViewChangesState,
   type ViewTurnChanges,
@@ -243,6 +252,28 @@ interface Entry {
 
 const keyOf = (sessionID: string, turn: string) => JSON.stringify([sessionID, turn]);
 
+/** What the manager needs of the task summary (#235; `TaskResults` of summary.ts has both). */
+export interface TaskLookup {
+  /** Whether the summary recorded the task from `from` to `to` (several user turns). */
+  has(sessionID: string, from: string, to: string): boolean;
+  /**
+   * The paths of the task with this rows' key (`rangeKey`) that no diff of it lists: root turns a
+   * subagent's result started after its last user turn (the store's index). Empty for none.
+   */
+  unlisted(sessionID: string, key: string): ReadonlySet<string>;
+}
+
+/** A turn of a task's range, with what says which paths it changed. */
+interface RangeTurn {
+  id: string;
+  at?: number;
+  /** The index's paths of the turn, if the index has it. */
+  paths?: ReadonlySet<string>;
+  /** The cached list of the turn, if the cache has it. */
+  listed?: ReadonlyMap<string, Change>;
+}
+
+const NO_PATHS: ReadonlySet<string> = new Set();
 /** UTF-8 bytes of a text, without encoding it. */
 export function utf8Length(text: string): number {
   let bytes = 0;
@@ -392,6 +423,12 @@ export class ReviewManager {
   private readonly settleTimers = new Map<string, unknown>();
   /** The sessions whose turns set apart were tried once more since they last went idle (#249). */
   private readonly namedAtIdle = new Set<string>();
+  /**
+   * The task summary (#235): which ranges of several user turns are known, and the paths of a task
+   * that no diff lists. Set once both exist (the summary reads the manager); without it no range is
+   * known.
+   */
+  tasks: TaskLookup | undefined;
 
   constructor(private readonly deps: ReviewDeps) {
     this.timers = deps.timers ?? {
@@ -454,6 +491,8 @@ export class ReviewManager {
     }
     const info = this.info(sessionID, turn);
     if (info.synthetic) return this.empty(sessionID, turn, 'unavailable');
+    // A task's range the summary did not record is no turn (#235).
+    if (!info.known && splitRange(turn).to !== undefined) return undefined;
     // A turn that ended without a changed file needs no read.
     if (info.empty === true && !info.running) {
       return this.empty(
@@ -512,8 +551,7 @@ export class ReviewManager {
     page: number,
   ): ViewTurnChanges {
     const max = this.deps.maxTextBytes();
-    const review = this.review(sessionID);
-    const at = this.info(sessionID, turn).at;
+    const state = this.statesOf(sessionID, turn);
     const from = Number.isSafeInteger(page) && page > 0 ? page * MAX_VIEW_CHANGES : 0;
     const files = changes.changes.slice(from, from + MAX_VIEW_CHANGES).map((change): ViewChange => {
       const view: ViewChange = {
@@ -521,7 +559,7 @@ export class ReviewManager {
         kind: change.kind,
         added: change.added,
         removed: change.removed,
-        state: stateOf(review, turn, change.path, at),
+        state: state(change.path),
       };
       if (change.binary) view.binary = true;
       if (change.noBefore) view.noBefore = true;
@@ -576,15 +614,79 @@ export class ReviewManager {
     if (this.disposed || isUnnamed(turn) || !this.deps.store.session(sessionID)) {
       return false;
     }
+    // A task's range only as the summary recorded it (#235).
+    if (splitRange(turn).to !== undefined && !this.info(sessionID, turn).known) return false;
+    // A path of the task that no diff lists (#235): Accept and Open file only.
+    if (this.unlisted(sessionID, turn).has(path)) return true;
     const entry = this.entries.get(keyOf(sessionID, turn));
     if (entry?.compact) return this.find(entry, path) !== undefined;
     const info = this.info(sessionID, turn);
     return !info.synthetic && info.known;
   }
 
-  /** The review state of a change (decision 5 of #16). */
+  /**
+   * The review state of a change (decision 5 of #16); of a task's row for a range key (#235): its
+   * entry under `from`, else the state every turn of the range that lists it has.
+   */
   stateOf(sessionID: string, turn: string, path: string): ReviewState {
-    return stateOf(this.review(sessionID), turn, path, this.info(sessionID, turn).at);
+    return this.statesOf(sessionID, turn)(path);
+  }
+
+  /**
+   * The states of a turn's or a task's paths, by path (#235: the turns of a range are looked up once
+   * per call, not once per path); `review`: the states to read (a write about to go, `finish`).
+   */
+  statesOf(
+    sessionID: string,
+    key: string,
+    review: StoredReview = this.review(sessionID),
+  ): (path: string) => ReviewState {
+    const { turn, to } = splitRange(key);
+    const at = this.info(sessionID, turn).at;
+    if (to === undefined) return (path) => stateOf(review, turn, path, at);
+    const turns = this.rangeTurns(sessionID, turn, to).filter((one) => one.id !== turn);
+    return (path) => {
+      const first = stateOf(review, turn, path, at);
+      if (first !== 'unreviewed') return first;
+      let discarded = false;
+      let listed = false;
+      for (const one of turns) {
+        if (!one.paths?.has(path) && one.listed?.has(path) !== true) continue;
+        listed = true;
+        const state = stateOf(review, one.id, path, one.at);
+        if (state === 'unreviewed') return state;
+        if (state === 'discarded') discarded = true;
+      }
+      return !listed ? 'unreviewed' : discarded ? 'discarded' : 'accepted';
+    };
+  }
+
+  /**
+   * The turns of a range from `from` to `to` (#235) that the index or the cache knows, by ID
+   * order, with the paths each changed as far as known: the turns a task row's state goes to.
+   */
+  private rangeTurns(sessionID: string, from: string, to: string): RangeTurn[] {
+    const inRange = (id: string) =>
+      !isUnnamed(id) && !id.includes('\u0001') && !isBefore(id, from) && !isBefore(to, id);
+    const turns = new Map<string, RangeTurn>();
+    for (const indexed of this.deps.store.reviewTurns(sessionID)) {
+      if (inRange(indexed.id)) {
+        turns.set(indexed.id, { id: indexed.id, at: indexed.at, paths: indexed.paths });
+      }
+    }
+    for (const entry of this.entries.values()) {
+      if (entry.sessionID !== sessionID || !entry.compact || !inRange(entry.turn)) continue;
+      this.turnChanges(entry);
+      const known = turns.get(entry.turn) ?? { id: entry.turn };
+      if (entry.list) known.listed = entry.list.byPath;
+      turns.set(entry.turn, known);
+    }
+    return [...turns.values()].sort((a, b) => (isBefore(a.id, b.id) ? -1 : 1));
+  }
+
+  /** The paths of a task that no diff lists (#235): none without the summary. */
+  private unlisted(sessionID: string, key: string): ReadonlySet<string> {
+    return this.tasks?.unlisted(sessionID, key) ?? NO_PATHS;
   }
 
   /**
@@ -593,7 +695,10 @@ export class ReviewManager {
    * was read and has the path, or one of the index whose steps named it. Turns the extension has
    * no record of (before it connected, not read) are not known here.
    */
-  laterTurns(sessionID: string, turn: string, path: string): string[] {
+  laterTurns(sessionID: string, key: string, path: string): string[] {
+    // A task's range (#235): the turns after its last user turn.
+    const { turn: first, to } = splitRange(key);
+    const turn = to ?? first;
     if (this.disposed || isUnnamed(turn)) return [];
     const found = new Set<string>();
     for (const indexed of this.deps.store.reviewTurns(sessionID)) {
@@ -602,9 +707,40 @@ export class ReviewManager {
     }
     for (const entry of this.entries.values()) {
       if (entry.sessionID !== sessionID || !isBefore(turn, entry.turn) || !entry.compact) continue;
+      // Another task's range is no turn of its own.
+      if (splitRange(entry.turn).to !== undefined) continue;
       if (this.find(entry, path) !== undefined) found.add(entry.turn);
     }
     return [...found].sort((a, b) => (isBefore(a, b) ? -1 : isBefore(b, a) ? 1 : 0));
+  }
+
+  /**
+   * The changes of a turn or a task's range as far as the cache holds its list (#235: whether a
+   * task is resolved), else undefined. Starts no read and changes no recency.
+   */
+  cachedChanges(sessionID: string, turn: string): TurnChanges | undefined {
+    if (this.disposed || isUnnamed(turn)) return undefined;
+    const entry = this.entries.get(keyOf(sessionID, turn));
+    return entry?.compact ? this.turnChanges(entry) : undefined;
+  }
+
+  /**
+   * The list of a turn or a task's range, read if it is not in the cache (#235: Accept all);
+   * undefined for one the manager does not know or could not read.
+   */
+  async listed(sessionID: string, turn: string): Promise<readonly Change[] | undefined> {
+    const entry = await this.loaded(sessionID, turn);
+    return entry?.compact ? this.turnChanges(entry).changes : undefined;
+  }
+
+  /**
+   * Names the session's unnamed turns from its history now (#235: a task's turns at its end), unless
+   * a naming failed less than `RETRY_AFTER_MS` ago. Resolves once done; never rejects.
+   */
+  async nameNow(sessionID: string): Promise<void> {
+    if (this.disposed || this.namingWait(sessionID) > 0) return;
+    if (this.deps.store.unnamedTurns(sessionID).length === 0) return;
+    await this.nameTurns(sessionID);
   }
 
   /** Whether the turn still runs (Accept and Discard wait for its end, SPEC-CHG-05). */
@@ -614,14 +750,16 @@ export class ReviewManager {
 
   /** When the turn started, if the index or the history knows it (the review states keep it). */
   turnStart(sessionID: string, turn: string): number | undefined {
-    return this.info(sessionID, turn).at;
+    return this.info(sessionID, splitRange(turn).turn).at;
   }
 
   /**
    * Sets the review states of changes of a turn (decision 5 of #16), in one metadata write per
    * burst. Reads the turn first if its list is not in the cache (not read yet, evicted); paths it
    * does not list are left out. Resolves once written; rejects if the turn could not be read or
-   * the write failed.
+   * the write failed. A task's key (#235): a path its range lists goes to every turn of the range
+   * that lists it and to `from`, a path no diff lists (`tasks.unlisted`) to `from`; all in the same
+   * write.
    */
   async setStates(
     sessionID: string,
@@ -632,9 +770,38 @@ export class ReviewManager {
     if (!states || files.size === 0) return;
     const entry = await this.loaded(sessionID, turn);
     if (!entry?.compact) throw new Error('The changes of this turn could not be read.');
-    const listed = new Map([...files].filter(([path]) => this.find(entry, path) !== undefined));
+    const unlisted = this.unlisted(sessionID, turn);
+    const listed = new Map(
+      [...files].filter(([path]) => unlisted.has(path) || this.find(entry, path) !== undefined),
+    );
     if (listed.size === 0) return;
-    await states.set(sessionID, turn, this.turnStart(sessionID, turn) ?? this.now(), listed);
+    const { turn: from, to } = splitRange(turn);
+    const at = (id: string) => this.turnStart(sessionID, id) ?? this.now();
+    if (to === undefined) {
+      await states.set(sessionID, from, at(from), listed);
+      return;
+    }
+    const byTurn = new Map<string, { at: number; files: Map<string, ReviewState> }>();
+    const put = (id: string, started: number | undefined, path: string, state: ReviewState) => {
+      let one = byTurn.get(id);
+      if (!one) {
+        one = { at: started ?? at(id), files: new Map() };
+        byTurn.set(id, one);
+      }
+      one.files.set(path, state);
+    };
+    const turns = this.rangeTurns(sessionID, from, to);
+    for (const [path, state] of listed) {
+      put(from, undefined, path, state);
+      if (unlisted.has(path)) continue;
+      for (const one of turns) {
+        if (one.id !== from && (one.paths?.has(path) || one.listed?.has(path) === true)) {
+          put(one.id, one.at, path, state);
+        }
+      }
+    }
+    // Set in one go: the writer takes them all into one write.
+    await Promise.all([...byTurn].map(([id, one]) => states.set(sessionID, id, one.at, one.files)));
   }
 
   /**
@@ -796,11 +963,40 @@ export class ReviewManager {
     return review;
   }
 
-  /** What the index and the history say of a turn. */
+  /**
+   * What the index and the history say of a turn; of a task's range (#235): known only if the
+   * summary recorded it and both ends are known, running while either end runs, started when its
+   * first turn did.
+   */
   private info(
     sessionID: string,
     turn: string,
   ): { at?: number; synthetic: boolean; empty?: boolean; running: boolean; known: boolean } {
+    const range = splitRange(turn);
+    if (range.to !== undefined) {
+      const first = this.info(sessionID, range.turn);
+      const last = this.info(sessionID, range.to);
+      const recorded = this.tasks?.has(sessionID, range.turn, range.to) === true;
+      const info: {
+        at?: number;
+        synthetic: boolean;
+        running: boolean;
+        known: boolean;
+      } = {
+        synthetic: false,
+        running: first.running || last.running,
+        known:
+          recorded &&
+          !isUnnamed(range.turn) &&
+          !isUnnamed(range.to) &&
+          first.known &&
+          last.known &&
+          !first.synthetic &&
+          !last.synthetic,
+      };
+      if (first.at !== undefined) info.at = first.at;
+      return info;
+    }
     const { store } = this.deps;
     const indexed = store.reviewTurn(sessionID, turn);
     // Messages reduced from events have no `idle` record: the index says where turns start, so an
@@ -1060,7 +1256,10 @@ export class ReviewManager {
       entry.stale = true;
       return undefined;
     }
-    const query: DiffQuery = { from: entry.turn };
+    // A task's range (#235): from its first to its last user turn, one diff.
+    const range = splitRange(entry.turn);
+    const query: DiffQuery = { from: range.turn };
+    if (range.to !== undefined) query.to = range.to;
     if (context !== undefined) query.context = context;
     const { signal } = entry.abort;
     const slot = this.acquire();
@@ -1157,6 +1356,18 @@ export class ReviewManager {
     let before: Entry | undefined;
     for (const [key, entry] of [...this.entries]) {
       if (entry.sessionID !== sessionID) continue;
+      // A task's range (#235) goes once its last user turn goes; else its diff may have changed (a
+      // turn inside or after it held the boundary): it is read again on the next ask.
+      const range = splitRange(entry.turn).to;
+      if (range !== undefined) {
+        if (!isBefore(range, to)) this.drop(key, entry);
+        else {
+          entry.final = false;
+          entry.stale = true;
+        }
+        this.emit(sessionID, entry.turn);
+        continue;
+      }
       const gone = entry.indexed
         ? store.reviewTurn(sessionID, entry.turn) === undefined
         : !isBefore(entry.turn, to);
