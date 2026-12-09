@@ -1244,6 +1244,8 @@ describe('ChatActionRunner', () => {
         'A message with skills or with files from outside the workspace can only be removed, not edited.';
       const uncertain =
         'It is not certain that the queued message was removed, it may have been sent. Its text is in the input box.';
+      const uncertainWithChips =
+        'It is not certain that the queued message was removed, it may have been sent. Its text and attachments are in the input box: check them before you send, or they may go twice.';
       /** What the check refuses, by URI or agent name, with its error. */
       let refused: Map<string, string>;
       /** While set, the check waits for it. */
@@ -1353,6 +1355,26 @@ describe('ChatActionRunner', () => {
           { files: [{ name: 'n'.repeat(4096), source: { type: 'uri', uri: 'file:///w/a.ts' } }] },
           { kind: 'file', uri: 'file:///w/a.ts', label: 'n'.repeat(4096) },
         ],
+        [
+          'a name of 4,097 characters (not kept: labelled by its URI)',
+          { files: [{ name: 'n'.repeat(4097), source: { type: 'uri', uri: 'file:///w/a.ts' } }] },
+          { kind: 'file', uri: 'file:///w/a.ts', label: 'file:///w/a.ts' },
+        ],
+        [
+          'a subagent name of 4,096 characters',
+          { agents: [{ name: 'a'.repeat(4096) }] },
+          { kind: 'agent', name: 'a'.repeat(4096), label: 'a'.repeat(4096) },
+        ],
+        [
+          'a subagent name with hidden characters (shown as escapes, sent as it is)',
+          { agents: [{ name: 'rev\u202Eiew\u200B' }] },
+          { kind: 'agent', name: 'rev\u202Eiew\u200B', label: 'rev\\u{202E}iew\\u{200B}' },
+        ],
+        [
+          'a file URI of another computer (left to the check, which refuses it)',
+          { files: [{ source: { type: 'uri', uri: 'file://host/x' } }] },
+          { kind: 'file', uri: 'file://host/x', label: 'file://host/x' },
+        ],
       ];
 
       it.each(restorable)(
@@ -1443,13 +1465,72 @@ describe('ChatActionRunner', () => {
         ['a skill only', { skills: [{ id: 'skill_a', name: 'review' }] }],
         ['a file and a skill', { files: [fileOf(0)], skills: [{ id: 'skill_a' }] }],
         ['an array of an unknown kind', { widgets: [{ id: 'w1' }] }],
-        ['101 files, 100 of them kept', { files: files(101) }],
-        ['200 files', { files: files(200) }],
         [
-          '100 files and a subagent, more than one message holds',
-          { files: files(100), agents: [{ name: 'explore' }] },
+          'a subagent name of 4,097 characters (not kept)',
+          { agents: [{ name: 'a'.repeat(4097) }] },
+        ],
+        ...[
+          '?start=5',
+          '?start=9&end=3',
+          '?start=0&end=2',
+          '?line=4',
+          '?start=1&end=2&x=1',
+          '?start=1&start=2&end=3',
+          '#L3-L9',
+          '?start=3&end=9#L3',
+          '?',
+        ].map((tail): [string, Json] => [
+          `a URI ending in ${tail}`,
+          { files: [{ source: { type: 'uri', uri: `file:///w/b.ts${tail}` } }] },
+        ]),
+        [
+          'a folder with a range',
+          {
+            files: [
+              {
+                mime: 'application/x-directory',
+                source: { type: 'uri', uri: 'file:///w/src?start=1&end=2' },
+              },
+            ],
+          },
         ],
       ];
+
+      const tooMany: [string, Json][] = [
+        ['101 files, 100 of them kept', { files: files(101) }],
+        ['200 files', { files: files(200) }],
+        ['100 files and a subagent', { files: files(100), agents: [{ name: 'explore' }] }],
+      ];
+
+      it.each(tooMany)(
+        'a message with %s is refused as more than one message holds; it can be removed',
+        async (_name, payload) => {
+          working();
+          enqueue('msg_q1', 'Look at this', payload);
+          expect(await editor.editQueued('ses_a', 'msg_q1')).toEqual({
+            ok: false,
+            error: 'A message with more than 100 attachments can only be removed, not edited.',
+            item: 'msg_q1',
+          });
+          expect(calls).toEqual([]);
+          expect(await editor.removeQueued('ses_a', 'msg_q1')).toEqual({
+            ok: true,
+            item: 'msg_q1',
+          });
+        },
+      );
+
+      it('a file listed twice comes back twice (the chips row keeps one)', async () => {
+        working();
+        enqueue('msg_q1', 'Twice', { files: [fileOf(3), fileOf(3)] });
+        expect(await editor.editQueued('ses_a', 'msg_q1')).toEqual({
+          ok: true,
+          text: 'Twice',
+          item: 'msg_q1',
+          context: [copy(fileItem(3)), copy(fileItem(3))],
+        });
+        expect(checked).toEqual([[fileItem(3), fileItem(3)]]);
+      });
 
       it.each(notRestorable)(
         'a message with %s is refused before anything is checked or removed: it can only be removed',
@@ -1484,16 +1565,16 @@ describe('ChatActionRunner', () => {
         expect(store.inbox('ses_a').map((item) => item.id)).toEqual(['msg_q1']);
       });
 
-      it('a file fails the check: refused, nothing removed; once it passes, the Edit works', async () => {
+      it('1 of 3 fails the check: refused, nothing removed; once it passes, the Edit works', async () => {
         working();
-        enqueue('msg_q1', 'Look at this', { files: files(2) });
+        enqueue('msg_q1', 'Look at this', { files: files(2), agents: [{ name: 'explore' }] });
         refused.set('file:///w/1.ts', '1.ts is no file or folder in the workspace.');
         expect(await editor.editQueued('ses_a', 'msg_q1')).toEqual({
           ok: false,
           error: '1.ts is no file or folder in the workspace. The message stays in the queue.',
           item: 'msg_q1',
         });
-        expect(calls).toEqual([['restore', 2]]);
+        expect(calls).toEqual([['restore', 3]]);
         expect(store.inbox('ses_a').map((item) => item.id)).toEqual(['msg_q1']);
         // The file is back: the same message is edited, its chips are the copies of this check.
         refused.clear();
@@ -1502,12 +1583,109 @@ describe('ChatActionRunner', () => {
           ok: true,
           text: 'Look at this',
           item: 'msg_q1',
-          context: [fileItem(0), fileItem(1)].map(copy),
+          context: [
+            copy(fileItem(0)),
+            copy(fileItem(1)),
+            { kind: 'agent', name: 'explore', label: 'explore' },
+          ],
         });
         expect(calls).toEqual([
-          ['restore', 2],
+          ['restore', 3],
           ['cancelInbox', 'ses_a', 'msg_q1'],
         ]);
+      });
+
+      describe('the room of the chips row (review 1: an Edit from the Command Palette)', () => {
+        it('a full row refuses before anything is checked or removed; a plain message still goes', async () => {
+          working();
+          enqueue('msg_q1', 'Look at this', { files: files(2) });
+          const full = {
+            ok: false,
+            error: 'The input box would have too many context items: 100 at most.',
+            item: 'msg_q1',
+          };
+          expect(await editor.editQueued('ses_a', 'msg_q1', () => 1)).toEqual(full);
+          expect(await editor.editQueued('ses_a', 'msg_q1', () => 0)).toEqual(full);
+          expect(calls).toEqual([]);
+          enqueue('msg_q2', 'Plain');
+          expect(await editor.editQueued('ses_a', 'msg_q2', () => 0)).toEqual({
+            ok: true,
+            text: 'Plain',
+            item: 'msg_q2',
+          });
+          // Exactly enough room: it goes.
+          calls = [];
+          expect(await editor.editQueued('ses_a', 'msg_q1', () => 2)).toMatchObject({ ok: true });
+          expect(calls).toEqual([
+            ['restore', 2],
+            ['cancelInbox', 'ses_a', 'msg_q1'],
+          ]);
+        });
+
+        it('chips added during the check fill the row: refused right before the DELETE', async () => {
+          working();
+          enqueue('msg_q1', 'Look at this', { files: files(50) });
+          let room = 60;
+          duringCheck = () => {
+            room = 49;
+          };
+          expect(await editor.editQueued('ses_a', 'msg_q1', () => room)).toEqual({
+            ok: false,
+            error: 'The input box would have too many context items: 100 at most.',
+            item: 'msg_q1',
+          });
+          expect(calls).toEqual([['restore', 50]]);
+          expect(store.inbox('ses_a').map((item) => item.id)).toEqual(['msg_q1']);
+        });
+      });
+
+      describe('"Remove all" while an Edit is checked (review 1)', () => {
+        it('the Edit gives nothing back and sends no second DELETE, also before the event', async () => {
+          working();
+          enqueue('msg_q1', 'Look at this', { files: files(1) });
+          enqueue('msg_q2', 'Other');
+          let release: () => void = () => undefined;
+          checkGate = new Promise<void>((resolve) => {
+            release = resolve;
+          });
+          const edit = editor.editQueued('ses_a', 'msg_q1');
+          await vi.advanceTimersByTimeAsync(0);
+          // OpenCode removes them; the events have not come yet.
+          onCancel = () => undefined;
+          expect(await editor.removeAllQueued('ses_a')).toEqual({ ok: true });
+          release();
+          expect(await edit).toEqual({
+            ok: false,
+            error: 'This message is already being edited or removed.',
+            item: 'msg_q1',
+          });
+          expect(calls.filter(([name]) => name === 'cancelInbox')).toEqual([
+            ['cancelInbox', 'ses_a', 'msg_q1'],
+            ['cancelInbox', 'ses_a', 'msg_q2'],
+          ]);
+          // An Edit after it is refused too, until the row leaves the queue.
+          expect(await editor.editQueued('ses_a', 'msg_q2')).toMatchObject({ ok: false });
+          store.applyEvent(
+            ev('session.inbox.cancelled', { sessionID: 'ses_a', inboxID: 'msg_q2' }),
+          );
+          expect(await editor.editQueued('ses_a', 'msg_q2')).toEqual({
+            ok: false,
+            error: 'This message is no longer queued.',
+            item: 'msg_q2',
+          });
+        });
+
+        it('a message whose removal failed can be edited again', async () => {
+          working();
+          enqueue('msg_q1', 'Look at this', { files: files(1) });
+          failIds.add('msg_q1');
+          expect(await editor.removeAllQueued('ses_a')).toMatchObject({ ok: false });
+          failIds.clear();
+          expect(await editor.editQueued('ses_a', 'msg_q1')).toMatchObject({
+            ok: true,
+            context: [copy(fileItem(0))],
+          });
+        });
       });
 
       it('the check passes, then the DELETE fails and the list still has it: nothing comes back', async () => {
@@ -1635,7 +1813,32 @@ describe('ChatActionRunner', () => {
           text: 'Look at this',
           item: 'msg_q1',
           context: [copy(fileItem(0)), { kind: 'agent', name: 'explore', label: 'explore' }],
-          warning: uncertain,
+          warning: uncertainWithChips,
+        });
+      });
+
+      it('not certain and the list fails: a second Edit says the text and attachments are back', async () => {
+        working();
+        enqueue('msg_q1', 'Look at this', { files: files(1) });
+        enqueue('msg_q2', 'Plain');
+        onCancel = () => undefined;
+        fail.inbox = new OpenCodeError(0, 'NetworkError', 'offline', undefined);
+        const first = editor.editQueued('ses_a', 'msg_q1');
+        const plain = editor.editQueued('ses_a', 'msg_q2');
+        await vi.advanceTimersByTimeAsync(5000);
+        expect(await first).toMatchObject({ ok: true, warning: uncertainWithChips });
+        expect(await plain).toMatchObject({ ok: true, warning: uncertain });
+        expect(await editor.editQueued('ses_a', 'msg_q1')).toEqual({
+          ok: false,
+          error:
+            'The text and attachments of this message are already in the input box. Remove the message, or wait until it is gone.',
+          item: 'msg_q1',
+        });
+        expect(await editor.editQueued('ses_a', 'msg_q2')).toEqual({
+          ok: false,
+          error:
+            'The text of this message is already in the input box. Remove the message, or wait until it is gone.',
+          item: 'msg_q2',
         });
       });
 

@@ -63,6 +63,8 @@ const COUNT_NOUN =
  * apart. A new one needs a reason here; a text that can be 1 gets a pair instead.
  */
 const ALWAYS_PLURAL: Record<string, string> = {
+  'A message with more than {0} attachments can only be removed, not edited.':
+    'limit MAX_CONTEXT_ITEMS',
   'Allow for this session ({0} patterns)': 'only on a card with more than one pattern',
   'At most {0} requests can be answered at once.': 'limit MAX_STEP',
   'Deny all {0} requests of this step': 'a step of more than one request',
