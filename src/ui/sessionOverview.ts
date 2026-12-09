@@ -6,7 +6,7 @@ import type { Translate } from '../instance/messages';
 import type { ServerStatus, SessionRecord } from '../store/model';
 import type { Flag } from '../store/state';
 import { type DisplayStatus, WAITING_STATUSES } from '../store/status';
-import { relativeTime, sameFolder, statusIcon, statusLabel } from './sessionRows';
+import { sameFolder, shortTime, statusIcon, statusLabel } from './sessionRows';
 import type { StatusSummary, SummaryLine } from './statusBarText';
 
 /** What the overview needs of the session store (`SessionStore` has all of it). */
@@ -162,7 +162,7 @@ export interface PickEntry {
   /** A codicon ID with the animation, as `statusIcon` has it. */
   icon: string;
   label: string;
-  /** The subagent's name (a child) and the relative time of the last activity. */
+  /** "· 4 days", a subagent (a child) with its name before the time: "· explore · 4 days". */
   description: string;
   /** The status in words. */
   detail: string;
@@ -199,14 +199,16 @@ export function pickEntries(source: OverviewSource, options: PickOptions): PickE
         a.session.id.localeCompare(b.session.id),
     )
     .map(({ session, status }) => {
-      const since = relativeTime(session.time.updated, now, language);
+      const since = shortTime(session.time.updated, now, language);
       const agent = flat((session.agent ?? '').trim());
       return {
         id: session.id,
         icon: statusIcon(status).icon,
         // A subagent's row shows its own title; its name is in the description.
         label: flat(session.title?.trim() || t('Untitled session')),
-        description: session.parentID !== undefined && agent !== '' ? `${agent} · ${since}` : since,
+        // The dot separates it from the title, as in the Sessions view row (SPEC-SES-01).
+        description:
+          session.parentID !== undefined && agent !== '' ? `· ${agent} · ${since}` : `· ${since}`,
         detail: statusLabel(status, t),
         waiting: isWaiting(status),
       };
