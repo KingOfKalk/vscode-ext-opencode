@@ -1181,6 +1181,7 @@ export interface ChipFacts {
   end?: number;
   ignored?: true;
   unsaved?: true;
+  sensitive?: true;
 }
 
 /**
@@ -1200,7 +1201,7 @@ export function chipText(item: ChipFacts): string {
 /**
  * What a chip names in words: the accessible name of its remove button ("Remove {0}") and the
  * announcement when it is added. A selection by its lines, an agent as a subagent, then its badges,
- * so a screen reader hears them too: ".env, ignored", "a.ts, lines 3 to 10, unsaved".
+ * so a screen reader hears them too: ".env, ignored, sensitive", "a.ts, lines 3 to 10, unsaved".
  */
 export function chipSpoken(item: ChipFacts, strings: ContextStrings, language: string): string {
   if (item.kind === 'agent') return format(strings.agent, item.label);
@@ -1214,6 +1215,7 @@ export function chipSpoken(item: ChipFacts, strings: ContextStrings, language: s
   const badges = [
     ...(item.ignored === true ? [strings.ignored] : []),
     ...(item.unsaved === true ? [strings.unsaved] : []),
+    ...(item.sensitive === true ? [strings.sensitive] : []),
   ];
   return [named, ...badges].join(', ');
 }

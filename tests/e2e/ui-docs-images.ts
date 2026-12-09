@@ -522,13 +522,15 @@ export const IMAGES: Shot[] = [
     // Wide enough for the approval mode, the review mode and the session grants to show their text
     // (they show their icon only in a narrower toolbar, SPEC-CHAT-02).
     width: 1100,
-    state: 'chips of every kind, two with a badge, and the text of Fix with OpenCode',
+    state:
+      'chips of every kind, three with a badge (ignored, unsaved, sensitive), and the text of Fix with OpenCode',
     steps: states.CONTEXT,
     scope: 'chat.input-area',
   },
   {
     name: 'sent-chips',
-    state: 'a sent message with its chips below the text: a file, lines, a folder and a subagent',
+    state:
+      'a sent message with its chips below the text: a file, lines, a folder, a file with a sensitive name and a subagent',
     steps: states.SENT_CHIPS,
     scope: 'chat.app',
     height: 460,
@@ -540,6 +542,7 @@ export const IMAGES: Shot[] = [
       'chat.user-chip',
       'chat.user-chip-icon',
       'chat.user-chip-label',
+      'chat.user-chip-badge',
       'chat.user-chip-spoken',
     ],
   },

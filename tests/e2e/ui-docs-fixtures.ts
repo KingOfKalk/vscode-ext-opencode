@@ -1508,11 +1508,12 @@ export const REVERT: Step[] = [
 
 /**
  * The chips of a sent message (SPEC-CHAT-09, FR-CTX-05, #195): below its text in its box, a file,
- * lines, a folder and a subagent, read-only; the message before it was sent without any.
+ * lines, a folder, a file with a sensitive name (#196) and a subagent, read-only; the message before
+ * it was sent without any.
  */
 export const SENT_CHIPS: Step[] = [
   send(
-    'a message sent with a file, lines, a folder and a subagent',
+    'a message sent with a file, lines, a folder, a sensitive file and a subagent',
     init({
       messages: [
         user('msg_1', 'What does the build do?'),
@@ -1523,6 +1524,7 @@ export const SENT_CHIPS: Step[] = [
             { kind: 'file', label: 'src/build.ts' },
             { kind: 'selection', label: 'src/my file.ts', start: 3, end: 10 },
             { kind: 'folder', label: 'docs/' },
+            { kind: 'file', label: '.env', sensitive: true },
             { kind: 'agent', label: 'explore' },
           ],
         },

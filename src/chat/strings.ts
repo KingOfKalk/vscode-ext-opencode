@@ -328,6 +328,8 @@ export function chatStrings(t: Translate): ChatStrings {
       ignoredHint: t('Ignored by the ignore rules of the repository; sent because you added it.'),
       unsaved: t('unsaved'),
       unsavedHint: t('Has unsaved changes: the text of its editor is sent, not the file on disk.'),
+      sensitive: t('sensitive'),
+      sensitiveHint: t('May hold secrets, by its name. Sent because you added it.'),
       added: t('Context added: {0}', '{0}'),
       addedCount: t('{0} context items added', '{0}'),
       tooMany: {
