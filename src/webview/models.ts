@@ -5,6 +5,7 @@ import {
   MAX_MODEL_ID_LENGTH,
   MAX_SHOWN_MODELS,
   type ModelKey,
+  modelKey,
   type ViewModel,
   type ViewProviderLogin,
 } from '../chat/protocol';
@@ -93,14 +94,6 @@ export function modelsAnswerOf(message: Record<string, unknown>): ModelsAnswer |
   }
   return answer;
 }
-
-/**
- * The key of a model: its provider and its ID. The same model ID under two providers is two models
- * (issue 191); the provider's ID is no longer than `MAX_MODEL_ID_LENGTH`, so the length in front keeps
- * two keys apart whatever the IDs hold.
- */
-export const modelKey = (model: ModelKey): string =>
-  `${String(model.providerID.length)}:${model.providerID}/${model.id}`;
 
 /** Whether `model` is `current`. */
 export const isCurrent = (model: ModelKey, current: ModelKey | undefined): boolean =>
