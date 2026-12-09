@@ -338,6 +338,7 @@ export const IMAGES: Shot[] = [
       'chat.changes-group',
       'chat.changes-group-bar',
       'chat.changes-group-toggle',
+      'chat.changes-group-shown',
       'chat.changes-group-title',
       'chat.changes-group-time',
       'chat.changes-group-counts',

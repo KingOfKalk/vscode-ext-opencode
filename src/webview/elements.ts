@@ -152,6 +152,7 @@ export const ELEMENT_STATES = {
   'chat.changes-group': ['reverted', 'running'],
   'chat.changes-group-bar': [],
   'chat.changes-group-toggle': ['expanded'],
+  'chat.changes-group-shown': [],
   'chat.changes-group-title': [],
   'chat.changes-group-time': [],
   'chat.changes-group-counts': [],

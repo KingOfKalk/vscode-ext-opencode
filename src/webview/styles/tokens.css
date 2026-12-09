@@ -169,6 +169,9 @@
    */
   --oc-change-path-min: 12ch;
 
+  /* The same for the title of a group of the changes panel: the time and the counts wrap below it (#281). */
+  --oc-changes-title-min: 12ch;
+
   /* The narrowest a note beside its buttons gets before they wrap below it. */
   --oc-note-min-width: 16em;
 

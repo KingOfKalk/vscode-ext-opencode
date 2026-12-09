@@ -367,6 +367,7 @@ The session's changes, below the header (SPEC-CHG-02 per session, FR-CHG-01; #25
 | `chat.changes-group` | Group | groups | the changes of one turn, by the user message that started it | `reverted`: a staged revert took the turn back (dimmed like the answer's block); `running`: the turn still runs (no Accept or Discard yet) |
 | `chat.changes-group-bar` | Group bar | group, at the top | the group's button, and Open all at its right | – |
 | `chat.changes-group-toggle` | Group button | group bar | opens or closes the group: runs `opencode.chat.toggleBlock`; the first 20 groups are open until closed | `expanded` |
+| `chat.changes-group-shown` | Group as shown | group button | what the button shows besides its chevron: the title, the time and the counts. The time and the counts wrap below the title, where it starts, where the title would get narrower than about 12 characters (#281) | – |
 | `chat.changes-group-title` | Group title | group button | the first line of the user message, cut to 200 characters, then with an ellipsis; "Message without text" for a message of attachments only. Its tooltip is the whole of it, as the line may be cut by the width | – |
 | `chat.changes-group-time` | Group time | group button | when the message was sent, the full date and time as its hover text | – |
 | `chat.changes-group-counts` | Group counts | group button | "5 files · 2 of 5 reviewed", then "Reverted" or "Running" | – |

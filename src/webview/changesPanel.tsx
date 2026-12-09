@@ -199,25 +199,27 @@ function Group({
           onClick={() => context.command(WEBVIEW_ACTIONS.toggleBlock, { block: key })}
         >
           <Codicon id="chat.disclosure-icon" name={open ? 'chevron-down' : 'chevron-right'} />
-          <span
-            {...elementProps('chat.changes-group-title')}
-            class="oc-changes-group-title"
-            title={title}
-          >
-            {title}
-          </span>
-          {group.at !== undefined && (
-            <time
-              {...elementProps('chat.changes-group-time')}
-              class="oc-changes-group-meta"
-              dateTime={fmt.isoTime(group.at)}
-              title={fmt.fullTime(group.at, language)}
+          <span {...elementProps('chat.changes-group-shown')} class="oc-changes-group-shown">
+            <span
+              {...elementProps('chat.changes-group-title')}
+              class="oc-changes-group-title"
+              title={title}
             >
-              {fmt.clock(group.at, language)}
-            </time>
-          )}
-          <span {...elementProps('chat.changes-group-counts')} class="oc-changes-group-meta">
-            {groupCounts(group, context)}
+              {title}
+            </span>
+            {group.at !== undefined && (
+              <time
+                {...elementProps('chat.changes-group-time')}
+                class="oc-changes-group-meta"
+                dateTime={fmt.isoTime(group.at)}
+                title={fmt.fullTime(group.at, language)}
+              >
+                {fmt.clock(group.at, language)}
+              </time>
+            )}
+            <span {...elementProps('chat.changes-group-counts')} class="oc-changes-group-meta">
+              {groupCounts(group, context)}
+            </span>
           </span>
         </button>
         {group.files > 0 && (

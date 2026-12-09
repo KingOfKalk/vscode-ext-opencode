@@ -648,6 +648,7 @@
         "chat.changes-group-counts",
         "chat.changes-group-open-all",
         "chat.changes-group-rows",
+        "chat.changes-group-shown",
         "chat.changes-group-time",
         "chat.changes-group-title",
         "chat.changes-group-toggle",
