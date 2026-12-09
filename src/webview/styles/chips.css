@@ -72,11 +72,10 @@
 }
 
 /*
- * The chips of a sent message (FR-CTX-05, issue 195): read-only, in the lower part of the user's box
- * below its text, so the text draws no bottom border and has square corners there (message.css) and the row closes
- * the box with its own. The chips wrap onto as many rows as they need: a scroll region with no
- * control to focus would not be reachable by keyboard, and at most 200 are sent. A chip has no
- * remove button, so its right side is as far in as its left.
+ * The chips of a sent message (FR-CTX-05, issue 195): read-only, in the lower part of the user's
+ * box below its text. The text draws no bottom border and has square corners there (message.css),
+ * and the row closes the box with its own. The chips wrap onto as many rows as they need: a scroll
+ * region with no control to focus would not be reachable by keyboard, and at most 200 are sent.
  */
 .oc-message-user > .oc-chips-sent {
   max-height: none;
@@ -88,6 +87,12 @@
   background: var(--vscode-input-background);
 }
 
+/*
+ * A chip has no remove button, so its right side is as far in as its left. Its box is the content
+ * box (as the chips of the input row): the padding and the border of both sides come off the
+ * whole width, or a long label would end past the box.
+ */
 .oc-chip-sent {
+  max-width: calc(100% - 2 * var(--oc-control-gap));
   padding-right: calc(var(--oc-control-gap) - var(--oc-line));
 }

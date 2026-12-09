@@ -103,6 +103,10 @@ The messages. An empty session shows a notice; the history scrolls.
 | `chat.revert` | Revert to before this message | user message, in the first line below the box, at its left | an icon button named "Revert to before this message": runs `opencode.session.revert` with the message (SPEC-CHG-07, FR-CHG-04). Shown while the pointer is over the message or the focus is in it; hidden by opacity only, so Tab reaches it. Inert while the session or a subagent works, with the tooltip "Stop the agent first to revert." (FR-CHG-20), while not connected, and while a revert is on its way | – |
 | `chat.revert-icon` | Revert icon | Revert to before this message | the codicon `discard` | – |
 
+The chips of a sent message (`chat.user-chips`, FR-CTX-05) close the box of its text; they are read-only:
+
+![A sent message with its chips below the text: a file, lines, a folder and a subagent](ui/sent-chips.png)
+
 ### Answer text
 
 The Markdown elements of an answer. One label stands for equal elements of one parent (`×N`).
