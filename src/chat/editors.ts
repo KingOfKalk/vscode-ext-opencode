@@ -46,8 +46,9 @@ import {
   type TurnEnd,
   turnEnds,
 } from './changes';
-import { type ContextRecheck, refusedWarning } from './contextCommands';
+import { type ContextRecheck, stayedWarning } from './contextCommands';
 import { ContextGrants, type GrantPersistence } from './contextGrants';
+import { contextKey } from './contextItems';
 import { MentionSession, type MentionTarget } from './mentions';
 import { FileResolver, type FileRoots, resolvedCandidates } from './files';
 import { findGitRoot } from '../review/openEditors';
@@ -269,10 +270,17 @@ const CHANGES_BLOCK = '/changes/0';
 /** Between the message and the path in the key of a change's row (`blockKey(message, 'change', path)`). */
 const CHANGE_BLOCK = '/change/';
 
-/** Why a send (or `/new`) with a chip the host did not add to the chat editor is refused. */
+/** Why a send with a chip the host did not add to the chat editor is refused. */
 const notAddedError = (item: ContextItem) =>
   t(
     'The message was not sent: {0} was not added in this chat editor. Remove it and add it again.',
+    notifyText(item.label),
+  );
+
+/** Why a `/new` with a chip the host did not add to the chat editor is refused (#206). */
+const newNotAddedError = (item: ContextItem) =>
+  t(
+    '/new was not run: {0} was not added in this chat editor. Remove it and add it again.',
     notifyText(item.label),
   );
 
@@ -466,6 +474,8 @@ function themeKind(kind: vscode.ColorThemeKind): ThemeKind {
 class ChatPanel {
   /** The webview loaded and asked for `init`; false again while the panel is hidden. */
   ready = false;
+  /** A `/new` with chips is running (it creates a session and moves the chips, `moveContext`). */
+  newRunning = false;
   /** Focus the input box once the webview is ready. */
   focusPending = false;
   /**
@@ -1102,41 +1112,58 @@ export class ChatEditors implements vscode.Disposable {
     });
   }
 
-  /** Hands a draft to a chat editor; one that is hidden gets it after its next `init`. */
   /**
    * `/new` takes the chips along (SPEC-CHAT-09, #206): `items` are the host's copies from the
-   * grants of `from`, checked on disk again (`recheckContext`: a file may have changed since the
-   * add, and the grants are per session, so the new chat editor needs its own). Each one that passes
-   * is added to the chat editor of `to` (new grants, a numbered add) and leaves the grants of
-   * `from`; the answer names the chips of `from` that moved, which leave its row. One that fails
-   * stays in the old row, with a warning. Nothing moves if the new chat editor is gone. The old chat
-   * editor closed meanwhile does not matter: its result goes nowhere, and its grants are gone.
+   * grants of the chat editor `old`, checked on disk again (`recheckContext`: a file may have
+   * changed since the add, and the grants are per session, so the new chat editor needs its own).
+   * Each one that passes is added to the chat editor of `to` (new grants, a numbered add) and leaves
+   * the grants of `old`; the answer names the chips of `old` that moved, which leave its row. One
+   * that fails stays in the old row, with a warning. Nothing moves if the new chat editor is gone
+   * (no warning then: nothing was checked for the user). A chip the user removed from the old row
+   * meanwhile (it left the grants of `old`) does not move, before the check and after it. If `old`
+   * itself is closed, its grants are gone and the snapshot of the check before the creation is all
+   * there is: the chips still move (their result goes nowhere).
    */
   private async moveContext(
-    from: string,
+    old: ChatPanel,
     to: string,
     items: readonly ContextItem[],
   ): Promise<ContextItem[]> {
     const { recheckContext } = this.deps;
-    if (items.length === 0 || !recheckContext) return [];
+    const from = old.sessionID;
+    const still = (list: readonly ContextItem[]) =>
+      this.panels.get(from) === old ? this.grants.held(from, list) : list;
+    const wanted = still(items);
+    if (wanted.length === 0 || !recheckContext) return [];
     let checked: ContextRecheck;
     try {
-      checked = await recheckContext(items);
+      checked = await recheckContext(wanted);
     } catch {
       this.deps.logger.warn('The context items could not be checked for /new');
       return [];
     }
+    const keys = new Set(still(checked.moved.map((one) => one.from)).map(contextKey));
+    const moved = checked.moved.filter((one) => keys.has(contextKey(one.from)));
     this.deps.logger.debug(
-      `Context: /new moved ${String(checked.items.length)}, kept ${String(checked.errors.length)}`,
+      `Context: /new moved ${String(moved.length)}, kept ${String(checked.failed.length)}`,
     );
-    const warning = refusedWarning(checked.errors);
-    if (warning !== undefined) void vscode.window.showWarningMessage(warning);
     // False once the new chat editor is closed: nothing was granted, so nothing leaves the old one.
-    if (checked.items.length === 0 || !this.addContext(to, checked.items)) return [];
-    this.grants.sent(from, checked.from);
-    return checked.from;
+    if (
+      moved.length > 0 &&
+      !this.addContext(
+        to,
+        moved.map((one) => one.item),
+      )
+    )
+      return [];
+    const warning = stayedWarning(checked.failed.map((one) => one.error));
+    if (warning !== undefined) void vscode.window.showWarningMessage(warning);
+    const went = moved.map((one) => one.from);
+    this.grants.sent(from, went);
+    return went;
   }
 
+  /** Hands a draft to a chat editor; one that is hidden gets it after its next `init`. */
   private addDraft(chat: ChatPanel, text: string): void {
     const message: AddDraftMessage = { type: 'addDraft', protocol: PROTOCOL, text };
     if (chat.ready) chat.post(message);
@@ -1806,18 +1833,29 @@ export class ChatEditors implements vscode.Disposable {
         const granted = this.grants.check(sessionID, items);
         if (!granted.ok) {
           this.deps.logger.debug('Refused /new with a context item the host did not add');
-          done({ ok: false, error: notAddedError(granted.item) });
+          done({ ok: false, error: newNotAddedError(granted.item) });
           return;
         }
-        const created: unknown = await vscode.commands.executeCommand(COMMANDS.sessionNew);
-        if (typeof created !== 'string') {
-          done({ ok: false, error: t('No new session was created.') });
+        // One /new with chips at a time per chat editor: a second one would move the same grants
+        // into a second session while the first is still checking them (handle() is not serial).
+        if (granted.items.length > 0 && chat.newRunning) {
+          done({ ok: false, error: t('/new is still running. Wait for it to finish.') });
           return;
         }
-        const opened = this.panels.get(created);
-        if (rest !== '' && opened) this.addDraft(opened, rest);
-        const moved = opened ? await this.moveContext(sessionID, created, granted.items) : [];
-        done({ ok: true }, moved);
+        if (granted.items.length > 0) chat.newRunning = true;
+        try {
+          const created: unknown = await vscode.commands.executeCommand(COMMANDS.sessionNew);
+          if (typeof created !== 'string') {
+            done({ ok: false, error: t('No new session was created.') });
+            return;
+          }
+          const opened = this.panels.get(created);
+          if (rest !== '' && opened) this.addDraft(opened, rest);
+          const moved = opened ? await this.moveContext(chat, created, granted.items) : [];
+          done({ ok: true }, moved);
+        } finally {
+          if (granted.items.length > 0) chat.newRunning = false;
+        }
         return;
       }
       case 'compact':

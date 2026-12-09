@@ -72,6 +72,21 @@ describe('ContextGrants (SPEC-CHAT-09)', () => {
     expect(grants.check('ses_b', [file(1)]).ok).toBe(false);
   });
 
+  it('held: the items still granted, by the host’s copy, in order; agents pass (0, 1, 100 items)', () => {
+    const grants = new ContextGrants();
+    expect(grants.held('ses_a', [])).toEqual([]);
+    expect(grants.held('ses_a', [file(1)])).toEqual([]);
+    grants.add('ses_a', files(100));
+    expect(grants.held('ses_a', files(100))).toEqual(files(100));
+    grants.sent('ses_a', [file(1)]);
+    expect(grants.held('ses_a', [file(2, { label: 'evil' }), file(1), agent, file(500)])).toEqual([
+      file(2),
+      agent,
+    ]);
+    expect(grants.held('ses_b', [file(2)])).toEqual([]);
+    expect(grants.size('ses_a')).toBe(99);
+  });
+
   it('lets agent chips pass: they name no path', () => {
     const grants = new ContextGrants();
     expect(grants.check('ses_a', [agent])).toEqual({ ok: true, items: [agent] });

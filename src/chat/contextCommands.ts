@@ -603,14 +603,37 @@ export function refusedWarning(errors: readonly string[]): string | undefined {
     : t('{0} items were not added. The first: {1}', errors.length.toLocaleString(), first);
 }
 
+/**
+ * The warning for chips of a `/new` that did not pass the check again (#206): they stay in the
+ * chat editor they were in. The error of one, or the count and the first of several.
+ */
+export function stayedWarning(errors: readonly string[]): string | undefined {
+  const [first] = errors;
+  if (first === undefined) return undefined;
+  return errors.length === 1
+    ? t('{0} It stays in this chat editor.', first)
+    : t(
+        '{0} items stay in this chat editor. The first: {1}',
+        errors.length.toLocaleString(),
+        first,
+      );
+}
+
 /** What `recheckContext` made of a list of chips. */
 export interface ContextRecheck {
-  /** The items that passed, in order: new copies, as the check of an add makes them. */
-  items: ContextItem[];
-  /** For each of `items` (same index), the item of the input it was made from. */
-  from: ContextItem[];
-  /** Why each item that failed is no chip any more, in order of the input. */
-  errors: string[];
+  /** The chips that passed, in the order of the input. */
+  moved: {
+    /** The new copy, as the check of an add makes it (its badges and label as of now). */
+    item: ContextItem;
+    /** The item of the input it was made from. */
+    from: ContextItem;
+  }[];
+  /** The chips that failed, in the order of the input, with the error that names them. */
+  failed: {
+    /** The item of the input. */
+    item: ContextItem;
+    error: string;
+  }[];
 }
 
 /**
@@ -618,7 +641,7 @@ export interface ContextRecheck {
  * #194 reuses it): each file, folder or selection goes through `contextItemFor` and the ignore
  * badge, the same path as `deliver`. A file that is gone, now too large, outside the workspace or in
  * a `.git` folder fails; one that is ignored now gets its badge. An agent chip names no path and
- * passes as it is. A bad item throws nothing: its error is in `errors`. The caller limits the
+ * passes as it is. A bad item throws nothing: it is in `failed`, with its error. The caller limits the
  * count (a message holds at most `MAX_CONTEXT_ITEMS`).
  */
 export async function recheckContext(
@@ -643,23 +666,17 @@ export async function recheckContext(
     );
   });
   const results = await checkCandidates(candidates, host);
-  const recheck: ContextRecheck = { items: [], from: [], errors: [] };
+  const recheck: ContextRecheck = { moved: [], failed: [] };
   items.forEach((item, index) => {
     const found = place.get(index);
     if (typeof found === 'string') {
-      recheck.errors.push(found);
+      recheck.failed.push({ item, error: found });
       return;
     }
     const checked = found === undefined ? undefined : results[found];
-    if (checked === undefined) {
-      recheck.items.push(item);
-      recheck.from.push(item);
-    } else if (checked.ok) {
-      recheck.items.push(checked.item);
-      recheck.from.push(item);
-    } else {
-      recheck.errors.push(checked.error);
-    }
+    if (checked === undefined) recheck.moved.push({ item, from: item });
+    else if (checked.ok) recheck.moved.push({ item: checked.item, from: item });
+    else recheck.failed.push({ item, error: checked.error });
   });
   return recheck;
 }
