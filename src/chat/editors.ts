@@ -2224,10 +2224,12 @@ export class ChatEditors implements vscode.Disposable {
 
   /**
    * SPEC-CHAT-05 "Edit" of a queued message (`{item}`, else the newest): once it is removed, its
-   * text is added to the draft, and the input box gets the focus. A message with files, subagents or skills
-   * is refused and stays (it can be removed). An error shows below the input box; an outcome that
-   * is not certain (the message may have been sent) is also a warning. The chat editor may have
-   * been closed while Edit waited: it opens again, so the text is not lost.
+   * text is added to the draft, its files and subagents (`context`, the copies the host checked
+   * before the removal, #194) to the chips row as an add (new grants, a numbered add), and the input
+   * box gets the focus. A message whose attachments cannot all come back is refused and stays (it
+   * can be removed). An error shows below the input box; an outcome that is not certain (the message
+   * may have been sent) is also a warning, with text and chips back all the same. The chat editor
+   * may have been closed while Edit waited: it opens again, so neither is lost.
    */
   private async editQueued(sessionID: unknown, args: unknown): Promise<void> {
     const chat = this.target(sessionID);
@@ -2242,6 +2244,9 @@ export class ChatEditors implements vscode.Disposable {
     const editor = outcome.ok ? this.editorOf(chat) : chat;
     if (outcome.ok && editor) {
       this.addDraft(editor, outcome.text);
+      if (outcome.context && outcome.context.length > 0) {
+        this.addContext(editor.sessionID, outcome.context);
+      }
       this.focusInput(editor);
       if (outcome.warning !== undefined) void vscode.window.showWarningMessage(outcome.warning);
     }

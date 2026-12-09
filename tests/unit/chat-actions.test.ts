@@ -13,6 +13,7 @@ import {
 } from '../../src/chat/actions';
 import { errorCause, viewError } from '../../src/chat/errors';
 import { RECHECK_MS } from '../../src/chat/cancel';
+import type { ContextRecheck } from '../../src/chat/contextCommands';
 import { type ContextItem, MAX_PROMPT_LENGTH } from '../../src/chat/protocol';
 import { SessionStore } from '../../src/store/store';
 import { format } from './l10n-format';
@@ -1088,8 +1089,22 @@ describe('ChatActionRunner', () => {
       });
 
       it.each([1, 100])(
-        'Edit refuses a queued message sent with %i chips, as OpenCode stores it: it can only be removed',
+        'Edit gives back a queued message sent with %i chips, as OpenCode stores it, as those chips (#194)',
         async (n) => {
+          const checked: number[] = [];
+          const editor = new ChatActionRunner({
+            store,
+            client: () => client,
+            log: { debug: () => undefined, warn },
+            t: format,
+            restore: (items) => {
+              checked.push(items.length);
+              return Promise.resolve({
+                moved: items.map((item) => ({ item, from: item })),
+                failed: [],
+              });
+            },
+          });
           working();
           expect(await runner.send('ses_a', 'Look', chips(n))).toEqual({ ok: true, queued: true });
           // OpenCode keeps each file with its content in the inbox item (probe of SPEC-CHAT-09).
@@ -1103,13 +1118,16 @@ describe('ChatActionRunner', () => {
           });
           expect(store.inbox('ses_a')[0]?.attachments).toBe(n);
           calls = [];
-          expect(await runner.editQueued('ses_a', 'msg_q1')).toEqual({
-            ok: false,
-            error: 'A message with attachments can only be removed for now, not edited.',
+          expect(await editor.editQueued('ses_a', 'msg_q1')).toEqual({
+            ok: true,
+            text: 'Look',
             item: 'msg_q1',
+            context: chips(n),
           });
-          expect(calls).toEqual([]);
-          expect(store.inbox('ses_a').map((item) => item.id)).toEqual(['msg_q1']);
+          expect(checked).toEqual([n]);
+          expect(calls).toEqual([['cancelInbox', 'ses_a', 'msg_q1']]);
+          expect(store.inbox('ses_a')).toEqual([]);
+          editor.dispose();
         },
       );
     });
@@ -1221,59 +1239,430 @@ describe('ChatActionRunner', () => {
       expect(outcome.ok && outcome.text).toBe(text);
     });
 
-    const attachmentsOf: [string, Json][] = [
-      [
-        'a file',
-        {
-          files: [
-            { mime: 'text/plain', name: 'a.ts', source: { type: 'uri', uri: 'file:///w/a.ts' } },
-          ],
-        },
-      ],
-      [
-        'a folder',
-        {
-          files: [
-            { mime: 'application/x-directory', source: { type: 'uri', uri: 'file:///w/src' } },
-          ],
-        },
-      ],
-      [
-        'a line range',
-        { files: [{ source: { type: 'uri', uri: 'file:///w/b.ts?start=3&end=9' } }] },
-      ],
-      ['an http link', { files: [{ source: { type: 'uri', uri: 'https://example.com/a.png' } }] }],
-      ['an inline image with no URI', { files: [{ mime: 'image/png', data: 'aGk=' }] }],
-      ['a subagent', { agents: [{ name: 'explore', mention: { start: 0, end: 8 } }] }],
-      ['a skill only', { skills: [{ id: 'skill_a', name: 'review' }] }],
-      ['a file and a skill', { files: [{ mime: 'text/plain' }], skills: [{ id: 'skill_a' }] }],
-      ['an array of an unknown kind', { widgets: [{ id: 'w1' }] }],
-      [
-        '200 files',
-        {
-          files: Array.from({ length: 200 }, (_, i) => ({
-            source: { type: 'uri', uri: `file:///w/${String(i)}.ts` },
-          })),
-        },
-      ],
-    ];
+    describe('Edit gives back the files and subagents as chips (#194, SPEC-CHAT-05, -09)', () => {
+      const refusal =
+        'A message with skills or with files from outside the workspace can only be removed, not edited.';
+      const uncertain =
+        'It is not certain that the queued message was removed, it may have been sent. Its text is in the input box.';
+      /** What the check refuses, by URI or agent name, with its error. */
+      let refused: Map<string, string>;
+      /** While set, the check waits for it. */
+      let checkGate: Promise<void> | undefined;
+      /** What happens while the check runs (a delivery, a lost connection). */
+      let duringCheck: () => void;
+      /** The check throws this. */
+      let checkError: Error | undefined;
+      /** Changes the check's answer (a check that answers for other items). */
+      let alter: ((recheck: ContextRecheck) => ContextRecheck) | undefined;
+      /** The items of each check. */
+      let checked: ContextItem[][];
+      let editor: ChatActionRunner;
+      const keyOf = (item: ContextItem) => (item.kind === 'agent' ? item.name : item.uri);
+      /** The copy the check makes of a path: its label and badge as of now. */
+      const copy = (item: ContextItem): ContextItem =>
+        item.kind === 'agent' ? item : { ...item, label: `checked ${item.label}`, ignored: true };
+      const fileOf = (i: number) => ({ source: { type: 'uri', uri: `file:///w/${String(i)}.ts` } });
+      const files = (n: number) => Array.from({ length: n }, (_, i) => fileOf(i));
+      const fileItem = (i: number): ContextItem => ({
+        kind: 'file',
+        uri: `file:///w/${String(i)}.ts`,
+        label: `file:///w/${String(i)}.ts`,
+      });
 
-    it.each(attachmentsOf)(
-      'Edit refuses a message with %s, before anything is removed: it can only be removed',
-      async (_name, payload) => {
+      beforeEach(() => {
+        refused = new Map();
+        checkGate = undefined;
+        duringCheck = () => undefined;
+        checkError = undefined;
+        alter = undefined;
+        checked = [];
+        editor = new ChatActionRunner({
+          store,
+          client: () => client,
+          log: { debug: () => undefined, warn },
+          t: format,
+          restore: async (items) => {
+            checked.push([...items]);
+            calls.push(['restore', items.length]);
+            if (checkGate) await checkGate;
+            duringCheck();
+            if (checkError) throw checkError;
+            const recheck: ContextRecheck = { moved: [], failed: [] };
+            for (const item of items) {
+              const error = refused.get(keyOf(item));
+              if (error === undefined) recheck.moved.push({ item: copy(item), from: item });
+              else recheck.failed.push({ item, error });
+            }
+            return alter ? alter(recheck) : recheck;
+          },
+        });
+      });
+
+      afterEach(() => {
+        editor.dispose();
+      });
+
+      it('0: a message without attachments checks nothing and gives back its text alone', async () => {
         working();
-        enqueue('msg_q1', 'Look at this', payload);
+        enqueue('msg_q1', 'Plain');
+        expect(await editor.editQueued('ses_a', 'msg_q1')).toEqual({
+          ok: true,
+          text: 'Plain',
+          item: 'msg_q1',
+        });
+        expect(calls).toEqual([['cancelInbox', 'ses_a', 'msg_q1']]);
+      });
+
+      const restorable: [string, Json, ContextItem][] = [
+        [
+          'a file',
+          {
+            files: [
+              { mime: 'text/plain', name: 'a.ts', source: { type: 'uri', uri: 'file:///w/a.ts' } },
+            ],
+          },
+          { kind: 'file', uri: 'file:///w/a.ts', label: 'a.ts' },
+        ],
+        [
+          'a folder',
+          {
+            files: [
+              { mime: 'application/x-directory', source: { type: 'uri', uri: 'file:///w/src' } },
+            ],
+          },
+          { kind: 'folder', uri: 'file:///w/src', label: 'file:///w/src' },
+        ],
+        [
+          'a line range',
+          { files: [{ source: { type: 'uri', uri: 'file:///w/b.ts?start=3&end=9' } }] },
+          {
+            kind: 'selection',
+            uri: 'file:///w/b.ts',
+            label: 'file:///w/b.ts?start=3&end=9',
+            start: 3,
+            end: 9,
+          },
+        ],
+        [
+          'a subagent only',
+          { agents: [{ name: 'explore', mention: { start: 0, end: 8 } }] },
+          { kind: 'agent', name: 'explore', label: 'explore' },
+        ],
+        [
+          'a name of 4,096 characters',
+          { files: [{ name: 'n'.repeat(4096), source: { type: 'uri', uri: 'file:///w/a.ts' } }] },
+          { kind: 'file', uri: 'file:///w/a.ts', label: 'n'.repeat(4096) },
+        ],
+      ];
+
+      it.each(restorable)(
+        '1: a message with %s is checked before its DELETE, then the checked copy comes back as a chip',
+        async (_name, payload, item) => {
+          working();
+          enqueue('msg_q1', 'Look at this', payload);
+          expect(await editor.editQueued('ses_a', 'msg_q1')).toEqual({
+            ok: true,
+            text: 'Look at this',
+            item: 'msg_q1',
+            context: [copy(item)],
+          });
+          expect(checked).toEqual([[item]]);
+          expect(calls).toEqual([
+            ['restore', 1],
+            ['cancelInbox', 'ses_a', 'msg_q1'],
+          ]);
+          expect(store.inbox('ses_a')).toEqual([]);
+        },
+      );
+
+      it('n: files, a folder, lines and subagents come back in their order, files first', async () => {
+        working();
+        enqueue('msg_q1', '', {
+          agents: [{ name: 'explore' }, { name: 'review' }],
+          files: [
+            fileOf(1),
+            { mime: 'application/x-directory', source: { type: 'uri', uri: 'file:///w/src' } },
+            { source: { type: 'uri', uri: 'file:///w/b.ts?start=7&end=7' } },
+          ],
+        });
+        const items: ContextItem[] = [
+          fileItem(1),
+          { kind: 'folder', uri: 'file:///w/src', label: 'file:///w/src' },
+          {
+            kind: 'selection',
+            uri: 'file:///w/b.ts',
+            label: 'file:///w/b.ts?start=7&end=7',
+            start: 7,
+            end: 7,
+          },
+          { kind: 'agent', name: 'explore', label: 'explore' },
+          { kind: 'agent', name: 'review', label: 'review' },
+        ];
+        // A message of attachments only gives back an empty text and its chips.
+        expect(await editor.editQueued('ses_a', 'msg_q1')).toEqual({
+          ok: true,
+          text: '',
+          item: 'msg_q1',
+          context: items.map(copy),
+        });
+        expect(checked).toEqual([items]);
+      });
+
+      it('very large: 100 files are checked at once and all come back', async () => {
+        working();
+        enqueue('msg_q1', 'Many', { files: files(100) });
+        const outcome = await editor.editQueued('ses_a', 'msg_q1');
+        const items = Array.from({ length: 100 }, (_, i) => fileItem(i));
+        expect(outcome).toEqual({
+          ok: true,
+          text: 'Many',
+          item: 'msg_q1',
+          context: items.map(copy),
+        });
+        expect(calls).toEqual([
+          ['restore', 100],
+          ['cancelInbox', 'ses_a', 'msg_q1'],
+        ]);
+      });
+
+      const notRestorable: [string, Json][] = [
+        [
+          'an http link',
+          { files: [{ source: { type: 'uri', uri: 'https://example.com/a.png' } }] },
+        ],
+        [
+          'a data: URI',
+          { files: [{ source: { type: 'uri', uri: 'data:text/plain;base64,aGk=' } }] },
+        ],
+        ['an inline image with no URI', { files: [{ mime: 'image/png', data: 'aGk=' }] }],
+        ['a file URI without a path', { files: [{ source: { type: 'uri', uri: 'file:///' } }] }],
+        [
+          'a URI of 4,097 characters',
+          { files: [{ source: { type: 'uri', uri: `file:///${'u'.repeat(4089)}` } }] },
+        ],
+        ['a skill only', { skills: [{ id: 'skill_a', name: 'review' }] }],
+        ['a file and a skill', { files: [fileOf(0)], skills: [{ id: 'skill_a' }] }],
+        ['an array of an unknown kind', { widgets: [{ id: 'w1' }] }],
+        ['101 files, 100 of them kept', { files: files(101) }],
+        ['200 files', { files: files(200) }],
+        [
+          '100 files and a subagent, more than one message holds',
+          { files: files(100), agents: [{ name: 'explore' }] },
+        ],
+      ];
+
+      it.each(notRestorable)(
+        'a message with %s is refused before anything is checked or removed: it can only be removed',
+        async (_name, payload) => {
+          working();
+          enqueue('msg_q1', 'Look at this', payload);
+          expect(await editor.editQueued('ses_a', 'msg_q1')).toEqual({
+            ok: false,
+            error: refusal,
+            item: 'msg_q1',
+          });
+          expect(checked).toEqual([]);
+          expect(calls).toEqual([]);
+          expect(store.inbox('ses_a').map((item) => item.id)).toEqual(['msg_q1']);
+          // Remove still works.
+          expect(await editor.removeQueued('ses_a', 'msg_q1')).toEqual({
+            ok: true,
+            item: 'msg_q1',
+          });
+        },
+      );
+
+      it('without the check, a message with a file is refused and nothing is removed', async () => {
+        working();
+        enqueue('msg_q1', 'Look at this', { files: [fileOf(0)] });
         expect(await actions.editQueued('ses_a', 'msg_q1')).toEqual({
           ok: false,
-          error: 'A message with attachments can only be removed for now, not edited.',
+          error: refusal,
           item: 'msg_q1',
         });
         expect(calls).toEqual([]);
         expect(store.inbox('ses_a').map((item) => item.id)).toEqual(['msg_q1']);
-        // Remove still works.
-        expect(await actions.removeQueued('ses_a', 'msg_q1')).toEqual({ ok: true, item: 'msg_q1' });
-      },
-    );
+      });
+
+      it('a file fails the check: refused, nothing removed; once it passes, the Edit works', async () => {
+        working();
+        enqueue('msg_q1', 'Look at this', { files: files(2) });
+        refused.set('file:///w/1.ts', '1.ts is no file or folder in the workspace.');
+        expect(await editor.editQueued('ses_a', 'msg_q1')).toEqual({
+          ok: false,
+          error: '1.ts is no file or folder in the workspace. The message stays in the queue.',
+          item: 'msg_q1',
+        });
+        expect(calls).toEqual([['restore', 2]]);
+        expect(store.inbox('ses_a').map((item) => item.id)).toEqual(['msg_q1']);
+        // The file is back: the same message is edited, its chips are the copies of this check.
+        refused.clear();
+        calls = [];
+        expect(await editor.editQueued('ses_a', 'msg_q1')).toEqual({
+          ok: true,
+          text: 'Look at this',
+          item: 'msg_q1',
+          context: [fileItem(0), fileItem(1)].map(copy),
+        });
+        expect(calls).toEqual([
+          ['restore', 2],
+          ['cancelInbox', 'ses_a', 'msg_q1'],
+        ]);
+      });
+
+      it('the check passes, then the DELETE fails and the list still has it: nothing comes back', async () => {
+        working();
+        enqueue('msg_q1', 'Look at this', { files: files(1) });
+        failIds.add('msg_q1');
+        listed = [{ id: 'msg_q1' }];
+        expect(await editor.editQueued('ses_a', 'msg_q1')).toEqual({
+          ok: false,
+          error: 'The queued message was not removed. OpenCode reported: Failed',
+          item: 'msg_q1',
+        });
+        expect(calls).toEqual([
+          ['restore', 1],
+          ['cancelInbox', 'ses_a', 'msg_q1'],
+          ['inbox', 'ses_a'],
+        ]);
+      });
+
+      it('several fail the check: the count and the first, nothing removed', async () => {
+        working();
+        enqueue('msg_q1', 'Look at this', { files: files(30) });
+        refused.set('file:///w/3.ts', '3.ts is larger than 1 MB.');
+        refused.set('file:///w/20.ts', '20.ts is larger than 1 MB.');
+        expect(await editor.editQueued('ses_a', 'msg_q1')).toEqual({
+          ok: false,
+          error:
+            '2 attachments did not pass the check; the message stays in the queue. The first: 3.ts is larger than 1 MB.',
+          item: 'msg_q1',
+        });
+        expect(calls).toEqual([['restore', 30]]);
+      });
+
+      it('the check throws: refused, logged by type only, nothing removed', async () => {
+        working();
+        enqueue('msg_q1', 'Look at this', { files: files(1) });
+        checkError = new Error('EACCES /home/someone/secret.ts');
+        expect(await editor.editQueued('ses_a', 'msg_q1')).toEqual({
+          ok: false,
+          error: 'The attachments of this message could not be checked. It stays in the queue.',
+          item: 'msg_q1',
+        });
+        expect(warn.mock.calls).toEqual([
+          ['Checking the attachments of a queued message failed: Error'],
+        ]);
+        expect(calls).toEqual([['restore', 1]]);
+      });
+
+      it.each<[string, (recheck: ContextRecheck) => ContextRecheck]>([
+        ['leaves one out', (recheck) => ({ moved: recheck.moved.slice(1), failed: [] })],
+        [
+          'answers for another file',
+          (recheck) => ({
+            moved: recheck.moved.map((one, index) =>
+              index === 0 ? { item: fileItem(9), from: fileItem(9) } : one,
+            ),
+            failed: [],
+          }),
+        ],
+        [
+          'answers in another order',
+          (recheck) => ({ moved: [...recheck.moved].reverse(), failed: [] }),
+        ],
+      ])('a check that %s grants nothing and removes nothing', async (_name, change) => {
+        working();
+        enqueue('msg_q1', 'Look at this', { files: files(2) });
+        alter = change;
+        expect(await editor.editQueued('ses_a', 'msg_q1')).toEqual({
+          ok: false,
+          error: refusal,
+          item: 'msg_q1',
+        });
+        expect(calls).toEqual([['restore', 2]]);
+      });
+
+      it('delivered while it is checked: no DELETE, nothing comes back', async () => {
+        working();
+        enqueue('msg_q1', 'Look at this', { files: files(1) });
+        duringCheck = () =>
+          store.applyEvent(
+            ev('session.inbox.delivered', { sessionID: 'ses_a', inboxID: 'msg_q1' }),
+          );
+        expect(await editor.editQueued('ses_a', 'msg_q1')).toEqual({
+          ok: false,
+          error: 'This message is no longer queued.',
+          item: 'msg_q1',
+        });
+        expect(calls).toEqual([['restore', 1]]);
+      });
+
+      it('the connection goes while it is checked: no DELETE, nothing comes back', async () => {
+        working();
+        enqueue('msg_q1', 'Look at this', { files: files(1) });
+        duringCheck = () => {
+          client = undefined;
+        };
+        expect(await editor.editQueued('ses_a', 'msg_q1')).toEqual({
+          ok: false,
+          error: 'Not connected to OpenCode.',
+          item: 'msg_q1',
+        });
+        expect(calls).toEqual([['restore', 1]]);
+      });
+
+      it('delivered just before its DELETE: "sent before", no chips', async () => {
+        working();
+        enqueue('msg_q1', 'Look at this', { files: files(1) });
+        onCancel = (sessionID, inboxID) =>
+          store.applyEvent(ev('session.inbox.delivered', { sessionID, inboxID }));
+        expect(await editor.editQueued('ses_a', 'msg_q1')).toEqual({
+          ok: false,
+          error: 'The message was sent before it could be edited.',
+          item: 'msg_q1',
+        });
+      });
+
+      it('an outcome that is not certain: text and chips come back with the warning', async () => {
+        working();
+        enqueue('msg_q1', 'Look at this', { files: files(1), agents: [{ name: 'explore' }] });
+        onCancel = () => undefined;
+        const outcome = editor.editQueued('ses_a', 'msg_q1');
+        await vi.advanceTimersByTimeAsync(5000);
+        expect(await outcome).toEqual({
+          ok: true,
+          text: 'Look at this',
+          item: 'msg_q1',
+          context: [copy(fileItem(0)), { kind: 'agent', name: 'explore', label: 'explore' }],
+          warning: uncertain,
+        });
+      });
+
+      it('a second Edit while the first is checked is refused; the first goes on', async () => {
+        working();
+        enqueue('msg_q1', 'Look at this', { files: files(1) });
+        let release: () => void = () => undefined;
+        checkGate = new Promise<void>((resolve) => {
+          release = resolve;
+        });
+        const first = editor.editQueued('ses_a', 'msg_q1');
+        await vi.advanceTimersByTimeAsync(0);
+        expect(await editor.editQueued('ses_a', 'msg_q1')).toEqual({
+          ok: false,
+          error: 'This message is already being edited or removed.',
+          item: 'msg_q1',
+        });
+        release();
+        expect(await first).toEqual({
+          ok: true,
+          text: 'Look at this',
+          item: 'msg_q1',
+          context: [copy(fileItem(0))],
+        });
+        expect(checked).toHaveLength(1);
+      });
+    });
 
     it('Edit refuses a message of attachments only, without text: nothing is removed or duplicated (N4)', async () => {
       working();

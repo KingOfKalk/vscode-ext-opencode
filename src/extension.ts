@@ -82,6 +82,8 @@ export function activate(context: vscode.ExtensionContext): void {
     language: vscode.env.language,
     // The chips of a message, checked again before it is sent (SPEC-CHAT-09, #168).
     context: prepareSend,
+    // Edit of a queued message checks its files and subagents again before it removes it (#194).
+    restore: (items) => recheckContext(items),
   });
   const connectedClient = () =>
     instance.connection.status.state === 'connected' ? instance.connection.client : undefined;

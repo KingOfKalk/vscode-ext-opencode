@@ -2,6 +2,9 @@
 // OpenCode delivers one turn each after the running one, or holds after a Stop. Pure: no VS Code
 // API, no DOM; the actions, the view and the unit tests share it.
 import type { InboxItem } from '../store/model';
+import { storedContextItems } from './context';
+import { sentContextItems } from './contextItems';
+import type { ContextItem } from './protocol';
 
 /**
  * The messages of the inbox the queue shows, oldest first: the user's (sent from here, the TUI or
@@ -14,11 +17,31 @@ export function queuedItems(inbox: readonly InboxItem[]): InboxItem[] {
 
 /**
  * How many files, subagents and skills a queued message carries, chips sent with it included
- * (SPEC-CHAT-09). Edit refuses a message that has any: it would lose them (Edit gives back the text
- * only; chips need the host's grant, SPEC-CHAT-09), so such a message can only be removed.
+ * (SPEC-CHAT-09): what its row shows. Edit puts back only what `restorableAttachments` names.
  */
 export function attachmentCount(item: InboxItem): number {
   return item.attachments ?? 0;
+}
+
+/**
+ * The attachments of a queued message that Edit puts back as context chips (SPEC-CHAT-05, -09,
+ * #194): its files and subagents as the items they were sent as (`storedContextItems`: a folder by
+ * its type, lines by `?start=&end=`), but only when the store kept every attachment OpenCode
+ * counted (`attachments` equals the files and agents kept) and they are items the input box takes
+ * (`sentContextItems`: every file a `file:` URI, at most `MAX_CONTEXT_ITEMS`). Undefined when any
+ * cannot come back: a skill, an inline (`data:`) or `http` file, one past what the store kept (100
+ * each), more than one message holds; Edit then refuses the message, which can only be removed.
+ * None for a message without attachments. They come from OpenCode's inbox, which any client may
+ * have filled: nothing here is checked on disk or granted. Edit checks each again before anything
+ * is removed (`ActionDeps.restore`), and only the checked copies become chips.
+ */
+export function restorableAttachments(item: InboxItem): ContextItem[] | undefined {
+  const count = attachmentCount(item);
+  if (count === 0) return [];
+  const files = item.files ?? [];
+  const agents = item.agents ?? [];
+  if (files.length + agents.length !== count) return undefined;
+  return sentContextItems(storedContextItems(files, agents));
 }
 
 /**

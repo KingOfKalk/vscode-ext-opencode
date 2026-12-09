@@ -212,6 +212,8 @@ export type ViewConnectionState = ConnectionState | 'restricted';
  * unreleased 4): optional, set only where the step's model names a provider. A webview reads the
  * models of an answer by provider and ID; a step without it (an older host or record) is a model
  * of its own, and an older webview ignores the field. Saved state is unchanged.
+ * Still 4 with Edit of a queued message giving back its chips (`QueueStrings.editTooManyItems`;
+ * SPEC-CHAT-05, #194, unreleased 4): a new string; the chips come as an `addContext`.
  */
 export const PROTOCOL = 4;
 
@@ -254,8 +256,8 @@ export interface QueueStrings {
   /** "{0} attachment" and "{0} attachments": a message with files or subagents. */
   attachments: Plural;
   /**
-   * "Edit": the message goes back to the input box. Only for a message without files and
-   * subagents; a message with any can only be removed.
+   * "Edit": the message goes back to the input box, its files and subagents as chips (#194). A
+   * message with skills or with files the chips row cannot take can only be removed.
    */
   edit: string;
   /** "Remove". */
@@ -284,6 +286,11 @@ export interface QueueStrings {
   noText: string;
   /** "The draft would be too long: {0} characters at most.": Edit refuses, nothing is removed. */
   editTooLong: string;
+  /**
+   * "The input box would have too many context items: {0} at most.": Edit refuses before anything is
+   * removed when the chips row and the message's attachments together are more (#194).
+   */
+  editTooManyItems: string;
   /** "The input box is empty.": a choice of the held question without a draft. */
   emptyDraft: string;
 }

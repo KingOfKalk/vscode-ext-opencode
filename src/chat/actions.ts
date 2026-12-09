@@ -13,9 +13,11 @@ import { notifyText, safeType } from '../ui/safeText';
 import { CancelCascade } from './cancel';
 import type { PreparedContext } from './context';
 import { storedContextItems } from './context';
+import type { ContextRecheck } from './contextCommands';
+import { contextKey } from './contextItems';
 import { ABORTED } from './errors';
 import { type ContextItem, type HeldChoice, MAX_PROMPT_LENGTH } from './protocol';
-import { attachmentCount, queuedItems } from './queue';
+import { queuedItems, restorableAttachments } from './queue';
 
 export type ActionOutcome = { ok: true } | { ok: false; error: string };
 
@@ -34,13 +36,21 @@ export type QueueOutcome =
   { ok: true; item?: string } | { ok: false; error: string; item?: string };
 
 /**
- * How an Edit of a queued message ended: its text goes back to the draft. `warning`: it is not
- * certain the message was removed (it may have been sent), the user is told. Files and subagents do
- * not go back: a message with any is refused (SPEC-CHAT-05).
+ * How an Edit of a queued message ended: its text goes back to the draft, and `context`, its files
+ * and subagents as checked copies (`ActionDeps.restore`), to the chips row (SPEC-CHAT-05, -09,
+ * #194); never set when it had none. `warning`: it is not certain the message was removed (it may
+ * have been sent), the user is told; text and chips come back all the same. A message whose
+ * attachments cannot all come back is refused (`restorableAttachments`).
  */
 export type EditOutcome =
-  | { ok: true; text: string; item: string; warning?: string }
+  | { ok: true; text: string; item: string; context?: ContextItem[]; warning?: string }
   | { ok: false; error: string; item?: string };
+
+/**
+ * The check of the files and subagents of a queued message before Edit removes it (SPEC-CHAT-09,
+ * #194): `recheckContext` of chat/contextCommands.ts, the check of an add on disk.
+ */
+export type ContextRestorer = (items: readonly ContextItem[]) => Promise<ContextRecheck>;
 
 /** What the actions need of the API client. */
 export type ActionClient = Pick<
@@ -124,6 +134,11 @@ export interface ActionDeps {
   editWaitMs?: number;
   /** The check of context items; without it a message with items is refused. */
   context?: ContextPreparer;
+  /**
+   * The check of the files and subagents of a queued message that Edit puts back as chips
+   * (SPEC-CHAT-05, #194); without it Edit refuses a message that has any.
+   */
+  restore?: ContextRestorer;
 }
 
 /** The body of a prompt: the text, the files by URI and the agents (SPEC-CHAT-05, -09). */
@@ -576,8 +591,12 @@ export class ChatActionRunner {
 
   /**
    * SPEC-CHAT-05 "Edit" (F3 of #15): OpenCode cannot change an item, so Edit removes it and gives
-   * back its text for the draft. A message with files, subagents or skills is refused before anything is
-   * removed: no send path takes them yet, so Edit would lose them (they can be removed only). One
+   * back its text for the draft, and its files and subagents for the chips row (#194). Before
+   * anything is removed, each of them is checked again as an add is (`restore`): they come from
+   * OpenCode's inbox, which any client may have filled, and become grants of the chat editor. A
+   * message with an attachment that cannot come back (`restorableAttachments`: a skill, an inline
+   * or `http` file, more than the store kept) or that fails the check is refused and stays (it can
+   * be removed); only the checked copies go back. One
    * Edit or Remove per message at a time. The text is given back unless the message is confirmed
    * still queued (its removal failed and `GET .../inbox` lists it) or confirmed delivered (the
    * history has the user message of the same ID). A removal can come too late: `DELETE` of a
@@ -595,13 +614,8 @@ export class ChatActionRunner {
     if (!item) {
       return { ok: false, error: t('This message is no longer queued.'), ...named(inboxID) };
     }
-    if (attachmentCount(item) > 0) {
-      return {
-        ok: false,
-        error: t('A message with attachments can only be removed for now, not edited.'),
-        item: item.id,
-      };
-    }
+    const restorable = restorableAttachments(item);
+    if (restorable === undefined) return { ok: false, error: this.notRestorable(), item: item.id };
     if (this.wasGivenBack(sessionID, item.id)) {
       return {
         ok: false,
@@ -621,16 +635,82 @@ export class ChatActionRunner {
     }
     this.queueBusy.add(key);
     try {
-      return await this.edit(client, sessionID, item);
+      if (restorable.length === 0) return await this.edit(client, sessionID, item, []);
+      // Checked before the DELETE, which cannot be undone: a failure leaves the message queued.
+      const checked = await this.restoreContext(restorable);
+      if (!checked.ok) return { ok: false, error: checked.error, item: item.id };
+      // The check takes a while: the message may have gone (sent, or removed elsewhere), or the
+      // connection with it; then nothing is removed and nothing comes back.
+      const now = this.deps.client();
+      if (!now) return { ok: false, error: t('Not connected to OpenCode.'), item: item.id };
+      if (!this.queuedItem(sessionID, item.id)) {
+        return { ok: false, error: t('This message is no longer queued.'), item: item.id };
+      }
+      return await this.edit(now, sessionID, item, checked.items);
     } finally {
       this.queueBusy.delete(key);
     }
+  }
+
+  /** The refusal of an Edit whose attachments cannot all come back as chips (#194). */
+  private notRestorable(): string {
+    return this.deps.t(
+      'A message with skills or with files from outside the workspace can only be removed, not edited.',
+    );
+  }
+
+  /**
+   * The files and subagents of a queued message, checked again as an add is (`restore`, SPEC-CHAT-09,
+   * #194): the checked copies, in order, only when every one passed; else the error, which names the
+   * first that failed. Without `restore` none can come back.
+   */
+  private async restoreContext(
+    items: readonly ContextItem[],
+  ): Promise<{ ok: true; items: ContextItem[] } | { ok: false; error: string }> {
+    const { t, restore, log } = this.deps;
+    if (!restore) return { ok: false, error: this.notRestorable() };
+    let checked: ContextRecheck;
+    try {
+      checked = await restore(items);
+    } catch (error) {
+      log.warn(`Checking the attachments of a queued message failed: ${describe(error).type}`);
+      return {
+        ok: false,
+        error: t('The attachments of this message could not be checked. It stays in the queue.'),
+      };
+    }
+    const [first] = checked.failed;
+    if (first !== undefined) {
+      log.debug(`Edit: ${String(checked.failed.length)} attachments failed the check`);
+      return {
+        ok: false,
+        error:
+          checked.failed.length === 1
+            ? t('{0} The message stays in the queue.', first.error)
+            : t(
+                '{0} attachments did not pass the check; the message stays in the queue. The first: {1}',
+                checked.failed.length.toLocaleString(),
+                first.error,
+              ),
+      };
+    }
+    // Each one passed, once and in order; anything else grants nothing.
+    const { moved } = checked;
+    const whole =
+      moved.length === items.length &&
+      moved.every((one, index) => {
+        const asked = items[index];
+        return asked !== undefined && contextKey(one.from) === contextKey(asked);
+      });
+    if (!whole) return { ok: false, error: this.notRestorable() };
+    return { ok: true, items: moved.map((one) => one.item) };
   }
 
   private async edit(
     client: ActionClient,
     sessionID: string,
     item: InboxItem,
+    context: ContextItem[],
   ): Promise<EditOutcome> {
     const { t, store, log } = this.deps;
     // Watched from before the call: the event may come before its response.
@@ -705,9 +785,13 @@ export class ChatActionRunner {
       };
     }
     const text = item.text ?? '';
-    return warning === undefined
-      ? { ok: true, text, item: item.id }
-      : { ok: true, text, item: item.id, warning };
+    return {
+      ok: true,
+      text,
+      item: item.id,
+      ...(context.length > 0 ? { context } : {}),
+      ...(warning === undefined ? {} : { warning }),
+    };
   }
 
   /**

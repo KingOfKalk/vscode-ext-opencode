@@ -1024,6 +1024,135 @@ describe('ChatEditors', () => {
         expect(editors.sessionIDs).toEqual([]);
       });
 
+      describe('Edit gives back the checked chips (#194)', () => {
+        const items: ContextItem[] = [
+          { kind: 'file', uri: 'file:///work/a.ts', label: 'a.ts', sensitive: true },
+          { kind: 'selection', uri: 'file:///work/b.ts', label: 'b.ts', start: 3, end: 9 },
+          { kind: 'folder', uri: 'file:///work/src', label: 'src', ignored: true },
+          { kind: 'agent', name: 'explore', label: 'explore' },
+        ];
+        const many = Array.from({ length: 100 }, (_, i): ContextItem => ({
+          kind: 'file',
+          uri: `file:///work/f${String(i)}.ts`,
+          label: `f${String(i)}.ts`,
+        }));
+        const adds = (index = 0) =>
+          posted(panel(index)).filter((message) => message.type === 'addContext');
+
+        it.each([
+          ['1', items.slice(0, 1)],
+          ['n', items],
+          ['100', many],
+        ])(
+          '%s: after the draft, one numbered add; a send passes with them',
+          async (_name, context) => {
+            await openers.open('ses_a');
+            panel().receive({ type: 'ready' });
+            queue.editQueued.mockResolvedValueOnce({
+              ok: true,
+              text: 'queued text',
+              item: 'msg_q1',
+              context,
+            });
+            const before = posted(panel()).length;
+            await mock.commands.get(COMMANDS.queueEdit)?.('ses_a', { item: 'msg_q1' });
+            expect(
+              posted(panel())
+                .slice(before)
+                .filter((message) => ['addDraft', 'addContext', 'result'].includes(message.type))
+                .map((message) => message.type),
+            ).toEqual(['addDraft', 'addContext', 'result']);
+            expect(adds()).toEqual([
+              {
+                type: 'addContext',
+                protocol: PROTOCOL,
+                items: context,
+                seq: expect.any(Number) as number,
+              },
+            ]);
+            // They are grants of this chat editor now: a send with them goes.
+            panel().receive({
+              type: 'send',
+              sessionID: 'ses_a',
+              text: 'queued text',
+              contextItems: context,
+            });
+            await settle();
+            expect(actions.send.mock.calls).toEqual([['ses_a', 'queued text', context]]);
+          },
+        );
+
+        it('0: no chips, no add; a failed Edit adds none either', async () => {
+          await openers.open('ses_a');
+          panel().receive({ type: 'ready' });
+          await mock.commands.get(COMMANDS.queueEdit)?.('ses_a', { item: 'msg_q1' });
+          queue.editQueued.mockResolvedValueOnce({
+            ok: false,
+            error: 'a.ts is gone. The message stays in the queue.',
+            item: 'msg_q1',
+          });
+          await mock.commands.get(COMMANDS.queueEdit)?.('ses_a', { item: 'msg_q1' });
+          expect(adds()).toEqual([]);
+          // A chip no Edit gave back is no grant: the send is refused.
+          panel().receive({
+            type: 'send',
+            sessionID: 'ses_a',
+            text: 'Look',
+            contextItems: items.slice(0, 1),
+          });
+          await settle();
+          expect(actions.send).not.toHaveBeenCalled();
+        });
+
+        it('an uncertain Edit gives back the chips with the warning', async () => {
+          await openers.open('ses_a');
+          panel().receive({ type: 'ready' });
+          queue.editQueued.mockResolvedValueOnce({
+            ok: true,
+            text: 'maybe sent',
+            item: 'msg_q1',
+            context: items,
+            warning: 'Not certain.',
+          });
+          await mock.commands.get(COMMANDS.queueEdit)?.('ses_a', { item: 'msg_q1' });
+          expect(adds()).toHaveLength(1);
+          expect(mock.notifications).toEqual([
+            { kind: 'warning', message: 'Not certain.', items: [] },
+          ]);
+        });
+
+        it('an Edit while its chat editor is closed gives them to the one opened again', async () => {
+          await openers.open('ses_a');
+          panel().receive({ type: 'ready' });
+          let finish: (outcome: EditOutcome) => void = () => undefined;
+          queue.editQueued.mockReturnValueOnce(
+            new Promise((resolve) => {
+              finish = resolve;
+            }),
+          );
+          const edit = mock.commands.get(COMMANDS.queueEdit)?.('ses_a', { item: 'msg_q1' });
+          await settle();
+          panel(0).dispose();
+          finish({ ok: true, text: 'kept text', item: 'msg_q1', context: items });
+          await edit;
+          expect(editors.sessionIDs).toEqual(['ses_a']);
+          panel(1).receive({ type: 'ready' });
+          await settle();
+          expect(adds(1)).toEqual([
+            { type: 'addContext', protocol: PROTOCOL, items, seq: expect.any(Number) as number },
+          ]);
+          expect(adds(0)).toEqual([]);
+          panel(1).receive({
+            type: 'send',
+            sessionID: 'ses_a',
+            text: 'kept text',
+            contextItems: items,
+          });
+          await settle();
+          expect(actions.send.mock.calls).toEqual([['ses_a', 'kept text', items]]);
+        });
+      });
+
       it('Send all and Remove held and send have the chat editor post its draft with the choice', async () => {
         await openers.open('ses_a');
         panel().receive({ type: 'ready' });

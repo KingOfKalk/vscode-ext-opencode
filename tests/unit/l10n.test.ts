@@ -97,6 +97,8 @@ const ALWAYS_PLURAL: Record<string, string> = {
     '"1 of these files": the noun names the group of two or more',
   '{0} other files lost their unsaved changes too ({1}); Undo in their editors brings them back.':
     'the branch for two or more; one has its own text',
+  '{0} attachments did not pass the check; the message stays in the queue. The first: {1}':
+    'the branch for two or more; one says its own text',
   '{0} items were not added. The first: {1}': 'the branch for two or more; one says its own text',
   '{0} items were not added in this chat editor and do not go along. They stay here. The first: {1}':
     'the branch for two or more; one says its own text',
