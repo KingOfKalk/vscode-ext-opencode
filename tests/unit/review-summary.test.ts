@@ -18,6 +18,8 @@ import {
   type StoredReview,
 } from '../../src/review/states';
 import {
+  MAX_PENDING_TASKS,
+  MAX_SEEN_TASKS,
   placementOf,
   type SummaryStore,
   TASK_START_SLACK_MS,
@@ -378,6 +380,86 @@ describe('the task of a task end (SPEC-CHG-10)', () => {
     await settle();
     expect(tasks(store)).toEqual({ msg_u1: { at: 1_000_000 } });
     expect(flagged(store)).toBe(true);
+  });
+
+  it('R2-1: a change of the root while the names wait keeps the flag: it is set once', async () => {
+    const { store, summary } = setup();
+    store.turns.set('ses_a', [indexed(UNKNOWN_TURN, 100, ['a.ts'])]);
+    expect(summary.ended('ses_a', 100)).toBe(true);
+    await settle();
+    // A metadata update, say; the naming still waits.
+    store.emit(['ses_a']);
+    await settle();
+    expect(flagged(store)).toBe(true);
+    store.turns.set('ses_a', [indexed('msg_u1', 100, ['a.ts'])]);
+    store.emit(['ses_a']);
+    await settle();
+    expect(tasks(store)).toEqual({ msg_u1: { at: 1_000_000 } });
+    expect(store.flagSets).toEqual([{ id: 'ses_a', on: true }]);
+  });
+
+  it('R2-6: two task ends that wait for names give two records', async () => {
+    const { store, summary } = setup();
+    store.turns.set('ses_a', [indexed(UNKNOWN_TURN, 100, ['a.ts'])]);
+    summary.ended('ses_a', 100);
+    await settle();
+    store.turns.set('ses_a', [
+      indexed(UNKNOWN_TURN, 100, ['a.ts']),
+      indexed(UNKNOWN_TURN, 200, ['b.ts']),
+    ]);
+    summary.ended('ses_a', 200);
+    await settle();
+    expect(tasks(store)).toEqual({});
+    store.turns.set('ses_a', [indexed('msg_u1', 100, ['a.ts']), indexed('msg_u2', 200, ['b.ts'])]);
+    store.emit(['ses_a']);
+    await settle();
+    expect(tasks(store)).toEqual({ msg_u1: { at: 1_000_000 }, msg_u2: { at: 1_000_000 } });
+  });
+
+  it.each([
+    [1, 1],
+    [MAX_PENDING_TASKS, MAX_PENDING_TASKS],
+    [MAX_PENDING_TASKS + 1, MAX_PENDING_TASKS],
+  ])(
+    'R2-6: %i task ends that wait for names give %i records (the newest two become one)',
+    async (ends, records) => {
+      const { store, summary } = setup();
+      const ats = Array.from({ length: ends }, (_, i) => 100 * (i + 1));
+      for (const [i, at] of ats.entries()) {
+        store.turns.set(
+          'ses_a',
+          ats.slice(0, i + 1).map((one) => indexed(UNKNOWN_TURN, one, ['a.ts'])),
+        );
+        summary.ended('ses_a', at);
+      }
+      await settle();
+      expect(tasks(store)).toEqual({});
+      const ids = ats.map((_, i) => `msg_u${String(i).padStart(2, '0')}`);
+      store.turns.set(
+        'ses_a',
+        ats.map((at, i) => indexed(ids[i] ?? '', at, ['a.ts'])),
+      );
+      store.emit(['ses_a']);
+      await settle();
+      expect(Object.keys(tasks(store))).toHaveLength(records);
+      if (ends > MAX_PENDING_TASKS) {
+        expect(tasks(store)[ids[ends - 2] ?? '']?.to).toBe(ids[ends - 1]);
+      }
+    },
+  );
+
+  it('R2-5: a task whose set is resolved at its end says "finished" and sets no flag', async () => {
+    const { store, review, summary } = setup({
+      metadata: {
+        [REVIEW_KEY]: { turns: { msg_u1: { at: 100, files: { 'a.ts': 'accepted' } } } },
+      },
+    });
+    store.turns.set('ses_a', [indexed('msg_u1', 100, ['a.ts'])]);
+    review.set('ses_a', 'msg_u1', [change('a.ts')]);
+    expect(summary.ended('ses_a', 100)).toBe(false);
+    expect(flagged(store)).toBe(false);
+    await settle();
+    expect(store.flagSets.filter((set) => set.on)).toEqual([]);
   });
 
   it('"None": the record and the block, no flag', async () => {
@@ -862,6 +944,111 @@ describe('where a task result shows', () => {
     for (let i = 0; i < 50; i++) await settle();
     expect(review.viewReads).toEqual(['msg_u1', 'msg_u3']);
     expect(renders).toBeLessThan(10);
+  });
+
+  it('R2-2: a read that ends while the result waits to be sent again: its rows stay when the cache lets them go', async () => {
+    const { store, review, summary } = setup();
+    store.turns.set('ses_a', [indexed('msg_u1', 1, ['a.ts'])]);
+    summary.ended('ses_a', 1);
+    store.turns.set('ses_a', [indexed('msg_u1', 1, ['a.ts']), indexed('msg_u3', 3, ['b.ts'])]);
+    summary.ended('ses_a', 3);
+    await settle();
+    review.cached.clear();
+    // The manager: the first view starts a read that ends later; the cache holds one set.
+    const lists: Record<string, Change[]> = {
+      msg_u1: paths(10, 'a').map((path) => change(path)),
+      msg_u3: paths(10, 'b').map((path) => change(path)),
+    };
+    const view = review.viewChanges;
+    review.viewChanges = (sessionID: string, key: string) => {
+      if (!review.cached.has(key)) {
+        queueMicrotask(() => {
+          review.cached.clear();
+          review.set(sessionID, key, lists[key] ?? []);
+          review.emit(sessionID, key);
+        });
+        return { state: 'loading' as const, files: [] };
+      }
+      return view(sessionID, key);
+    };
+    const placement = (from: string) => ({ task: { from, at: 1 }, key: from });
+    expect(summary.view('ses_a', placement('msg_u1')).state).toBe('loading');
+    expect(summary.view('ses_a', placement('msg_u3')).state).toBe('loading');
+    // Both reads end before the chat editor sends again: the second let the first go.
+    await settle();
+    expect(review.cached.has('msg_u1')).toBe(false);
+    const again = summary.view('ses_a', placement('msg_u1'), undefined, { again: true });
+    expect(again.state).toBe('ready');
+    expect(again.files).toHaveLength(10);
+  });
+
+  it("R2-3: another window's states show on a result whose rows the cache let go", async () => {
+    const { store, review, summary } = setup();
+    store.turns.set('ses_a', [indexed('msg_u1', 1, ['a.ts'])]);
+    review.set('ses_a', 'msg_u1', [change('a.ts'), change('b.ts')]);
+    summary.ended('ses_a', 1);
+    await settle();
+    const placement = { task: { from: 'msg_u1', at: 1 }, key: 'msg_u1' };
+    summary.view('ses_a', placement);
+    review.cached.delete('msg_u1');
+    const heard: (string | undefined)[] = [];
+    summary.onDidChange((_sessionID, key) => heard.push(key));
+    // Another window accepts a.ts: only the metadata changes, the manager holds no set to tell of.
+    const metadata = store.metadata('ses_a') as Record<string, Json>;
+    store.setMetadata('ses_a', {
+      ...metadata,
+      [REVIEW_KEY]: {
+        ...(metadata[REVIEW_KEY] as Record<string, Json>),
+        turns: { msg_u1: { at: 1, files: { 'a.ts': 'accepted' } } },
+      },
+    });
+    await settle();
+    expect(heard).toEqual(['msg_u1']);
+    const again = summary.view('ses_a', placement, undefined, { again: true });
+    expect(again.files.map((file) => file.state)).toEqual(['accepted', 'unreviewed']);
+  });
+
+  it.each([0, 1, MAX_SEEN_TASKS, MAX_SEEN_TASKS + 1])(
+    'the rows seen: %i results, at most MAX_SEEN_TASKS kept (the oldest goes)',
+    (count) => {
+      const { review, summary } = setup();
+      const keys = Array.from({ length: count }, (_, i) => `msg_${String(i).padStart(4, '0')}`);
+      const placement = (key: string) => ({ task: { from: key, at: 1 }, key });
+      for (const key of keys) {
+        review.set('ses_a', key, [change(`${key}.ts`)]);
+        summary.view('ses_a', placement(key));
+      }
+      review.cached.clear();
+      const kept = keys.filter(
+        (key) =>
+          summary.view('ses_a', placement(key), undefined, { again: true }).files.length === 1,
+      );
+      expect(kept).toEqual(count > MAX_SEEN_TASKS ? keys.slice(1) : keys);
+      // None seen: a result sent again without a read shows it is not read yet.
+      expect(summary.view('ses_a', placement('msg_none'), undefined, { again: true }).state).toBe(
+        'loading',
+      );
+    },
+  );
+
+  it('the rows seen go when a chat editor of the session closes, and with a task a commit drops', async () => {
+    const { store, review, summary } = setup();
+    store.turns.set('ses_a', [indexed('msg_u1', 1, ['a.ts'])]);
+    review.set('ses_a', 'msg_u1', [change('a.ts')]);
+    summary.ended('ses_a', 1);
+    await settle();
+    const placement = { task: { from: 'msg_u1', at: 1 }, key: 'msg_u1' };
+    const again = () => summary.view('ses_a', placement, undefined, { again: true });
+    summary.view('ses_a', placement);
+    review.cached.clear();
+    expect(again().files).toHaveLength(1);
+    summary.forget('ses_a');
+    expect(again().files).toHaveLength(0);
+    review.set('ses_a', 'msg_u1', [change('a.ts')]);
+    summary.view('ses_a', placement);
+    review.cached.clear();
+    store.emit([], [{ sessionID: 'ses_a', to: 'msg_u1' }]);
+    expect(again().files).toHaveLength(0);
   });
 
   it('sizes of binary rows: the first 50 only, all after Show all (#249)', async () => {

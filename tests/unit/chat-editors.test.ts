@@ -6423,6 +6423,7 @@ describe('ChatEditors', () => {
           sessionID === 'ses_a' && from === 'msg_1' && to === 'msg_5',
         acceptAll: vi.fn<(...args: unknown[]) => Promise<void>>(() => Promise.resolve()),
         discardAll: vi.fn<(...args: unknown[]) => Promise<void>>(() => Promise.resolve()),
+        forget: vi.fn<(sessionID: string) => void>(),
         onDidChange: (listener: (sessionID: string, key?: string) => void) => {
           tasksChanged = listener;
           return { dispose: () => (tasksChanged = undefined) };
@@ -6598,6 +6599,29 @@ describe('ChatEditors', () => {
             .flatMap((patch) => patch.messages ?? []),
         ).toEqual([]);
         expect(tasks.view.mock.calls.length).toBe(calls);
+      });
+
+      it("review 2: the revisions of rows' keys no result shows any more go; closing the editor frees the rows seen", () => {
+        const revisions = () =>
+          (
+            editors as unknown as {
+              panels: Map<string, { taskRevision: ReadonlyMap<string, number> }>;
+            }
+          ).panels.get('ses_a')?.taskRevision;
+        view = { ...view, unresolved: 0 };
+        tasksChanged?.('ses_a', KEY);
+        tasksChanged?.('ses_a', 'msg_9');
+        vi.advanceTimersByTime(PATCH_INTERVAL_MS);
+        expect([...(revisions()?.keys() ?? [])]).toEqual([KEY]);
+        const placements = tasks.placements.getMockImplementation();
+        tasks.placements.mockImplementation(() => new Map());
+        tasksChanged?.('ses_a');
+        vi.advanceTimersByTime(PATCH_INTERVAL_MS);
+        expect(revisions()?.size).toBe(0);
+        if (placements) tasks.placements.mockImplementation(placements);
+        tasks.forget.mockClear();
+        chat.dispose();
+        expect(tasks.forget).toHaveBeenCalledWith('ses_a');
       });
 
       it("a turn or `to` with the separator of a rows' key runs nothing (review 1)", async () => {

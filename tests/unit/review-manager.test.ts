@@ -2487,6 +2487,36 @@ describe('a task of several user turns: the range read (SPEC-CHG-10, #235)', () 
     expect(state('a.ts')).toBe('unreviewed');
   });
 
+  it('R2-4: a turn of the task that left the index and the cache keeps the states it has: accepted stays accepted', async () => {
+    const { review } = await threeTurns();
+    review.changes('ses_a', KEY);
+    await vi.advanceTimersByTimeAsync(COALESCE_MS);
+    // msg_u2z: a turn of the range neither the index nor the cache knows any more (the index's cap).
+    apply(
+      ev('session.metadata.updated', {
+        sessionID: 'ses_a',
+        metadata: {
+          [REVIEW_KEY]: {
+            turns: {
+              msg_u2z: {
+                at: 2,
+                files: { 'e.ts': 'accepted', 'f.ts': 'discarded', 'c.ts': 'accepted' },
+              },
+              msg_u4: { at: 4, files: { 'g.ts': 'accepted' } },
+            },
+          },
+        },
+      }),
+    );
+    const state = review.statesOf('ses_a', KEY);
+    expect(state('e.ts')).toBe('accepted');
+    expect(state('f.ts')).toBe('discarded');
+    // msg_u3 lists c.ts and has no state: still to review.
+    expect(state('c.ts')).toBe('unreviewed');
+    // A turn after the range is no part of it.
+    expect(state('g.ts')).toBe('unreviewed');
+  });
+
   it('a commit from inside the task drops the range; one after it keeps it, to be read again', async () => {
     const { review } = await threeTurns();
     review.changes('ses_a', KEY);

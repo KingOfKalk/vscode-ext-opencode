@@ -64,6 +64,16 @@ export const TASK_START_SLACK_MS = 1_000;
 /** The rows of this many task results are kept for a view sent again (review 1, I2). */
 export const MAX_SEEN_TASKS = 200;
 
+/** The task ends per root that wait for the names of their turns at most (review 2, R2-6). */
+export const MAX_PENDING_TASKS = 10;
+
+/** A task end that waits for the names of its turns: its turns' window, and whether it waits. */
+interface PendingTask {
+  lo: number;
+  hi: number;
+  waits: boolean;
+}
+
 /** What the summary reads of the session store (`SessionStore` has all of it). */
 export interface SummaryStore {
   session(id: string): SessionRecord | undefined;
@@ -154,6 +164,11 @@ export interface TaskPlacement {
 }
 
 const NO_PATHS: ReadonlySet<string> = new Set();
+/** The rows a task result shows before its first read gives any. */
+const NOT_READ: { state: ViewTaskResult['state']; files: ViewChange[] } = {
+  state: 'loading',
+  files: [],
+};
 
 /**
  * The task's turns of a history (#235): the turn of `from`, the turns up to `to`, and the turns a
@@ -201,9 +216,12 @@ export class TaskResults implements TaskLookup {
   private readonly news = new Set<string>();
   /**
    * Task ends whose turns were not all named yet (the manager's naming waits after a failure):
-   * recorded once they are (review 1, M2). The window of each root, merged.
+   * recorded once they are (review 1, M2), each on its own (review 2, R2-6), at most
+   * `MAX_PENDING_TASKS` per root. `waits`: the task end set the flag, which stays meanwhile (R2-1).
    */
-  private readonly pending = new Map<string, { lo: number; hi: number }>();
+  private readonly pending = new Map<string, PendingTask[]>();
+  /** The metadata each root's task results last saw: new states of another window (R2-3). */
+  private readonly metadataSeen = new Map<string, Json | undefined>();
   /** What the listeners last heard of each root: they hear again only of a change (review 1, I2). */
   private readonly told = new Map<string, string>();
   /** The rows each task result showed last, by session and rows' key: at most `MAX_SEEN_TASKS`. */
@@ -272,48 +290,75 @@ export class TaskResults implements TaskLookup {
       this.deps.mode(rootID) === 'perTask' &&
       !this.reverted(rootID, turns[0]?.id ?? '');
     if (turns.some((turn) => isUnnamed(turn.id))) {
-      // The flag first (the notifier decides right after this), the record once the turns have names.
+      // The flag first (the notifier decides right after this), the record once the turns have
+      // names; the flag stays meanwhile (review 2, R2-1).
+      this.wait(rootID, { ...window, waits });
       if (waits) this.announce(rootID, () => this.deps.store.setFlag(rootID, 'review', true));
-      this.wait(rootID, window);
       void this.deps.review.nameNow(rootID).then(
         () => this.retry(rootID),
         () => this.retry(rootID),
       );
       return waits;
     }
-    this.record(rootID, window);
-    return waits;
+    const from = this.record(rootID, window, true);
+    if (!waits || from === undefined) return false;
+    // Whether this task still waits once its record is in: its set may be resolved already, so
+    // that no flag was set (review 2, R2-5).
+    const task = this.tasksOf(rootID).find((one) => one.from === from);
+    return task !== undefined && this.taskOpen(rootID, task, this.reviewOf(rootID));
   }
 
-  /** Keeps a task end whose turns have no names yet (merged with one that waits already). */
-  private wait(rootID: string, window: { lo: number; hi: number }): void {
-    const before = this.pending.get(rootID);
-    this.pending.set(
-      rootID,
-      before ? { lo: Math.min(before.lo, window.lo), hi: Math.max(before.hi, window.hi) } : window,
-    );
+  /**
+   * Keeps a task end whose turns have no names yet, apart from those that wait already (R2-6):
+   * past `MAX_PENDING_TASKS`, the newest two become one.
+   */
+  private wait(rootID: string, task: PendingTask): void {
+    const tasks = this.pending.get(rootID) ?? [];
+    tasks.push(task);
+    if (tasks.length > MAX_PENDING_TASKS) {
+      const last = tasks.pop();
+      const before = tasks.at(-1);
+      if (last && before) {
+        before.lo = Math.min(before.lo, last.lo);
+        before.hi = Math.max(before.hi, last.hi);
+        before.waits ||= last.waits;
+      }
+    }
+    this.pending.set(rootID, tasks);
   }
 
-  /** Records a task end that waited for names, once every turn of its window has one. */
+  /** Records each task end that waited for names, once every turn of its window has one. */
   private retry(rootID: string): void {
-    const window = this.pending.get(rootID);
-    if (!window || this.disposed) return;
+    const tasks = this.pending.get(rootID);
+    if (!tasks || this.disposed) return;
     if (!this.deps.store.session(rootID)) {
       this.pending.delete(rootID);
       return;
     }
-    const unnamed = this.deps.store
-      .reviewTurns(rootID)
-      .some((turn) => turn.at >= window.lo && turn.at <= window.hi && isUnnamed(turn.id));
+    const turns = this.deps.store.reviewTurns(rootID);
     // The naming waits (a failure a moment ago): tried again with the next change of the root.
-    if (unnamed) return;
-    this.pending.delete(rootID);
-    this.record(rootID, window);
+    const named = tasks.filter(
+      (task) =>
+        !turns.some((turn) => turn.at >= task.lo && turn.at <= task.hi && isUnnamed(turn.id)),
+    );
+    if (named.length === 0) return;
+    const left = tasks.filter((task) => !named.includes(task));
+    if (left.length > 0) this.pending.set(rootID, left);
+    else this.pending.delete(rootID);
+    // The notifier heard of these task ends already: no news.
+    for (const task of named) this.record(rootID, task, false);
   }
 
-  /** The task of the root's index turns in the window: its record, the read, the flag. */
-  private record(rootID: string, window: { lo: number; hi: number }): void {
-    if (this.disposed || !this.deps.store.session(rootID)) return;
+  /**
+   * The task of the root's index turns in the window: its record, the read, the flag (`announce`:
+   * as news of a task end). Its `from`, if it has a user turn.
+   */
+  private record(
+    rootID: string,
+    window: { lo: number; hi: number },
+    announce: boolean,
+  ): string | undefined {
+    if (this.disposed || !this.deps.store.session(rootID)) return undefined;
     const turns = this.deps.store
       .reviewTurns(rootID)
       .filter((turn) => turn.at >= window.lo && turn.at <= window.hi && !isUnnamed(turn.id));
@@ -322,7 +367,7 @@ export class TaskResults implements TaskLookup {
     const last = user.at(-1);
     if (!first || !last) {
       this.refresh(rootID);
-      return;
+      return undefined;
     }
     const to = last.id === first.id ? undefined : last.id;
     // Root turns a subagent's result started after the last user turn: no diff of the task names
@@ -357,9 +402,11 @@ export class TaskResults implements TaskLookup {
     );
     // The combined set: the turn's entry, or the range read.
     this.deps.review.changes(rootID, rangeKey(first.id, to));
-    if (named) this.announce(rootID, () => this.refresh(rootID, true));
+    if (named && announce) this.announce(rootID, () => this.refresh(rootID, true));
+    else if (named) this.refresh(rootID, true);
     else this.refresh(rootID);
     this.emit(rootID);
+    return first.id;
   }
 
   /** Runs `set`, a flag a task end sets: the notifier tells of it (`reviewNews`). */
@@ -474,9 +521,12 @@ export class TaskResults implements TaskLookup {
     const read = options.again === true ? review.peekChanges(sessionID, key) : undefined;
     const view =
       options.again === true ? (read ?? this.seen.get(seen)) : review.viewChanges(sessionID, key);
-    if (view && view !== this.seen.get(seen)) {
+    // Kept from the first show on, also before a read gives rows: a read that ends updates it
+    // (review 2, R2-2). A result sent again keeps only what it has, so that it lets no other go.
+    const kept = view ?? this.seen.get(seen) ?? (options.again === true ? undefined : NOT_READ);
+    if (kept && kept !== this.seen.get(seen)) {
       this.seen.delete(seen);
-      this.seen.set(seen, view);
+      this.seen.set(seen, kept);
       while (this.seen.size > MAX_SEEN_TASKS) {
         const oldest = this.seen.keys().next().value;
         if (oldest === undefined) break;
@@ -672,26 +722,28 @@ export class TaskResults implements TaskLookup {
   /** Whether a task of the root waits for review; writes `done` for those found resolved. */
   private open(rootID: string): boolean {
     const review = this.reviewOf(rootID);
-    let open = false;
-    for (const task of this.tasksOf(rootID)) {
-      const stored = review.tasks[task.from];
-      if (task.done || (stored && taskDone(review, stored))) continue;
-      if (
-        stored === undefined &&
-        review.acceptedBefore !== undefined &&
-        task.at <= review.acceptedBefore
-      ) {
-        continue;
-      }
-      if (this.reverted(rootID, task.from)) continue;
-      const resolved = this.resolved(rootID, task, review);
-      if (resolved === true) {
-        this.writeDone(rootID, task);
-        continue;
-      }
-      open = true;
-    }
+    // A task end that set the flag and waits for the names of its turns (review 2, R2-1).
+    let open = this.pending.get(rootID)?.some((task) => task.waits) === true;
+    for (const task of this.tasksOf(rootID)) if (this.taskOpen(rootID, task, review)) open = true;
     return open;
+  }
+
+  /** Whether one task of the root waits for review; writes `done` if it is found resolved. */
+  private taskOpen(rootID: string, task: TaskRecord, review: StoredReview): boolean {
+    const stored = review.tasks[task.from];
+    if (task.done || (stored && taskDone(review, stored))) return false;
+    if (
+      stored === undefined &&
+      review.acceptedBefore !== undefined &&
+      task.at <= review.acceptedBefore
+    )
+      return false;
+    if (this.reverted(rootID, task.from)) return false;
+    if (this.resolved(rootID, task, review) === true) {
+      this.writeDone(rootID, task);
+      return false;
+    }
+    return true;
   }
 
   /**
@@ -747,6 +799,13 @@ export class TaskResults implements TaskLookup {
       for (const id of ids) {
         this.retry(id);
         this.refresh(id, true);
+        // New metadata may hold states another window set (review 2, R2-3): the results shown
+        // from the rows last seen hear of it, as the manager tells only of the sets it holds.
+        const metadata = this.deps.store.session(id)?.metadata;
+        if (this.metadataSeen.get(id) !== metadata) {
+          this.metadataSeen.set(id, metadata);
+          for (const key of this.seenKeys(id)) this.emit(id, key);
+        }
         // The listeners hear only of a change of the tasks or the flag (review 1, I2): a read or a
         // state of one task tells that task's result alone (`reviewChanged`).
         const now = this.told.get(id);
@@ -784,9 +843,29 @@ export class TaskResults implements TaskLookup {
           : last === undefined
             ? !isBefore(first, task.from) && !isBefore(task.to, first)
             : first === task.from && last === task.to;
-      if (inside) this.emit(sessionID, rangeKey(task.from, task.to));
+      if (!inside) continue;
+      const key = rangeKey(task.from, task.to);
+      // The rows a result shows keep up with each read while the cache holds them: a re-send after
+      // the cache let them go shows these, not the view of the first show (review 2, R2-2).
+      const seen = `${sessionID}\u0000${key}`;
+      const read = this.seen.has(seen) ? this.deps.review.peekChanges(sessionID, key) : undefined;
+      if (read) this.seen.set(seen, read);
+      this.emit(sessionID, key);
     }
     this.later(sessionID);
+  }
+
+  /** The rows' keys of the root's task results seen (`view`). */
+  private seenKeys(sessionID: string): string[] {
+    const prefix = `${sessionID}\u0000`;
+    return [...this.seen.keys()]
+      .filter((seen) => seen.startsWith(prefix))
+      .map((seen) => seen.slice(prefix.length));
+  }
+
+  /** A chat editor of the session closed: the rows its task results showed go (review 2). */
+  forget(sessionID: string): void {
+    for (const key of this.seenKeys(sessionID)) this.seen.delete(`${sessionID}\u0000${key}`);
   }
 
   private storeChanged(change: StoreChange): void {
@@ -805,8 +884,8 @@ export class TaskResults implements TaskLookup {
         this.live.delete(id);
         this.pending.delete(id);
         this.told.delete(id);
-        for (const key of [...this.seen.keys()])
-          if (key.startsWith(`${id}\u0000`)) this.seen.delete(key);
+        this.metadataSeen.delete(id);
+        this.forget(id);
         continue;
       }
       this.later(id);
@@ -829,9 +908,12 @@ export class TaskResults implements TaskLookup {
       if (!isBefore(task.from, to)) {
         patches.set(task.from, null);
         live?.delete(task.from);
+        this.seen.delete(`${sessionID}\u0000${rangeKey(task.from, task.to)}`);
         continue;
       }
       if (task.to === undefined || isBefore(task.to, to)) continue;
+      // Its rows' key changes with its `to`: the rows seen under the old one go (review 2).
+      this.seen.delete(`${sessionID}\u0000${rangeKey(task.from, task.to)}`);
       const last = users.filter((turn) => isBefore(task.from, turn.id)).at(-1)?.id;
       const patch: Exclude<TaskPatch, null> = { at: task.at };
       if (last !== undefined) patch.to = last;

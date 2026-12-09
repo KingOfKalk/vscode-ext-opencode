@@ -507,7 +507,7 @@ describe('the task result and the detector together (SPEC-CHG-06, #235, review 1
    * The notifier's wiring: the detector looks at every store change (so a flag a task end sets is
    * seen while it is news) and at the task-end hold; `told` is everything it would show.
    */
-  function wire() {
+  function wire(resolved = false) {
     const flagsOn: string[] = [];
     const summaryStore = {
       session: (id: string) => store.session(id),
@@ -525,8 +525,28 @@ describe('the task result and the detector together (SPEC-CHG-06, #235, review 1
       store: summaryStore,
       review: {
         changes: () => undefined,
-        cachedChanges: () => undefined,
-        statesOf: () => () => 'unreviewed',
+        // `resolved`: the task's set is read, and every file of it accepted already (R2-5).
+        cachedChanges: (sessionID: string, key: string) =>
+          resolved
+            ? {
+                sessionID,
+                turn: key,
+                state: 'ready' as const,
+                changes: [
+                  {
+                    path: 'a.ts',
+                    kind: 'modified' as const,
+                    added: 1,
+                    removed: 0,
+                    binary: false,
+                    truncated: false,
+                  },
+                ],
+                final: true,
+                reading: false,
+              }
+            : undefined,
+        statesOf: () => () => (resolved ? 'accepted' : 'unreviewed'),
         viewChanges: () => undefined,
         peekChanges: () => undefined,
         wholeChanges: () => Promise.resolve(undefined),
@@ -611,6 +631,18 @@ describe('the task result and the detector together (SPEC-CHG-06, #235, review 1
     due();
     expect(told).toEqual([{ kind: 'finished', sessionID: 'R', rootID: 'R' }]);
     expect(store.hasFlag('R', 'review')).toBe(true);
+  });
+
+  it('R2-5: a task whose files were all reviewed before it ended says "finished" and sets no flag', () => {
+    const { told, due, flagsOn } = wire(true);
+    started(store, 'R');
+    turns.push(turn('msg_u1', ['a.ts']));
+    advance(2_000);
+    succeeded(store, 'R');
+    advance(1_000);
+    due();
+    expect(told).toEqual([{ kind: 'finished', sessionID: 'R', rootID: 'R' }]);
+    expect(flagsOn).toEqual([]);
   });
 });
 

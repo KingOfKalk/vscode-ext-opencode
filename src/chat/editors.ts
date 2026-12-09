@@ -408,6 +408,8 @@ export interface TaskResultSource {
   acceptAll(sessionID: string, from: string, to?: string): Promise<void>;
   discardAll(sessionID: string, from: string, to?: string): Promise<void>;
   onDidChange(listener: (sessionID: string, key?: string) => void): { dispose(): void };
+  /** A chat editor of the session closed: what its task results showed may go (review 2). */
+  forget?(sessionID: string): void;
 }
 
 /** What the chat editors need for Accept and Discard (`ReviewActions` has both; #233). */
@@ -1150,6 +1152,7 @@ export class ChatEditors implements vscode.Disposable {
           chat.contextPending.length = 0;
           this.grants.closed(sessionID);
           this.sizes.forget(sessionID);
+          this.deps.tasks?.forget?.(sessionID);
         }
         for (const disposable of chat.disposables.splice(0)) disposable.dispose();
         // SPEC-CHAT-09 (#169): a search on its way is dropped, and nothing it offered can be picked.
@@ -2920,6 +2923,9 @@ export class ChatEditors implements vscode.Disposable {
       const [id = '', key] = shown.split('\u0000');
       if (chat.placements.get(id)?.key !== key) chat.tasksShown.delete(shown);
     }
+    // The revisions of rows' keys no result of this editor shows any more go (review 2).
+    const keys = new Set([...chat.placements.values()].map((placement) => placement.key));
+    for (const key of chat.taskRevision.keys()) if (!keys.has(key)) chat.taskRevision.delete(key);
   }
 
   /** The patch: the head anew, and of the messages only those that changed (SPEC-API-10). */

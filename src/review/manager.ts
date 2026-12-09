@@ -645,13 +645,26 @@ export class ReviewManager {
     const at = this.info(sessionID, turn).at;
     if (to === undefined) return (path) => stateOf(review, turn, path, at);
     const turns = this.rangeTurns(sessionID, turn, to).filter((one) => one.id !== turn);
+    // A turn of the range that left the index and the cache still lists the paths it has states
+    // for (review 2, R2-4): a row accepted there stays accepted.
+    const known = new Set(turns.map((one) => one.id));
+    for (const [id, stored] of Object.entries(review.turns)) {
+      if (id === turn || known.has(id) || isUnnamed(id) || id.includes('\u0001')) continue;
+      if (isBefore(id, turn) || isBefore(to, id)) continue;
+      turns.push({ id, at: stored.at });
+    }
+    const stored = (id: string, path: string) => {
+      const files = Object.hasOwn(review.turns, id) ? review.turns[id]?.files : undefined;
+      return files !== undefined && Object.hasOwn(files, path);
+    };
     return (path) => {
       const first = stateOf(review, turn, path, at);
       if (first !== 'unreviewed') return first;
       let discarded = false;
       let listed = false;
       for (const one of turns) {
-        if (!one.paths?.has(path) && one.listed?.has(path) !== true) continue;
+        if (!one.paths?.has(path) && one.listed?.has(path) !== true && !stored(one.id, path))
+          continue;
         listed = true;
         const state = stateOf(review, one.id, path, one.at);
         if (state === 'unreviewed') return state;
