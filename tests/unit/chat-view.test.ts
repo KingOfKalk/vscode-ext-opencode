@@ -2267,3 +2267,37 @@ describe('the chips of a sent user message (SPEC-CHAT-09, FR-CTX-05, #195)', () 
     }
   });
 });
+
+describe('the provider of a step (SPEC-CHAT-15, FR-CHAT-17, #191)', () => {
+  const stepOf = (model: Json | undefined) => {
+    const store = storeWith();
+    store.applyEvent(
+      ev('session.step.started', {
+        sessionID: 'ses_a',
+        assistantMessageID: 'msg_9',
+        started: 5_000,
+        ...(model ? { model } : {}),
+      }),
+    );
+    return viewMessages(store.messages('ses_a'), format).find((message) => message.id === 'msg_9')
+      ?.step;
+  };
+
+  it('carries the provider next to the model', () => {
+    expect(stepOf({ id: 'gpt-5', providerID: 'azure' })).toMatchObject({
+      model: 'gpt-5',
+      provider: 'azure',
+    });
+  });
+
+  it('carries none for an empty provider ID, and none without a model', () => {
+    const empty = stepOf({ id: 'gpt-5', providerID: '' });
+    expect(empty?.model).toBe('gpt-5');
+    expect(empty).not.toHaveProperty('provider');
+    expect(stepOf(undefined)).not.toHaveProperty('provider');
+  });
+
+  it('carries a very long provider ID whole', () => {
+    expect(stepOf({ id: 'm', providerID: 'p'.repeat(256) })?.provider).toBe('p'.repeat(256));
+  });
+});

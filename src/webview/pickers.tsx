@@ -34,6 +34,7 @@ import { agentLabel } from '../chat/agentLabel';
 import {
   type ChatStrings,
   type ModelListStrings,
+  modelKey,
   type ViewAgent,
   type ViewSession,
   WEBVIEW_ACTIONS,
@@ -42,7 +43,7 @@ import { Codicon } from './codicon';
 import { elementProps } from './elements';
 import { type ListMove, moved } from './input/keys';
 import { Listbox } from './listbox';
-import { filterModels, isCurrent, type ModelEntry, modelKey } from './models';
+import { filterModels, isCurrent, type ModelEntry } from './models';
 import { counted } from './format';
 import { type ChatState, format, type WebviewApi } from './state';
 

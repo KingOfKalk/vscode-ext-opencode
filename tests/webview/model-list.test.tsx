@@ -15,7 +15,7 @@ import type {
   ViewProviderLogin,
   ViewSession,
 } from '../../src/chat/protocol';
-import { MAX_SHOWN_MODELS, PROTOCOL, WEBVIEW_ACTIONS } from '../../src/chat/protocol';
+import { MAX_SHOWN_MODELS, modelKey, PROTOCOL, WEBVIEW_ACTIONS } from '../../src/chat/protocol';
 import { chatStrings } from '../../src/chat/strings';
 import { start } from '../../src/webview/app';
 import {
@@ -23,7 +23,6 @@ import {
   filterWords,
   isCurrent,
   MAX_ANSWER_MODELS,
-  modelKey,
   modelsAnswerOf,
 } from '../../src/webview/models';
 import { keepsKeys } from '../../src/webview/page-keys';
