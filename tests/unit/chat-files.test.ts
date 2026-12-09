@@ -385,6 +385,113 @@ describe('which path is a file in a workspace folder (SPEC-CHAT-12)', () => {
     expect(inGitFolder('git/config')).toBe(false);
     expect(inGitFolder('')).toBe(false);
   });
+
+  describe('inGitDirectory: a Git directory under another name (#242)', () => {
+    /** A folder Git takes for a Git directory: HEAD, objects/ and refs/, and a config. */
+    const gitDirectory = (...parts: string[]) => {
+      const folder = path.join(work, ...parts);
+      mkdirSync(path.join(folder, 'objects', 'ab'), { recursive: true });
+      mkdirSync(path.join(folder, 'refs', 'heads'), { recursive: true });
+      writeFileSync(path.join(folder, 'HEAD'), 'ref: refs/heads/main\n');
+      writeFileSync(path.join(folder, 'config'), '[remote "origin"]\n');
+      writeFileSync(path.join(folder, 'objects', 'ab', 'cd'), '');
+      return folder;
+    };
+    const inGit = async (resolver: FileResolver, written: string, what: 'file' | 'folder') => {
+      const found = await resolver.locate(written, what);
+      expect(found).toBeDefined();
+      return resolver.inGitDirectory(found as CheckedPath, what);
+    };
+
+    it('.bare, x.git and a repository in .repo: their files and folders, at any depth, are in one', async () => {
+      const bare = gitDirectory('.bare');
+      const named = gitDirectory('x.git');
+      const repo = gitDirectory('.repo', 'projects', 'a.git');
+      const resolver = new FileResolver({ folders: [work] });
+      for (const folder of [bare, named, repo]) {
+        expect(await inGit(resolver, path.join(folder, 'config'), 'file')).toBe(true);
+        expect(await inGit(resolver, path.join(folder, 'objects', 'ab', 'cd'), 'file')).toBe(true);
+        expect(await inGit(resolver, folder, 'folder')).toBe(true);
+        expect(await inGit(resolver, path.join(folder, 'refs'), 'folder')).toBe(true);
+      }
+      // Next to one, and above it: not in one.
+      expect(await inGit(resolver, path.join(work, 'src', 'app.ts'), 'file')).toBe(false);
+      expect(await inGit(resolver, path.join(work, '.repo'), 'folder')).toBe(false);
+      expect(await inGit(resolver, work, 'folder')).toBe(false);
+    });
+
+    it('a folder with only two of HEAD, objects/ and refs/: not one', async () => {
+      const resolver = new FileResolver({ folders: [work] });
+      for (const missing of ['HEAD', 'objects', 'refs']) {
+        const folder = gitDirectory(`no-${missing}`);
+        rmSync(path.join(folder, missing), { recursive: true });
+        expect(await inGit(resolver, path.join(folder, 'config'), 'file')).toBe(false);
+      }
+    });
+
+    it('a link to a file in one: judged by the target; a workspace folder that is one: all of it', async () => {
+      const bare = gitDirectory('.bare');
+      symlinkSync(path.join(bare, 'config'), path.join(work, 'settings.ini'));
+      const resolver = new FileResolver({ folders: [work] });
+      expect(await inGit(resolver, path.join(work, 'settings.ini'), 'file')).toBe(true);
+      const whole = new FileResolver({ folders: [bare] });
+      expect(await inGit(whole, path.join(bare, 'config'), 'file')).toBe(true);
+    });
+
+    it("a linked work tree's administrative folder (HEAD and commondir, no objects): one (security review 1, R2a)", async () => {
+      const admin = path.join(work, '.wt', 'feature');
+      mkdirSync(admin, { recursive: true });
+      writeFileSync(path.join(admin, 'HEAD'), 'ref: refs/heads/feature\n');
+      writeFileSync(path.join(admin, 'commondir'), '../..\n');
+      writeFileSync(path.join(admin, 'gitdir'), '/elsewhere/.git\n');
+      const resolver = new FileResolver({ folders: [work] });
+      expect(await inGit(resolver, path.join(admin, 'gitdir'), 'file')).toBe(true);
+      // HEAD alone, or commondir alone: not one.
+      rmSync(path.join(admin, 'commondir'));
+      expect(
+        await inGit(new FileResolver({ folders: [work] }), path.join(admin, 'gitdir'), 'file'),
+      ).toBe(false);
+    });
+
+    it('nested workspace folders: the folders above the inner one are checked too (security review 1, R2b)', async () => {
+      const bare = gitDirectory('x.git');
+      const inner = path.join(bare, 'sub');
+      mkdirSync(inner);
+      writeFileSync(path.join(inner, 'a.txt'), '');
+      // The inner folder first: the resolver finds the file there.
+      for (const folders of [
+        [inner, work],
+        [work, inner],
+      ]) {
+        const resolver = new FileResolver({ folders });
+        expect(await inGit(resolver, path.join(inner, 'a.txt'), 'file')).toBe(true);
+      }
+    });
+
+    it('an lstat that fails otherwise than "not there": counted as one; each folder looked at once, all in the workspace', async () => {
+      const fs = counting();
+      const failing: FileSystem = {
+        ...fs,
+        lstat: (p) =>
+          p === path.join(work, 'src', 'HEAD')
+            ? Promise.reject(Object.assign(new Error('EACCES'), { code: 'EACCES' }))
+            : fs.lstat(p),
+      };
+      const resolver = new FileResolver({ folders: [work] }, failing);
+      expect(await inGit(resolver, path.join(work, 'src', 'app.ts'), 'file')).toBe(true);
+      const plain = new FileResolver({ folders: [work] }, fs);
+      fs.asked.length = 0;
+      await inGit(plain, path.join(work, 'src', 'app.ts'), 'file');
+      await inGit(plain, path.join(work, 'src', 'sub', 'b.ts'), 'file');
+      const heads = fs.asked.filter((p) => p.endsWith(`${path.sep}HEAD`));
+      expect(heads).toEqual([
+        path.join(work, 'HEAD'),
+        path.join(work, 'src', 'HEAD'),
+        path.join(work, 'src', 'sub', 'HEAD'),
+      ]);
+      expect(notInside(fs.asked)).toEqual([]);
+    });
+  });
 });
 
 /** What `lstat` says: a stand-in for a file, a folder or a link. */

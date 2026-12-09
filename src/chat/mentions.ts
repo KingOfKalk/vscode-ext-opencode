@@ -20,15 +20,23 @@
 //    offered only if Git answered that it is not ignored (rule 3), about the path itself; without
 //    that answer (no repository, Git slow or failing) it is not (owner decision on #220: the
 //    fail-closed rule of #169, applied to hidden paths always). Anything in a `.git` folder, or a
-//    `.git` file, at any depth (files.ts `inGitFolder`), is never offered, nor asked of Git.
+//    `.git` file, at any depth (files.ts `inGitFolder`), is never offered, nor asked of Git, nor
+//    anything in a folder that holds `HEAD`, `objects/` and `refs/` (a Git directory under another
+//    name: `.bare`, `x.git`; files.ts `FileResolver.inGitDirectory`, #242). Nested workspace
+//    folders (`/repo` and `/repo/.cfg`): a path is hidden, in `.git` or excluded if it is so
+//    relative to any workspace folder it is in (#242: one rule, the stricter view). A hidden folder
+//    is offered only if each entry of its listing (what OpenCode sends for a folder: the names of
+//    its entries, one level; contract probe of #242) has Git's "not ignored" too, and it has at
+//    most `MAX_HIDDEN_FOLDER_ENTRIES` (`.vscode/` with `.vscode/*` and `!settings.json` is not).
 // 2. Excluded: `files.exclude` and `search.exclude` (the finder's entries; the index never has them).
 //    The patterns come from settings a cloned repository can bring, so they are matched with
 //    bounded work and capped (`globMatcher`).
 // 3. Ignored: the repository's ignore rules, asked of the Git extension (as the chips' badge,
 //    FR-CTX-07) after rule 4, about paths without a link above them (files.ts `ignoreCheckPaths`);
 //    an answer is kept until the rules may have changed (a `.gitignore` or `.git/info/exclude`,
-//    Git's settings, Workspace Trust), a hidden path's "not ignored" at most
-//    `HIDDEN_ANSWER_TTL_MS`; an answer to a question asked before such a change is dropped. Git's
+//    Git's settings, Workspace Trust), a "not ignored" at most `NOT_IGNORED_ANSWER_TTL_MS` (#242:
+//    the watcher misses rule files, see there); an answer to a question asked before such a change
+//    is dropped. Git's
 //    answers that refuse an entry leave it out of the next ranking. It fails closed where a
 //    repository exists (owner decision on #169): a path Git has a repository for but gives no
 //    answer about (its check failed, timed out or hangs; the repository failed lately; Git still
@@ -104,12 +112,39 @@ export const MAX_HIDDEN_ROUNDS = 5;
 export const MIN_CONFINE_SLICE = 50;
 
 /**
- * Git's "not ignored" about a hidden path is kept this long (#220): a rule the extension does not
- * see change (`.git/info/exclude` outside a watched folder, `core.excludesFile`, a `.gitignore`
- * above the workspace folder, `git rm --cached`, Git turned off) offers a hidden file at most this
- * long after it. Other answers are kept until the ignore rules change.
+ * Git's "not ignored" about a path, hidden or visible, is kept this long (#220, #242): a rule the
+ * extension does not see change offers a file at most this long after it. Unseen are
+ * `core.excludesFile`, a `.gitignore` above the workspace folder, `git rm --cached`, Git turned
+ * off, and every rule file the watcher does not report: one in a Git directory outside the
+ * workspace (a gitfile that points elsewhere) or under another name (`.bare`), and anything
+ * `files.watcherExclude` leaves out, which a cloned repository can set for `.git/**` (VS Code's
+ * workspace watcher applies it, and the watcher of a string glob gets only its events). "Ignored"
+ * is kept until the ignore rules change: a missing offer, not an exposure.
  */
-export const HIDDEN_ANSWER_TTL_MS = 30_000;
+export const NOT_IGNORED_ANSWER_TTL_MS = 30_000;
+
+/**
+ * A hidden folder is offered only if it has at most this many entries, each with Git's "not
+ * ignored" (#242): OpenCode sends a folder as the names of its entries, ignored ones too.
+ */
+export const MAX_HIDDEN_FOLDER_ENTRIES = 100;
+
+/**
+ * One answer reads and asks Git about at most this many entries of hidden folders' listings in all
+ * (security review 1 of #242, R3); a hidden folder whose listing does not fit is not offered.
+ */
+export const MAX_LISTED_ENTRIES_PER_ANSWER = 1000;
+
+/** What one answer may still list of hidden folders' entries. */
+interface Budget {
+  left: number;
+}
+
+/**
+ * At most this many hidden files the watcher saw come while the hidden listing was pending are
+ * kept for it (#242); past it the hidden files stay incomplete (the finder fills in).
+ */
+export const MAX_CREATED_WHILE_LISTING = 1000;
 
 /** Each group gets at least this many of its matches. */
 export const MIN_GROUP_RESULTS = 25;
@@ -164,10 +199,16 @@ export interface MentionHost {
   ignored(paths: readonly string[]): Promise<ReadonlyMap<string, IgnoreStatus>>;
   /**
    * The check of one answer: the checked path, and the target its links lead to, if the resolver
-   * finds it in a workspace folder as `kind` (chat/files.ts). A new one per answer, so its cache
+   * finds it in a workspace folder as `kind` (chat/files.ts) and its target is in no Git directory
+   * under another name (`FileResolver.inGitDirectory`, #242). A new one per answer, so its cache
    * lasts one answer.
    */
   checker(): (path: string, kind: 'file' | 'folder') => Promise<CheckedPath | undefined>;
+  /**
+   * The names of the entries of a checked folder (a `CheckedPath.target`), at most `max + 1` of
+   * them read; undefined if it cannot be read (#242).
+   */
+  entries(folder: string, max: number): Promise<string[] | undefined>;
   /**
    * OpenCode's finder: up to `limit` files and folders for `query`, as file system paths, best
    * first; undefined when it cannot answer (not connected, an error).
@@ -862,6 +903,56 @@ interface KeptAnswer {
   until: number;
 }
 
+/**
+ * The hidden files the watcher saw come while the hidden listing was pending (#242), and the
+ * folders above them with how many of them each holds, so a delete event costs one lookup unless it
+ * names such a folder (security review 1, R5). `overflow`: more came than
+ * `MAX_CREATED_WHILE_LISTING`.
+ */
+interface PendingCreated {
+  paths: Set<string>;
+  folders: Map<string, number>;
+  overflow: boolean;
+}
+
+/** The folders above `path`, up to the file system root. */
+function foldersAbove(path: string): string[] {
+  const folders: string[] = [];
+  for (let dir = nodePath.dirname(path); ;) {
+    folders.push(dir);
+    const parent = nodePath.dirname(dir);
+    if (parent === dir) return folders;
+    dir = parent;
+  }
+}
+
+function addPending(pending: PendingCreated, path: string): void {
+  if (pending.paths.has(path)) return;
+  pending.paths.add(path);
+  for (const dir of foldersAbove(path))
+    pending.folders.set(dir, (pending.folders.get(dir) ?? 0) + 1);
+}
+
+function dropPending(pending: PendingCreated, path: string): void {
+  if (!pending.paths.delete(path)) return;
+  for (const dir of foldersAbove(path)) {
+    const left = (pending.folders.get(dir) ?? 0) - 1;
+    if (left > 0) pending.folders.set(dir, left);
+    else pending.folders.delete(dir);
+  }
+}
+
+/**
+ * A delete event while the hidden listing is pending: the path, or everything pending below it if
+ * it is a folder of them. One lookup unless it is such a folder.
+ */
+function deletePending(pending: PendingCreated, path: string): void {
+  dropPending(pending, path);
+  if (!pending.folders.has(path)) return;
+  const below = path.endsWith(nodePath.sep) ? path : `${path}${nodePath.sep}`;
+  for (const each of [...pending.paths]) if (each.startsWith(below)) dropPending(pending, each);
+}
+
 /** What a listing that took too long resolves to in `within`. */
 const LATE = Symbol('late');
 
@@ -889,15 +980,25 @@ export function pathKey(path: string): string {
 
 /**
  * Rule 3 (and 1) for what the resolver found, by Git's answers about its `ignoreCheckPaths`: none
- * of them ignored or unknown; a hidden path only if Git answered "not ignored" about each of them,
- * the path itself among them (#220: no repository, or no answer, is not enough).
+ * of them ignored or unknown; a `hidden` path only if Git answered "not ignored" about each of
+ * them, the path itself among them (#220: no repository, or no answer, is not enough), and about
+ * each entry of its `listing` (a hidden folder, #242).
  */
-function passesIgnoreRules(found: CheckedPath, statusOf: (path: string) => IgnoreStatus): boolean {
+function passesIgnoreRules(
+  found: CheckedPath,
+  hidden: boolean,
+  statusOf: (path: string) => IgnoreStatus,
+  listing: readonly string[] = [],
+): boolean {
   const paths = ignoreCheckPaths(found);
   const statuses = paths.map(statusOf);
   if (statuses.some((status) => status === 'ignored' || status === 'unknown')) return false;
-  if (!isHiddenPath(found.relative) && !isHiddenPath(found.targetRelative)) return true;
-  return paths.includes(found.path) && statuses.every((status) => status === 'not-ignored');
+  if (!hidden) return true;
+  return (
+    paths.includes(found.path) &&
+    statuses.every((status) => status === 'not-ignored') &&
+    listing.every((path) => statusOf(path) === 'not-ignored')
+  );
 }
 
 /**
@@ -925,12 +1026,18 @@ export class MentionIndex {
   private hiddenCapped = false;
   /** How many visible files the listing found (before the filters): the hidden ones get the rest. */
   private listedVisible = 0;
+  /**
+   * While the hidden listing is pending: the hidden files the watcher saw come meanwhile, which a
+   * listing that started before them may lack (#242); they join it when it comes. `overflow`: more
+   * than `MAX_CREATED_WHILE_LISTING` came, so the hidden files stay incomplete.
+   */
+  private createdWhileListing: PendingCreated | undefined;
   private building: Promise<void> | undefined;
   /** Raised on every reset, so a build that a reset overtook is dropped. */
   private generation = 0;
   /**
-   * The ignore rules' answers per path, until the rules change (`ignoreRulesChanged`); a hidden
-   * path's "not ignored" for `HIDDEN_ANSWER_TTL_MS` only. Unknown ones are not kept.
+   * The ignore rules' answers per path: "ignored" until the rules change (`ignoreRulesChanged`),
+   * "not ignored" for `NOT_IGNORED_ANSWER_TTL_MS` only. Unknown ones are not kept.
    */
   private readonly ignoreCache = new Map<string, KeptAnswer>();
   /**
@@ -967,18 +1074,31 @@ export class MentionIndex {
     return this.files.size;
   }
 
-  /** The workspace folder of a path, and the path relative to it with `/`. */
-  private placeOf(path: string): { folder: MentionFolder; relative: string } | undefined {
-    let found: { folder: MentionFolder; relative: string } | undefined;
+  /**
+   * Every workspace folder a path is in, and the path relative to each with `/`: more than one for
+   * nested workspace folders (`/repo` and `/repo/.cfg`), the innermost first.
+   */
+  private placesOf(path: string): { folder: MentionFolder; relative: string }[] {
+    const places: { folder: MentionFolder; relative: string }[] = [];
     for (const folder of this.host.folders()) {
       const relative = nodePath.relative(folder.path, path);
       if (relative === '' || relative.startsWith('..') || nodePath.isAbsolute(relative)) continue;
-      // The innermost folder of nested workspace folders.
-      if (!found || relative.length < found.relative.length) found = { folder, relative };
+      places.push({ folder, relative: relative.split(nodePath.sep).join('/') });
     }
-    return (
-      found && { folder: found.folder, relative: found.relative.split(nodePath.sep).join('/') }
-    );
+    return places.sort((a, b) => a.relative.length - b.relative.length);
+  }
+
+  /** The innermost workspace folder of a path, and the path relative to it with `/`. */
+  private placeOf(path: string): { folder: MentionFolder; relative: string } | undefined {
+    return this.placesOf(path)[0];
+  }
+
+  /**
+   * Rule 1 for nested workspace folders (#242): a path is hidden if it is relative to any
+   * workspace folder it is in (`/repo/.cfg/x` is hidden for `/repo`, though not for `/repo/.cfg`).
+   */
+  private hiddenIn(path: string): boolean {
+    return this.placesOf(path).some((place) => isHiddenPath(place.relative));
   }
 
   /**
@@ -999,28 +1119,50 @@ export class MentionIndex {
   }
 
   /**
-   * Rules 1 and 2 for a path: where it is if they let it through, and whether it is hidden. A path
-   * in `.git` is refused by its whole path too (a workspace folder opened inside `.git`).
+   * Rules 1 and 2 for a path: where it is if they let it through (its innermost workspace folder),
+   * and whether it is hidden. A path in `.git` is refused by its whole path too (a workspace folder
+   * opened inside `.git`). With nested workspace folders it is refused, or hidden, if it is so
+   * relative to any of them (#242).
    */
   private allowed(path: string): Allowed | undefined {
     if (inGitFolder(path)) return undefined;
-    const place = this.placeOf(path);
-    if (!place || this.refusedRelative(place.relative)) return undefined;
-    return { relative: place.relative, hidden: isHiddenPath(place.relative) };
+    const places = this.placesOf(path);
+    const place = places[0];
+    if (!place || places.some((each) => this.refusedRelative(each.relative))) return undefined;
+    return {
+      relative: place.relative,
+      hidden: places.some((each) => isHiddenPath(each.relative)),
+    };
   }
 
   /**
    * Rules 1, 2 and 4 for what the resolver found: in `.git` by its path or its target (relative or
    * whole), a target that is excluded, or a link to a hidden target (`notes.txt` -> `.env`, `cfg`
-   * -> `.git`).
+   * -> `.git`); relative to the resolver's workspace folder and to every one the target is in
+   * (#242).
    */
   private refusedTarget(found: CheckedPath): boolean {
+    const linked = found.target !== found.path;
     return (
       inGitFolder(found.path) ||
       inGitFolder(found.target) ||
       inGitFolder(found.relative) ||
       this.refusedRelative(found.targetRelative) ||
-      (found.target !== found.path && isHiddenPath(found.targetRelative))
+      this.placesOf(found.target).some((place) => this.refusedRelative(place.relative)) ||
+      (linked && (isHiddenPath(found.targetRelative) || this.hiddenIn(found.target)))
+    );
+  }
+
+  /**
+   * Whether what the resolver found is hidden (rule 1): by the resolver's workspace folder, or by
+   * any workspace folder its path or its target is in (#242: nested workspace folders).
+   */
+  private hiddenFound(found: CheckedPath): boolean {
+    return (
+      isHiddenPath(found.relative) ||
+      isHiddenPath(found.targetRelative) ||
+      this.hiddenIn(found.path) ||
+      this.hiddenIn(found.target)
     );
   }
 
@@ -1086,9 +1228,13 @@ export class MentionIndex {
   private async listHidden(generation: number): Promise<void> {
     const room = this.max - this.listedVisible;
     if (room <= 0) return;
+    this.createdWhileListing = { paths: new Set(), folders: new Map(), overflow: false };
     const listing = this.host.listHidden(room + 1).catch(() => undefined);
     const take = (hidden: readonly string[] | undefined) => {
-      if (generation === this.generation) this.fillHidden(hidden, room);
+      if (generation !== this.generation) return;
+      const created = this.createdWhileListing;
+      this.createdWhileListing = undefined;
+      this.fillHidden(hidden, room, created);
     };
     const found = await within(listing, this.hiddenListTimeoutMs);
     if (found === LATE) void listing.then(take);
@@ -1097,11 +1243,16 @@ export class MentionIndex {
 
   /**
    * Adds the hidden listing to the index (rules 1, 2 and 5): only hidden paths, nothing in `.git`,
-   * up to the cap. `hidden` undefined: the listing failed, the hidden files stay incomplete.
+   * up to the cap, then the hidden files the watcher saw come while it was pending (#242). `hidden`
+   * undefined: the listing failed, the hidden files stay incomplete.
    */
-  private fillHidden(hidden: readonly string[] | undefined, room: number): void {
-    let cut = hidden === undefined || hidden.length > room;
-    for (const path of hidden ?? []) {
+  private fillHidden(
+    hidden: readonly string[] | undefined,
+    room: number,
+    created?: PendingCreated,
+  ): void {
+    let cut = hidden === undefined || hidden.length > room || created?.overflow === true;
+    for (const path of [...(hidden ?? []), ...(created?.paths ?? [])]) {
       if (this.files.size >= this.max) {
         cut = true;
         break;
@@ -1142,6 +1293,7 @@ export class MentionIndex {
     this.capped = false;
     this.hiddenCapped = false;
     this.listedVisible = 0;
+    this.createdWhileListing = undefined;
     this.ignoreRulesChanged();
   }
 
@@ -1166,22 +1318,28 @@ export class MentionIndex {
     return kept.ignored;
   }
 
-  /** Whether a path asked of Git is hidden (outside the workspace folders counts as hidden). */
-  private hiddenAsked(path: string): boolean {
-    const place = this.placeOf(path);
-    return !place || isHiddenPath(place.relative);
-  }
-
   /**
    * The watcher saw a file come (`isFile` is asked only for a path rules 1 and 2 let through: never
-   * one in `.git`). In a full index a visible file takes the place of a hidden one (#220).
+   * one in `.git`). In a full index a visible file takes the place of a hidden one (#220). A hidden
+   * file that comes while the hidden listing is pending is kept for it (#242).
    */
   async created(path: string, isFile: () => Promise<boolean>): Promise<void> {
     if (!this.building || this.capped || this.files.has(path)) return;
     const allowed = this.allowed(path);
-    if (!allowed || (allowed.hidden && this.hiddenCapped)) return;
+    if (!allowed) return;
+    if (allowed.hidden && this.hiddenCapped && !this.createdWhileListing) return;
+    // Past the cap of the pending ones: no `stat` (security review 1 of #242, R4).
+    if (allowed.hidden && this.createdWhileListing && this.pendingFull(this.createdWhileListing)) {
+      return;
+    }
     if (!(await isFile().catch(() => false))) return;
     if (this.files.has(path)) return;
+    if (allowed.hidden && this.createdWhileListing) {
+      const pending = this.createdWhileListing;
+      if (!this.pendingFull(pending)) addPending(pending, path);
+      return;
+    }
+    if (allowed.hidden && this.hiddenCapped) return;
     const label = this.labelOf(path);
     if (label === undefined) return;
     if (this.files.size >= this.max && !this.makeRoom(allowed.hidden)) return;
@@ -1189,6 +1347,16 @@ export class MentionIndex {
     if (allowed.hidden) this.hiddenFiles.add(path);
     this.count(path, 1);
     this.folderCache = undefined;
+  }
+
+  /**
+   * Whether `MAX_CREATED_WHILE_LISTING` hidden files are pending: then the next one only marks the
+   * overflow (the hidden files stay incomplete).
+   */
+  private pendingFull(pending: PendingCreated): boolean {
+    if (pending.paths.size < MAX_CREATED_WHILE_LISTING) return false;
+    pending.overflow = true;
+    return true;
   }
 
   /**
@@ -1223,6 +1391,7 @@ export class MentionIndex {
   deleted(path: string): void {
     if (!this.building) return;
     this.ignoreCache.delete(path);
+    if (this.createdWhileListing) deletePending(this.createdWhileListing, path);
     if (this.files.has(path)) {
       this.remove(path);
       return;
@@ -1247,7 +1416,7 @@ export class MentionIndex {
         const place = this.placeOf(dir);
         const label = this.labelOf(dir);
         if (place && label !== undefined && label !== '') {
-          const hidden = isHiddenPath(place.relative);
+          const hidden = this.hiddenIn(dir);
           folders.push({ kind: 'folder', path: dir, label: `${label}/`, hidden });
         }
       }
@@ -1317,8 +1486,8 @@ export class MentionIndex {
 
   /**
    * Rule 3: Git's answer about each of `paths` (`IgnoreStatus`), asking only for those without a
-   * kept answer. Only Git's answers are kept: "ignored" and a visible path's "not ignored" until the
-   * rules change, a hidden path's "not ignored" for `HIDDEN_ANSWER_TTL_MS` (#220). An unknown path,
+   * kept answer. Only Git's answers are kept: "ignored" until the rules change, "not ignored" for
+   * `NOT_IGNORED_ANSWER_TTL_MS` (#220; for visible paths too since #242). An unknown path,
    * and one without a repository (`no-repository`), are asked again by the next query. A host that
    * fails answers nothing. IF the rules changed while Git was asked (`ignoreRulesChanged`), THEN
    * its answers are dropped: neither kept nor used (the paths are unknown this time).
@@ -1336,10 +1505,7 @@ export class MentionIndex {
         if (!wanted.has(path)) continue;
         if (status === 'ignored' || status === 'not-ignored') {
           const ignored = status === 'ignored';
-          const until =
-            !ignored && this.hiddenAsked(path)
-              ? now + HIDDEN_ANSWER_TTL_MS
-              : Number.POSITIVE_INFINITY;
+          const until = ignored ? Number.POSITIVE_INFINITY : now + NOT_IGNORED_ANSWER_TTL_MS;
           this.ignoreCache.set(path, { ignored, until });
         }
       }
@@ -1349,6 +1515,26 @@ export class MentionIndex {
       if (kept !== undefined) return kept ? 'ignored' : 'not-ignored';
       return answers.get(path) ?? 'unknown';
     };
+  }
+
+  /**
+   * The paths of the entries of a hidden folder, each of which needs Git's "not ignored" for the
+   * folder to be offered (#242: OpenCode sends their names); undefined (not offered) if the folder
+   * cannot be read, has more than `MAX_HIDDEN_FOLDER_ENTRIES` entries, holds a `.git` (a nested
+   * repository, whose paths Git is not asked about), or its entries do not fit in what `budget`
+   * (one answer's, `MAX_LISTED_ENTRIES_PER_ANSWER`) has left (security review 1 of #242, R3).
+   */
+  private async listing(folder: string, budget: Budget): Promise<string[] | undefined> {
+    if (budget.left <= 0) return undefined;
+    const names = await this.host.entries(folder, MAX_HIDDEN_FOLDER_ENTRIES).catch(() => undefined);
+    if (!names || names.length > MAX_HIDDEN_FOLDER_ENTRIES || names.length > budget.left) {
+      return undefined;
+    }
+    if (names.some((name) => name === '' || /[\\/]/.test(name) || inGitFolder(name))) {
+      return undefined;
+    }
+    budget.left -= names.length;
+    return names.map((name) => nodePath.join(folder, name));
   }
 
   /**
@@ -1365,6 +1551,7 @@ export class MentionIndex {
     entries: readonly PathEntry[],
     max: number,
     signal: AbortSignal,
+    budget: Budget,
   ): Promise<PathEntry[]> {
     const kept: PathEntry[] = [];
     const check = this.host.checker();
@@ -1382,13 +1569,41 @@ export class MentionIndex {
       const shown = checked.map((found) =>
         found === undefined || this.refusedTarget(found) ? undefined : found,
       );
-      const statusOf = await this.ignoreAnswers(
+      const hidden = shown.map((found) => found !== undefined && this.hiddenFound(found));
+      const own = await this.ignoreAnswers(
         shown.flatMap((found) => (found === undefined ? [] : ignoreCheckPaths(found))),
       );
       if (signal.aborted) return [];
+      // A hidden folder that passed itself: the entries of its listing, which OpenCode sends
+      // (#242), within the answer's budget; read and asked only then (security review 1, R3).
+      // One after the other, so the budget decides which are read.
+      const listings: (string[] | undefined)[] = [];
+      for (const [index, entry] of slice.entries()) {
+        const found = shown[index];
+        if (found === undefined || hidden[index] !== true || entry.kind !== 'folder') {
+          listings.push([]);
+        } else if (!passesIgnoreRules(found, true, own)) {
+          listings.push(undefined);
+        } else {
+          listings.push(await this.listing(found.target, budget));
+          if (signal.aborted) return [];
+        }
+      }
+      if (signal.aborted) return [];
+      const listed = listings.flatMap((listing) => listing ?? []);
+      const ofListed = listed.length > 0 ? await this.ignoreAnswers(listed) : own;
+      if (signal.aborted) return [];
+      const inListing = new Set(listed);
+      const statusOf = (path: string) => (inListing.has(path) ? ofListed(path) : own(path));
       slice.forEach((entry, index) => {
         const found = shown[index];
-        if (kept.length < max && found !== undefined && passesIgnoreRules(found, statusOf)) {
+        const listing = listings[index];
+        if (
+          kept.length < max &&
+          found !== undefined &&
+          listing !== undefined &&
+          passesIgnoreRules(found, hidden[index] === true, statusOf, listing)
+        ) {
           kept.push(entry);
         }
       });
@@ -1410,6 +1625,7 @@ export class MentionIndex {
     found: readonly PathEntry[],
     wanted: number,
     signal: AbortSignal,
+    budget: Budget,
   ): Promise<PathEntry[]> {
     const pool = this.entries();
     if (found.length > 0) {
@@ -1422,7 +1638,7 @@ export class MentionIndex {
       }
     }
     let candidates = this.candidates(pool, query);
-    const files = await this.confined(candidates, wanted, signal);
+    const files = await this.confined(candidates, wanted, signal, budget);
     const tried = new Set(candidates.map((entry) => entry.path));
     let widened = false;
     for (let round = 1; round < MAX_HIDDEN_ROUNDS && files.length < wanted; round++) {
@@ -1437,7 +1653,7 @@ export class MentionIndex {
       );
       if (candidates.length === 0) break;
       for (const entry of candidates) tried.add(entry.path);
-      files.push(...(await this.confined(candidates, wanted - files.length, signal)));
+      files.push(...(await this.confined(candidates, wanted - files.length, signal, budget)));
       widened = true;
     }
     if (signal.aborted) return [];
@@ -1450,6 +1666,25 @@ export class MentionIndex {
           (entry) => entry.hidden,
         )
       : files;
+  }
+
+  /**
+   * Whether a file or folder an answer offered would be offered now (security review 1 of #242,
+   * R1): rules 1 to 5 again when it is picked, with a new resolver and a hidden folder's listing
+   * read again, so a change since the answer (an ignored entry put in the folder, a link turned to a
+   * Git directory) refuses the pick. Git's kept answers count as for a query.
+   */
+  async stillOffered(
+    kind: 'file' | 'folder',
+    path: string,
+    signal: AbortSignal = new AbortController().signal,
+  ): Promise<boolean> {
+    const allowed = this.allowed(path);
+    const label = this.labelOf(path);
+    if (!allowed || label === undefined || label === '') return false;
+    const entry: PathEntry = { kind, path, label, hidden: allowed.hidden };
+    const budget: Budget = { left: MAX_LISTED_ENTRIES_PER_ANSWER };
+    return (await this.confined([entry], 1, signal, budget)).length === 1;
   }
 
   /**
@@ -1468,13 +1703,15 @@ export class MentionIndex {
       MAX_MENTION_RESULTS,
     );
     const wanted = MAX_MENTION_RESULTS - Math.min(agents.length, MIN_GROUP_RESULTS);
+    // What the listings of hidden folders may cost this answer (security review 1 of #242, R3).
+    const budget: Budget = { left: MAX_LISTED_ENTRIES_PER_ANSWER };
     const askFinder = query !== '' && (this.capped || this.hiddenCapped);
     const fromFinder = askFinder ? await this.found(query, signal) : undefined;
     if (signal.aborted) return [];
     let files: PathEntry[];
     // Past the cap the finder alone answers, in its order (it gives no score).
-    if (this.capped && fromFinder) files = await this.confined(fromFinder, wanted, signal);
-    else files = await this.fromIndex(query, fromFinder ?? [], wanted, signal);
+    if (this.capped && fromFinder) files = await this.confined(fromFinder, wanted, signal, budget);
+    else files = await this.fromIndex(query, fromFinder ?? [], wanted, signal, budget);
     if (signal.aborted) return [];
     const taken = agents.slice(0, MAX_MENTION_RESULTS - files.length);
     return [

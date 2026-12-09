@@ -182,6 +182,22 @@ export const mock = {
   progress: [] as FakeProgress[],
   notifications: [] as { kind: 'error' | 'warning' | 'info'; message: string; items: string[] }[],
   terminals: [] as FakeTerminal[],
+  /** Listeners of `workspace.onDidGrantWorkspaceTrust` (#242). */
+  trustGranted: new EventEmitter<void>(),
+  /** The user trusts the workspace: Restricted Mode ends. */
+  grantTrust(): void {
+    mock.trusted = true;
+    mock.trustGranted.fire();
+  },
+  /** Listeners of `workspace.onDidChangeConfiguration` (#242). */
+  configurationChanged: new EventEmitter<{ affectsConfiguration(section: string): boolean }>(),
+  /** Settings changed: the event affects `sections` and the settings below them. */
+  changeConfiguration(...sections: string[]): void {
+    mock.configurationChanged.fire({
+      affectsConfiguration: (section) =>
+        sections.some((each) => each === section || each.startsWith(`${section}.`)),
+    });
+  },
   /** Listeners of `workspace.onDidChangeWorkspaceFolders`. */
   foldersChanged: new EventEmitter<unknown>(),
   /** The user adds, removes or reorders workspace folders. */
@@ -564,9 +580,9 @@ export const workspace = {
     mock.documents.push(options);
     return Promise.resolve(options);
   },
-  onDidGrantWorkspaceTrust: () => disposable,
+  onDidGrantWorkspaceTrust: mock.trustGranted.event,
   onDidChangeWorkspaceFolders: mock.foldersChanged.event,
-  onDidChangeConfiguration: () => disposable,
+  onDidChangeConfiguration: mock.configurationChanged.event,
   createFileSystemWatcher: (glob: string) => {
     const watcher: FakeWatcher = {
       glob,

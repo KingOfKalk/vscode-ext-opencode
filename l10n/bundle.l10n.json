@@ -786,6 +786,7 @@
   "{0} more file needs Revert to before this message and is not discarded.": "{0} more file needs Revert to before this message and is not discarded.",
   "{0} more files need Revert to before this message and are not discarded.": "{0} more files need Revert to before this message and are not discarded.",
   "No file of this task can be discarded on its own. Use Revert to before this message.": "No file of this task can be discarded on its own. Use Revert to before this message.",
+  "{0} is no longer offered by @ (hidden, ignored or in a Git folder now). It was not added.": "{0} is no longer offered by @ (hidden, ignored or in a Git folder now). It was not added.",
   "Changed again after this task": "Changed again after this task",
   "{0} changed again after this task.": "{0} changed again after this task.",
   "Accept all skipped {0} file that changed again after this task. Accept it on its row.": "Accept all skipped {0} file that changed again after this task. Accept it on its row.",
