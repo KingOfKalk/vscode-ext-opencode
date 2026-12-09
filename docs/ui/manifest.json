@@ -619,8 +619,9 @@
       ]
     },
     "task-result.png": {
-      "state": "the result of a task of two user turns under its last answer: 5 files (one accepted, one discarded), one a subagent changed after it with Open file and Accept only, and the note under the list",
+      "state": "the result of a task of two user turns under its last answer: 5 files (one accepted, one discarded, one changed again after the task), one a subagent changed after it with Open file and Accept only, and the notes under the list",
       "ids": [
+        "chat.change-again",
         "chat.task-accept-all",
         "chat.task-accept-all-icon",
         "chat.task-bar",

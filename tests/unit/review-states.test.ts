@@ -6,6 +6,7 @@ import type { UpdateSessionBody } from '../../src/api/client';
 import type { Json } from '../../src/api/json';
 import { MetadataWriter } from '../../src/permissions/modes';
 import {
+  MAX_AGAIN_PATHS,
   MAX_REVIEW_ENTRIES,
   MAX_REVIEW_TASKS,
   REVIEW_KEY,
@@ -472,6 +473,44 @@ describe('task records (SPEC-CHG-10, #235)', () => {
     expect(kept.old).toEqual({ at: -1 });
     expect(kept.t0).toBeUndefined();
     expect(kept.t1).toEqual({ at: 1 });
+  });
+
+  it('#286 review 1, I1: `again` is written, read back, kept by a write that does not name it, and dropped with a new `to`', () => {
+    const first = withStates({}, new Map(), 10, new Map([['t1', { at: 5, again: ['a.ts'] }]]));
+    expect(tasksOf(first)).toEqual({ t1: { at: 5, again: ['a.ts'] } });
+    // `done` from a window that did not see the task end keeps it.
+    const done = withStates(first ?? {}, new Map(), 10, new Map([['t1', { at: 5, done: true }]]));
+    expect(tasksOf(done)).toEqual({ t1: { at: 5, done: true, again: ['a.ts'] } });
+    // The same again: no write; another list: a write.
+    expect(
+      withStates(done ?? {}, new Map(), 10, new Map([['t1', { at: 5, done: true }]])),
+    ).toBeUndefined();
+    const other = withStates(done ?? {}, new Map(), 10, new Map([['t1', { at: 5, again: true }]]));
+    expect(tasksOf(other)).toEqual({ t1: { at: 5, done: true, again: true } });
+    const cut = withStates(first ?? {}, new Map(), 10, new Map([['t1', { at: 5, to: 't2' }]]));
+    expect(tasksOf(cut)).toEqual({ t1: { at: 5, to: 't2' } });
+  });
+
+  it.each([
+    ['0 paths', [], undefined],
+    ['1 path', ['a.ts'], ['a.ts']],
+    ['MAX_AGAIN_PATHS paths', paths(MAX_AGAIN_PATHS), paths(MAX_AGAIN_PATHS)],
+    ['MAX_AGAIN_PATHS + 1 paths', paths(MAX_AGAIN_PATHS + 1), true],
+    ['a path too long to keep', ['x'.repeat(5000)], true],
+  ] as const)('`again` of %s is written as %j', (_name, again, written) => {
+    const next = withStates({}, new Map(), 10, new Map([['t1', { at: 5, again: [...again] }]]));
+    expect(tasksOf(next).t1?.again).toEqual(written);
+  });
+
+  it('a record whose `again` this version cannot read is kept as it came', () => {
+    for (const again of [[], 'a.ts', paths(MAX_AGAIN_PATHS + 1), [1], false]) {
+      const metadata: Json = { [REVIEW_KEY]: { tasks: { t1: { at: 5, again } } } };
+      expect(tasksOf(metadata)).toEqual({});
+      const next = withStates(metadata, new Map(), 10, new Map([['t9', { at: 9 }]]));
+      expect((next as Record<string, Record<string, Json>>)[REVIEW_KEY]?.tasks).toMatchObject({
+        t1: { at: 5, again },
+      });
+    }
   });
 
   it('a task at or before acceptedBefore counts as done', () => {

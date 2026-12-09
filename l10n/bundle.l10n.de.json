@@ -785,5 +785,15 @@
   "Each file goes back to its content before the task. Files that changed since or have unsaved changes are skipped.": "Jede Datei erhält wieder ihren Inhalt vor der Aufgabe. Dateien, die sich seitdem geändert haben oder ungespeicherte Änderungen haben, werden übersprungen.",
   "{0} more file needs Revert to before this message and is not discarded.": "{0} weitere Datei braucht „Auf den Stand vor dieser Nachricht zurücksetzen“ und wird nicht verworfen.",
   "{0} more files need Revert to before this message and are not discarded.": "{0} weitere Dateien brauchen „Auf den Stand vor dieser Nachricht zurücksetzen“ und werden nicht verworfen.",
-  "No file of this task can be discarded on its own. Use Revert to before this message.": "Keine Datei dieser Aufgabe kann für sich verworfen werden. Verwenden Sie „Auf den Stand vor dieser Nachricht zurücksetzen“."
+  "No file of this task can be discarded on its own. Use Revert to before this message.": "Keine Datei dieser Aufgabe kann für sich verworfen werden. Verwenden Sie „Auf den Stand vor dieser Nachricht zurücksetzen“.",
+  "Changed again after this task": "Nach dieser Aufgabe erneut geändert",
+  "{0} changed again after this task.": "{0} wurde nach dieser Aufgabe erneut geändert.",
+  "Accept all skipped {0} file that changed again after this task. Accept it on its row.": "„Alle annehmen“ hat {0} Datei übersprungen, die nach dieser Aufgabe erneut geändert wurde. Nehmen Sie sie in ihrer Zeile an.",
+  "Accept all skipped {0} files that changed again after this task. Accept each on its row.": "„Alle annehmen“ hat {0} Dateien übersprungen, die nach dieser Aufgabe erneut geändert wurden. Nehmen Sie jede in ihrer Zeile an.",
+  "{0} file changed again after this task: its diff here leaves the later change out. Accept asks first, Accept all skips it, and Discard takes out only this task’s changes, asking first if they no longer apply.": "{0} Datei wurde nach dieser Aufgabe erneut geändert: Ihr Diff hier enthält die spätere Änderung nicht. „Annehmen“ fragt zuerst, „Alle annehmen“ überspringt sie, und „Verwerfen“ nimmt nur die Änderungen dieser Aufgabe heraus und fragt zuerst, wenn sie nicht mehr passen.",
+  "{0} files changed again after this task: their diffs here leave the later changes out. Accept asks first, Accept all skips them, and Discard takes out only this task’s changes, asking first if they no longer apply.": "{0} Dateien wurden nach dieser Aufgabe erneut geändert: Ihre Diffs hier enthalten die späteren Änderungen nicht. „Annehmen“ fragt zuerst, „Alle annehmen“ überspringt sie, und „Verwerfen“ nimmt nur die Änderungen dieser Aufgabe heraus und fragt zuerst, wenn sie nicht mehr passen.",
+  "Discard takes out only this task’s changes; if they no longer apply, it asks first": "Verwerfen nimmt nur die Änderungen dieser Aufgabe heraus; passen sie nicht mehr, fragt es zuerst",
+  "Accept anyway": "Trotzdem annehmen",
+  "{0}: a later change to it is not in this row’s diff. Accept anyway accepts it too.": "{0}: Eine spätere Änderung daran ist nicht im Diff dieser Zeile. „Trotzdem annehmen“ nimmt sie mit an.",
+  "Open diff shows the file before this row’s changes against the file now, the later change included.": "„Diff öffnen“ zeigt die Datei vor den Änderungen dieser Zeile im Vergleich zur Datei jetzt, die spätere Änderung eingeschlossen."
 }

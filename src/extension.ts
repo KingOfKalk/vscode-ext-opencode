@@ -290,6 +290,11 @@ export function activate(context: vscode.ExtensionContext): void {
     mode: (sessionID) => reviewModes.mode(sessionID),
     actions: reviewActions,
     confirm: (message, detail, action) => discardUi.confirm(message, detail, action),
+    // The row Accept of a file that changed again after its task (#286): closing it is Cancel.
+    choose: (message, detail, choices) =>
+      Promise.resolve(
+        vscode.window.showWarningMessage(message, { modal: true, detail }, ...choices),
+      ),
     treeBusy: (sessionID) => instance.store.treeBusy(sessionID),
     info: (message) => void discardUi.info(message),
     log: instance.logger,

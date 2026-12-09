@@ -14,11 +14,14 @@
 //   its own. A file entry this version cannot read (a state it does not know, another shape) is
 //   written back as it came too, until this version sets that path; it counts for no cap and goes
 //   with its turn.
-// - Tasks (SPEC-CHG-06, -10, #235): `tasks: {[from]: {to?, at, done?: true}}`, one record per task
-//   of the session that has a user turn, keyed by its first user turn, written at its end; `done`
-//   once every file of it is resolved (with the write that resolves the last one). At most
-//   `MAX_REVIEW_TASKS`; the oldest (by `at`) go first. A task that started at or before
+// - Tasks (SPEC-CHG-06, -10, #235): `tasks: {[from]: {to?, at, done?: true, again?}}`, one record
+//   per task of the session that has a user turn, keyed by its first user turn, written at its
+//   end; `done` once every file of it is resolved (with the write that resolves the last one). At
+//   most `MAX_REVIEW_TASKS`; the oldest (by `at`) go first. A task that started at or before
 //   `acceptedBefore` counts as done. A record this version cannot read is written back as it came.
+//   `again` (#286): the paths that root turns a subagent's result started after its last user turn
+//   changed (at most `MAX_AGAIN_PATHS`), or `true` past that: every listed path of the task counts
+//   as changed again after it, also after a reload and in another window.
 // - Every write goes through `MetadataWriter` (SPEC-CHG-11): read, change this key, keep every
 //   other one, also those of other clients, write the whole object, one write per session at a
 //   time. The states of one burst (Accept all of 1,000 files) are one write. Two windows or clients
@@ -35,6 +38,12 @@ export const MAX_REVIEW_ENTRIES = 2_000;
 
 /** The review states keep at most this many task records per session (#235); the oldest go. */
 export const MAX_REVIEW_TASKS = 100;
+
+/**
+ * A task record names at most this many paths that changed again after the task (#286); past it,
+ * `again: true` (every listed path counts), so 100 records stay small.
+ */
+export const MAX_AGAIN_PATHS = 20;
 
 /** A turn ID or a path longer than this is not kept (a path of 4,096 is the usual OS limit). */
 const MAX_KEY_LENGTH = 4_096;
@@ -80,6 +89,11 @@ export interface StoredTask {
   at: number;
   /** Every file of it is resolved (accepted or discarded). */
   done?: true;
+  /**
+   * Paths that root turns a subagent's result started after its last user turn changed (#286), at
+   * most `MAX_AGAIN_PATHS`; `true`: more, or not all known (every listed path counts).
+   */
+  again?: true | readonly string[];
   /** The record's other keys (a later version's), written back as they came. */
   rest?: Json;
 }
@@ -164,12 +178,14 @@ function readTasks(raw: Json, review: StoredReview): void {
     const at = isRecord(task) ? num(task.at) : undefined;
     const to = isRecord(task) ? task.to : undefined;
     const done = isRecord(task) ? task.done : undefined;
+    const again = isRecord(task) ? task.again : undefined;
     if (
       !isRecord(task) ||
       at === undefined ||
       !Number.isFinite(at) ||
       (to !== undefined && (typeof to !== 'string' || !isKey(to))) ||
-      (done !== undefined && done !== true)
+      (done !== undefined && done !== true) ||
+      (again !== undefined && again !== true && !isAgainList(again))
     ) {
       review.otherTasks ??= {};
       review.otherTasks[from] = task;
@@ -178,11 +194,31 @@ function readTasks(raw: Json, review: StoredReview): void {
     const stored: StoredTask = { at };
     if (typeof to === 'string') stored.to = to;
     if (done === true) stored.done = true;
-    const rest = restOf(task, ['to', 'at', 'done']);
+    if (again === true) stored.again = true;
+    else if (isAgainList(again)) stored.again = [...again];
+    const rest = restOf(task, ['to', 'at', 'done', 'again']);
     if (rest) stored.rest = rest;
     review.tasks[from] = stored;
   }
 }
+
+/** A task's `again` as this version reads it: 1 to `MAX_AGAIN_PATHS` paths, each a key. */
+function isAgainList(value: unknown): value is string[] {
+  return (
+    Array.isArray(value) &&
+    value.length > 0 &&
+    value.length <= MAX_AGAIN_PATHS &&
+    value.every((path) => typeof path === 'string' && isKey(path))
+  );
+}
+
+/** Two `again` values say the same. */
+const sameAgain = (a: StoredTask['again'], b: StoredTask['again']) =>
+  a === b ||
+  (Array.isArray(a) &&
+    Array.isArray(b) &&
+    a.length === b.length &&
+    a.every((path, index) => path === b[index]));
 
 /** Whether a task counts as done: its record says so, or it ended at or before `acceptedBefore`. */
 export function taskDone(review: StoredReview, task: StoredTask): boolean {
@@ -232,6 +268,7 @@ const taskJson = (task: StoredTask): Json => {
   if (task.to !== undefined) json.to = task.to;
   json.at = task.at;
   if (task.done) json.done = true;
+  if (task.again !== undefined) json.again = task.again === true ? true : [...task.again];
   return json;
 };
 
@@ -260,8 +297,24 @@ function patchedTasks(
     if (patch.to !== undefined) task.to = patch.to;
     // The same task recorded again (another window) stays done (review 1, M1).
     if (patch.done || (was?.done === true && was.to === patch.to)) task.done = true;
+    // #286: a list past the cap is written as `true` (every listed path counts).
+    // A path this version would not read back (empty, too long) counts as unknown too.
+    if (patch.again === true || (patch.again !== undefined && patch.again.length > 0)) {
+      task.again = patch.again === true || !isAgainList(patch.again) ? true : [...patch.again];
+    } else if (patch.again === undefined && was?.again !== undefined && was.to === patch.to) {
+      // A write that does not name it (`done` from a window that did not see the task end) keeps
+      // it; a commit that cuts the task (a new `to`) drops it with the turns after the boundary.
+      task.again = was.again;
+    }
     if (was?.rest) task.rest = was.rest;
-    if (was && was.at === task.at && was.to === task.to && was.done === task.done) continue;
+    if (
+      was &&
+      was.at === task.at &&
+      was.to === task.to &&
+      was.done === task.done &&
+      sameAgain(was.again, task.again)
+    )
+      continue;
     next.set(from, task);
     changed = true;
   }
