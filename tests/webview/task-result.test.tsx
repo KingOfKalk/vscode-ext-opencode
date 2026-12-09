@@ -314,4 +314,116 @@ describe('the task result (SPEC-CHG-10, #235)', () => {
     expect(screen.getByRole('button', { name: 'Alle annehmen' })).toBeDefined();
     expect(screen.getByRole('button', { name: 'Alle verwerfen' })).toBeDefined();
   });
+
+  describe('rows that changed again after the task (#286)', () => {
+    const marks = () => byID('chat.change-again').map((mark) => mark.textContent);
+
+    it('none: no mark, no note, Discard as before', async () => {
+      await show(task());
+      expect(marks()).toEqual([]);
+      expect(byID('chat.task-note')).toEqual([]);
+      expect(byID('chat.change-discard')[0]?.dataset.ocState).toBeUndefined();
+    });
+
+    it('1: the row is marked, read with its name, its Discard says only the task is taken out, the note counts it', async () => {
+      await show(
+        task({
+          files: [row('src/a.ts', { changedAgain: true }), row('src/b.ts')],
+          unresolved: 2,
+          changedAgain: 1,
+        }),
+      );
+      expect(marks()).toEqual(['Changed again after this task']);
+      const item = byID('chat.change')[0];
+      if (!item) throw new Error('no row');
+      expect(
+        within(item).getByRole('button', { name: /^src\/a\.ts, modified/ }).textContent,
+      ).toContain('Changed again after this task');
+      const discard = within(item).getByRole('button', { name: 'Discard' });
+      expect(discard.dataset.ocState).toBe('task-only');
+      expect(discard.title).toBe(
+        'Discard takes out only this task’s changes; if they no longer apply, it asks first',
+      );
+      expect(discard.getAttribute('aria-disabled')).toBeNull();
+      // The row's Accept posts as before: the host asks first.
+      await click(within(item).getByRole('button', { name: 'Accept' }));
+      expect(commands().at(-1)?.change).toEqual({ turn: 'msg_1', to: 'msg_3', path: 'src/a.ts' });
+      expect(byID('chat.change-discard')[1]?.dataset.ocState).toBeUndefined();
+      const note = byID('chat.task-note');
+      expect(note.map((one) => one.dataset.ocState)).toEqual(['again']);
+      expect(note[0]?.textContent).toMatch(/^1 file changed again after this task: its diff/);
+    });
+
+    it('n and 1,000: each marked row, the note counts all of them, also past the rows', async () => {
+      const files = paths(30).map((path) => row(path, { changedAgain: true }));
+      await show(task({ files, unresolved: 30, changedAgain: 30 }));
+      expect(marks()).toHaveLength(30);
+      expect(byID('chat.task-note')[0]?.textContent).toMatch(/^30 files changed again/);
+      stop?.();
+      root.innerHTML = '';
+      const many = paths(1000).map((path) => row(path, { changedAgain: true }));
+      await show(task({ files: many, unresolved: 1000, changedAgain: 1000, moreChanges: 5 }));
+      // 50 rows first (Show all).
+      expect(marks()).toHaveLength(50);
+      expect(byID('chat.task-note').map((one) => one.dataset.ocState)).toEqual(['again', 'more']);
+      expect(byID('chat.task-note')[0]?.textContent).toMatch(/^1,000 files changed again/);
+    });
+
+    it('review 1, M2: an accepted or discarded row shows no mark; the accepted one keeps its Discard tooltip', async () => {
+      await show(
+        task({
+          files: [
+            row('src/a.ts', { changedAgain: true, state: 'accepted' }),
+            row('src/b.ts', { changedAgain: true, state: 'discarded' }),
+            row('src/c.ts', { changedAgain: true }),
+          ],
+          unresolved: 1,
+          changedAgain: 1,
+        }),
+      );
+      expect(marks()).toEqual(['Changed again after this task']);
+      expect(byID('chat.change-discard').map((one) => one.dataset.ocState)).toEqual([
+        'task-only',
+        'discarded',
+        'task-only',
+      ]);
+      expect(byID('chat.task-note')[0]?.textContent).toMatch(/^1 file changed again/);
+    });
+
+    it('a discarded or busy row keeps its own Discard state; a reverted task shows no note', async () => {
+      await show(
+        task({
+          files: [row('src/a.ts', { changedAgain: true, state: 'discarded' })],
+          unresolved: 0,
+          changedAgain: 1,
+        }),
+      );
+      expect(byID('chat.change-discard')[0]?.dataset.ocState).toBe('discarded');
+      stop?.();
+      root.innerHTML = '';
+      await show(
+        task({ files: [row('src/a.ts', { changedAgain: true })], changedAgain: 1 }),
+        'en',
+        true,
+      );
+      expect(byID('chat.change-discard')[0]?.dataset.ocState).toBe('busy');
+      stop?.();
+      root.innerHTML = '';
+      await show(
+        task({ files: [row('src/a.ts', { changedAgain: true })], changedAgain: 1, reverted: true }),
+      );
+      expect(byID('chat.task-note')).toEqual([]);
+    });
+
+    it('German: the mark, the Discard tooltip and the note', async () => {
+      await show(task({ files: [row('src/a.ts', { changedAgain: true })], changedAgain: 2 }), 'de');
+      expect(marks()).toEqual(['Nach dieser Aufgabe erneut geändert']);
+      expect(byID('chat.change-discard')[0]?.title).toBe(
+        'Verwerfen nimmt nur die Änderungen dieser Aufgabe heraus; passen sie nicht mehr, fragt es zuerst',
+      );
+      expect(byID('chat.task-note')[0]?.textContent).toMatch(
+        /^2 Dateien wurden nach dieser Aufgabe/,
+      );
+    });
+  });
 });

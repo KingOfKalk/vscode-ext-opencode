@@ -212,6 +212,11 @@ export type ViewConnectionState = ConnectionState | 'restricted';
  * unreleased 4): optional, set only where the step's model names a provider. A webview reads the
  * models of an answer by provider and ID; a step without it (an older host or record) is a model
  * of its own, and an older webview ignores the field. Saved state is unchanged.
+ * Still 4 with the rows of a task result that changed again after the task (#286, unreleased 4):
+ * `ViewChange.changedAgain`, `ViewTaskResult.changedAgain` and the strings `changedAgain`,
+ * `changedAgainNote` and `discardTaskOnly` of `TaskResultStrings`. All optional: a webview marks
+ * the rows only where its host sent the field and the strings, and an older webview ignores them;
+ * the modal of Accept and what Accept all skips are the host's. Saved state is unchanged.
  */
 export const PROTOCOL = 4;
 
@@ -817,6 +822,22 @@ export interface TaskResultStrings {
   unlisted: string;
   /** "Open file": the file of such a row in an editor (`opencode.chat.openFile`). */
   openFile: string;
+  /**
+   * "Changed again after this task": the mark of a row whose path a root turn started by a
+   * subagent's result changed after the task (#286). Never set (an older host): no mark.
+   */
+  changedAgain?: string;
+  /**
+   * "{0} changed again after this task. ...": the note under the rows when any is marked, {0} the
+   * count of rows still open: Accept asks first, Accept all skips them, Discard takes out only the
+   * task's changes (#286, review 1 M2, M4).
+   */
+  changedAgainNote?: Plural;
+  /**
+   * "Discard takes out only this task's changes; if they no longer apply, it asks first": the
+   * tooltip of Discard on a marked row (#286, review 1 M4).
+   */
+  discardTaskOnly?: string;
 }
 
 /** The texts of the session's changes panel (SPEC-CHG-02 per session, FR-CHG-01; #254). */
@@ -1869,6 +1890,12 @@ export interface ViewTaskResult {
   unlisted?: ViewUnlistedChange[];
   /** How many files of the task are not reviewed yet, also those past the rows. */
   unresolved: number;
+  /**
+   * How many listed files not reviewed yet changed again after the task (#286; review 1, M2), also
+   * those past the rows: a root turn started by a subagent's result after `to` changed them, which
+   * no diff of the task shows (`probes-review` P13). Never set for none.
+   */
+  changedAgain?: number;
   /** A staged revert took the task's first turn back (SPEC-CHG-07): shown dimmed, no review. */
   reverted?: true;
 }
@@ -1900,6 +1927,13 @@ export interface ViewChange {
   size?: number;
   /** Larger than `opencode.diff.maxTextSizeKB`: no text diff (FR-CHG-18). */
   tooLarge?: true;
+  /**
+   * A row of a task result whose path changed again after the task (#286): marked while not reviewed
+   * (review 1, M2); its Accept asks first (the host), Accept all skips it, its Discard takes out
+   * only the task's changes. Set on reviewed rows too (the Discard tooltip). Only in
+   * `ViewTaskResult.files`.
+   */
+  changedAgain?: true;
   /**
    * The content before the change cannot be rebuilt (truncated, not UTF-8; SPEC-CHG-04): Open diff
    * is disabled. Known once the host read the whole files.
