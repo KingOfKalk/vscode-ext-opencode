@@ -692,7 +692,8 @@ export class ReviewManager {
   /**
    * Whether setting `turn`'s state of `path` makes the row of the task `key` resolved (#293): the
    * states with that entry added, read by `statesOf`, no second rule. The modal of a row Accept
-   * (#286) asks only where this holds. The task's own key resolves it, whatever the turns say.
+   * (#286) asks only where this holds, so not where another turn's `discarded` would decide the row
+   * (the modal says it accepts the later change too). The task's own key resolves it.
    */
   resolvesTask(sessionID: string, key: string, turn: string, path: string): boolean {
     if (this.disposed) return false;
@@ -706,7 +707,7 @@ export class ReviewManager {
       ...review,
       turns: { ...review.turns, [turn]: { ...entry, at, files } },
     };
-    return this.statesOf(sessionID, key, added)(path) !== 'unreviewed';
+    return this.statesOf(sessionID, key, added)(path) === 'accepted';
   }
 
   /**
@@ -807,7 +808,9 @@ export class ReviewManager {
    * does not list are left out. Resolves once written; rejects if the turn could not be read or
    * the write failed. A task's key (#235): a path its range lists goes to every turn of the range
    * that lists it; a path no turn of it lists, or no diff lists (`tasks.unlisted`), to `from`; all
-   * in the same write.
+   * in the same write. A task's Accept leaves a turn that already holds a state for the path as it
+   * is (#293): it never overwrites a `discarded`, so the task's row reads `discarded` by the
+   * precedence of `statesOf`, as the turn's own row does.
    */
   async setStates(
     sessionID: string,
@@ -829,14 +832,22 @@ export class ReviewManager {
       await states.set(sessionID, from, at(from), listed);
       return;
     }
+    const held = this.review(sessionID).turns;
     const byTurn = new Map<string, { at: number; files: Map<string, ReviewState> }>();
-    const put = (id: string, started: number | undefined, path: string, state: ReviewState) => {
+    const add = (id: string, started: number | undefined, path: string, state: ReviewState) => {
       let one = byTurn.get(id);
       if (!one) {
         one = { at: started ?? at(id), files: new Map() };
         byTurn.set(id, one);
       }
       one.files.set(path, state);
+    };
+    const put = (id: string, started: number | undefined, path: string, state: ReviewState) => {
+      if (state === 'accepted' && Object.hasOwn(held, id)) {
+        const files = held[id]?.files;
+        if (files !== undefined && Object.hasOwn(files, path)) return;
+      }
+      add(id, started, path, state);
     };
     const turns = this.rangeTurns(sessionID, from, to);
     for (const [path, state] of listed) {

@@ -141,8 +141,10 @@ function fakeReview(store: FakeStore) {
   const fromOf = (key: string) => key.split(RANGE)[0] ?? key;
   /**
    * The rule of the manager (#293): a task's path is resolved when every turn of the range that
-   * lists it has a state; `from` alone decides a path `from` does not list. The turns are the
-   * lists `set` was given under a turn's own key.
+   * lists it has a state; `from` alone decides a path `from` does not list. A turn lists a path
+   * when its list (`set` under the turn's own key) or the index's paths (`store.turns`) have it.
+   * Not here: the turns that left the index and the cache but hold a state (R2-4), the task's
+   * unlisted paths and the index cap (the manager's tests cover them).
    */
   const statesOf =
     (sessionID: string, key: string, review: StoredReview = reviewOf(store.metadata(sessionID))) =>
@@ -151,15 +153,16 @@ function fakeReview(store: FakeStore) {
       const to = key.split(RANGE)[1];
       const own = review.turns[from]?.files[path] ?? 'unreviewed';
       if (to === undefined) return own;
-      const listers = [...cached]
-        .filter(
-          ([turn, entry]) =>
-            !turn.includes(RANGE) &&
-            turn >= from &&
-            turn <= to &&
-            entry.changes.some((one) => one.path === path),
-        )
-        .map(([turn]) => turn);
+      const listing = new Set<string>();
+      for (const [turn, entry] of cached) {
+        if (entry.changes.some((one) => one.path === path)) listing.add(turn);
+      }
+      for (const turn of store.reviewTurns(sessionID)) {
+        if (turn.paths.has(path)) listing.add(turn.id);
+      }
+      const listers = [...listing].filter(
+        (turn) => !turn.includes(RANGE) && turn >= from && turn <= to,
+      );
       if (listers.includes(from) ? own === 'unreviewed' : own !== 'unreviewed') return own;
       const states = listers.map((turn) => review.turns[turn]?.files[path] ?? 'unreviewed');
       if (states.length === 0) return own;
