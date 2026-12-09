@@ -1067,6 +1067,95 @@ describe.each(TARGETS)('OpenCode $version', ({ binary }) => {
     expect(names(await changes(instance, child))).toEqual(['a.ts', 'b.ts']);
   });
 
+  it("P13 (#286): a task's range cannot end at a subagent's result turn: `to` naming its synthetic message or an answer of its turn is 400 (not a user message), `from` alone leaves the result turn's writes out, and only a range to a later user turn has them, with that turn's own", async () => {
+    const { mock, sandbox } = await prepare();
+    repo(sandbox.work, { 'a.ts': 'base\n' });
+    const instance = await startOpencode({ binary, sandbox });
+    const stream = await instance.events();
+    const parent = (await createSession(instance, sandbox.work)).id as string;
+    let releaseChild = () => {};
+    const childMay = new Promise<void>((resolve) => {
+      releaseChild = resolve;
+    });
+    mock.script(
+      {
+        kind: 'tools',
+        when: both(fromUser('PARENT'), notAfterTool),
+        calls: [
+          { name: 'write', args: { path: 'a.ts', content: 'parent\n' } },
+          subagentCall('CHILD'),
+        ],
+      },
+      { kind: 'text', when: both(fromUser('PARENT'), afterTool), text: 'Parent done.' },
+      { kind: 'text', when: fromUser('CHILD'), text: 'Child result.', after: childMay },
+      // The result turn changes the user turn's path again, and one of its own.
+      {
+        kind: 'tools',
+        when: both(fromUser('background-result'), notAfterTool),
+        calls: [
+          { name: 'write', args: { path: 'a.ts', content: 'later\n' } },
+          { name: 'write', args: { path: 'later.ts', content: 'later\n' } },
+        ],
+      },
+      { kind: 'text', when: both(fromUser('background-result'), afterTool), text: 'Noted.' },
+    );
+    const user = await send(instance, stream, parent, 'PARENT');
+    releaseChild();
+    await eventually('the result turn wrote', () =>
+      read(join(sandbox.work, 'later.ts')) !== null &&
+      mock.turns().some(both(fromUser('background-result'), afterTool))
+        ? true
+        : undefined,
+    );
+    await eventually('the result turn ended', async () =>
+      (await messages(instance, parent)).filter((m) => m.type === 'idle').length === 2
+        ? true
+        : undefined,
+    );
+    await waitIdle(instance, parent);
+    const all = await messages(instance, parent);
+    const synthetic = all.find((m) => m.type === 'synthetic')?.id as string;
+    expect(synthetic).toEqual(expect.any(String));
+    const answer = all
+      .slice(all.findIndex((m) => m.id === synthetic) + 1)
+      .find((m) => m.type === 'assistant')?.id as string;
+    expect(answer).toEqual(expect.any(String));
+    const notUser = (message: string) => ({
+      status: 400,
+      body: {
+        _tag: 'InvalidRequestError',
+        message: `Message ${message} is not a user message`,
+        field: 'to',
+      },
+    });
+    const userTurnOnly = async (query: string) => {
+      const diff = await changes(instance, parent, query);
+      expect(names(diff)).toEqual(['a.ts']);
+      expect(diff[0].patch).toMatch(/\n-base\n\+parent\n$/);
+    };
+
+    // At the task's end: no range reaches the result turn.
+    await userTurnOnly('');
+    await userTurnOnly(`?from=${user}`);
+    expect(await diffOf(instance, parent, `?from=${user}&to=${synthetic}`)).toEqual(
+      notUser(synthetic),
+    );
+    expect(await diffOf(instance, parent, `?from=${user}&to=${answer}`)).toEqual(notUser(answer));
+    expect(await diffOf(instance, parent, `?to=${synthetic}`)).toEqual(notUser(synthetic));
+
+    // A later user turn: the range to it has the result turn's writes, and its own (b.ts).
+    toolTurn(mock, 'SECOND', [{ name: 'write', args: { path: 'b.ts', content: 'b\n' } }]);
+    const second = await send(instance, stream, parent, 'SECOND');
+    await userTurnOnly(`?from=${user}`);
+    expect(await diffOf(instance, parent, `?from=${user}&to=${synthetic}`)).toEqual(
+      notUser(synthetic),
+    );
+    const range = await changes(instance, parent, `?from=${user}&to=${second}`);
+    expect(names(range)).toEqual(['a.ts', 'b.ts', 'later.ts']);
+    expect(range[0].patch).toMatch(/\n-base\n\+later\n$/);
+    expect(names(await changes(instance, parent))).toEqual(['b.ts']);
+  });
+
   it("P8 (SPEC-CHG-07): a child result that arrives while the parent has a staged revert waits in the parent's inbox and starts no turn; DELETE of the revert lets it run", async () => {
     const { mock, sandbox } = await prepare();
     repo(sandbox.work, { 'a.ts': 'base\n' });
