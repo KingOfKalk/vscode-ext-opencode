@@ -1,12 +1,13 @@
 // The queue of the pending area (SPEC-CHAT-05, -07): the messages sent while the session works,
 // which OpenCode delivers one turn each after the running one, oldest first, and those a Stop left
-// held. Each has Edit (its text back to the draft; a message with files, subagents or skills can only be
-// removed) and Remove; the queue has "Send queue now" while messages are held and "Remove all"
-// from two. A send while messages are
-// held asks here first whether they go first (decision 2.1 of #15). Every button runs a command
-// (FR-UI-01): the host does the work and the store's inbox changes the queue.
+// held. Each has Edit (its text back to the draft, its files and subagents as chips, issue 194; a
+// message with skills or with files from outside the workspace can only be removed) and Remove;
+// the queue has "Send queue now" while messages are held and "Remove all" from two. A send while
+// messages are held asks here first whether they go first (decision 2.1 of #15). Every button runs
+// a command (FR-UI-01): the host does the work and the store's inbox changes the queue.
 import { useLayoutEffect, useRef } from 'preact/hooks';
 import {
+  MAX_CONTEXT_ITEMS,
   MAX_PROMPT_LENGTH,
   type QueueStrings,
   type ViewQueued,
@@ -129,7 +130,9 @@ export function QueueCard({ state, api, session, texts, connected, focusLost }: 
   };
   /**
    * Edit of a message: refused here, before anything is removed, when its text and the draft
-   * together would be too long to send (the host joins them with a blank line).
+   * together would be too long to send (the host joins them with a blank line), or when its
+   * attachments and the chips row together are more than the row holds (issue 194: they come back as
+   * chips, and the row would drop the rest).
    */
   const edit = (item: ViewQueued) => {
     if (!connected || state.queueBusy.peek().has(item.id)) return;
@@ -139,6 +142,13 @@ export function QueueCard({ state, api, session, texts, connected, focusLost }: 
     const total = draft === '' ? size : draft.length + 2 + size;
     if (total > MAX_PROMPT_LENGTH) {
       state.actionError.value = format(texts.editTooLong, String(MAX_PROMPT_LENGTH));
+      return;
+    }
+    if (state.contextItems.peek().length + (item.attachments ?? 0) > MAX_CONTEXT_ITEMS) {
+      state.actionError.value = format(
+        texts.editTooManyItems,
+        MAX_CONTEXT_ITEMS.toLocaleString(state.language.peek()),
+      );
       return;
     }
     runItem(WEBVIEW_ACTIONS.editQueued, item.id, 'edit');

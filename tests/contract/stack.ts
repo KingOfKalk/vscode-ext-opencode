@@ -7,7 +7,7 @@ import { ApiClient } from '../../src/api/client';
 import { Connection, type ConnectionState } from '../../src/api/connection';
 import { ProviderCheck } from '../../src/api/providers';
 import { modelLimits } from '../../src/store/model';
-import { ChatActionRunner } from '../../src/chat/actions';
+import { ChatActionRunner, type ContextRestorer } from '../../src/chat/actions';
 import { InstanceManager } from '../../src/instance/manager';
 import { spawnInstance } from '../../src/instance/process';
 import { type Persisted, SessionRecovery } from '../../src/instance/recovery';
@@ -108,12 +108,14 @@ export async function connect(
   // `mockKey: false` leaves the environment variable of the mock provider unset. `userConfig`
   // replaces the user config (`opencode.json`) the sandbox has: it gets the URL of the mock LLM.
   // `config` adds to the sandbox's user config (permission rules, ...). `beforeStart` prepares the
-  // workspace folder before OpenCode starts in it (a Git repository for the snapshots).
+  // workspace folder before OpenCode starts in it (a Git repository for the snapshots). `restore`
+  // checks the chips Edit gives back (#194); the extension's check needs VS Code.
   options: {
     mockKey?: boolean;
     userConfig?: (mockUrl: string) => Record<string, unknown>;
     config?: Record<string, unknown>;
     beforeStart?: (sandbox: Sandbox) => void;
+    restore?: ContextRestorer;
   } = {},
 ): Promise<Setup> {
   const { mock, sandbox } = await prepare(options.config ? { config: options.config } : {});
@@ -191,6 +193,7 @@ export async function connect(
     client: () => (connected.state === 'connected' ? connected.client : undefined),
     log: logger,
     t: format,
+    ...(options.restore ? { restore: options.restore } : {}),
   });
   const states: ConnectionState[] = [];
   const transitions: { state: ConnectionState; at: number }[] = [];

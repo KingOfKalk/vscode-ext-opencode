@@ -2401,6 +2401,78 @@ describe('chat editor webview', () => {
       expect(posted).toHaveLength(1);
     });
 
+    it('Edit is refused before anything is removed when the chips and the attachments are more than 100 (#194)', async () => {
+      const chips = (count: number) =>
+        Array.from({ length: count }, (_, index) => ({
+          kind: 'file' as const,
+          uri: `file:///work/f${String(index)}.ts`,
+          label: `f${String(index)}.ts`,
+        }));
+      await run(
+        init({
+          session: {
+            ...init().session,
+            busy: true,
+            queue: [
+              { id: 'msg_q1', text: 'fifty', attachments: 50 },
+              { id: 'msg_q2', text: 'one', attachments: 1 },
+              { id: 'msg_q3', text: 'hundred', attachments: 100 },
+            ],
+          },
+        }),
+      );
+      const edit = (row: number) =>
+        fireEvent.click(within(rows()[row] as HTMLElement).getByRole('button', { name: 'Edit' }));
+      // 0 chips: 100 attachments fit.
+      posted = [];
+      edit(2);
+      expect(posted).toHaveLength(1);
+      await host({ type: 'result', protocol: PROTOCOL, action: 'queue', ok: true, item: 'msg_q3' });
+      // 60 chips and 50 attachments: over, nothing is posted.
+      await host({ type: 'addContext', protocol: PROTOCOL, items: chips(60) });
+      posted = [];
+      edit(0);
+      expect(posted).toEqual([]);
+      expect(screen.getByRole('alert').textContent).toBe(
+        'The input box would have too many context items: 100 at most.',
+      );
+      expect(rows()[0]?.getAttribute('data-oc-state')).toBeNull();
+      // 60 and 1 fit.
+      edit(1);
+      expect(posted).toHaveLength(1);
+    });
+
+    it('Edit goes when the chips and the attachments are exactly 100 (#194)', async () => {
+      await run(
+        init({
+          session: {
+            ...init().session,
+            busy: true,
+            queue: [{ id: 'msg_q1', text: 'fifty', attachments: 50 }],
+          },
+        }),
+      );
+      await host({
+        type: 'addContext',
+        protocol: PROTOCOL,
+        items: Array.from({ length: 50 }, (_, index) => ({
+          kind: 'file' as const,
+          uri: `file:///work/f${String(index)}.ts`,
+          label: `f${String(index)}.ts`,
+        })),
+      });
+      posted = [];
+      fireEvent.click(within(rows()[0] as HTMLElement).getByRole('button', { name: 'Edit' }));
+      expect(posted).toEqual([
+        {
+          type: 'command',
+          command: WEBVIEW_ACTIONS.editQueued.command,
+          sessionID: 'ses_a',
+          item: 'msg_q1',
+        },
+      ]);
+    });
+
     it('Edit checks the length against the draft the text is added to while a recall shows (N6)', async () => {
       const recalled = (text: string) => [{ id: 'msg_u1', role: 'user' as const, text }];
       const queue = (length: number) => [{ id: 'msg_q1', text: 'short', length }];

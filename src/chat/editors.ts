@@ -67,6 +67,7 @@ import {
   type FormValue,
   type HeldChoice,
   type HostMessage,
+  MAX_CONTEXT_ITEMS,
   PROTOCOL,
   RANGE_SEPARATOR,
   rangeKey,
@@ -146,8 +147,15 @@ export interface ChatActions {
   /** A Stop of the session is under way: its Stop buttons say "Stopping..." (SPEC-CHAT-07). */
   stopping?(sessionID: string): boolean;
   onDidChangeStopping?(listener: (sessionID: string) => void): { dispose(): void };
-  /** Edit of a queued message (SPEC-CHAT-05): removed, its text for the draft. */
-  editQueued?(sessionID: string, inboxID: string | undefined): Promise<EditOutcome>;
+  /**
+   * Edit of a queued message (SPEC-CHAT-05): removed, its text for the draft and its chips for the
+   * row (#194); `room`: how many chips the row can still take.
+   */
+  editQueued?(
+    sessionID: string,
+    inboxID: string | undefined,
+    room?: () => number,
+  ): Promise<EditOutcome>;
   /** Remove of a queued message (SPEC-CHAT-05). */
   removeQueued?(sessionID: string, inboxID: string | undefined): Promise<QueueOutcome>;
   /** "Remove all" of the queue (SPEC-CHAT-05). */
@@ -542,6 +550,14 @@ class ChatPanel {
    * the items of those adds they do not list.
    */
   coveredSeq = 0;
+  /**
+   * The chips of the row as its last saved state listed them (agents included), and the number of
+   * the last add it applied (review 1 of #194): what Edit of a queued message may still add.
+   */
+  savedChips = 0;
+  savedSeq = 0;
+  /** The adds made since, with how many items each brought: not in a saved state yet. */
+  readonly chipAdds: { seq: number; count: number }[] = [];
   /** The panel was closed: nothing is posted to it any more. */
   disposed = false;
   /** Results that came while the webview was hidden: it gets them after its next `init`. */
@@ -1052,6 +1068,14 @@ export class ChatEditors implements vscode.Disposable {
     // Only what the host adds here may go with a send of this chat editor. The webview echoes the
     // number of the add in its saved state: then the host knows which items it did not keep.
     const seq = this.grants.add(sessionID, items);
+    // Counted until a saved state says it was applied; past 100 adds, the last one takes the rest.
+    const last = chat.chipAdds.at(-1);
+    if (items.length === 0) {
+      // Nothing to count.
+    } else if (last && chat.chipAdds.length >= MAX_CONTEXT_ITEMS) {
+      last.count += items.length;
+      last.seq = Math.max(last.seq, seq);
+    } else chat.chipAdds.push({ seq, count: items.length });
     const message: AddContextMessage = {
       type: 'addContext',
       protocol: PROTOCOL,
@@ -1112,7 +1136,9 @@ export class ChatEditors implements vscode.Disposable {
       this.grants.listed(sessionID, []);
     }
     panel.webview.options = this.webviewOptions();
-    this.attach(sessionID, panel);
+    const restored = this.attach(sessionID, panel);
+    // The row it restores, until its first saved state (#194): what Edit may still add.
+    if (saved?.protocol === PROTOCOL) restored.savedChips = saved.contextItems.length;
     this.deps.start();
     return Promise.resolve();
   }
@@ -1235,6 +1261,29 @@ export class ChatEditors implements vscode.Disposable {
     const went = moved.map((one) => one.from);
     this.grants.sent(from, went);
     return went;
+  }
+
+  /**
+   * A saved state of the chat editor listed `count` chips and applied the adds up to `applied`
+   * (review 1 of #194): the adds it covers no longer count on their own.
+   */
+  private savedChips(chat: ChatPanel, count: number, applied: number | undefined): void {
+    chat.savedChips = count;
+    if (applied !== undefined) chat.savedSeq = Math.max(chat.savedSeq, applied);
+    const pending = chat.chipAdds.filter((add) => add.seq > chat.savedSeq);
+    chat.chipAdds.splice(0, chat.chipAdds.length, ...pending);
+  }
+
+  /**
+   * How many chips the row of the session's chat editor can still take (review 1 of #194): 100 less
+   * those its last saved state listed and those of the adds since. Duplicates count, so it is on
+   * the safe side. Without a chat editor (closed meanwhile; it opens again with an empty row): 100.
+   */
+  private chipRoom(sessionID: string): number {
+    const chat = this.panels.get(sessionID);
+    if (!chat) return MAX_CONTEXT_ITEMS;
+    const pending = chat.chipAdds.reduce((sum, add) => sum + add.count, 0);
+    return Math.max(0, MAX_CONTEXT_ITEMS - chat.savedChips - pending);
   }
 
   /** Hands a draft to a chat editor; one that is hidden gets it after its next `init`. */
@@ -2239,24 +2288,37 @@ export class ChatEditors implements vscode.Disposable {
 
   /**
    * SPEC-CHAT-05 "Edit" of a queued message (`{item}`, else the newest): once it is removed, its
-   * text is added to the draft, and the input box gets the focus. A message with files, subagents or skills
-   * is refused and stays (it can be removed). An error shows below the input box; an outcome that
-   * is not certain (the message may have been sent) is also a warning. The chat editor may have
-   * been closed while Edit waited: it opens again, so the text is not lost.
+   * text is added to the draft, its files and subagents (`context`, the copies the host checked
+   * before the removal, #194) to the chips row as an add (new grants, a numbered add), and the input
+   * box gets the focus. A message whose attachments cannot all come back is refused and stays (it
+   * can be removed). An error shows below the input box; an outcome that is not certain (the message
+   * may have been sent) is also a warning, with text and chips back all the same. The chat editor
+   * may have been closed while Edit waited: it opens again, so neither is lost.
    */
   private async editQueued(sessionID: unknown, args: unknown): Promise<void> {
     const chat = this.target(sessionID);
     const { actions } = this.deps;
     if (!chat) return;
     const asked = itemOf(args);
+    // The room of the row as of the DELETE, also for an Edit from the Command Palette (review 1).
+    const room = () => this.chipRoom(chat.sessionID);
     const outcome: EditOutcome = !asked.ok
       ? { ok: false, error: t('This message is no longer queued.') }
       : actions?.editQueued
-        ? await actions.editQueued(chat.sessionID, asked.item)
+        ? await actions.editQueued(chat.sessionID, asked.item, room)
         : { ok: false, error: t('Not connected to OpenCode.'), ...named(asked.item) };
     const editor = outcome.ok ? this.editorOf(chat) : chat;
+    if (outcome.ok && !editor) {
+      // Removed, but no chat editor took it back: counts only, never the text or a path.
+      this.deps.logger.warn(
+        `An edited queued message was lost: its chat editor did not open again (${String(outcome.context?.length ?? 0)} chips)`,
+      );
+    }
     if (outcome.ok && editor) {
       this.addDraft(editor, outcome.text);
+      if (outcome.context && outcome.context.length > 0) {
+        this.addContext(editor.sessionID, outcome.context);
+      }
       this.focusInput(editor);
       if (outcome.warning !== undefined) void vscode.window.showWarningMessage(outcome.warning);
     }
@@ -3220,6 +3282,7 @@ export class ChatEditors implements vscode.Disposable {
           message.state.contextSeq,
           chat.coveredSeq,
         );
+        this.savedChips(chat, message.state.contextItems.length, message.state.contextSeq);
         return;
       case 'resolvePaths':
         // The newest batch of a message goes last, replacing one that waits (SPEC-CHAT-12).

@@ -63,6 +63,8 @@ const COUNT_NOUN =
  * apart. A new one needs a reason here; a text that can be 1 gets a pair instead.
  */
 const ALWAYS_PLURAL: Record<string, string> = {
+  'A message with more than {0} attachments can only be removed, not edited.':
+    'limit MAX_CONTEXT_ITEMS',
   'Allow for this session ({0} patterns)': 'only on a card with more than one pattern',
   'At most {0} requests can be answered at once.': 'limit MAX_STEP',
   'Deny all {0} requests of this step': 'a step of more than one request',
@@ -97,6 +99,8 @@ const ALWAYS_PLURAL: Record<string, string> = {
     '"1 of these files": the noun names the group of two or more',
   '{0} other files lost their unsaved changes too ({1}); Undo in their editors brings them back.':
     'the branch for two or more; one has its own text',
+  '{0} attachments did not pass the check; the message stays in the queue. The first: {1}':
+    'the branch for two or more; one says its own text',
   '{0} items were not added. The first: {1}': 'the branch for two or more; one says its own text',
   '{0} items were not added in this chat editor and do not go along. They stay here. The first: {1}':
     'the branch for two or more; one says its own text',

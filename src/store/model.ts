@@ -340,8 +340,8 @@ export interface InboxItem {
   /**
    * How many files, subagents and skills a user message carries (`payload.files`, `payload.agents` and `payload.skills`, and every item of any other array of the payload,
    * SPEC-CHAT-05 probe P3), of any kind (a `file:` URI, an `http` one, inline data): never set means
-   * none. The queue shows only this count, and Edit refuses a message that has any (a chip sent
-   * with it included, SPEC-CHAT-09).
+   * none. The queue shows this count; Edit gives back `files` and `agents` as chips only when they
+   * are all of it (`restorableAttachments`, #194), and refuses the message otherwise.
    */
   attachments?: number;
   /**
