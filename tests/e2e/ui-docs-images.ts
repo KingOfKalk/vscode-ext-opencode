@@ -325,7 +325,7 @@ export const IMAGES: Shot[] = [
   {
     name: 'changes-panel-pages',
     state:
-      'a group of 2,345 files on its second page: files 1,001 to 2,000, previous and next (rows 4 to 1,000 left out of the picture); older messages loading',
+      'a group of 2,345 files on its second page: 50 of files 1,001 to 2,000, Show all, previous and next (rows 4 to 50 left out of the picture); an open group the cache let go and one past the limit of open files; older messages loading',
     steps: states.CHANGES_PANEL_PAGES,
     scope: 'chat.changes-panel',
     css: states.FEW_PANEL_ROWS,
@@ -334,6 +334,8 @@ export const IMAGES: Shot[] = [
       'chat.changes-group',
       'chat.changes-group-range',
       'chat.changes-group-page',
+      'chat.changes-group-show-all',
+      'chat.changes-group-note',
       'chat.changes-panel-note',
       'chat.change',
     ],

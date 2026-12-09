@@ -728,6 +728,7 @@ describe('chat editor webview', () => {
               files: panelFiles(1, 1000),
               moreChanges: 1000,
             },
+            cut: 1,
           },
         },
       ],
@@ -739,6 +740,7 @@ describe('chat editor webview', () => {
       'chat.changes-group-toggle',
       'chat.changes-group-open-all',
       'chat.changes-group-page',
+      'chat.changes-group-show-all',
       'chat.changes-load-earlier',
     ]) {
       expect(root.querySelector(`[data-oc-id="${element}"]`), element).not.toBeNull();

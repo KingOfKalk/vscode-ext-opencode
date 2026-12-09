@@ -1829,7 +1829,10 @@ export const CHANGES_PANEL: Step[] = [
   send('three groups', sessionChanges(0, PANEL_GROUPS, true)),
 ];
 
-/** A group of 2,345 files on its second page, older messages loading (#254). */
+/**
+ * A group of 2,345 files on its second page, its first 50 rows and "Show all"; two open groups the
+ * host did not load (review 1); older messages loading (#254).
+ */
 export const CHANGES_PANEL_PAGES: Step[] = [
   send(
     'a session whose loaded turns changed 2,345 files',
@@ -1849,12 +1852,29 @@ export const CHANGES_PANEL_PAGES: Step[] = [
             changes: {
               turn: 'msg_c1',
               state: 'ready',
-              files: Array.from({ length: 1000 }, (_, index) =>
+              files: Array.from({ length: 50 }, (_, index) =>
                 changedFile(`generated/clients/client-${String(1000 + index)}.ts`),
               ),
               moreChanges: 345,
             },
+            cut: 950,
           },
+        },
+        {
+          turn: 'msg_p3',
+          messageID: 'msg_p4',
+          title: 'Rename the helper.',
+          files: 12,
+          reviewed: 0,
+          unloaded: 'evicted',
+        },
+        {
+          turn: 'msg_p5',
+          messageID: 'msg_p6',
+          title: 'Move every package.',
+          files: 1500,
+          reviewed: 0,
+          unloaded: 'tooMany',
         },
       ],
       true,
@@ -1863,6 +1883,6 @@ export const CHANGES_PANEL_PAGES: Step[] = [
   ),
 ];
 
-/** Rows 4 to 1,000 of the page are left out of the picture: the page buttons fit in it. */
+/** Rows 4 to 50 of the page are left out of the picture: the buttons and the other groups fit in it. */
 export const FEW_PANEL_ROWS =
   '[data-oc-id="chat.changes-group-rows"] [data-oc-id="chat.changes-list"] > li:nth-child(n + 4) { display: none; }';

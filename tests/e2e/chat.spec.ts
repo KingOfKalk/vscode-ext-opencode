@@ -633,7 +633,6 @@ class Icons {
 for (const fixture of FIXTURES) {
   for (const theme of THEMES) {
     test(`${fixture.name} in ${theme.name}`, async ({ page }) => {
-      if (fixture.timeout !== undefined) test.setTimeout(fixture.timeout);
       const chat = await openChat(page, theme, fixture.bundle);
       const inScope = <T extends { theme: string; fixture: string }>(entry: T) =>
         entry.theme === theme.slug && entry.fixture === fixture.name;

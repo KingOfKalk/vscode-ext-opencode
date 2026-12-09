@@ -1003,6 +1003,16 @@ describe('untrusted sender (overview §3.4)', () => {
     for (const seq of [-1, 1.5, '1', null]) {
       expect(query({ seq }), String(seq)).toEqual(shape);
     }
+    // "Show all" (review 1): `all` only when true; false and absent are the same.
+    const all = query({ groups: [group({ all: true }), group({ all: false }), group()] });
+    expect(all.ok && all.message.type === 'changesQuery' && all.message.groups).toEqual([
+      { turn: 'msg_1', open: true, page: 0, all: true },
+      { turn: 'msg_1', open: true, page: 0 },
+      { turn: 'msg_1', open: true, page: 0 },
+    ]);
+    for (const bad of ['true', 1, null]) {
+      expect(query({ groups: [group({ all: bad })] }), String(bad)).toEqual(shape);
+    }
     expect(query({ sessionID: 'ses_b' })).toEqual({ ok: false, reason: 'wrong-session' });
     expect(
       checkWebviewMessage(

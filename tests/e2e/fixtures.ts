@@ -79,8 +79,6 @@ export interface Fixture {
   steps: Step[];
   /** The bundle the page loads: the release one, or the one with fake completion sources (#164). */
   bundle?: Bundle;
-  /** The test timeout, where a state is very large (the 1,000 rows of the changes panel, #254). */
-  timeout?: number;
 }
 
 const session = (extra: Partial<ViewSession> = {}): ViewSession => ({
@@ -3741,8 +3739,6 @@ export const PANEL_GROUPS: ViewChangesGroup[] = [
  */
 const changesPanel: Fixture = {
   name: 'changes-panel',
-  // A page of 1,000 rows, checked by axe and for contrast: slower than the default 30 s on CI.
-  timeout: 120_000,
   steps: [
     {
       label: 'Changes (7) in the header',
@@ -3770,36 +3766,59 @@ const changesPanel: Fixture = {
       },
     },
     {
-      label: 'a group of 2,345 files on its second page: files 1,001 to 2,000, previous and next',
+      label:
+        'a group of 2,345 files on its second page: 50 of files 1,001 to 2,000, Show all, previous and next',
       message: sessionChanges(0, [
         {
-          ...changesGroup(
-            'msg_c1',
-            'msg_c2',
-            'Generate the API clients.',
-            Array.from({ length: 1000 }, (_, index) =>
-              changedFile(`generated/clients/client-${String(1000 + index)}.ts`),
-            ),
-            {},
-            { moreChanges: 345 },
-          ),
+          ...changesGroup('msg_c1', 'msg_c2', 'Generate the API clients.', []),
           files: 2345,
           rows: {
             page: 1,
             changes: {
               turn: 'msg_c1',
               state: 'ready',
-              files: Array.from({ length: 1000 }, (_, index) =>
+              files: Array.from({ length: 50 }, (_, index) =>
                 changedFile(`generated/clients/client-${String(1000 + index)}.ts`),
               ),
               moreChanges: 345,
             },
+            cut: 950,
           },
         },
       ]),
       shows: async (page) => {
         await expect(page.locator('[data-oc-id="chat.changes-group-page"]')).toHaveCount(2);
         await expect(page.locator('[data-oc-id="chat.changes-group-range"]')).toBeVisible();
+        await expect(page.locator('[data-oc-id="chat.changes-group-show-all"]')).toBeVisible();
+      },
+    },
+    {
+      label:
+        'open groups the panel did not load (the cache let one go, too many files open) and a message without text',
+      message: sessionChanges(0, [
+        changesGroup('msg_c1', 'msg_c2', '', [changedFile('src/attachment.png')]),
+        {
+          turn: 'msg_p3',
+          messageID: 'msg_p4',
+          title: 'Rename the helper.',
+          files: 12,
+          reviewed: 0,
+          unloaded: 'evicted',
+        },
+        {
+          turn: 'msg_p5',
+          messageID: 'msg_p6',
+          title: 'Move every package.',
+          files: 1500,
+          reviewed: 0,
+          unloaded: 'tooMany',
+        },
+      ]),
+      shows: async (page) => {
+        await expect(page.locator('[data-oc-id="chat.changes-group-note"]')).toHaveCount(2);
+        await expect(page.locator('[data-oc-id="chat.changes-group-title"]').first()).toHaveText(
+          'Message without text',
+        );
       },
     },
     {

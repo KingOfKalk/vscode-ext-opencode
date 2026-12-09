@@ -494,11 +494,14 @@ export function parseWebviewMessage(raw: unknown): WebviewMessage | undefined {
           typeof group.page !== 'number' ||
           !Number.isSafeInteger(group.page) ||
           group.page < 0 ||
-          group.page > MAX_GROUP_PAGE
+          group.page > MAX_GROUP_PAGE ||
+          (group.all !== undefined && typeof group.all !== 'boolean')
         ) {
           return undefined;
         }
-        groups.push({ turn: group.turn, open: group.open, page: group.page });
+        const parsed: ChangesGroupQuery = { turn: group.turn, open: group.open, page: group.page };
+        if (group.all === true) parsed.all = true;
+        groups.push(parsed);
       }
       return {
         type: 'changesQuery',

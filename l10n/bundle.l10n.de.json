@@ -753,5 +753,9 @@
   "Show the next {0} files": "Die nächsten {0} Dateien anzeigen",
   "Show the previous {0} files": "Die vorherigen {0} Dateien anzeigen",
   "Files {0} to {1} of {2}": "Dateien {0} bis {1} von {2}",
-  "Show in Changes": "In Änderungen anzeigen"
+  "Show in Changes": "In Änderungen anzeigen",
+  "Message without text": "Nachricht ohne Text",
+  "Open all: {0}": "Alle öffnen: {0}",
+  "These changes did not fit beside the other open groups. Close some of them, then open this one again.": "Diese Änderungen passen nicht neben die anderen geöffneten Gruppen. Schließen Sie einige davon und öffnen Sie diese dann erneut.",
+  "Too many files are open in this panel. Close some groups to see this one.": "In diesem Bereich sind zu viele Dateien geöffnet. Schließen Sie einige Gruppen, um diese zu sehen."
 }

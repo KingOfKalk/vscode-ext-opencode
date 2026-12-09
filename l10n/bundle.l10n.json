@@ -753,5 +753,9 @@
   "Show the next {0} files": "Show the next {0} files",
   "Show the previous {0} files": "Show the previous {0} files",
   "Files {0} to {1} of {2}": "Files {0} to {1} of {2}",
-  "Show in Changes": "Show in Changes"
+  "Show in Changes": "Show in Changes",
+  "Message without text": "Message without text",
+  "Open all: {0}": "Open all: {0}",
+  "These changes did not fit beside the other open groups. Close some of them, then open this one again.": "These changes did not fit beside the other open groups. Close some of them, then open this one again.",
+  "Too many files are open in this panel. Close some groups to see this one.": "Too many files are open in this panel. Close some groups to see this one."
 }

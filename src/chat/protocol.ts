@@ -188,7 +188,9 @@ export type ViewConnectionState = ConnectionState | 'restricted';
  * elements `chat.changes-group-toggle` (of `toggleBlock`) and `chat.changes-group-open-all` (of
  * `openAll`). All of them are new or optional: a webview shows the button only where its host sent
  * the count and the strings, and an older webview ignores them. The host builds the panel only from
- * the turns of the history the chat editor shows. Saved state is unchanged.
+ * the turns of the history the chat editor shows. Saved state is unchanged. Review 1 of #254 added
+ * `ChangesGroupQuery.all`, `ViewChangesGroup.unloaded`, `ViewChangesPage.cut`, four panel strings
+ * and the element `chat.changes-group-show-all` (of `showAll`), all optional.
  */
 export const PROTOCOL = 4;
 
@@ -775,6 +777,17 @@ export interface ChangesPanelStrings {
   range: string;
   /** "Show in Changes": the link of an answer's note to the panel, at the answer's group. */
   showInPanel: string;
+  /** "Message without text": the title of a group whose message has no text (attachments only). */
+  untitled: string;
+  /** "Open all: {0}": the accessible name of a group's Open all, {0} its title. */
+  openAllOf: string;
+  /**
+   * "These changes did not fit beside the other open groups. Close some of them, then open this one
+   * again.": an open group the review manager's cache let go after this query read it.
+   */
+  evicted: string;
+  /** "Too many files are open in this panel. Close some groups to see this one.": past the bound. */
+  tooMany: string;
 }
 
 /** The texts of the revert (SPEC-CHG-07, FR-CHG-04, -05, -20). */
@@ -1817,14 +1830,25 @@ export interface ViewChangesGroup {
    * nothing of it is read.
    */
   rows?: ViewChangesPage;
+  /**
+   * An open group without rows (review 1 of #254): `evicted`, the review manager's cache let its
+   * list go after this query read it (it is read again only by the next query); `tooMany`, past
+   * `MAX_OPEN_GROUPS` open groups or `MAX_PANEL_ROWS` rows.
+   */
+  unloaded?: 'evicted' | 'tooMany';
 }
 
 /** The rows of a page of an open group. */
 export interface ViewChangesPage {
   /** The page, from 0: rows `page * MAX_VIEW_CHANGES` and on. */
   page: number;
-  /** The turn's changes on the page, as `viewChanges` gives them (state, rows, `moreChanges`). */
+  /**
+   * The turn's changes on the page, as `viewChanges` gives them (state, rows, `moreChanges`): the
+   * first `SHOWN_CHANGES` rows, or the whole page once the group shows all.
+   */
   changes: ViewTurnChanges;
+  /** The rows of the page left out until "Show all" (`ChangesGroupQuery.all`); never set means none. */
+  cut?: number;
 }
 
 /** The panel opens the first this many groups (the newest); the others are closed until opened. */
@@ -1837,6 +1861,12 @@ export const MAX_QUERY_GROUPS = 1_000;
 export const MAX_OPEN_GROUPS = 50;
 /** A group's page in a `changesQuery` is at most this (10 million files: no turn has more). */
 export const MAX_GROUP_PAGE = 10_000;
+/**
+ * The host sends at most this many rows in one answer of the panel, over all its groups (review 1 of
+ * #254): an open group whose rows do not fit says so (`unloaded: 'tooMany'`). Well below
+ * `MAX_KEPT_SIZES` (5,000) of the binary sizes, so that the sizes it asks for stay kept.
+ */
+export const MAX_PANEL_ROWS = 2_000;
 
 /**
  * What one step of an answer used and took (SPEC-CHAT-15): the data the footer of the answer sums
@@ -2511,6 +2541,8 @@ export interface ChangesGroupQuery {
   turn: string;
   open: boolean;
   page: number;
+  /** The group shows its whole page ("Show all"), not only its first `SHOWN_CHANGES` rows. */
+  all?: boolean;
 }
 
 export type WebviewMessage =
@@ -2610,7 +2642,12 @@ export const WEBVIEW_ACTIONS = {
   /** Shows the whole output of a tool call that was cut after 200 lines (SPEC-CHAT-04). */
   showAll: {
     command: COMMANDS.chatShowAll,
-    elements: ['chat.tool-show-all', 'chat.changes-show-all', 'chat.tool-diffs-show-all'],
+    elements: [
+      'chat.tool-show-all',
+      'chat.changes-show-all',
+      'chat.tool-diffs-show-all',
+      'chat.changes-group-show-all',
+    ],
     needsSession: false,
     arg: 'block',
     run: 'showAll',

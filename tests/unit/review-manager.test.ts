@@ -2283,6 +2283,29 @@ describe('a turn larger than the cache (#273)', () => {
     expect(review.cacheSize).toEqual({ turns: 1, chars: 2 * BUDGET });
   });
 
+  it('peekChanges reads nothing (review 1 of #254): undefined for a turn not cached, the page of one cached, undefined once it left', async () => {
+    const { client, calls } = sizedClient(() => (BUDGET * 6) / 10);
+    const review = managerOf(client, { limits: { chars: BUDGET } });
+    await endedTurns(['msg_u1']);
+    expect(review.peekChanges('ses_a', 'msg_u1')).toMatchObject({ state: 'ready' });
+    expect(review.peekChanges('ses_a', 'msg_u1')?.files.map((file) => file.path)).toEqual(['a.ts']);
+    await endedTurns(['msg_u2']);
+    // msg_u1 left the cache: a peek is undefined and starts no read.
+    const from = calls.length;
+    expect(review.peekChanges('ses_a', 'msg_u1')).toBeUndefined();
+    expect(review.peekChanges('ses_a', 'msg_x')).toBeUndefined();
+    expect(review.peekChanges('ses_b', 'msg_u1')).toBeUndefined();
+    await vi.advanceTimersByTimeAsync(5_000);
+    expect(calls.length).toBe(from);
+    expect(review.cacheSize.turns).toBe(1);
+    // Read again when asked: loading while it is read, then ready; the other turn leaves.
+    expect(review.viewChanges('ses_a', 'msg_u1')).toMatchObject({ state: 'loading' });
+    expect(review.peekChanges('ses_a', 'msg_u1')).toMatchObject({ state: 'loading' });
+    await vi.advanceTimersByTimeAsync(5_000);
+    expect(review.peekChanges('ses_a', 'msg_u2')).toBeUndefined();
+    expect(review.peekChanges('ses_a', 'msg_u1')).toMatchObject({ state: 'ready' });
+  });
+
   describe('an open "before" document of a turn over the budget (BeforeDocuments.changed)', () => {
     const uri = () =>
       Uri.from(beforeParts({ sessionID: 'ses_a', turn: 'msg_u1', path: 'a.ts', side: 'before' }));

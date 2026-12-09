@@ -153,6 +153,8 @@ export const ELEMENT_STATES = {
   'chat.changes-group-rows': [],
   'chat.changes-group-range': [],
   'chat.changes-group-page': ['previous', 'next'],
+  'chat.changes-group-show-all': [],
+  'chat.changes-group-note': ['evicted', 'too-many'],
   'chat.changes-load-earlier': [],
   'chat.change': ['added', 'modified', 'deleted'],
   'chat.change-line': [],

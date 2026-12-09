@@ -359,6 +359,11 @@
   & > .oc-link-button {
     margin-top: var(--oc-inner-gap);
   }
+
+  /* Show all and the pages, one per line (review 1 of #254). */
+  & > .oc-link-button {
+    display: block;
+  }
 }
 
 /* A group a staged revert took back (SPEC-CHG-07): dimmed like the answer's block. */

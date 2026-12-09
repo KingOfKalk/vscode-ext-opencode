@@ -435,6 +435,12 @@ export function chatStrings(t: Translate): ChatStrings {
         previous: t('Show the previous {0} files', '{0}'),
         range: t('Files {0} to {1} of {2}', '{0}', '{1}', '{2}'),
         showInPanel: t('Show in Changes'),
+        untitled: t('Message without text'),
+        openAllOf: t('Open all: {0}', '{0}'),
+        evicted: t(
+          'These changes did not fit beside the other open groups. Close some of them, then open this one again.',
+        ),
+        tooMany: t('Too many files are open in this panel. Close some groups to see this one.'),
       },
     },
     // The @-mentions (SPEC-CHAT-09, #169).

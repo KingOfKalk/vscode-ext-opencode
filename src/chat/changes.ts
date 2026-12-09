@@ -11,6 +11,7 @@ import {
   type ChangesGroupQuery,
   MAX_GROUP_TITLE,
   MAX_OPEN_GROUPS,
+  MAX_PANEL_ROWS,
   MAX_VIEW_CHANGES,
   OPEN_GROUPS,
   SHOWN_CHANGES,
@@ -151,6 +152,11 @@ export class ChangeSizes {
     return undefined;
   }
 
+  /** The size of a binary file of a turn if read; asks for nothing (review 1 of #254). */
+  peek(sessionID: string, turn: string, path: string): number | undefined {
+    return this.sizes.get(JSON.stringify([sessionID, turn, path])) ?? undefined;
+  }
+
   /** Forgets the sizes of a session (its chat editor closed, it was deleted). */
   forget(sessionID: string): void {
     const prefix = JSON.stringify([sessionID]).slice(0, -1);
@@ -229,6 +235,8 @@ export interface PanelSource {
   running(sessionID: string, turn: string): boolean;
   /** A page of the turn's rows: reads the turn if its list is not in the cache. */
   viewChanges(sessionID: string, turn: string, page?: number): ViewTurnChanges | undefined;
+  /** A page of the turn's rows as far as the cache knows them; reads nothing (review 1). */
+  peekChanges(sessionID: string, turn: string, page?: number): ViewTurnChanges | undefined;
 }
 
 /** A turn of the history with changed files, as the session's changes panel lists it (#254). */
@@ -296,23 +304,63 @@ const pageOf = (asked: number, files: number): number =>
   Math.max(0, Math.min(asked, Math.ceil(files / MAX_VIEW_CHANGES) - 1));
 
 /**
+ * What one query of the panel read and asked for (review 1 of #254): each turn is read at most once
+ * per query, and each row's size asked at most once; the answers sent again on every change of the
+ * flush only look into the caches. A new query starts a new one.
+ */
+export interface PanelAsks {
+  /** The turns whose read this query started. */
+  readonly read: Set<string>;
+  /** By turn and page, how many of its first rows' sizes this query asked for. */
+  readonly sized: Map<string, number>;
+}
+
+/** The sizes of binary files the panel shows (`ChangeSizes`): asked for, or only looked up. */
+export interface PanelSizes {
+  get(turn: string, path: string): number | undefined;
+  peek(turn: string, path: string): number | undefined;
+}
+
+/**
+ * The open groups, in the order they get rows: those the query opened, the newest choice first (a
+ * link of an answer, a group the user just opened), then the first `OPEN_GROUPS` it did not close.
+ */
+function openOrder(turns: readonly PanelTurn[], query: readonly ChangesGroupQuery[]): number[] {
+  const indexOf = new Map(turns.map((turn, index) => [turn.turn, index]));
+  const closed = new Set(query.filter((group) => !group.open).map((group) => group.turn));
+  const order = new Set<number>();
+  for (let at = query.length - 1; at >= 0; at--) {
+    const group = query[at];
+    const index = group?.open ? indexOf.get(group.turn) : undefined;
+    if (index !== undefined) order.add(index);
+  }
+  for (let index = 0; index < Math.min(turns.length, OPEN_GROUPS); index++) {
+    const turn = turns[index];
+    if (turn && !closed.has(turn.turn)) order.add(index);
+  }
+  return [...order];
+}
+
+/**
  * The groups of the panel (#254): one per turn of `panelTurns`, with its counts and review states;
  * the open ones (among the first `OPEN_GROUPS` unless the query closed them, or opened by the query)
- * with the rows of their page, at most `MAX_OPEN_GROUPS` of them. Only an open group is read; the
- * query names turns, and one the history does not list is ignored. `size` gives a binary file's
- * size where it is known (`ChangeSizes`).
+ * with the rows of their page: the first `SHOWN_CHANGES`, or the whole page once the group shows
+ * all. At most `MAX_OPEN_GROUPS` groups and `MAX_PANEL_ROWS` rows get rows, those the query opened
+ * first; the others say so (`unloaded: 'tooMany'`). A group is read only when it is open, and at
+ * most once per query (`asks`): one the cache let go after that says so (`unloaded: 'evicted'`) and
+ * is read again only by the next query, so that no answer sent again reads anything (review 1).
+ * The query names turns; one the history does not list is ignored.
  */
 export function panelGroups(
   sessionID: string,
   turns: readonly PanelTurn[],
   query: readonly ChangesGroupQuery[],
   source: PanelSource,
-  size: (turn: string, path: string) => number | undefined,
+  sizes: PanelSizes,
+  asks: PanelAsks,
 ): ViewChangesGroup[] {
   const asked = new Map(query.map((group) => [group.turn, group]));
-  let opened = 0;
-  return turns.map((turn, index) => {
-    const choice = asked.get(turn.turn);
+  const groups = turns.map((turn): ViewChangesGroup => {
     const group: ViewChangesGroup = {
       turn: turn.turn,
       messageID: turn.messageID,
@@ -323,24 +371,65 @@ export function panelGroups(
     if (turn.at !== undefined) group.at = turn.at;
     if (turn.end.reverted) group.reverted = true;
     if (source.running(sessionID, turn.turn)) group.running = true;
-    const open = choice?.open ?? index < OPEN_GROUPS;
-    if (!open || opened >= MAX_OPEN_GROUPS) return group;
-    opened++;
-    const page = pageOf(choice?.page ?? 0, turn.paths.length);
-    const changes = shownChanges(
-      source.viewChanges(sessionID, turn.turn, page),
-      turn.end,
-      (path) => size(turn.turn, path),
-      true,
-    );
-    if (changes) {
-      group.rows = { page, changes };
-      // The read may know more files than the steps named.
-      group.files = Math.max(
-        group.files,
-        page * MAX_VIEW_CHANGES + changes.files.length + (changes.moreChanges ?? 0),
-      );
-    }
     return group;
   });
+  let opened = 0;
+  let rows = 0;
+  for (const index of openOrder(turns, query)) {
+    const turn = turns[index];
+    const group = groups[index];
+    if (!turn || !group) continue;
+    if (opened >= MAX_OPEN_GROUPS || rows >= MAX_PANEL_ROWS) {
+      group.unloaded = 'tooMany';
+      continue;
+    }
+    const choice = asked.get(turn.turn);
+    const page = pageOf(choice?.page ?? 0, turn.paths.length);
+    let view = source.peekChanges(sessionID, turn.turn, page);
+    if (view === undefined) {
+      if (asks.read.has(turn.turn)) {
+        group.unloaded = 'evicted';
+        continue;
+      }
+      asks.read.add(turn.turn);
+      view = source.viewChanges(sessionID, turn.turn, page);
+    }
+    if (!view) continue;
+    const shown =
+      choice?.all === true ? view.files.length : Math.min(view.files.length, SHOWN_CHANGES);
+    if (rows + shown > MAX_PANEL_ROWS) {
+      group.unloaded = 'tooMany';
+      continue;
+    }
+    opened++;
+    rows += shown;
+    const cut: ViewTurnChanges =
+      shown < view.files.length ? { ...view, files: view.files.slice(0, shown) } : view;
+    // The sizes of the rows this query has not asked for yet are asked; the others only looked up.
+    const key = `${turn.turn}/${String(page)}`;
+    const sized = asks.sized.get(key) ?? 0;
+    const ask = new Set(cut.files.slice(sized).map((file) => file.path));
+    const changes = shownChanges(
+      cut,
+      turn.end,
+      (path) => (ask.has(path) ? sizes.get(turn.turn, path) : sizes.peek(turn.turn, path)),
+      true,
+    );
+    if (cut.state !== 'loading') asks.sized.set(key, Math.max(sized, cut.files.length));
+    group.rows = {
+      page,
+      changes: changes ?? {
+        turn: turn.turn,
+        state: view.state === 'loading' ? 'loading' : 'ready',
+        files: [],
+      },
+    };
+    if (shown < view.files.length) group.rows.cut = view.files.length - shown;
+    // The read may know more files than the steps named.
+    group.files = Math.max(
+      group.files,
+      page * MAX_VIEW_CHANGES + view.files.length + (view.moreChanges ?? 0),
+    );
+  }
+  return groups;
 }

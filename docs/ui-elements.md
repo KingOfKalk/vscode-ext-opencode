@@ -326,11 +326,11 @@ The files a turn changed, under the last message of its answer, below its status
 
 ### Changes panel
 
-The session's changes, below the header (SPEC-CHG-02 per session, FR-CHG-01; #254, decision 4 of #16): "Changes (n)" in the header opens and closes it (`opencode.review.showChanges`); n counts the distinct files the turns of the loaded history changed. One group per turn, newest first: the first line of the user message, its time, the turn's files and how many of them are reviewed, "Reverted" or "Running" where it applies, and Open all. The first 20 groups are open, the others closed until opened; only an open group's rows come from the host, as the host reads them. The rows are those of the answers' lists (`chat.change` and on): Open diff, Accept, Discard and the diff. A turn of more than 1,000 files shows them in pages of 1,000. "Load earlier messages" at the end loads the next older page of the history (`opencode.chat.loadOlder`, SPEC-API-10). Escape closes the panel and puts the focus back on "Changes". The answer's note of more than 1,000 files links to the panel at its group (`chat.changes-panel-link`).
+The session's changes, below the header (SPEC-CHG-02 per session, FR-CHG-01; #254, decision 4 of #16): "Changes (n)" in the header opens and closes it (`opencode.review.showChanges`); n counts the distinct files the turns of the loaded history changed. One group per turn, newest first: the first line of the user message, its time, the turn's files and how many of them are reviewed, "Reverted" or "Running" where it applies, and Open all. The first 20 groups are open, the others closed until opened; only an open group's rows come from the host, as the host reads them. The rows are those of the answers' lists (`chat.change` and on): Open diff, Accept, Discard and the diff; 50 first, then "Show all". At most 50 groups and 2,000 rows get their rows at a time, those opened last first; a group is read once each time the user opens, closes or pages a group, and one whose list the cache let go says so instead of being read again. A turn of more than 1,000 files shows them in pages of 1,000. "Load earlier messages" at the end loads the next older page of the history (`opencode.chat.loadOlder`, SPEC-API-10). Escape closes the panel and puts the focus back on "Changes". The answer's note of more than 1,000 files links to the panel at its group (`chat.changes-panel-link`).
 
 ![The header's Changes button and the open panel: three groups, the newest open with its rows, a reverted one and a running one; Load earlier messages](ui/changes-panel.png)
 
-![A group of 2,345 files on its second page with the range, previous and next; older messages loading](ui/changes-panel-pages.png)
+![A group of 2,345 files on its second page with its first 50 rows, Show all, the range, previous and next; two open groups the host did not load, with their notes; older messages loading](ui/changes-panel-pages.png)
 
 | ID | Name | Where | What for | States |
 | --- | --- | --- | --- | --- |
@@ -341,13 +341,15 @@ The session's changes, below the header (SPEC-CHG-02 per session, FR-CHG-01; #25
 | `chat.changes-group` | Group | groups | the changes of one turn, by the user message that started it | `reverted`: a staged revert took the turn back (dimmed like the answer's block); `running`: the turn still runs (no Accept or Discard yet) |
 | `chat.changes-group-bar` | Group bar | group, at the top | the group's button, and Open all at its right | – |
 | `chat.changes-group-toggle` | Group button | group bar | opens or closes the group: runs `opencode.chat.toggleBlock`; the first 20 groups are open until closed | `expanded` |
-| `chat.changes-group-title` | Group title | group button | the first line of the user message, cut to 200 characters, then with an ellipsis | – |
+| `chat.changes-group-title` | Group title | group button | the first line of the user message, cut to 200 characters, then with an ellipsis; "Message without text" for a message of attachments only. Its tooltip is the whole of it, as the line may be cut by the width | – |
 | `chat.changes-group-time` | Group time | group button | when the message was sent, the full date and time as its hover text | – |
 | `chat.changes-group-counts` | Group counts | group button | "5 files · 2 of 5 reviewed", then "Reverted" or "Running" | – |
-| `chat.changes-group-open-all` | Open all of a group | group bar, at its right | as `chat.changes-open-all`: runs `opencode.review.openAll` with the turn | – |
+| `chat.changes-group-open-all` | Open all of a group | group bar, at its right | as `chat.changes-open-all`: runs `opencode.review.openAll` with the turn. Its name is "Open all: <the group's title>" | – |
 | `chat.changes-group-rows` | Group rows | open group | the rows of the page the group shows (`chat.changes-list` with `chat.change` rows), or a note while they are read | – |
 | `chat.changes-group-range` | Page range | group rows, above the rows, for a turn of more than 1,000 files | "Files 1,001 to 2,000 of 2,345" | – |
 | `chat.changes-group-page` | Page button | group rows, before and after the rows | "Show the previous 1,000 files", "Show the next 345 files": runs `opencode.review.showChanges` with the turn and the page | `previous`, `next` |
+| `chat.changes-group-show-all` | Show all of a group | group rows, after the rows, while the group shows the first 50 rows of its page | "Show all 1,000 files", as `chat.changes-show-all`: runs `opencode.chat.showAll`; the host sends the whole page then (at most 2,000 rows in the panel) | – |
+| `chat.changes-group-note` | Group note | group rows, in place of the rows | "These changes did not fit beside the other open groups. Close some of them, then open this one again.": the review manager's cache let the group's list go after the panel read it, and the panel reads it again only when a group is opened or closed; "Too many files are open in this panel. Close some groups to see this one.": past 50 open groups or 2,000 rows (review 1 of #254) | `evicted`, `too-many` |
 | `chat.changes-load-earlier` | Load earlier messages | changes panel, at the end, while the session has older messages | runs `opencode.chat.loadOlder`: the next older page of the history, whose turns join the panel | – |
 
 ### Unknown content and notes

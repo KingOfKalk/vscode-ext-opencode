@@ -25,7 +25,7 @@ import { Codicon } from './codicon';
 import { elementProps } from './elements';
 import * as fmt from './format';
 import type { PartsContext } from './parts';
-import { type ChatState, changesGroupKey, format } from './state';
+import { type ChatState, changesAllKey, changesGroupKey, format } from './state';
 
 /** The `id` of the panel, for `aria-controls` of the header's button. */
 export const CHANGES_PANEL_ID = 'oc-changes-panel';
@@ -53,6 +53,20 @@ function GroupRows({ group, context }: { group: ViewChangesGroup; context: Parts
   const strings = changes?.panel;
   if (!changes || !strings) return null;
   const { language } = context;
+  // Open, but without rows (review 1): the cache let them go, or too many files are open.
+  if (group.unloaded !== undefined) {
+    return (
+      <p
+        {...elementProps(
+          'chat.changes-group-note',
+          group.unloaded === 'evicted' ? 'evicted' : 'too-many',
+        )}
+        class="oc-note"
+      >
+        {group.unloaded === 'evicted' ? strings.evicted : strings.tooMany}
+      </p>
+    );
+  }
   const rows = group.rows?.changes;
   if (!rows || (rows.state === 'loading' && rows.files.length === 0)) {
     return (
@@ -70,9 +84,13 @@ function GroupRows({ group, context }: { group: ViewChangesGroup; context: Parts
   }
   const page = group.rows?.page ?? 0;
   const from = page * MAX_VIEW_CHANGES;
-  const total = from + rows.files.length + (rows.moreChanges ?? 0);
   const more = rows.moreChanges ?? 0;
   const next = Math.min(more, MAX_VIEW_CHANGES);
+  // The first `SHOWN_CHANGES` rows until "Show all" (review 1): the rest of the page is `cut`.
+  const cut = group.rows?.cut ?? 0;
+  // The page holds the rows shown and those cut.
+  const total = from + rows.files.length + cut + more;
+  const showAll = changesAllKey(group.turn);
   const pageButton = (to: number, text: string, which: 'previous' | 'next') => (
     <button
       {...elementProps('chat.changes-group-page', which)}
@@ -97,7 +115,7 @@ function GroupRows({ group, context }: { group: ViewChangesGroup; context: Parts
           {format(
             strings.range,
             fmt.exact(from + 1, language),
-            fmt.exact(from + rows.files.length, language),
+            fmt.exact(from + rows.files.length + cut, language),
             fmt.exact(total, language),
           )}
         </p>
@@ -121,6 +139,17 @@ function GroupRows({ group, context }: { group: ViewChangesGroup; context: Parts
             />
           ))}
         </ul>
+      )}
+      {cut > 0 && (
+        <button
+          {...elementProps('chat.changes-group-show-all')}
+          class="oc-link-button"
+          type="button"
+          data-block={showAll}
+          onClick={() => context.command(WEBVIEW_ACTIONS.showAll, { block: showAll })}
+        >
+          {format(changes.showAll, fmt.exact(rows.files.length + cut, language))}
+        </button>
       )}
       {next > 0 &&
         pageButton(
@@ -146,6 +175,8 @@ function Group({
   const { language } = context;
   const key = changesGroupKey(group.turn);
   const open = context.expanded.get(key) ?? index < OPEN_GROUPS;
+  // A message of attachments only has no text: the group still has a name (review 1).
+  const title = group.title === '' ? changes.panel.untitled : group.title;
   return (
     <li
       {...elementProps(
@@ -168,8 +199,12 @@ function Group({
           onClick={() => context.command(WEBVIEW_ACTIONS.toggleBlock, { block: key })}
         >
           <Codicon id="chat.disclosure-icon" name={open ? 'chevron-down' : 'chevron-right'} />
-          <span {...elementProps('chat.changes-group-title')} class="oc-changes-group-title">
-            {group.title}
+          <span
+            {...elementProps('chat.changes-group-title')}
+            class="oc-changes-group-title"
+            title={title}
+          >
+            {title}
           </span>
           {group.at !== undefined && (
             <time
@@ -190,6 +225,7 @@ function Group({
             {...elementProps('chat.changes-group-open-all')}
             class="oc-icon-button oc-diff-toggle"
             type="button"
+            aria-label={format(changes.panel.openAllOf, title)}
             onClick={() => context.command(WEBVIEW_ACTIONS.openAll, { turn: group.turn })}
           >
             <Codicon id="chat.changes-open-all-icon" name="diff-multiple" />

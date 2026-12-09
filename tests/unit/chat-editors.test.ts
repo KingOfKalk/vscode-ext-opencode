@@ -5202,6 +5202,8 @@ describe('ChatEditors', () => {
                         ?.state === 'accepted',
                   ).length,
                 running: (_sessionID: string, turn: string) => turn === 'msg_5',
+                // No cache of its own: what it lists is what it holds.
+                peekChanges: (sessionID: string, turn: string) => lists.get(`${sessionID} ${turn}`),
               }
             : {}),
           hasChange: (sessionID, turn, path) =>
@@ -5368,6 +5370,7 @@ describe('ChatEditors', () => {
         const chat = await open();
         expect(answers(chat)).toEqual([]);
         chat.receive({ type: 'changesQuery', sessionID: 'ses_a', seq: 1, open: true, groups: [] });
+        vi.advanceTimersByTime(PATCH_INTERVAL_MS);
         const first = answers(chat);
         expect(first).toHaveLength(1);
         expect(first[0]).toMatchObject({
@@ -5412,6 +5415,7 @@ describe('ChatEditors', () => {
           open: true,
           groups: [{ turn: 'msg_1', open: false, page: 0 }],
         });
+        vi.advanceTimersByTime(PATCH_INTERVAL_MS);
         expect(answers(chat).at(-1)?.seq).toBe(2);
         expect(answers(chat).at(-1)?.groups[1]?.rows).toBeUndefined();
         // Closed: a change sends nothing.
@@ -5440,6 +5444,43 @@ describe('ChatEditors', () => {
         query({ open: 'yes' });
         vi.advanceTimersByTime(PATCH_INTERVAL_MS);
         expect(answers(chat)).toEqual([]);
+      });
+
+      it('answers a burst of 100 queries through the throttle: at most 2 answers, the newest seq last (review 1)', async () => {
+        const chat = await open();
+        for (let seq = 1; seq <= 100; seq++) {
+          chat.receive({ type: 'changesQuery', sessionID: 'ses_a', seq, open: true, groups: [] });
+        }
+        vi.advanceTimersByTime(PATCH_INTERVAL_MS * 2);
+        expect(answers(chat).length).toBeGreaterThan(0);
+        expect(answers(chat).length).toBeLessThanOrEqual(2);
+        expect(answers(chat).at(-1)?.seq).toBe(100);
+      });
+
+      it('keeps the count of a turn the cache let go: the paths it listed last (review 1)', async () => {
+        lists.set('ses_a msg_5', turnOf([row('src/b.ts'), row('src/c.ts')], { turn: 'msg_5' }));
+        const chat = await open();
+        expect(inits(chat).at(-1)?.session.changes).toBe(3);
+        const before = patches(chat).length;
+        // The cache lets msg_5 go; its steps name no files.
+        lists.delete('ses_a msg_5');
+        changed?.('ses_a', 'msg_5');
+        vi.advanceTimersByTime(PATCH_INTERVAL_MS);
+        expect(
+          patches(chat)
+            .slice(before)
+            .some((patch) => patch.session?.changes !== undefined),
+        ).toBe(false);
+        chat.receive({ type: 'changesQuery', sessionID: 'ses_a', seq: 1, open: true, groups: [] });
+        vi.advanceTimersByTime(PATCH_INTERVAL_MS);
+        expect(
+          answers(chat)
+            .at(-1)
+            ?.groups.map((group) => [group.turn, group.files]),
+        ).toEqual([
+          ['msg_5', 2],
+          ['msg_1', 1],
+        ]);
       });
 
       it('has the chat editor open the panel: from the header, or at a turn and its page', async () => {

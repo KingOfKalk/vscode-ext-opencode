@@ -515,9 +515,11 @@ function measureGrid(spec: {
   const textButtons = new Set([
     'chat.tool-show-all',
     'chat.changes-show-all',
-    // The links of the changes panel (#254): Show in Changes, the pages, Load earlier messages.
+    // The links of the changes panel (#254): Show in Changes, the pages, Show all of a group,
+    // Load earlier messages.
     'chat.changes-panel-link',
     'chat.changes-group-page',
+    'chat.changes-group-show-all',
     'chat.changes-load-earlier',
     'chat.permission-manage-saved',
     'chat.permission-save-confirm-manage',

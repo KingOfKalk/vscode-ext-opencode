@@ -474,7 +474,43 @@ export class ReviewManager {
    */
   viewChanges(sessionID: string, turn: string, page = 0): ViewTurnChanges | undefined {
     const changes = this.changes(sessionID, turn);
-    if (!changes) return undefined;
+    return changes ? this.pageOf(sessionID, turn, changes, page) : undefined;
+  }
+
+  /**
+   * A page of the turn's rows as far as the cache knows them (the session's changes panel, review 1
+   * of #254): starts no read and changes no recency, so that a view sent again on every change
+   * never reads a turn the cache let go. Undefined for a turn that is not in the cache (never read,
+   * or evicted); a turn being read is `loading`.
+   */
+  peekChanges(sessionID: string, turn: string, page = 0): ViewTurnChanges | undefined {
+    if (this.disposed || !this.deps.store.session(sessionID) || isUnnamed(turn)) return undefined;
+    const entry = this.entries.get(keyOf(sessionID, turn));
+    let changes: TurnChanges | undefined;
+    if (entry) {
+      changes = this.turnChanges(entry);
+    } else {
+      // What `changes()` answers without a read.
+      const info = this.info(sessionID, turn);
+      if (info.synthetic) changes = this.empty(sessionID, turn, 'unavailable');
+      else if (info.empty === true && !info.running) {
+        changes = this.empty(
+          sessionID,
+          turn,
+          this.deps.store.snapshots(sessionID) === false ? 'snapshotsOff' : 'ready',
+        );
+      }
+    }
+    return changes ? this.pageOf(sessionID, turn, changes, page) : undefined;
+  }
+
+  /** A page of a turn's changes as the webview shows it: its rows with their review states. */
+  private pageOf(
+    sessionID: string,
+    turn: string,
+    changes: TurnChanges,
+    page: number,
+  ): ViewTurnChanges {
     const max = this.deps.maxTextBytes();
     const review = this.review(sessionID);
     const at = this.info(sessionID, turn).at;

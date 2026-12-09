@@ -499,7 +499,11 @@ const PANEL_GROUPS: ViewChangesGroup[] = [
     files: 1,
     reviewed: 0,
     reverted: true,
-    rows: { page: 0, changes: { turn: 'msg_ch9', state: 'ready', files: [change('d.ts')] } },
+    rows: {
+      page: 0,
+      changes: { turn: 'msg_ch9', state: 'ready', files: [change('d.ts')] },
+      cut: 50,
+    },
   },
   {
     turn: 'msg_ch11',
@@ -508,6 +512,23 @@ const PANEL_GROUPS: ViewChangesGroup[] = [
     files: 1,
     reviewed: 0,
     running: true,
+  },
+  // Review 1: open groups the host did not load.
+  {
+    turn: 'msg_ch13',
+    messageID: 'msg_ch13',
+    title: '',
+    files: 1,
+    reviewed: 0,
+    unloaded: 'evicted',
+  },
+  {
+    turn: 'msg_ch15',
+    messageID: 'msg_ch15',
+    title: 'Again.',
+    files: 1,
+    reviewed: 0,
+    unloaded: 'tooMany',
   },
 ];
 const DIFF_PATCH = [

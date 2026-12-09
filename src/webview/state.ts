@@ -113,6 +113,9 @@ export interface SessionChanges {
 /** The key of a group of the changes panel (`toggleBlock`): unique in the session (issue 254). */
 export const changesGroupKey = (turn: string): string => blockKey('changes-panel', 'group', turn);
 export const CHANGES_GROUP_PREFIX = changesGroupKey('');
+/** The key of a group's "Show all" (`showAll`): its whole page, not its first 50 rows (review 1). */
+export const changesAllKey = (turn: string): string => blockKey('changes-panel', 'all', turn);
+const CHANGES_ALL_PREFIX = changesAllKey('');
 
 /** `acquireVsCodeApi()`, as far as the app uses it. */
 export interface WebviewApi {
@@ -545,7 +548,10 @@ export class ChatState {
 
   /** Expands or collapses a block: the user's choice, which wins over the default. */
   setExpanded(block: string, open: boolean): void {
-    this.expanded.value = new Map(this.expanded.value).set(block, open);
+    const expanded = new Map(this.expanded.value);
+    // A group of the changes panel goes last: the newest choice gets its rows first (review 1).
+    if (block.startsWith(CHANGES_GROUP_PREFIX)) expanded.delete(block);
+    this.expanded.value = expanded.set(block, open);
   }
 
   /**
@@ -651,15 +657,30 @@ export class ChatState {
     const open = this.changesOpen.value;
     const expanded = this.expanded.value;
     const pages = this.changesPages.value;
+    const showAll = this.showAll.value;
     const epoch = this.changesEpoch.value;
     if (sessionID === undefined) return undefined;
     const groups: ChangesGroupQuery[] = [];
     if (open) {
+      const all = new Set<string>();
+      for (const key of showAll) {
+        if (key.startsWith(CHANGES_ALL_PREFIX)) all.add(key.slice(CHANGES_ALL_PREFIX.length));
+      }
+      const named = new Set<string>();
+      const add = (turn: string, isOpen: boolean | undefined) => {
+        if (turn === '' || turn.length > 256 || named.has(turn)) return;
+        named.add(turn);
+        const group: ChangesGroupQuery = { turn, open: isOpen ?? true, page: pages.get(turn) ?? 0 };
+        if (all.has(turn)) group.all = true;
+        groups.push(group);
+      };
+      // A group shown whole that the user never opened or closed: open, as by default.
+      for (const turn of all) {
+        if (!expanded.has(changesGroupKey(turn))) add(turn, undefined);
+      }
       for (const [key, isOpen] of expanded) {
-        if (!key.startsWith(CHANGES_GROUP_PREFIX)) continue;
-        const turn = key.slice(CHANGES_GROUP_PREFIX.length);
-        if (turn === '' || turn.length > 256) continue;
-        groups.push({ turn, open: isOpen, page: pages.get(turn) ?? 0 });
+        if (key.startsWith(CHANGES_GROUP_PREFIX))
+          add(key.slice(CHANGES_GROUP_PREFIX.length), isOpen);
       }
     }
     const asked = JSON.stringify([sessionID, epoch, open, groups.slice(-MAX_QUERY_GROUPS)]);

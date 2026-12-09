@@ -37,6 +37,7 @@ import {
 import {
   ChangeSizes,
   changeCount,
+  type PanelAsks,
   type PanelSource,
   type PanelTurn,
   panelGroups,
@@ -383,6 +384,7 @@ export interface ChangesSource {
   cachedPaths?: PanelSource['cachedPaths'];
   reviewedOf?: PanelSource['reviewedOf'];
   running?: PanelSource['running'];
+  peekChanges?: PanelSource['peekChanges'];
 }
 
 /** What the chat editors need of the @-mentions (SPEC-CHAT-09, #169). */
@@ -537,6 +539,16 @@ class ChatPanel {
   /** The page's panel is open: its newest query (`changesQuery`), and what was sent for it last. */
   panelQuery: { seq: number; groups: readonly ChangesGroupQuery[] } | undefined;
   panelKey = '';
+  /**
+   * What the newest query read and asked for (review 1 of #254): each turn once, each size once;
+   * a new query starts anew.
+   */
+  panelAsks: PanelAsks = { read: new Set(), sized: new Map() };
+  /**
+   * The last paths the cache listed for each turn of the history (review 1 of #254): the header's
+   * count and a group's files stay as they were when the cache lets a turn go.
+   */
+  readonly knownPaths = new Map<string, readonly string[]>();
   readonly tracker = new PatchTracker();
   readonly throttle: Throttle;
   readonly disposables: vscode.Disposable[] = [];
@@ -1324,13 +1336,16 @@ export class ChatEditors implements vscode.Disposable {
   /** The review manager with what the session's changes panel needs (#254), if it has that. */
   private panelSource(): PanelSource | undefined {
     const review = this.deps.review;
-    if (!review?.cachedPaths || !review.reviewedOf || !review.running) return undefined;
-    const { cachedPaths, reviewedOf, running } = review;
+    if (!review?.cachedPaths || !review.reviewedOf || !review.running || !review.peekChanges) {
+      return undefined;
+    }
+    const { cachedPaths, reviewedOf, running, peekChanges } = review;
     return {
       cachedPaths: (id, turn) => cachedPaths.call(review, id, turn),
       reviewedOf: (id, turn, paths) => reviewedOf.call(review, id, turn, paths),
       running: (id, turn) => running.call(review, id, turn),
       viewChanges: (id, turn, page) => review.viewChanges(id, turn, page),
+      peekChanges: (id, turn, page) => peekChanges.call(review, id, turn, page),
     };
   }
 
@@ -1338,7 +1353,8 @@ export class ChatEditors implements vscode.Disposable {
    * The turns of the session's changes panel and the header's count (SPEC-CHG-02 per session,
    * #254), made again only when what they depend on changed: the turns of the history and their
    * ends, how often each turn's changes changed (a read, a review state, a size), the session's
-   * status. Reads nothing.
+   * status. Reads nothing. A turn the cache let go keeps the paths it listed last (`knownPaths`,
+   * review 1): the count does not drift back to the steps' files.
    */
   private refreshChanges(
     chat: ChatPanel,
@@ -1355,14 +1371,26 @@ export class ChatEditors implements vscode.Disposable {
     const key = parts.join('|');
     if (key === chat.changesKey) return;
     chat.changesKey = key;
-    chat.panelTurns = panelTurns(chat.sessionID, messages, ends, this.turnStarts(chat), source);
+    const known = chat.knownPaths;
+    const kept = {
+      cachedPaths: (sessionID: string, turn: string) => {
+        const paths = source.cachedPaths(sessionID, turn);
+        if (paths) known.set(turn, paths);
+        return paths ?? known.get(turn);
+      },
+    };
+    chat.panelTurns = panelTurns(chat.sessionID, messages, ends, this.turnStarts(chat), kept);
+    // Only the turns of the history are kept.
+    const listed = new Set(chat.panelTurns.map((turn) => turn.turn));
+    for (const turn of known.keys()) if (!listed.has(turn)) known.delete(turn);
     chat.changeCount = changeCount(chat.panelTurns);
   }
 
   /**
    * The answer to the panel's query (`sessionChanges`, #254), while the page's panel is open: sent
    * again only when the panel's turns, the query or the history's paging changed. Only the open
-   * groups are read (`panelGroups`).
+   * groups are read, each at most once per query (`panelGroups`, `panelAsks`): an answer sent again
+   * looks only into the caches (review 1).
    */
   private postPanel(chat: ChatPanel): void {
     const source = this.panelSource();
@@ -1376,8 +1404,17 @@ export class ChatEditors implements vscode.Disposable {
     if (key === chat.panelKey) return;
     chat.panelKey = key;
     const { sessionID } = chat;
-    const groups = panelGroups(sessionID, chat.panelTurns, query.groups, source, (turn, path) =>
-      this.sizes.get(sessionID, turn, path),
+    const sizes = {
+      get: (turn: string, path: string) => this.sizes.get(sessionID, turn, path),
+      peek: (turn: string, path: string) => this.sizes.peek(sessionID, turn, path),
+    };
+    const groups = panelGroups(
+      sessionID,
+      chat.panelTurns,
+      query.groups,
+      source,
+      sizes,
+      chat.panelAsks,
     );
     chat.post({ type: 'sessionChanges', protocol: PROTOCOL, seq: query.seq, groups, history });
   }
@@ -2844,16 +2881,20 @@ export class ChatEditors implements vscode.Disposable {
       }
       case 'changesQuery':
         // SPEC-CHG-02 per session (#254): the panel opened, closed, or a group opened, closed or
-        // paged. Open: answered now and again whenever what it shows changes; closed: nothing more.
-        // Its turns are only those of the history (`panelTurns`); any other the query names is
-        // ignored, so it cannot make the manager read a turn the chat editor does not show.
+        // paged. Open: answered at the next flush and again whenever what it shows changes;
+        // closed: nothing more. Its turns are only those of the history (`panelTurns`); any other
+        // the query names is ignored, so it cannot make the manager read a turn the chat editor
+        // does not show.
         if (!message.open) {
           chat.panelQuery = undefined;
           chat.panelKey = '';
           return;
         }
         chat.panelQuery = { seq: message.seq, groups: message.groups };
-        this.postPanel(chat);
+        chat.panelAsks = { read: new Set(), sized: new Map() };
+        chat.panelKey = '';
+        // Through the throttle of the patches (review 1 of #254): a burst of queries is one answer.
+        chat.throttle.trigger();
         return;
       case 'diffQuery': {
         // SPEC-CHG-03 (#228): the patch of a change the review manager lists (checked above, and
@@ -2919,6 +2960,7 @@ export class ChatEditors implements vscode.Disposable {
     // A page that (re)loaded has its panel closed (#254); the count is made anew.
     chat.panelQuery = undefined;
     chat.panelKey = '';
+    chat.panelAsks = { read: new Set(), sized: new Map() };
     chat.changesKey = '';
     this.refreshChanges(chat, this.deps.store.messages(chat.sessionID), ends);
     const state = this.viewState(chat, ends);

@@ -272,6 +272,121 @@ describe("the session's changes panel (SPEC-CHG-02 per session, issue 254)", () 
     ]);
   });
 
+  it('review 1: an open group the host does not load says why, and never reads for good', async () => {
+    await open(view({ changes: 3 }));
+    await run();
+    const unloaded = (index: number, why: 'evicted' | 'tooMany') => {
+      const each = group(index, 1, { unloaded: why });
+      delete each.rows;
+      return each;
+    };
+    await answer([group(2, 1), unloaded(1, 'evicted'), unloaded(0, 'tooMany')]);
+    const notes = allById('chat.changes-group-note');
+    expect(notes.map((each) => each.getAttribute('data-oc-state'))).toEqual([
+      'evicted',
+      'too-many',
+    ]);
+    expect(notes.map((each) => each.textContent)).toEqual([
+      'These changes did not fit beside the other open groups. Close some of them, then open this one again.',
+      'Too many files are open in this panel. Close some groups to see this one.',
+    ]);
+    // None of them reads.
+    expect(
+      allById('chat.changes-note').filter(
+        (each) => each.getAttribute('data-oc-state') === 'reading',
+      ),
+    ).toEqual([]);
+  });
+
+  it.each([51, 1000])(
+    'review 1: a group of %i files shows 50 rows and "Show all", which asks for the whole page',
+    async (files) => {
+      await open(view({ changes: files }));
+      await run();
+      const shown = group(0, 50);
+      shown.files = files;
+      if (shown.rows) shown.rows.cut = files - 50;
+      await answer([shown, group(1, 1)]);
+      expect(allById('chat.change')).toHaveLength(51);
+      const buttons = allById('chat.changes-group-show-all');
+      expect(buttons).toHaveLength(1);
+      const button = buttons[0] as HTMLElement;
+      expect(button.textContent).toBe(`Show all ${files.toLocaleString('en')} files`);
+      expect(button.getAttribute('data-block')).toBe('changes-panel/all/msg_u0');
+      const asked = queries().length;
+      posted = [];
+      fireEvent.click(button);
+      // The button runs the command; the host runs it back in the page.
+      expect(posted).toEqual([
+        {
+          type: 'command',
+          command: WEBVIEW_ACTIONS.showAll.command,
+          sessionID: 'ses_a',
+          block: 'changes-panel/all/msg_u0',
+        },
+      ]);
+      expect(queries()).toHaveLength(0);
+      await host({
+        type: 'run',
+        protocol: PROTOCOL,
+        action: 'showAll',
+        block: 'changes-panel/all/msg_u0',
+      });
+      expect(queries()).toHaveLength(1);
+      expect(asked).toBeGreaterThan(0);
+      expect(queries().at(-1)?.groups).toEqual([
+        { turn: 'msg_u0', open: true, page: 0, all: true },
+      ]);
+      // Closed and opened again: still shown whole.
+      await host({
+        type: 'run',
+        protocol: PROTOCOL,
+        action: 'toggleBlock',
+        block: changesGroupKey('msg_u0'),
+      });
+      expect(queries().at(-1)?.groups).toEqual([
+        { turn: 'msg_u0', open: false, page: 0, all: true },
+      ]);
+    },
+  );
+
+  it('review 1: the range of a page shown by its first 50 rows counts the whole page', async () => {
+    await open(view({ changes: 2345 }));
+    await run();
+    await answer([
+      group(0, 2345, {
+        rows: {
+          page: 1,
+          changes: { turn: 'msg_u0', state: 'ready', files: paths(50, 1000), moreChanges: 345 },
+          cut: 950,
+        },
+      }),
+    ]);
+    expect(byId('chat.changes-group-range')?.textContent).toBe('Files 1,001 to 2,000 of 2,345');
+    expect(allById('chat.change')).toHaveLength(50);
+    expect(byId('chat.changes-group-show-all')?.textContent).toBe('Show all 1,000 files');
+    expect(allById('chat.changes-group-page').map((each) => each.textContent)).toEqual([
+      'Show the previous 1,000 files',
+      'Show the next 345 files',
+    ]);
+  });
+
+  it('review 1: a group without a title, a long title and Open all name it', async () => {
+    await open(view({ changes: 2 }));
+    await run();
+    const long = 'x'.repeat(200);
+    await answer([group(1, 1, { title: '' }), group(0, 1, { title: long })]);
+    const titles = allById('chat.changes-group-title');
+    expect(titles.map((each) => each.textContent)).toEqual(['Message without text', long]);
+    expect(titles.map((each) => each.getAttribute('title'))).toEqual([
+      'Message without text',
+      long,
+    ]);
+    expect(
+      allById('chat.changes-group-open-all').map((each) => each.getAttribute('aria-label')),
+    ).toEqual(['Open all: Message without text', `Open all: ${long}`]);
+  });
+
   it('opens the first 20 of 21 groups; the 21st, opened, is asked for once', async () => {
     await open(view({ changes: 21 }));
     await run();
@@ -473,5 +588,20 @@ describe("the session's changes panel (SPEC-CHG-02 per session, issue 254)", () 
       'Die nächsten 999 Dateien anzeigen',
     ]);
     expect(byId('chat.changes-load-earlier')?.textContent).toBe('Frühere Nachrichten laden');
+    // Review 1: the untitled group, its Open all, its 50 rows and the note of one not loaded.
+    const cut = group(1, 50, { title: '' });
+    cut.files = 51;
+    if (cut.rows) cut.rows.cut = 1;
+    const evicted = group(0, 1, { unloaded: 'evicted' });
+    delete evicted.rows;
+    await answer([cut, evicted]);
+    expect(byId('chat.changes-group-title')?.textContent).toBe('Nachricht ohne Text');
+    expect(byId('chat.changes-group-open-all')?.getAttribute('aria-label')).toBe(
+      'Alle öffnen: Nachricht ohne Text',
+    );
+    expect(byId('chat.changes-group-show-all')?.textContent).toBe('Alle 51 Dateien anzeigen');
+    expect(byId('chat.changes-group-note')?.textContent).toBe(
+      'Diese Änderungen passen nicht neben die anderen geöffneten Gruppen. Schließen Sie einige davon und öffnen Sie diese dann erneut.',
+    );
   });
 });
