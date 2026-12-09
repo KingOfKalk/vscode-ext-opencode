@@ -148,6 +148,11 @@ const PLACES: Place[] = [
   { id: 'chat.change-line', left: { box: 'text' }, right: { box: 'text' } },
   { id: 'chat.change-toggle', left: { content: 'text' } },
   { id: 'chat.change-discard', right: { box: 'text' } },
+  // Open all, the last button of a bar, ends on the right text column (#281): on the heading's
+  // line or, where the buttons wrapped, on the line below it.
+  ...['chat.changes-open-all', 'chat.task-open-all', 'chat.changes-group-open-all'].map(
+    (id): Place => ({ id, right: { box: 'text' } }),
+  ),
   // The session's changes panel (#254): a region of its own as wide as the window; its heading,
   // groups and notes on the text column, the groups' rows as the rows under the answers.
   { id: 'chat.changes-panel-heading', left: { box: 'text' } },
@@ -461,6 +466,102 @@ function measureGrid(spec: {
     });
   }
 
+  // The rows of the changed files (#281): everything a row shows is inside the row, in the text
+  // column, whatever the width: the pieces inside the row's button or text, the button and the
+  // text before Open diff, Accept and Discard, and all of it before the row's right edge. Where the
+  // meta is under the path (it wrapped), it starts where the path starts.
+  for (const line of all('chat.change-line')) {
+    const index = checked['chat.change-line (inside)'] ?? 0;
+    count('chat.change-line (inside)');
+    const frame = line.getBoundingClientRect();
+    const row = line.querySelector<HTMLElement>(
+      '[data-oc-id="chat.change-toggle"], [data-oc-id="chat.change-row"]',
+    );
+    const buttons = [...line.children].filter(
+      (child): child is HTMLElement => child !== row && shown(child),
+    );
+    for (const el of line.querySelectorAll<HTMLElement>('[data-oc-id]')) {
+      if (el === row || !shown(el)) continue;
+      const box = el.getBoundingClientRect();
+      const inRow = row?.contains(el) === true;
+      const edge = inRow && el !== row ? row.getBoundingClientRect().right : frame.right;
+      if (box.right > edge + TOLERANCE || box.left < frame.left - TOLERANCE) {
+        problems.push(
+          `${name(line, index)}: ${el.getAttribute('data-oc-id') ?? el.tagName} is ${round(box.left)} to ${round(box.right)}px, the ${inRow ? 'row' : 'line'} ${round(frame.left)} to ${round(edge)}px`,
+        );
+      }
+    }
+    for (const button of buttons) {
+      const box = button.getBoundingClientRect();
+      const id = button.getAttribute('data-oc-id') ?? 'a button';
+      if (box.right > frame.right + TOLERANCE) {
+        problems.push(
+          `${name(line, index)}: ${id} ends at ${round(box.right)}px, past the line (${round(frame.right)}px)`,
+        );
+      }
+      if (row && box.left < row.getBoundingClientRect().right - TOLERANCE) {
+        problems.push(`${name(line, index)}: ${id} lies over the row`);
+      }
+    }
+    const path = line.querySelector<HTMLElement>('[data-oc-id="chat.change-path"]');
+    const meta = line.querySelector<HTMLElement>('[data-oc-id="chat.change-meta"]');
+    if (path && meta && shown(path) && shown(meta)) {
+      const a = path.getBoundingClientRect();
+      const b = meta.getBoundingClientRect();
+      if (b.top >= a.bottom - TOLERANCE && Math.abs(b.left - a.left) > TOLERANCE) {
+        problems.push(
+          `${name(line, index)}: the meta wrapped, but starts at ${round(b.left)}px, the path at ${round(a.left)}px`,
+        );
+      }
+    }
+  }
+
+  // The bars of the changed files (#281): the heading of an answer's block or a task result with
+  // its buttons (Accept all, Discard all, Open all), and a group of the changes panel with its
+  // button and Open all. Everything a bar shows is inside it and nothing lies over another; where
+  // the buttons wrap below the heading they end on the right text column. No sideways scroll of
+  // the history or the panel where a bar is.
+  const bars = ['chat.changes-bar', 'chat.task-bar', 'chat.changes-group-bar'].flatMap((id) =>
+    all(id),
+  );
+  bars.forEach((bar, index) => {
+    count('chat.changes-bar (inside)');
+    const frame = bar.getBoundingClientRect();
+    const at = `${bar.getAttribute('data-oc-id') ?? 'bar'} #${String(index + 1)}`;
+    for (const el of bar.querySelectorAll<HTMLElement>('[data-oc-id]')) {
+      if (!shown(el)) continue;
+      const box = el.getBoundingClientRect();
+      // The group's button reaches out a little on the left, as every row's.
+      if (box.right > frame.right + TOLERANCE || box.left < frame.left - 4 - TOLERANCE) {
+        problems.push(
+          `${at}: ${el.getAttribute('data-oc-id') ?? '?'} is ${round(box.left)} to ${round(box.right)}px, the bar ${round(frame.left)} to ${round(frame.right)}px`,
+        );
+      }
+    }
+    const items = [...bar.children].filter(shown).map((child) => ({
+      id: child.getAttribute('data-oc-id') ?? child.tagName,
+      box: child.getBoundingClientRect(),
+    }));
+    items.forEach((a, i) => {
+      for (const b of items.slice(i + 1)) {
+        const across = Math.min(a.box.right, b.box.right) - Math.max(a.box.left, b.box.left);
+        const down = Math.min(a.box.bottom, b.box.bottom) - Math.max(a.box.top, b.box.top);
+        if (across > TOLERANCE && down > TOLERANCE)
+          problems.push(`${at}: ${a.id} lies over ${b.id}`);
+      }
+    });
+  });
+  if (bars.length > 0) {
+    for (const id of ['chat.history', 'chat.changes-panel']) {
+      const scroller = all(id)[0];
+      if (scroller && scroller.scrollWidth > scroller.clientWidth + TOLERANCE) {
+        problems.push(
+          `${id} scrolls sideways (${String(scroller.scrollWidth)} of ${String(scroller.clientWidth)}px)`,
+        );
+      }
+    }
+  }
+
   const multiple = (gap: number) => Math.abs(gap - Math.round(gap / u) * u) <= TOLERANCE;
   for (const { id, ends } of spec.stacks) {
     all(id).forEach((element, index) => {
@@ -682,15 +783,26 @@ const CASES: Case[] = [
   fixture('history', ['chat.assistant-message', 'chat.error-block']),
   fixture('changes', [
     'chat.changes',
+    'chat.change-line (inside)',
     'chat.change-line',
     'chat.change-toggle',
     'chat.change-discard',
     'chat.diff',
   ]),
+  // The task result under the last answer of a task (#235): its rows are those of the changes.
+  fixture('task-result', [
+    'chat.change-line (inside)',
+    'chat.change-toggle',
+    'chat.changes-bar (inside)',
+    'chat.task-open-all',
+  ]),
   fixture('changes-panel', [
     'chat.changes-panel-heading',
     'chat.changes-groups',
     'chat.changes-group-toggle',
+    'chat.change-line (inside)',
+    'chat.changes-bar (inside)',
+    'chat.changes-group-open-all',
     'chat.change-line',
     'chat.changes-panel-note',
   ]),
@@ -844,6 +956,9 @@ const WIDE = [
   'the approval fixture',
   // The changes panel and its header button, icon only at 320 px (#254).
   'the changes-panel fixture',
+  // The changed-file rows: the meta wraps under the path in a narrow window (#281).
+  'the changes fixture',
+  'the task-result fixture',
 ];
 const WIDTHS = [320, 1600];
 

@@ -309,11 +309,11 @@ The files a turn changed, under the last message of its answer, below its status
 | `chat.change-toggle` | Changed file button | changed file with a text diff | the row; opens or closes its diff: runs `opencode.chat.toggleBlock`. Its name is `chat.change-spoken`, the row in words: "src/a.ts, modified, 3 lines added, 1 removed, Not reviewed" | `expanded` |
 | `chat.change-row` | Changed file row | changed file without a diff (binary, deleted, too large) | the same row as text, with room where the chevron would be | – |
 | `chat.change-spoken` | Changed file for screen readers | changed file button or row | the row in words: "img/logo.png, added, binary, 2.0 MB, Not reviewed"; visually hidden. The path and the end of the row are hidden from screen readers | – |
-| `chat.change-shown` | Changed file as shown | changed file row | what the row shows, hidden from screen readers (they read `chat.change-spoken`) | – |
+| `chat.change-shown` | Changed file as shown | changed file button or row | what the row shows besides its chevron: the path and the end of the row. It wraps (#281): the end of the row goes below the path where the path would get narrower than about 12 characters. Hidden from screen readers (they read `chat.change-spoken`) | – |
 | `chat.change-path` | Path | changed file button or row | the path relative to the Git root; the whole path is its hover text | – |
 | `chat.change-folder` | Folder | path | the folder with its last slash; cut with an ellipsis first | – |
 | `chat.change-name` | File name | path | the file's name | – |
-| `chat.change-meta` | End of the row | changed file button or row | kind, binary or too large, size, line counts and state, right-aligned, a "·" between them | – |
+| `chat.change-meta` | End of the row | changed file button or row | kind, binary or too large, size, line counts and state, right-aligned, a "·" between them; below the path, where it starts, in a narrow window (#281) | – |
 | `chat.change-kind` | Kind | end of the row | "added", "modified" or "deleted" | `added`, `modified`, `deleted` |
 | `chat.change-note` | Why no diff | end of the row | "binary" or "too large for a diff" (FR-CHG-18) | – |
 | `chat.change-again` | Changed again | end of the row, before the state, only in a task result, only while the row is not reviewed | "Changed again after this task" (SPEC-CHG-10, #286): a root turn started by a subagent's result changed the file after the task, and the row's counts and diff leave that change out; also in the row's spoken name. Also after a reload and in another window (the task's record keeps it) | – |
@@ -368,6 +368,7 @@ The session's changes, below the header (SPEC-CHG-02 per session, FR-CHG-01; #25
 | `chat.changes-group` | Group | groups | the changes of one turn, by the user message that started it | `reverted`: a staged revert took the turn back (dimmed like the answer's block); `running`: the turn still runs (no Accept or Discard yet) |
 | `chat.changes-group-bar` | Group bar | group, at the top | the group's button, and Open all at its right | – |
 | `chat.changes-group-toggle` | Group button | group bar | opens or closes the group: runs `opencode.chat.toggleBlock`; the first 20 groups are open until closed | `expanded` |
+| `chat.changes-group-shown` | Group as shown | group button | what the button shows besides its chevron: the title, the time and the counts. The time and the counts wrap below the title, where it starts, where the title would get narrower than about 12 characters (#281) | – |
 | `chat.changes-group-title` | Group title | group button | the first line of the user message, cut to 200 characters, then with an ellipsis; "Message without text" for a message of attachments only. Its tooltip is the whole of it, as the line may be cut by the width | – |
 | `chat.changes-group-time` | Group time | group button | when the message was sent, the full date and time as its hover text | – |
 | `chat.changes-group-counts` | Group counts | group button | "5 files · 2 of 5 reviewed", then "Reverted" or "Running" | – |

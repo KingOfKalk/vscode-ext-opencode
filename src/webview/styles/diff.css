@@ -20,13 +20,20 @@
 /* The heading, and "Open all" at its right. */
 .oc-changes-bar {
   display: flex;
+  flex-wrap: wrap;
   gap: var(--oc-control-gap);
   align-items: center;
-  justify-content: space-between;
+  justify-content: flex-end;
   min-width: 0;
 }
 
+/*
+ * The heading takes the room the buttons leave; where they would not fit beside it (a task
+ * result's Accept all, Discard all and Open all at 320 px), they wrap below it, at the right end,
+ * and the heading wraps in its own line (#281).
+ */
 .oc-changes-heading {
+  flex: 1 1 auto;
   min-width: 0;
   margin: 0;
   color: var(--vscode-foreground);
@@ -69,12 +76,20 @@
 .oc-change-line {
   display: flex;
   gap: var(--oc-control-gap);
-  align-items: center;
+
+  /* The buttons stay on the row's first line when its meta wraps below the path (#281). */
+  align-items: flex-start;
 
   & > .oc-disclosure {
     flex: 1;
+    align-items: flex-start;
     width: auto;
     margin-right: 0;
+
+    /* The chevron is centred in the first line (the row's border inside its height). */
+    & > :first-child {
+      margin-block: calc((var(--oc-row-height) - 2 * var(--oc-line) - var(--oc-icon-size)) / 2);
+    }
   }
 }
 
@@ -92,20 +107,32 @@
   min-height: var(--oc-row-height);
 }
 
+/*
+ * What a row shows besides its chevron: the path, then the meta at its right. When the path would
+ * get narrower than --oc-change-path-min (a number of characters, so it holds at every width and
+ * font size) the meta wraps below it, where the path starts; nothing is hidden (#281).
+ */
 .oc-change-shown {
   display: flex;
   flex: 1;
-  gap: var(--oc-control-gap);
+  flex-wrap: wrap;
   align-items: center;
   min-width: 0;
+  column-gap: var(--oc-control-gap);
+}
+
+/* A row without a diff: room where the chevron would be. */
+.oc-change-static > .oc-change-shown {
   margin-left: calc(var(--oc-icon-size) + var(--oc-control-gap));
 }
 
 /* The path: the folder is cut first (an ellipsis at its end, the middle of the path), then the name. */
 .oc-change-path {
   display: flex;
-  flex: 1;
+  flex: 1 1 var(--oc-change-path-min);
+  align-items: center;
   min-width: 0;
+  min-height: calc(var(--oc-row-height) - 2 * var(--oc-line));
   color: var(--vscode-foreground);
   font-family: var(--oc-font-mono);
   font-size: var(--oc-font-size-mono-small);
@@ -129,19 +156,41 @@
 
 .oc-change-meta {
   display: inline-flex;
-  flex: none;
-  gap: var(--oc-control-gap);
+  flex: 0 1 auto;
+  flex-wrap: wrap;
+  gap: 0 var(--oc-control-gap);
   align-items: center;
-  margin-left: auto;
+  min-width: 0;
   color: var(--vscode-descriptionForeground);
   font-size: var(--oc-font-size-small);
-  white-space: nowrap;
+
+  /* On a line of its own (below the path) a line of the meta is one line of text high, on the grid. */
+  line-height: calc(2 * var(--oc-grid));
   font-variant-numeric: tabular-nums;
 }
 
-/* The "·" between two pieces, as at the end of a tool row (metrics.css). */
-.oc-change-meta > * + *::before {
-  margin-right: var(--oc-control-gap);
+/* A piece does not break; a long meta wraps between its pieces. */
+.oc-change-meta > * {
+  white-space: nowrap;
+}
+
+/*
+ * A note ("Binary", "Too large for a diff", "Changed again after this task") is text that can be
+ * wider than the row at 320 px: the one piece that wraps within itself, between words (and inside
+ * a word too long for the row), instead of lying past the row's edge. It is never cut.
+ */
+.oc-change-meta > .oc-change-note {
+  min-width: 0;
+  white-space: normal;
+  overflow-wrap: anywhere;
+}
+
+/*
+ * The "·" after a piece but the last, as at the end of a tool row (metrics.css): where the meta
+ * wraps it ends a line and never starts one.
+ */
+.oc-change-meta > :not(:last-child)::after {
+  margin-left: var(--oc-control-gap);
   content: '·' / '';
 }
 
@@ -333,14 +382,41 @@
   margin-top: var(--oc-inner-gap);
 }
 
+/* The group's bar: the button, and Open all at its right, on the first line of the button (#281). */
+.oc-changes-group > .oc-changes-bar {
+  flex-wrap: nowrap;
+  align-items: flex-start;
+}
+
 .oc-changes-group-toggle {
   flex: 1;
+  align-items: flex-start;
   width: auto;
   margin-right: 0;
+
+  /* The chevron is centred in the first line (the button's border inside its height). */
+  & > :first-child {
+    margin-block: calc((var(--oc-row-height) - 2 * var(--oc-line) - var(--oc-icon-size)) / 2);
+  }
+}
+
+/*
+ * What the button shows besides its chevron: the title, then the time and the counts. Where the
+ * title would get narrower than --oc-changes-title-min they wrap below it, where it starts; nothing
+ * is hidden (#281).
+ */
+.oc-changes-group-shown {
+  display: flex;
+  flex: 1;
+  flex-wrap: wrap;
+  align-items: center;
+  min-width: 0;
+  min-height: calc(var(--oc-row-height) - 2 * var(--oc-line));
+  column-gap: var(--oc-control-gap);
 }
 
 .oc-changes-group-title {
-  flex: 1;
+  flex: 1 1 var(--oc-changes-title-min);
   min-width: 0;
   overflow: hidden;
   color: var(--vscode-foreground);
@@ -352,6 +428,13 @@
   flex: none;
   font-size: var(--oc-font-size-small);
   white-space: nowrap;
+}
+
+/* Below the title the counts may wrap in their own line when it is long ("2,345 files · 1,001 of 2,345 reviewed"). */
+.oc-changes-group-shown > .oc-changes-group-meta {
+  flex: 0 1 auto;
+  min-width: 0;
+  white-space: normal;
 }
 
 .oc-changes-group-rows {

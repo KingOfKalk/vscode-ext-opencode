@@ -370,7 +370,9 @@ export function ChangeRow({
           >
             <Codicon id="chat.disclosure-icon" name={open ? 'chevron-down' : 'chevron-right'} />
             {spoken}
-            {content}
+            <span {...elementProps('chat.change-shown')} class="oc-change-shown">
+              {content}
+            </span>
           </button>
         ) : (
           // No diff to open: the same row, read as its text, with room where the chevron would be.
