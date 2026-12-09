@@ -1,5 +1,67 @@
 # Changelog
 
+## [0.5.0](https://github.com/KingOfKalk/vscode-ext-opencode/compare/v0.4.0...v0.5.0) (2026-12-09)
+
+
+### Features
+
+* **chat:** /new takes the context chips along to the new session ([#282](https://github.com/KingOfKalk/vscode-ext-opencode/issues/282)) ([fb9da81](https://github.com/KingOfKalk/vscode-ext-opencode/commit/fb9da81ea79974594c1b2ec722787638f34aa6ca))
+* **chat:** /rename renames the session from the chat ([#224](https://github.com/KingOfKalk/vscode-ext-opencode/issues/224)) ([57a8083](https://github.com/KingOfKalk/vscode-ext-opencode/commit/57a808383f8d91f4d4461b7a03146ec9f7576189))
+* **chat:** a name-based 'sensitive' badge on context chips ([#290](https://github.com/KingOfKalk/vscode-ext-opencode/issues/290)) ([a48cba5](https://github.com/KingOfKalk/vscode-ext-opencode/commit/a48cba536c9b191f01042b44b585e2c344d913b8))
+* **chat:** Edit of a queued message restores its attachments as chips ([#294](https://github.com/KingOfKalk/vscode-ext-opencode/issues/294)) ([34c63f3](https://github.com/KingOfKalk/vscode-ext-opencode/commit/34c63f3a77c7b209679a48588dc07001d5199c4f))
+* **chat:** model IDs, match count and a host-side filter in the model list ([#296](https://github.com/KingOfKalk/vscode-ext-opencode/issues/296)) ([8a88423](https://github.com/KingOfKalk/vscode-ext-opencode/commit/8a88423e6b9b16efc94aadd7ceb7f98ff961ab4f))
+* **chat:** show the context chips of sent user messages in the history ([#283](https://github.com/KingOfKalk/vscode-ext-opencode/issues/283)) ([40db5dd](https://github.com/KingOfKalk/vscode-ext-opencode/commit/40db5dddf01b945af801e31ba13ddd26ace80ddb))
+* **review:** a diff engine for OpenCode's patches ([#240](https://github.com/KingOfKalk/vscode-ext-opencode/issues/240)) ([3ed2605](https://github.com/KingOfKalk/vscode-ext-opencode/commit/3ed260513561a7362ce8eea67427df0ffb7972ff))
+* **review:** accept and discard per file ([#279](https://github.com/KingOfKalk/vscode-ext-opencode/issues/279)) ([5b1e552](https://github.com/KingOfKalk/vscode-ext-opencode/commit/5b1e55211f75d0977de9a5ce73eb58a8d40d4cbf))
+* **review:** changed files under each answer, with the compact and whole-file diff ([#245](https://github.com/KingOfKalk/vscode-ext-opencode/issues/245)) ([cfb4075](https://github.com/KingOfKalk/vscode-ext-opencode/commit/cfb40757db26de3a60b62de2c1de27f2e1ca24e5))
+* **review:** diffs in edit tool rows ([#268](https://github.com/KingOfKalk/vscode-ext-opencode/issues/268)) ([4ce2edc](https://github.com/KingOfKalk/vscode-ext-opencode/commit/4ce2edc0efdb23eeee1ca7ccfcf094a3c027579b))
+* **review:** files the agent changes while they are open in an editor ([#246](https://github.com/KingOfKalk/vscode-ext-opencode/issues/246)) ([85d6e5b](https://github.com/KingOfKalk/vscode-ext-opencode/commit/85d6e5bccca4acf3e809fa2d512f2fd80a4072bd))
+* **review:** open changes in the native diff editor, and Open all ([#269](https://github.com/KingOfKalk/vscode-ext-opencode/issues/269)) ([e13a731](https://github.com/KingOfKalk/vscode-ext-opencode/commit/e13a731cb81afff55c983d679b5998d3b607ef7a))
+* **review:** result summary at task end, and waiting for review ([#284](https://github.com/KingOfKalk/vscode-ext-opencode/issues/284)) ([77bbd1f](https://github.com/KingOfKalk/vscode-ext-opencode/commit/77bbd1fd4683e347ab4098c6a2e2d5d16c93ccf6))
+* **review:** revert to before a message, undo the revert, /undo and /redo ([#247](https://github.com/KingOfKalk/vscode-ext-opencode/issues/247)) ([a7c2379](https://github.com/KingOfKalk/vscode-ext-opencode/commit/a7c2379bcf4778def796a20d043878519b3e9886))
+* **review:** review mode per session — per task or none — with a default ([#244](https://github.com/KingOfKalk/vscode-ext-opencode/issues/244)) ([a6ae952](https://github.com/KingOfKalk/vscode-ext-opencode/commit/a6ae9527777fda8dddf9f365e53663378f8551e4))
+* **review:** the review manager — changes per turn, revert state in the store ([#243](https://github.com/KingOfKalk/vscode-ext-opencode/issues/243)) ([e43ae9a](https://github.com/KingOfKalk/vscode-ext-opencode/commit/e43ae9a12b6830804b826a33b1bfc3f142ae1f02))
+* **review:** the session's changes in a panel of the chat editor ([#280](https://github.com/KingOfKalk/vscode-ext-opencode/issues/280)) ([c442881](https://github.com/KingOfKalk/vscode-ext-opencode/commit/c442881c9b79b71836172003df1a6fce30255feb))
+
+
+### Bug Fixes
+
+* **chat:** @ offers hidden files that Git does not ignore ([#237](https://github.com/KingOfKalk/vscode-ext-opencode/issues/237)) ([067d38f](https://github.com/KingOfKalk/vscode-ext-opencode/commit/067d38f363d4ea7e8932c0958737ffa7fd33b817))
+* **chat:** a roomier diff box, like VS Code's diff editor ([#267](https://github.com/KingOfKalk/vscode-ext-opencode/issues/267)) ([7f94504](https://github.com/KingOfKalk/vscode-ext-opencode/commit/7f945041721d27f28ed907a33b1b4ea3c35be4ac))
+* **chat:** an empty line between the time of a user message and the answer ([#265](https://github.com/KingOfKalk/vscode-ext-opencode/issues/265)) ([646c2c8](https://github.com/KingOfKalk/vscode-ext-opencode/commit/646c2c8bbdebd962e33381da299f3d84d34f0c2b))
+* **chat:** answer footer shows the same model ID of two providers once ([#287](https://github.com/KingOfKalk/vscode-ext-opencode/issues/287)) ([df505ee](https://github.com/KingOfKalk/vscode-ext-opencode/commit/df505ee57a50c0d03e368a61a7dada20d018617f))
+* **chat:** blank space below long diffs, and the whole view scrolls to the change ([#271](https://github.com/KingOfKalk/vscode-ext-opencode/issues/271)) ([f385a15](https://github.com/KingOfKalk/vscode-ext-opencode/commit/f385a154b604fdd1bb65d0f3aa022af92b58abbf))
+* **chat:** close the remaining context-grant gaps after a reload ([#262](https://github.com/KingOfKalk/vscode-ext-opencode/issues/262)) ([b2fb750](https://github.com/KingOfKalk/vscode-ext-opencode/commit/b2fb75068586937635da39d19924b229a8ac87c8))
+* **chat:** hardening of hidden files in @, follow-ups of [#220](https://github.com/KingOfKalk/vscode-ext-opencode/issues/220) ([#291](https://github.com/KingOfKalk/vscode-ext-opencode/issues/291)) ([6addd75](https://github.com/KingOfKalk/vscode-ext-opencode/commit/6addd75996cb488aa087fc9dd761f5f627ac68eb))
+* **chat:** Stop stays in one place, at the right of the input toolbar ([#236](https://github.com/KingOfKalk/vscode-ext-opencode/issues/236)) ([a90eb73](https://github.com/KingOfKalk/vscode-ext-opencode/commit/a90eb737c86ba808dd83a02ca232e68017a450dd))
+* **chat:** the time of a user message goes below its box ([#223](https://github.com/KingOfKalk/vscode-ext-opencode/issues/223)) ([c8c4994](https://github.com/KingOfKalk/vscode-ext-opencode/commit/c8c4994e5685ff2a40d3e538225ac97647c054d6))
+* **chat:** times of tool rows with a file link end on the shared edge ([#278](https://github.com/KingOfKalk/vscode-ext-opencode/issues/278)) ([a5f7484](https://github.com/KingOfKalk/vscode-ext-opencode/commit/a5f748473cf92d03118021dc435e2d46caffaad8))
+* **l10n:** singular and plural forms for counts ([#253](https://github.com/KingOfKalk/vscode-ext-opencode/issues/253)) ([177d8b0](https://github.com/KingOfKalk/vscode-ext-opencode/commit/177d8b03837a25d5e330593ae631a78b7751ee67))
+* **review:** a turn larger than the review cache is read again and again ([#276](https://github.com/KingOfKalk/vscode-ext-opencode/issues/276)) ([6de9ee6](https://github.com/KingOfKalk/vscode-ext-opencode/commit/6de9ee6f94da76fef0450340bd1840e070388ec4))
+* **review:** Accept must not accept later changes the task view didn't show ([#288](https://github.com/KingOfKalk/vscode-ext-opencode/issues/288)) ([7b4e118](https://github.com/KingOfKalk/vscode-ext-opencode/commit/7b4e118e3061562c8f2d0d5b2867884803974127))
+* **review:** changed-file rows overflow at 320 px ([#292](https://github.com/KingOfKalk/vscode-ext-opencode/issues/292)) ([fb5d729](https://github.com/KingOfKalk/vscode-ext-opencode/commit/fb5d729f74b995261e0a85665514f19b07ce7c66))
+* **review:** follow-ups of revert and undo ([#263](https://github.com/KingOfKalk/vscode-ext-opencode/issues/263)) ([bc90166](https://github.com/KingOfKalk/vscode-ext-opencode/commit/bc9016638dd0af24b0a2d5a33d7d446ac6f5b83f))
+* **review:** follow-ups of the changed-files block ([#259](https://github.com/KingOfKalk/vscode-ext-opencode/issues/259)) ([37e7478](https://github.com/KingOfKalk/vscode-ext-opencode/commit/37e7478eeba1d8c6cba01deac33a60f46526381f))
+* **review:** follow-ups of the open-editor warnings ([#257](https://github.com/KingOfKalk/vscode-ext-opencode/issues/257)) ([1d9bbdc](https://github.com/KingOfKalk/vscode-ext-opencode/commit/1d9bbdcfcc737dba959bdc92e3deecef6e0dbd19))
+* **review:** harden the diff engine before Discard writes files ([#256](https://github.com/KingOfKalk/vscode-ext-opencode/issues/256)) ([a627d8c](https://github.com/KingOfKalk/vscode-ext-opencode/commit/a627d8cc38ef5ab5e14b5e4d5db7c9d7ee8cce82))
+* **sessions:** row time as "name · 4 days" ([#289](https://github.com/KingOfKalk/vscode-ext-opencode/issues/289)) ([1284bdd](https://github.com/KingOfKalk/vscode-ext-opencode/commit/1284bdd9b6e8a986311fa07c63ef179269acf86b))
+
+
+### Performance Improvements
+
+* **api:** one catalog reader for ProviderCheck and PickerCatalog ([#238](https://github.com/KingOfKalk/vscode-ext-opencode/issues/238)) ([b08bf5d](https://github.com/KingOfKalk/vscode-ext-opencode/commit/b08bf5d82d9896e3ac9da655392905c370ce8c46))
+* **chat:** send the agent list once per chat editor, not in every ViewSession ([#258](https://github.com/KingOfKalk/vscode-ext-opencode/issues/258)) ([d182d72](https://github.com/KingOfKalk/vscode-ext-opencode/commit/d182d72c3f46b8e5f7eeb4d271cb229534f895f2))
+
+
+### Tests
+
+* **contract:** probe diffs, snapshots and revert before building on them ([#241](https://github.com/KingOfKalk/vscode-ext-opencode/issues/241)) ([67961e0](https://github.com/KingOfKalk/vscode-ext-opencode/commit/67961e09c49dfaf81b1ff3ffb1b034089dc396af))
+
+
+### Continuous Integration
+
+* **e2e:** more time for the E2E job and a faster Chromium install ([#252](https://github.com/KingOfKalk/vscode-ext-opencode/issues/252)) ([128897c](https://github.com/KingOfKalk/vscode-ext-opencode/commit/128897cb9e0c370b31430796e32784e8b4ca3c29))
+
 ## [0.4.0](https://github.com/KingOfKalk/vscode-ext-opencode/compare/v0.3.0...v0.4.0) (2026-12-07)
 
 
