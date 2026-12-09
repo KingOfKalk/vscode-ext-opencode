@@ -426,6 +426,8 @@ const TASK_RESULTS: ViewMessage[][] = [
   taskTurn(6, { state: 'snapshotsOff' }),
   // Everything reviewed: Accept all off.
   taskTurn(7, { files: [change('e.ts', { state: 'accepted' })] }),
+  // A row that changed again after the task (#286): its mark, its Discard, the note.
+  taskTurn(8, { files: [change('f.ts', { changedAgain: true })], unresolved: 1, changedAgain: 1 }),
 ];
 /** The diffs in the rows of edit, patch and write calls (SPEC-CHAT-04, decision 8 of #16, #234). */
 const TOOL_DIFFS: ViewMessage[] = [

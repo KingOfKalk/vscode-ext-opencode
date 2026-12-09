@@ -792,5 +792,15 @@
   "Each file goes back to its content before the task. Files that changed since or have unsaved changes are skipped.": "Each file goes back to its content before the task. Files that changed since or have unsaved changes are skipped.",
   "{0} more file needs Revert to before this message and is not discarded.": "{0} more file needs Revert to before this message and is not discarded.",
   "{0} more files need Revert to before this message and are not discarded.": "{0} more files need Revert to before this message and are not discarded.",
-  "No file of this task can be discarded on its own. Use Revert to before this message.": "No file of this task can be discarded on its own. Use Revert to before this message."
+  "No file of this task can be discarded on its own. Use Revert to before this message.": "No file of this task can be discarded on its own. Use Revert to before this message.",
+  "Changed again after this task": "Changed again after this task",
+  "{0} changed again after this task.": "{0} changed again after this task.",
+  "Accept all skipped {0} file that changed again after this task. Accept it on its row.": "Accept all skipped {0} file that changed again after this task. Accept it on its row.",
+  "Accept all skipped {0} files that changed again after this task. Accept each on its row.": "Accept all skipped {0} files that changed again after this task. Accept each on its row.",
+  "{0} file changed again after this task: its diff here leaves the later change out. Accept asks first, Accept all skips it, and Discard takes out only this task’s changes, asking first if they no longer apply.": "{0} file changed again after this task: its diff here leaves the later change out. Accept asks first, Accept all skips it, and Discard takes out only this task’s changes, asking first if they no longer apply.",
+  "{0} files changed again after this task: their diffs here leave the later changes out. Accept asks first, Accept all skips them, and Discard takes out only this task’s changes, asking first if they no longer apply.": "{0} files changed again after this task: their diffs here leave the later changes out. Accept asks first, Accept all skips them, and Discard takes out only this task’s changes, asking first if they no longer apply.",
+  "Discard takes out only this task’s changes; if they no longer apply, it asks first": "Discard takes out only this task’s changes; if they no longer apply, it asks first",
+  "Accept anyway": "Accept anyway",
+  "{0}: a later change to it is not in this row’s diff. Accept anyway accepts it too.": "{0}: a later change to it is not in this row’s diff. Accept anyway accepts it too.",
+  "Open diff shows the file before this row’s changes against the file now, the later change included.": "Open diff shows the file before this row’s changes against the file now, the later change included."
 }
