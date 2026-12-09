@@ -547,6 +547,88 @@ describe('the @-mentions on VS Code (SPEC-CHAT-09, #169)', () => {
     }, 15_000);
   });
 
+  describe('hardening of hidden files (#242)', () => {
+    beforeEach(() => {
+      writeFileSync(file('.prettierrc.json'), '{}');
+      mock.files.push(Uri.file(file('.prettierrc.json')));
+    });
+
+    it('a git.* setting change drops the kept answers; another setting does not', async () => {
+      mock.gitIgnored = new Set();
+      expect(labels(await search('prettier'))).toEqual(['.prettierrc.json']);
+      mock.gitIgnored = new Set([file('.prettierrc.json')]);
+      mock.changeConfiguration('editor.fontSize');
+      expect(labels(await search('prettier'))).toEqual(['.prettierrc.json']);
+      expect(mock.gitAsked).toHaveLength(1);
+      mock.changeConfiguration('git.ignoredRepositories');
+      expect(await search('prettier')).toEqual([]);
+      expect(mock.gitAsked).toHaveLength(2);
+    });
+
+    it('Workspace Trust granted drops the kept answers', async () => {
+      mock.gitIgnored = new Set();
+      expect(labels(await search('prettier'))).toEqual(['.prettierrc.json']);
+      mock.gitIgnored = new Set([file('.prettierrc.json')]);
+      expect(labels(await search('prettier'))).toEqual(['.prettierrc.json']);
+      mock.grantTrust();
+      expect(await search('prettier')).toEqual([]);
+    });
+
+    it("a submodule's .git/modules/<name>/info/exclude drops the kept answers", async () => {
+      mock.gitIgnored = new Set();
+      expect(labels(await search('prettier'))).toEqual(['.prettierrc.json']);
+      mock.gitIgnored = new Set([file('.prettierrc.json')]);
+      const [watcher] = mock.watchers;
+      watcher?.changed.fire(Uri.file(file('.git', 'modules', 'lib', 'info', 'exclude')));
+      expect(await search('prettier')).toEqual([]);
+    });
+
+    it('isIgnoreRulesFile: the info/exclude of a submodule, at any depth', () => {
+      expect(isIgnoreRulesFile(file('.git', 'modules', 'lib', 'info', 'exclude'))).toBe(true);
+      expect(
+        isIgnoreRulesFile(file('.git', 'modules', 'a', 'modules', 'b', 'info', 'exclude')),
+      ).toBe(true);
+      expect(isIgnoreRulesFile(file('sub', '.git', 'info', 'exclude'))).toBe(true);
+      expect(isIgnoreRulesFile(file('modules', 'lib', 'info', 'exclude'))).toBe(false);
+      expect(isIgnoreRulesFile(file('.git', 'modules', 'lib', 'exclude'))).toBe(false);
+    });
+
+    it('.bare, x.git and .repo/projects/a.git (HEAD, objects/, refs/): nothing in them is offered, though Git does not ignore it', async () => {
+      const names = ['.bare', 'x.git', path.join('.repo', 'projects', 'a.git')];
+      for (const name of names) {
+        const folder = file(name);
+        mkdirSync(path.join(folder, 'objects'), { recursive: true });
+        mkdirSync(path.join(folder, 'refs'), { recursive: true });
+        writeFileSync(path.join(folder, 'HEAD'), 'ref: refs/heads/main\n');
+        writeFileSync(path.join(folder, 'config'), '[remote "origin"]\n');
+        mock.files.push(Uri.file(path.join(folder, 'config')));
+      }
+      // Two of the three: not a Git directory, offered.
+      mkdirSync(file('plain', 'objects'), { recursive: true });
+      writeFileSync(file('plain', 'HEAD'), '');
+      writeFileSync(file('plain', 'config'), '');
+      mock.files.push(Uri.file(file('plain', 'config')));
+      mock.gitIgnored = new Set();
+      expect(labels(await search('config'))).toEqual(['plain/config']);
+      expect(labels(await search('git'))).not.toContain('x.git/');
+    });
+
+    it('.vscode/ whose other entries are ignored (.vscode/* and !settings.json) is not offered; settings.json is; .github/ is', async () => {
+      mkdirSync(file('.vscode'));
+      mkdirSync(file('.github'));
+      writeFileSync(file('.vscode', 'settings.json'), '{}');
+      writeFileSync(file('.vscode', 'launch.local.json'), '{}');
+      writeFileSync(file('.github', 'dependabot.yml'), '');
+      mock.files.push(
+        ...['settings.json', 'launch.local.json'].map((name) => Uri.file(file('.vscode', name))),
+        Uri.file(file('.github', 'dependabot.yml')),
+      );
+      mock.gitIgnored = new Set([file('.vscode', 'launch.local.json')]);
+      expect(labels(await search('vscode'))).toEqual(['.vscode/settings.json']);
+      expect(labels(await search('github'))).toEqual(['.github/', '.github/dependabot.yml']);
+    });
+  });
+
   describe("OpenCode's finder past the index's cap (finding 7)", () => {
     it('drops absolute, leaving, .git and too long entries; keeps plain and hidden ones (#220)', () => {
       const entries = (written: string[]) =>
