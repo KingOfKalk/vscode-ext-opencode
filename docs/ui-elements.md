@@ -903,7 +903,7 @@ Rendered by VS Code (SPEC-SES-01).
 | --- | --- | --- | --- | --- |
 | `view-container.opencode` | OpenCode | Activity Bar | opens the Sessions view | – |
 | `view.opencode.sessions` | Sessions | OpenCode view container | the sessions of the workspace folder | – |
-| `sessions.row` | Session row | Sessions view | one root session; a click opens its chat editor; an interrupted row has the inline action Continue (SPEC-INST-07); "Unattended ·" before the time of the last activity, "runs unattended" in its accessible name and tooltip while it runs unattended (SPEC-PERM-04) | `idle`, `working`, `waiting-permission`, `waiting-answer`, `waiting-review`, `done`, `cancelled`, `interrupted`, `error` |
+| `sessions.row` | Session row | Sessions view | one root session, its description "· <time>" in the short form of the Timeline ("· 4 days", SPEC-SES-01); a click opens its chat editor; an interrupted row has the inline action Continue (SPEC-INST-07); "· Unattended · <time>" as its description, "runs unattended" in its accessible name and tooltip while it runs unattended (SPEC-PERM-04) | `idle`, `working`, `waiting-permission`, `waiting-answer`, `waiting-review`, `done`, `cancelled`, `interrupted`, `error` |
 | `sessions.message` | View message | above the rows | a failure reason, a missing provider, or "no folder is open" | – |
 | `sessions.badge` | Waiting badge | Activity Bar icon of the Sessions view | the number of sessions (subagents included) that wait for you; none removes it (SPEC-SES-05) | – |
 

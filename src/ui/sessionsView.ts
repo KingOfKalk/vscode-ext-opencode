@@ -23,7 +23,7 @@ import { Throttle } from './throttle';
 
 const t = vscode.l10n.t;
 
-/** Relative times ("5 min. ago") move on while nothing else changes. */
+/** Relative times ("5 min") move on while nothing else changes. */
 const TIME_REFRESH_MS = 60_000;
 
 export interface SessionsViewDeps {
