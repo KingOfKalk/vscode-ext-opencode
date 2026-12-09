@@ -167,7 +167,7 @@ const megabytes = (bytes: number) => String(bytes / (1024 * 1024));
 type Sized = { ok: true; bytes: number } | { ok: false; error: string };
 
 /** The error of an item that is no file or folder of the workspace. */
-const notInWorkspace = (item: { label: string }, t: Translate) =>
+export const notInWorkspace = (item: { label: string }, t: Translate) =>
   t('{0} is no file or folder in the workspace. Only those can be sent to OpenCode.', named(item));
 
 /** The error of an item past `MAX_CONTEXT_FILE_BYTES`. */

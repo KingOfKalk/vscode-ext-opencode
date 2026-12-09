@@ -18,9 +18,11 @@ import type { Logger } from '../log/logger';
 import { pickText } from '../ui/safeText';
 import {
   type ContextCandidate,
+  type ContextCheck,
   type ContextHost,
   contextItemFor,
   MAX_CONTEXT_FILE_BYTES,
+  notInWorkspace,
   pathOfFileUri,
   prepareContext,
   TextTooLargeError,
@@ -570,6 +572,116 @@ async function markIgnored(
 }
 
 /**
+ * The one check path of a chip (SPEC-CHAT-09): `contextItemFor` for each candidate, then the ignore
+ * badge for the ones that passed (`markIgnored`, one ignore check for all of them). The results are
+ * in the order of `candidates`.
+ */
+async function checkCandidates(
+  candidates: readonly ContextCandidate[],
+  host: ContextHost,
+): Promise<ContextCheck[]> {
+  const checked = await Promise.all(candidates.map((candidate) => contextItemFor(candidate, host)));
+  const passed = checked.flatMap((result, index) => (result.ok ? [{ index, result }] : []));
+  const marked = await markIgnored(passed.map(({ result }) => result));
+  const results = [...checked];
+  passed.forEach(({ index, result }, at) => {
+    const item = marked[at];
+    if (item !== undefined) results[index] = { ...result, item };
+  });
+  return results;
+}
+
+/**
+ * The warning for chips that did not pass a check: the error of one, or the count and the first
+ * of several.
+ */
+export function refusedWarning(errors: readonly string[]): string | undefined {
+  const [first] = errors;
+  if (first === undefined) return undefined;
+  return errors.length === 1
+    ? first
+    : t('{0} items were not added. The first: {1}', errors.length.toLocaleString(), first);
+}
+
+/**
+ * The warning for chips of a `/new` that did not pass the check again (#206): they stay in the
+ * chat editor they were in. The error of one, or the count and the first of several.
+ */
+export function stayedWarning(errors: readonly string[]): string | undefined {
+  const [first] = errors;
+  if (first === undefined) return undefined;
+  return errors.length === 1
+    ? t('{0} It stays in this chat editor.', first)
+    : t(
+        '{0} items stay in this chat editor. The first: {1}',
+        errors.length.toLocaleString(),
+        first,
+      );
+}
+
+/** What `recheckContext` made of a list of chips. */
+export interface ContextRecheck {
+  /** The chips that passed, in the order of the input. */
+  moved: {
+    /** The new copy, as the check of an add makes it (its badges and label as of now). */
+    item: ContextItem;
+    /** The item of the input it was made from. */
+    from: ContextItem;
+  }[];
+  /** The chips that failed, in the order of the input, with the error that names them. */
+  failed: {
+    /** The item of the input. */
+    item: ContextItem;
+    error: string;
+  }[];
+}
+
+/**
+ * Checks chips that are in a chips row already again, as when they are added (SPEC-CHAT-09, #206;
+ * #194 reuses it): each file, folder or selection goes through `contextItemFor` and the ignore
+ * badge, the same path as `deliver`. A file that is gone, now too large, outside the workspace or in
+ * a `.git` folder fails; one that is ignored now gets its badge. An agent chip names no path and
+ * passes as it is. A bad item throws nothing: it is in `failed`, with its error. The caller limits the
+ * count (a message holds at most `MAX_CONTEXT_ITEMS`).
+ */
+export async function recheckContext(
+  items: readonly ContextItem[],
+  host: ContextHost = contextHost(),
+): Promise<ContextRecheck> {
+  const candidates: ContextCandidate[] = [];
+  // For each input index: its place among the candidates, or why it has none.
+  const place = new Map<number, number | string>();
+  items.forEach((item, index) => {
+    if (item.kind === 'agent') return;
+    const path = pathOfFileUri(item.uri);
+    if (path === undefined) {
+      place.set(index, notInWorkspace(item, host.t));
+      return;
+    }
+    place.set(index, candidates.length);
+    candidates.push(
+      item.kind === 'selection'
+        ? { kind: 'selection', path, start: item.start, end: item.end }
+        : { kind: item.kind, path },
+    );
+  });
+  const results = await checkCandidates(candidates, host);
+  const recheck: ContextRecheck = { moved: [], failed: [] };
+  items.forEach((item, index) => {
+    const found = place.get(index);
+    if (typeof found === 'string') {
+      recheck.failed.push({ item, error: found });
+      return;
+    }
+    const checked = found === undefined ? undefined : results[found];
+    if (checked === undefined) recheck.moved.push({ item, from: item });
+    else if (checked.ok) recheck.moved.push({ item: checked.item, from: item });
+    else recheck.failed.push({ item, error: checked.error });
+  });
+  return recheck;
+}
+
+/**
  * Checks the candidates and adds the chips (and `text`) to the chat editor of `target`, else the most
  * recently active one, else a new session's. At most `MAX_CONTEXT_ITEMS` are checked; a refused one
  * is named in a warning, the first of several with their number.
@@ -580,23 +692,15 @@ async function deliver(
   options: { target?: string; text?: string; host?: ContextHost } = {},
 ): Promise<void> {
   const host = options.host ?? contextHost();
-  const checked = await Promise.all(
-    candidates.slice(0, MAX_CONTEXT_ITEMS).map((candidate) => contextItemFor(candidate, host)),
-  );
-  const items = await markIgnored(checked.flatMap((result) => (result.ok ? [result] : [])));
+  const checked = await checkCandidates(candidates.slice(0, MAX_CONTEXT_ITEMS), host);
+  const items = checked.flatMap((result) => (result.ok ? [result.item] : []));
   const errors = checked.flatMap((result) => (result.ok ? [] : [result.error]));
   const cut = Math.max(0, candidates.length - MAX_CONTEXT_ITEMS);
   deps.logger.debug(
     `Context: ${String(items.length)} added, ${String(errors.length)} refused, ${String(cut)} past the limit`,
   );
-  const [first] = errors;
-  if (first !== undefined) {
-    void vscode.window.showWarningMessage(
-      errors.length === 1
-        ? first
-        : t('{0} items were not added. The first: {1}', errors.length.toLocaleString(), first),
-    );
-  }
+  const warning = refusedWarning(errors);
+  if (warning !== undefined) void vscode.window.showWarningMessage(warning);
   if (cut > 0) {
     void vscode.window.showWarningMessage(
       plural(

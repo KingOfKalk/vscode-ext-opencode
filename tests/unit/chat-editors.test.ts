@@ -20,10 +20,12 @@ import {
   PATCH_INTERVAL_MS,
 } from '../../src/chat/editors';
 import { contentSecurityPolicy } from '../../src/chat/html';
+import type { ContextRecheck } from '../../src/chat/contextCommands';
 import type { MentionTarget } from '../../src/chat/mentions';
 import { type CommandRun, commandConfirmer, type Confirmation } from '../../src/chat/slashCommands';
 import {
   type AddContextMessage,
+  type ContextItem,
   type DiffMessage,
   type DiffView,
   type HostMessage,
@@ -4311,6 +4313,12 @@ describe('ChatEditors', () => {
     let catalogChanged: (() => void) | undefined;
     let executed: unknown[][];
     let spy: { mockRestore(): void } | undefined;
+    let recheck: Mock<(items: readonly ContextItem[]) => Promise<ContextRecheck>>;
+    /** A re-check that every item passes unchanged. */
+    const passed = (items: readonly ContextItem[]): ContextRecheck => ({
+      moved: items.map((item) => ({ item, from: item })),
+      failed: [],
+    });
     // `/rename <title>` (#222): the real SessionManager of the Rename command over the store, with a
     // client that answers like OpenCode (the event that renames the session in the store).
     let renamed: Mock<(sessionID: string, body: { title: string }) => Promise<void>>;
@@ -4356,6 +4364,7 @@ describe('ChatEditors', () => {
             }
           : {}),
         rename: (sessionID, title) => manager.rename(sessionID, title),
+        recheckContext: (items) => recheck(items),
       });
     };
     const ready = async () => {
@@ -4394,6 +4403,7 @@ describe('ChatEditors', () => {
         log: { debug: () => undefined, warn: () => undefined },
         t: format,
       });
+      recheck = vi.fn((items) => Promise.resolve(passed(items)));
       executed = [];
       spy = vi.spyOn(vscodeCommands, 'executeCommand').mockImplementation((...args: unknown[]) => {
         executed.push(args);
@@ -4620,6 +4630,465 @@ describe('ChatEditors', () => {
         type: 'addDraft',
         protocol: PROTOCOL,
         text: 'Fix the build',
+      });
+    });
+
+    describe('/new takes the chips along (SPEC-CHAT-09, SPEC-CHAT-08, #206)', () => {
+      const file = (index: number): ContextItem => ({
+        kind: 'file',
+        uri: `file:///work/f${String(index)}.ts`,
+        label: `f${String(index)}.ts`,
+      });
+      const files = (count: number) => Array.from({ length: count }, (_, index) => file(index));
+      const agent: ContextItem = { kind: 'agent', name: 'reviewer', label: '@reviewer' };
+      const adds = (index: number) =>
+        posted(panel(index)).filter(
+          (message): message is AddContextMessage => message.type === 'addContext',
+        );
+      const warnings = () =>
+        mock.notifications.filter((note) => note.kind === 'warning').map((note) => note.message);
+      /** The chips are in the row of ses_a (the host added them), then `/new <rest>` goes. */
+      const newWith = async (chips: ContextItem[], rest = 'Next') => {
+        await ready();
+        if (chips.length > 0) editors.addContext('ses_a', chips);
+        await sendText(`/new ${rest}`, { contextItems: chips });
+      };
+      /** Whether ses_a's chat editor still sends the chip (its grants hold it). */
+      const oldSends = async (chip: ContextItem) => {
+        send.mockClear();
+        panel().receive({ type: 'send', sessionID: 'ses_a', text: 'Old', contextItems: [chip] });
+        await settle();
+        return send.mock.calls.length === 1;
+      };
+
+      it('0 chips: nothing is checked or added, the row stays as it is', async () => {
+        await newWith([]);
+        expect(recheck).not.toHaveBeenCalled();
+        panel(1).receive({ type: 'ready' });
+        await settle();
+        expect(adds(1)).toEqual([]);
+        expect(lastResult()).toMatchObject({ ok: true, text: '/new Next', contextItems: [] });
+      });
+
+      it('1 chip moves: the old grants shrink, the new hold it, a send in the new chat editor passes', async () => {
+        await newWith([file(1)]);
+        panel(1).receive({ type: 'ready' });
+        await settle();
+        expect(recheck.mock.calls).toEqual([[[file(1)]]]);
+        expect(adds(1).map((message) => message.items)).toEqual([[file(1)]]);
+        expect(posted(panel(1))).toContainEqual({
+          type: 'addDraft',
+          protocol: PROTOCOL,
+          text: 'Next',
+        });
+        // The result names the chip: it leaves the old row with the text.
+        expect(lastResult()).toMatchObject({ ok: true, contextItems: [file(1)] });
+        expect(await oldSends(file(1))).toBe(false);
+        panel(1).receive({
+          type: 'send',
+          sessionID: 'ses_b',
+          text: 'New',
+          contextItems: [file(1)],
+        });
+        await settle();
+        expect(send.mock.calls).toEqual([['ses_b', 'New', [file(1)]]]);
+        expect(warnings()).toEqual([]);
+      });
+
+      it('100 chips: one add of 100, and all of them leave the old row', async () => {
+        await newWith(files(100));
+        panel(1).receive({ type: 'ready' });
+        await settle();
+        expect(adds(1)).toHaveLength(1);
+        expect(adds(1)[0]?.items).toEqual(files(100));
+        expect(lastResult()?.contextItems).toEqual(files(100));
+        expect(await oldSends(file(0))).toBe(false);
+        expect(await oldSends(file(99))).toBe(false);
+      });
+
+      it('a chip that fails the check stays in the old row with a warning; the other 99 move', async () => {
+        const all = files(100);
+        const rest = all.filter((_, index) => index !== 7);
+        recheck.mockResolvedValue({
+          moved: rest.map((item) => ({ item, from: item })),
+          failed: [
+            {
+              item: file(7),
+              error:
+                'f7.ts is no file or folder in the workspace. Only those can be sent to OpenCode.',
+            },
+          ],
+        });
+        await newWith(all);
+        panel(1).receive({ type: 'ready' });
+        await settle();
+        expect(adds(1)[0]?.items).toEqual(rest);
+        expect(lastResult()?.contextItems).toEqual(rest);
+        expect(warnings()).toEqual([
+          'f7.ts is no file or folder in the workspace. Only those can be sent to OpenCode. It stays in this chat editor.',
+        ]);
+        // The failed chip is still the old editor's: it sends from there.
+        expect(await oldSends(file(7))).toBe(true);
+        expect(await oldSends(file(8))).toBe(false);
+      });
+
+      it('several failures: the count and the first, and nothing moves if all fail', async () => {
+        recheck.mockResolvedValue({
+          moved: [],
+          failed: [
+            { item: file(0), error: 'a is gone.' },
+            { item: file(1), error: 'b is gone.' },
+          ],
+        });
+        await newWith(files(2));
+        panel(1).receive({ type: 'ready' });
+        await settle();
+        expect(warnings()).toEqual(['2 items stay in this chat editor. The first: a is gone.']);
+        expect(adds(1)).toEqual([]);
+        expect(lastResult()).toMatchObject({ ok: true, contextItems: [] });
+        expect(await oldSends(file(0))).toBe(true);
+      });
+
+      describe('a chip the host did not add never refuses /new (owner decision)', () => {
+        const WARN_ONE =
+          'f2.ts was not added in this chat editor and does not go along. It stays here.';
+
+        it('0 granted + 1 ungranted: the session is created, nothing moves, a warning names the chip', async () => {
+          await ready();
+          await sendText('/new Next', { contextItems: [file(2)] });
+          expect(executed).toContainEqual([COMMANDS.sessionNew]);
+          expect(recheck).not.toHaveBeenCalled();
+          expect(warnings()).toEqual([WARN_ONE]);
+          expect(lastResult()).toEqual({
+            type: 'result',
+            protocol: PROTOCOL,
+            action: 'send',
+            ok: true,
+            text: '/new Next',
+            contextItems: [],
+          });
+          panel(1).receive({ type: 'ready' });
+          await settle();
+          expect(adds(1)).toEqual([]);
+          expect(posted(panel(1))).toContainEqual({
+            type: 'addDraft',
+            protocol: PROTOCOL,
+            text: 'Next',
+          });
+        });
+
+        it('1 granted + 1 ungranted: the granted one moves, the other stays with a warning', async () => {
+          await ready();
+          editors.addContext('ses_a', [file(1)]);
+          await sendText('/new Next', { contextItems: [file(1), file(2)] });
+          expect(recheck.mock.calls).toEqual([[[file(1)]]]);
+          panel(1).receive({ type: 'ready' });
+          await settle();
+          expect(adds(1)[0]?.items).toEqual([file(1)]);
+          expect(lastResult()?.contextItems).toEqual([file(1)]);
+          expect(warnings()).toEqual([WARN_ONE]);
+          // The ungranted one never got a grant: no editor sends it.
+          expect(await oldSends(file(2))).toBe(false);
+          expect(await oldSends(file(1))).toBe(false);
+        });
+
+        it('100 chips with 1 ungranted: 99 move in one add, the warning names the one', async () => {
+          const all = files(100);
+          await ready();
+          editors.addContext(
+            'ses_a',
+            all.filter((_, index) => index !== 2),
+          );
+          await sendText('/new', { contextItems: all });
+          panel(1).receive({ type: 'ready' });
+          await settle();
+          expect(adds(1)).toHaveLength(1);
+          expect(adds(1)[0]?.items).toEqual(all.filter((_, index) => index !== 2));
+          expect(lastResult()?.contextItems).toEqual(all.filter((_, index) => index !== 2));
+          expect(warnings()).toEqual([WARN_ONE]);
+        });
+
+        it('several ungranted: the count and the first; with a failed re-check both warnings', async () => {
+          recheck.mockResolvedValue({
+            moved: [],
+            failed: [{ item: file(1), error: 'a is gone.' }],
+          });
+          await ready();
+          editors.addContext('ses_a', [file(1)]);
+          await sendText('/new', { contextItems: [file(1), file(2), file(3)] });
+          expect(warnings()).toEqual([
+            '2 items were not added in this chat editor and do not go along. They stay here. The first: f2.ts',
+            'a is gone. It stays in this chat editor.',
+          ]);
+        });
+
+        it('no session created: no warning, the row is as it was', async () => {
+          spy?.mockRestore();
+          spy = vi.spyOn(vscodeCommands, 'executeCommand').mockResolvedValue(undefined);
+          await ready();
+          await sendText('/new', { contextItems: [file(2)] });
+          expect(warnings()).toEqual([]);
+          expect(lastResult()).toMatchObject({ ok: false, contextItems: [] });
+        });
+      });
+
+      it('no session created: the chips stay in the old row', async () => {
+        spy?.mockRestore();
+        spy = vi.spyOn(vscodeCommands, 'executeCommand').mockResolvedValue(undefined);
+        await newWith([file(1)]);
+        expect(recheck).not.toHaveBeenCalled();
+        expect(lastResult()).toMatchObject({
+          ok: false,
+          error: 'No new session was created.',
+          contextItems: [],
+        });
+        expect(await oldSends(file(1))).toBe(true);
+      });
+
+      it('a session without a chat editor: nothing moves', async () => {
+        spy?.mockRestore();
+        spy = vi.spyOn(vscodeCommands, 'executeCommand').mockResolvedValue('ses_none' as never);
+        await newWith([file(1)]);
+        expect(recheck).not.toHaveBeenCalled();
+        expect(lastResult()).toMatchObject({ ok: true, contextItems: [] });
+        expect(await oldSends(file(1))).toBe(true);
+      });
+
+      it('the old chat editor closed during the creation: the chips still move, its result is dropped', async () => {
+        spy?.mockRestore();
+        spy = vi.spyOn(vscodeCommands, 'executeCommand').mockImplementation(async () => {
+          await openers.open('ses_b');
+          panel(0).dispose();
+          return 'ses_b' as never;
+        });
+        await newWith([file(1), file(2)]);
+        panel(1).receive({ type: 'ready' });
+        await settle();
+        expect(recheck.mock.calls).toEqual([[[file(1), file(2)]]]);
+        expect(adds(1)[0]?.items).toEqual([file(1), file(2)]);
+        expect(results(panel(0))).toEqual([]);
+        panel(1).receive({
+          type: 'send',
+          sessionID: 'ses_b',
+          text: 'New',
+          contextItems: [file(1), file(2)],
+        });
+        await settle();
+        expect(send).toHaveBeenCalledOnce();
+      });
+
+      it('the old chat editor closed during the check: the chips move all the same', async () => {
+        recheck.mockImplementation((items) => {
+          panel(0).dispose();
+          return Promise.resolve(passed(items));
+        });
+        await newWith([file(1)]);
+        panel(1).receive({ type: 'ready' });
+        await settle();
+        expect(adds(1)[0]?.items).toEqual([file(1)]);
+        expect(results(panel(0))).toEqual([]);
+      });
+
+      it('the new chat editor closed during the check: nothing moves, the chips stay', async () => {
+        recheck.mockImplementation((items) => {
+          panel(1).dispose();
+          return Promise.resolve(passed(items));
+        });
+        await newWith([file(1)]);
+        expect(lastResult()).toMatchObject({ ok: true, contextItems: [] });
+        expect(await oldSends(file(1))).toBe(true);
+      });
+
+      it('the check failing keeps the chips and still creates the session', async () => {
+        recheck.mockRejectedValue(new Error('boom'));
+        await newWith([file(1)]);
+        expect(executed).toContainEqual([COMMANDS.sessionNew]);
+        expect(lastResult()).toMatchObject({ ok: true, contextItems: [] });
+        expect(await oldSends(file(1))).toBe(true);
+      });
+
+      it('the new chat editor not ready yet gets the chips after its `init`', async () => {
+        await newWith([file(1)]);
+        expect(adds(1)).toEqual([]);
+        panel(1).receive({ type: 'ready' });
+        await settle();
+        expect(adds(1).map((message) => message.items)).toEqual([[file(1)]]);
+        // Granted from the add on, ready or not.
+        panel(1).receive({
+          type: 'send',
+          sessionID: 'ses_b',
+          text: 'New',
+          contextItems: [file(1)],
+        });
+        await settle();
+        expect(send.mock.calls).toEqual([['ses_b', 'New', [file(1)]]]);
+      });
+
+      it('an agent chip moves without a grant, among files', async () => {
+        await ready();
+        editors.addContext('ses_a', [file(1)]);
+        await sendText('/new', { contextItems: [agent, file(1)] });
+        panel(1).receive({ type: 'ready' });
+        await settle();
+        expect(recheck.mock.calls).toEqual([[[agent, file(1)]]]);
+        expect(adds(1)[0]?.items).toEqual([agent, file(1)]);
+        expect(lastResult()?.contextItems).toEqual([agent, file(1)]);
+        // No draft without a rest of the line.
+        expect(posted(panel(1)).some((message) => message.type === 'addDraft')).toBe(false);
+      });
+
+      it('a re-checked copy is what the new chat editor holds; the old chip leaves by its own key', async () => {
+        const badged: ContextItem = {
+          kind: 'file',
+          uri: 'file:///work/f1.ts',
+          label: 'f1.ts',
+          ignored: true,
+        };
+        recheck.mockResolvedValue({ moved: [{ item: badged, from: file(1) }], failed: [] });
+        await newWith([file(1)]);
+        panel(1).receive({ type: 'ready' });
+        await settle();
+        expect(adds(1)[0]?.items).toEqual([badged]);
+        expect(lastResult()?.contextItems).toEqual([file(1)]);
+        panel(1).receive({
+          type: 'send',
+          sessionID: 'ses_b',
+          text: 'New',
+          contextItems: [file(1)],
+        });
+        await settle();
+        expect(send.mock.calls).toEqual([['ses_b', 'New', [badged]]]);
+      });
+
+      it("re-checks and moves the host's copy of a chip, not the webview's (label, badge)", async () => {
+        await ready();
+        editors.addContext('ses_a', [file(1)]);
+        await sendText('/new', { contextItems: [{ ...file(1), label: 'evil', ignored: true }] });
+        expect(recheck.mock.calls).toEqual([[[file(1)]]]);
+        expect(recheck.mock.calls[0]?.[0][0]).not.toHaveProperty('ignored');
+        panel(1).receive({ type: 'ready' });
+        await settle();
+        expect(adds(1)[0]?.items).toEqual([file(1)]);
+        expect(lastResult()?.contextItems).toEqual([file(1)]);
+      });
+
+      it('a second /new with chips while the first one checks is refused; one without chips runs', async () => {
+        let release: () => void = () => undefined;
+        recheck.mockImplementation(
+          (items) =>
+            new Promise((resolve) => {
+              release = () => resolve(passed(items));
+            }),
+        );
+        await ready();
+        editors.addContext('ses_a', [file(1)]);
+        await sendText('/new One', { contextItems: [file(1)] });
+        const created = () => executed.filter((call) => call[0] === COMMANDS.sessionNew).length;
+        expect(created()).toBe(1);
+        await sendText('/new Two', { contextItems: [file(1)] });
+        expect(lastResult()).toMatchObject({
+          ok: false,
+          error: '/new is still running. Wait for it to finish.',
+          contextItems: [],
+        });
+        expect(created()).toBe(1);
+        // Without chips nothing can move twice, and it does not clear the flag of the first.
+        await sendText('/new Three');
+        expect(created()).toBe(2);
+        await sendText('/new Four', { contextItems: [file(1)] });
+        expect(created()).toBe(2);
+        release();
+        await settle();
+        expect(recheck).toHaveBeenCalledOnce();
+        panel(1).receive({ type: 'ready' });
+        await settle();
+        expect(adds(1).map((message) => message.items)).toEqual([[file(1)]]);
+        // Done: the next /new with chips runs again.
+        editors.addContext('ses_a', [file(2)]);
+        await sendText('/new Five', { contextItems: [file(2)] });
+        expect(created()).toBe(3);
+        release();
+        await settle();
+        expect(recheck).toHaveBeenCalledTimes(2);
+      });
+
+      describe('a chip removed from the old row while /new runs does not move', () => {
+        const removeChip = (kept: ContextItem[]) =>
+          panel(0).receive({
+            type: 'stateSaved',
+            state: {
+              protocol: PROTOCOL,
+              sessionID: 'ses_a',
+              draft: '',
+              contextItems: kept,
+              contextSeq: adds(0)[0]?.seq,
+            },
+          });
+        const rowOfTwo = async () => {
+          await ready();
+          editors.addContext('ses_a', [file(1), file(2)]);
+          // The webview applied the add: both chips are listed, so a state without one removes it.
+          removeChip([file(1), file(2)]);
+        };
+
+        it('during the creation of the session', async () => {
+          await rowOfTwo();
+          spy?.mockRestore();
+          spy = vi.spyOn(vscodeCommands, 'executeCommand').mockImplementation(async () => {
+            await openers.open('ses_b');
+            removeChip([file(2)]);
+            return 'ses_b' as never;
+          });
+          await sendText('/new', { contextItems: [file(1), file(2)] });
+          expect(recheck.mock.calls).toEqual([[[file(2)]]]);
+          panel(1).receive({ type: 'ready' });
+          await settle();
+          expect(adds(1)[0]?.items).toEqual([file(2)]);
+          expect(lastResult()?.contextItems).toEqual([file(2)]);
+        });
+
+        it('during the check', async () => {
+          await rowOfTwo();
+          recheck.mockImplementation((items) => {
+            removeChip([file(2)]);
+            return Promise.resolve(passed(items));
+          });
+          await sendText('/new', { contextItems: [file(1), file(2)] });
+          panel(1).receive({ type: 'ready' });
+          await settle();
+          expect(adds(1)[0]?.items).toEqual([file(2)]);
+          expect(lastResult()?.contextItems).toEqual([file(2)]);
+          expect(await oldSends(file(2))).toBe(false);
+        });
+
+        it('all removed: nothing is checked, nothing moves, the session is still created', async () => {
+          await rowOfTwo();
+          spy?.mockRestore();
+          spy = vi.spyOn(vscodeCommands, 'executeCommand').mockImplementation(async () => {
+            await openers.open('ses_b');
+            removeChip([]);
+            return 'ses_b' as never;
+          });
+          await sendText('/new Next', { contextItems: [file(1), file(2)] });
+          expect(recheck).not.toHaveBeenCalled();
+          expect(lastResult()).toMatchObject({ ok: true, contextItems: [] });
+        });
+      });
+
+      it('the new chat editor closed during the check: no warning that claims a move or a stay', async () => {
+        recheck.mockImplementation(() => {
+          panel(1).dispose();
+          return Promise.resolve({
+            moved: [{ item: file(1), from: file(1) }],
+            failed: [{ item: file(2), error: 'b is gone.' }],
+          });
+        });
+        await ready();
+        editors.addContext('ses_a', [file(1), file(2)]);
+        await sendText('/new', { contextItems: [file(1), file(2)] });
+        expect(warnings()).toEqual([]);
+        expect(lastResult()).toMatchObject({ ok: true, contextItems: [] });
+        expect(await oldSends(file(1))).toBe(true);
       });
     });
 
