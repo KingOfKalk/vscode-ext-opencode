@@ -297,6 +297,30 @@ export const IMAGES: Shot[] = [
     ],
   },
   {
+    name: 'task-result',
+    state:
+      'the result of a task of two user turns under its last answer: 5 files (one accepted, one discarded), one a subagent changed after it with Open file and Accept only, and the note under the list',
+    steps: states.TASK_RESULT,
+    scope: 'chat.task-result',
+    height: 700,
+    only: [
+      'chat.task-result',
+      'chat.task-bar',
+      'chat.task-heading',
+      'chat.task-accept-all',
+      'chat.task-accept-all-icon',
+      'chat.task-discard-all',
+      'chat.task-discard-all-icon',
+      'chat.task-open-all',
+      'chat.task-open-all-icon',
+      'chat.task-list',
+      'chat.task-unlisted',
+      'chat.task-open-file',
+      'chat.task-open-file-icon',
+      'chat.task-note',
+    ],
+  },
+  {
     name: 'changes-panel',
     state:
       '"Changes (7)" in the header, the panel open: three groups, the newest open with its rows, one reverted, one running with a long title; Load earlier messages',

@@ -275,6 +275,8 @@ The files a turn changed, under the last message of its answer, below its status
 
 ![The notes of a block: its files still being read, a read that failed, and no snapshots; a block a staged revert took back, dimmed](ui/changes-notes.png)
 
+![The result of a task of two user turns: its heading, Accept all, Discard all and Open all, its files, and a file a subagent's result changed after it with Open file and Accept only](ui/task-result.png)
+
 | ID | Name | Where | What for | States |
 | --- | --- | --- | --- | --- |
 | `chat.changes` | Changed files | assistant message, the last of an answer, below its status row | the files the turn changed, a region named by its heading; `reading` until the first read of the turn came, `failed` when it could not be read (rows of an earlier read stay) | `reading`, `ready`, `failed`, `reverted`: a staged revert took the turn back (its answer is from the boundary on, SPEC-CHG-07): the heading says ", reverted", the heading and paths are dimmed by colour, an open diff's box is dashed |

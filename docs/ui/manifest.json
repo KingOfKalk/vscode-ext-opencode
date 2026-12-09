@@ -615,6 +615,25 @@
         "chat.user-text"
       ]
     },
+    "task-result.png": {
+      "state": "the result of a task of two user turns under its last answer: 5 files (one accepted, one discarded), one a subagent changed after it with Open file and Accept only, and the note under the list",
+      "ids": [
+        "chat.task-accept-all",
+        "chat.task-accept-all-icon",
+        "chat.task-bar",
+        "chat.task-discard-all",
+        "chat.task-discard-all-icon",
+        "chat.task-heading",
+        "chat.task-list",
+        "chat.task-note",
+        "chat.task-open-all",
+        "chat.task-open-all-icon",
+        "chat.task-open-file",
+        "chat.task-open-file-icon",
+        "chat.task-result",
+        "chat.task-unlisted"
+      ]
+    },
     "changes-panel.png": {
       "state": "\"Changes (7)\" in the header, the panel open: three groups, the newest open with its rows, one reverted, one running with a long title; Load earlier messages",
       "ids": [
