@@ -247,6 +247,19 @@ export class ContextGrants {
     return { ok: true, items: checked };
   }
 
+  /**
+   * The items of `items` that are still in the set of a session, as the host's copies (the agent
+   * chips pass as they are), so a chip removed meanwhile is left out (`/new`, #206).
+   */
+  held(sessionID: string, items: readonly ContextItem[]): ContextItem[] {
+    const grants = this.sessions.get(sessionID);
+    return items.flatMap((item) => {
+      if (item.kind === 'agent') return [item];
+      const grant = grants?.get(contextKey(item));
+      return grant ? [grant.item] : [];
+    });
+  }
+
   /** A send that worked: its items leave the set, as they leave the chips row. */
   sent(sessionID: string, items: readonly ContextItem[]): void {
     const grants = this.sessions.get(sessionID);

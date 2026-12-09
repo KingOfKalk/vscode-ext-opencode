@@ -775,5 +775,10 @@
   "{0} files discarded.": "{0} Dateien verworfen.",
   "{0} file discarded, {1} not discarded: {2}.": "{0} Datei verworfen, {1} nicht verworfen: {2}.",
   "{0} files discarded, {1} not discarded: {2}.": "{0} Dateien verworfen, {1} nicht verworfen: {2}.",
-  "Undo puts them back.": "„Rückgängig“ stellt sie wieder her."
+  "Undo puts them back.": "„Rückgängig“ stellt sie wieder her.",
+  "/new is still running. Wait for it to finish.": "/new läuft noch. Warten Sie, bis es fertig ist.",
+  "{0} It stays in this chat editor.": "{0} Es bleibt in diesem Chat-Editor.",
+  "{0} items stay in this chat editor. The first: {1}": "{0} Elemente bleiben in diesem Chat-Editor. Das erste: {1}",
+  "{0} was not added in this chat editor and does not go along. It stays here.": "{0} wurde nicht in diesem Chat-Editor hinzugefügt und wird nicht mitgenommen. Es bleibt hier.",
+  "{0} items were not added in this chat editor and do not go along. They stay here. The first: {1}": "{0} Elemente wurden nicht in diesem Chat-Editor hinzugefügt und werden nicht mitgenommen. Sie bleiben hier. Das erste: {1}"
 }

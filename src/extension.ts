@@ -1,6 +1,11 @@
 import * as vscode from 'vscode';
 import { ChatActionRunner } from './chat/actions';
-import { addMentioned, prepareSend, registerContextCommands } from './chat/contextCommands';
+import {
+  addMentioned,
+  prepareSend,
+  recheckContext,
+  registerContextCommands,
+} from './chat/contextCommands';
 import { workspacePersistence } from './chat/contextGrants';
 import { ChatEditors } from './chat/editors';
 import { MentionService } from './chat/mentionHost';
@@ -325,6 +330,8 @@ export function activate(context: vscode.ExtensionContext): void {
     grants,
     tap: protocolLog,
     contextGrants: workspacePersistence(workspaceState, WORKSPACE_STATE.contextGrants, host.logger),
+    // `/new` takes the chips along (SPEC-CHAT-09, #206): each is checked again like an add.
+    recheckContext: (items) => recheckContext(items),
     // The slash commands (SPEC-CHAT-08): OpenCode's commands, each asked for before it runs (#170)
     // and the answer kept per command and template as a digest; with the reset command.
     commands: slash.commands,

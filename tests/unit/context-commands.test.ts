@@ -17,8 +17,11 @@ import {
   MAX_FIX_DIAGNOSTICS,
   MAX_FIX_MESSAGE_LENGTH,
   prepareSend,
+  recheckContext,
+  refusedWarning,
   registerContextCommands,
   relativeLabel,
+  stayedWarning,
 } from '../../src/chat/contextCommands';
 import type { ContextItem } from '../../src/chat/protocol';
 import { COMMANDS } from '../../src/ids';
@@ -736,6 +739,123 @@ describe('Send to OpenCode (SPEC-CHAT-09, SPEC-CHAT-19)', () => {
       expect(relativeLabel(file('..hidden.ts'))).toBe('..hidden.ts');
       expect(relativeLabel(file('src', '..', '..', 'outside', 'x.ts'))).toBe(
         path.join(root, 'outside', 'x.ts'),
+      );
+    });
+  });
+
+  describe('recheckContext (#206, #194)', () => {
+    const fileItem = (p: string, label: string, extra: Partial<ContextItem> = {}): ContextItem =>
+      ({ kind: 'file', uri: uriOf(p), label, ...extra }) as ContextItem;
+    const NOT_IN_WORKSPACE =
+      ' is no file or folder in the workspace. Only those can be sent to OpenCode.';
+
+    it('0 items: nothing in, nothing out', async () => {
+      expect(await recheckContext([])).toEqual({ moved: [], failed: [] });
+    });
+
+    it('1 item: a new copy as an add makes it, with the item it came from', async () => {
+      const item = fileItem(file('src', 'a.ts'), 'stale label');
+      const result = await recheckContext([item]);
+      expect(result.moved).toEqual([
+        { item: fileItem(file('src', 'a.ts'), 'src/a.ts'), from: item },
+      ]);
+      expect(result.moved[0]?.from).toBe(item);
+      expect(result.failed).toEqual([]);
+    });
+
+    it('100 items: all pass, in order', async () => {
+      mkdirSync(file('many'));
+      const items = Array.from({ length: 100 }, (_, index) => {
+        const name = `f${String(index)}.ts`;
+        writeFileSync(file('many', name), String(index));
+        return fileItem(file('many', name), `many/${name}`);
+      });
+      const result = await recheckContext(items);
+      expect(result.moved.map((one) => one.item)).toEqual(items);
+      expect(result.moved.map((one) => one.from)).toEqual(items);
+      expect(result.failed).toEqual([]);
+    });
+
+    it('keeps the order of items and failures: agents pass, a file that is gone or now too large fails', async () => {
+      const agent: ContextItem = { kind: 'agent', name: 'reviewer', label: '@reviewer' };
+      const lines: ContextItem = {
+        kind: 'selection',
+        uri: uriOf(file('src', 'a.ts')),
+        label: 'src/a.ts',
+        start: 1,
+        end: 2,
+      };
+      const gone = fileItem(file('src', 'gone.ts'), 'src/gone.ts');
+      const large = fileItem(file('big.bin'), 'big.bin');
+      const folder: ContextItem = { kind: 'folder', uri: uriOf(file('src')), label: 'src/' };
+      const ok = fileItem(file('src', 'a.ts'), 'src/a.ts');
+      const result = await recheckContext([agent, gone, lines, large, folder, ok]);
+      expect(result.moved).toEqual(
+        [agent, lines, folder, ok].map((item) => ({ item, from: item })),
+      );
+      expect(result.failed).toEqual([
+        { item: gone, error: `src/gone.ts${NOT_IN_WORKSPACE}` },
+        { item: large, error: 'big.bin is larger than 1 MB. Send some lines of it instead.' },
+      ]);
+    });
+
+    it('a file that is ignored now gets its badge, and loses it when it is not', async () => {
+      mock.gitIgnored = new Set([file('.env')]);
+      const result = await recheckContext([fileItem(file('.env'), '.env')]);
+      expect(result.moved.map((one) => one.item)).toEqual([
+        fileItem(file('.env'), '.env', { ignored: true }),
+      ]);
+      mock.gitIgnored = new Set();
+      const again = await recheckContext(result.moved.map((one) => one.item));
+      expect(again.moved.map((one) => one.item)).toEqual([fileItem(file('.env'), '.env')]);
+    });
+
+    it('a link: badged by its target, refused past the workspace or into .git', async () => {
+      mkdirSync(file('.git'));
+      writeFileSync(file('.git', 'config'), 'x');
+      symlinkSync(file('.env'), file('notes.txt'));
+      symlinkSync(file('.git'), file('cfg'));
+      mock.gitIgnored = new Set([file('.env')]);
+      const leak = fileItem(file('leak.txt'), 'leak.txt');
+      const cfg = fileItem(file('cfg', 'config'), 'cfg/config');
+      const result = await recheckContext([fileItem(file('notes.txt'), 'notes.txt'), leak, cfg]);
+      expect(result.moved.map((one) => one.item)).toEqual([
+        fileItem(file('notes.txt'), 'notes.txt', { ignored: true }),
+      ]);
+      expect(result.failed).toEqual([
+        { item: leak, error: `leak.txt${NOT_IN_WORKSPACE}` },
+        {
+          item: cfg,
+          error: 'cfg/config is in the .git folder of a repository. It is not sent to OpenCode.',
+        },
+      ]);
+    });
+
+    it('an item that is no file URI of this computer fails without a check of the file system', async () => {
+      const share: ContextItem = { kind: 'file', uri: 'file://server/share/x.txt', label: 'x.txt' };
+      const web: ContextItem = { kind: 'folder', uri: 'https://example.com/a/', label: 'a/' };
+      const result = await recheckContext([share, web]);
+      expect(result.moved).toEqual([]);
+      expect(result.failed).toEqual([
+        { item: share, error: `x.txt${NOT_IN_WORKSPACE}` },
+        { item: web, error: `a/${NOT_IN_WORKSPACE}` },
+      ]);
+      expect(fsCalls).toEqual([]);
+    });
+
+    it('names the first failure and the count of failures', () => {
+      expect(refusedWarning([])).toBeUndefined();
+      expect(refusedWarning(['a is gone.'])).toBe('a is gone.');
+      expect(refusedWarning(['a is gone.', 'b is gone.', 'c is gone.'])).toBe(
+        '3 items were not added. The first: a is gone.',
+      );
+    });
+
+    it('a /new says the failed chips stay where they were', () => {
+      expect(stayedWarning([])).toBeUndefined();
+      expect(stayedWarning(['a is gone.'])).toBe('a is gone. It stays in this chat editor.');
+      expect(stayedWarning(['a is gone.', 'b is gone.', 'c is gone.'])).toBe(
+        '3 items stay in this chat editor. The first: a is gone.',
       );
     });
   });
