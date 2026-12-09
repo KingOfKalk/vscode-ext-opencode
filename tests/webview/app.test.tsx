@@ -307,8 +307,11 @@ describe('chat editor webview', () => {
       expect(typeof text, element).toBe(
         action && 'arg' in action && action.arg === 'text' ? 'string' : 'undefined',
       );
+      // "Changes" of the header opens or closes the panel: no block (issue 254).
       expect(typeof block, element).toBe(
-        action && 'arg' in action && action.arg === 'block' ? 'string' : 'undefined',
+        action && 'arg' in action && action.arg === 'block' && element !== 'chat.changes-button'
+          ? 'string'
+          : 'undefined',
       );
       expect(typeof message, element).toBe(
         action && 'arg' in action && action.arg === 'message' ? 'string' : 'undefined',
@@ -675,6 +678,73 @@ describe('chat editor webview', () => {
       patch: '@@ -1 +1 @@\n-a\n+b\n',
     });
     expect(root.querySelector('[data-oc-id="chat.diff-whole-toggle"]')).not.toBeNull();
+    check();
+    // The session's changes panel (SPEC-CHG-02 per session, issue 254): "Changes (n)" in the
+    // header, the answer's "Show in Changes" past 1,000 files, and in the panel a group's button,
+    // its Open all, the page buttons of a turn of 2,001 files and "Load earlier messages".
+    const panelFiles = (count: number, from = 0) =>
+      Array.from({ length: count }, (_, index) => ({
+        path: `src/p${String(from + index)}.ts`,
+        kind: 'modified' as const,
+        added: 1,
+        removed: 1,
+        state: 'unreviewed' as const,
+      }));
+    await host(
+      init({
+        session: { ...init().session, changes: 2001 },
+        messages: [
+          {
+            id: 'msg_p',
+            role: 'assistant',
+            parts: [{ kind: 'text', text: 'Done.', state: 'done' }],
+            changes: { turn: 'msg_pu', state: 'ready', files: panelFiles(1), moreChanges: 2000 },
+          },
+        ],
+      }),
+    );
+    await host({ type: 'run', protocol: PROTOCOL, action: 'showChanges' });
+    const panelQuery = posted.findLast(
+      (each) => (each as { type?: string }).type === 'changesQuery',
+    ) as { seq: number } | undefined;
+    expect(panelQuery).toBeDefined();
+    await host({
+      type: 'sessionChanges',
+      protocol: PROTOCOL,
+      seq: panelQuery?.seq ?? 0,
+      groups: [
+        {
+          turn: 'msg_pu',
+          messageID: 'msg_pu',
+          title: 'Rename everything',
+          at: 1_700_000_000_000,
+          files: 2001,
+          reviewed: 0,
+          rows: {
+            page: 1,
+            changes: {
+              turn: 'msg_pu',
+              state: 'ready',
+              files: panelFiles(1, 1000),
+              moreChanges: 1000,
+            },
+            cut: 1,
+          },
+        },
+      ],
+      history: { older: true, loadingOlder: false },
+    });
+    for (const element of [
+      'chat.changes-button',
+      'chat.changes-panel-link',
+      'chat.changes-group-toggle',
+      'chat.changes-group-open-all',
+      'chat.changes-group-page',
+      'chat.changes-group-show-all',
+      'chat.changes-load-earlier',
+    ]) {
+      expect(root.querySelector(`[data-oc-id="${element}"]`), element).not.toBeNull();
+    }
     check();
     await host(init({ session: { ...init().session, presence: 'deleted' } }));
     check();

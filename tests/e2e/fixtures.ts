@@ -8,6 +8,7 @@ import type {
   PatchMessage,
   ViewAgent,
   ViewChange,
+  ViewChangesGroup,
   ViewCommand,
   ViewFormField,
   ViewMessage,
@@ -3682,6 +3683,156 @@ const changes: Fixture = {
   ],
 };
 
+/** A group of the session's changes panel (SPEC-CHG-02 per session, #254), open on its first page. */
+export const changesGroup = (
+  turn: string,
+  messageID: string,
+  title: string,
+  files: ViewChange[],
+  extra: Partial<ViewChangesGroup> = {},
+  changes: Partial<ViewTurnChanges> = {},
+): ViewChangesGroup => ({
+  turn,
+  messageID,
+  title,
+  at: Date.UTC(2026, 11, 7, 9, 41),
+  files: files.length + (changes.moreChanges ?? 0),
+  reviewed: files.filter((file) => file.state !== 'unreviewed').length,
+  rows: { page: 0, changes: { turn, state: 'ready', files, ...changes } },
+  ...extra,
+});
+
+/** The host's answer to the panel's query `seq` (#254). */
+export const sessionChanges = (
+  seq: number,
+  groups: ViewChangesGroup[],
+  older = false,
+  loadingOlder = false,
+): HostMessage => ({
+  type: 'sessionChanges',
+  protocol: PROTOCOL,
+  seq,
+  groups,
+  history: { older, loadingOlder },
+});
+
+/** The three groups of the panel: the answer's turn, a reverted one and a running one with a long title. */
+export const PANEL_GROUPS: ViewChangesGroup[] = [
+  changesGroup('msg_c1', 'msg_c2', 'Fix the build config.', CHANGED_FILES),
+  changesGroup('msg_p3', 'msg_p4', 'Rename the helper.', [changedFile('src/helper.ts')], {
+    reverted: true,
+  }),
+  changesGroup(
+    'msg_p5',
+    'msg_p6',
+    `Move every package to the new layout ${'and keep the tests green '.repeat(8)}`.slice(0, 200),
+    [changedFile('packages/a/src/index.ts'), changedFile('packages/b/src/index.ts')],
+    { running: true },
+    { running: true },
+  ),
+];
+
+/**
+ * The session's changes panel (SPEC-CHG-02 per session, FR-CHG-01, #254): "Changes (n)" in the
+ * header, the panel reading, three groups (one reverted, one running) with "Load earlier
+ * messages", a group of 2,345 files on its second page, and no changes while older messages load.
+ */
+const changesPanel: Fixture = {
+  name: 'changes-panel',
+  steps: [
+    {
+      label: 'Changes (7) in the header',
+      message: init({ messages: changesTurn(CHANGED_FILES), session: session({ changes: 7 }) }),
+      shows: async (page) => {
+        await expect(page.locator('[data-oc-id="chat.changes-button"]')).toBeVisible();
+      },
+    },
+    {
+      label: 'the panel opened, its answer on its way',
+      message: { type: 'run', protocol: PROTOCOL, action: 'showChanges' },
+      shows: async (page) => {
+        await expect(page.locator('[data-oc-id="chat.changes-panel"]')).toHaveAttribute(
+          'data-oc-state',
+          'reading',
+        );
+      },
+    },
+    {
+      label: 'three groups, one reverted and one running, and Load earlier messages',
+      message: sessionChanges(0, PANEL_GROUPS, true),
+      shows: async (page) => {
+        await expect(page.locator('[data-oc-id="chat.changes-group"]')).toHaveCount(3);
+        await expect(page.locator('[data-oc-id="chat.changes-load-earlier"]')).toBeVisible();
+      },
+    },
+    {
+      label:
+        'a group of 2,345 files on its second page: 50 of files 1,001 to 2,000, Show all, previous and next',
+      message: sessionChanges(0, [
+        {
+          ...changesGroup('msg_c1', 'msg_c2', 'Generate the API clients.', []),
+          files: 2345,
+          rows: {
+            page: 1,
+            changes: {
+              turn: 'msg_c1',
+              state: 'ready',
+              files: Array.from({ length: 50 }, (_, index) =>
+                changedFile(`generated/clients/client-${String(1000 + index)}.ts`),
+              ),
+              moreChanges: 345,
+            },
+            cut: 950,
+          },
+        },
+      ]),
+      shows: async (page) => {
+        await expect(page.locator('[data-oc-id="chat.changes-group-page"]')).toHaveCount(2);
+        await expect(page.locator('[data-oc-id="chat.changes-group-range"]')).toBeVisible();
+        await expect(page.locator('[data-oc-id="chat.changes-group-show-all"]')).toBeVisible();
+      },
+    },
+    {
+      label:
+        'open groups the panel did not load (the cache let one go, too many files open) and a message without text',
+      message: sessionChanges(0, [
+        changesGroup('msg_c1', 'msg_c2', '', [changedFile('src/attachment.png')]),
+        {
+          turn: 'msg_p3',
+          messageID: 'msg_p4',
+          title: 'Rename the helper.',
+          files: 12,
+          reviewed: 0,
+          unloaded: 'evicted',
+        },
+        {
+          turn: 'msg_p5',
+          messageID: 'msg_p6',
+          title: 'Move every package.',
+          files: 1500,
+          reviewed: 0,
+          unloaded: 'tooMany',
+        },
+      ]),
+      shows: async (page) => {
+        await expect(page.locator('[data-oc-id="chat.changes-group-note"]')).toHaveCount(2);
+        await expect(page.locator('[data-oc-id="chat.changes-group-title"]').first()).toHaveText(
+          'Message without text',
+        );
+      },
+    },
+    {
+      label: 'no changes in the loaded messages, older ones loading',
+      message: sessionChanges(0, [], true, true),
+      shows: async (page) => {
+        await expect(
+          page.locator('[data-oc-id="chat.changes-panel-note"][data-oc-state="no-changes"]'),
+        ).toBeVisible();
+      },
+    },
+  ],
+};
+
 /** A file of an `edit` or `patch` call (decision 8 of #16, #234). */
 const toolFile = (path: string, extra: Partial<ViewToolFile> = {}): ViewToolFile => ({
   path,
@@ -3880,5 +4031,6 @@ export const FIXTURES: Fixture[] = [
   toolbarDe,
   modelList,
   changes,
+  changesPanel,
   toolDiffs,
 ];

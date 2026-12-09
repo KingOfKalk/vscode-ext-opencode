@@ -56,6 +56,9 @@ Session title, status, model, agent, folder (multi-root workspaces) and the conn
 | `chat.model-label` | Model label | model, for screen readers only | "Model" | – |
 | `chat.agent` | Agent | model and agent | the agent (`build`, `plan`, ...) with a capital first letter ("Build"), also one the lists do not show (another client switched to it). A button that opens the agent picker of the toolbar (`aria-haspopup="listbox"`) when the host sends the pickers, else plain text | – |
 | `chat.agent-label` | Agent label | agent, for screen readers only | "Agent" | – |
+| `chat.changes-button` | Changes | header line, before the session actions, while the loaded turns changed at least one file | "Changes (n)": opens or closes the session's changes panel (`opencode.review.showChanges`, SPEC-CHG-02 per session, #254); n counts the distinct files of the turns of the loaded history (a file of 5 turns once). At 480 px and less its icon only; the text stays its name and tooltip. `aria-expanded` says whether the panel is open. Shown in [the changes panel pictures](#changes-panel) | `expanded` |
+| `chat.changes-button-icon` | Changes icon | Changes | the codicon `diff-multiple`, hidden from screen readers | – |
+| `chat.changes-button-text` | Changes text | Changes | "Changes (n)"; hidden at 480 px and less | – |
 | `chat.session-actions` | Session actions | header line, at the right edge, while the session is known | the `...` button (decision 7.1): runs `opencode.session.actions`, a Quick Pick of Rename, Compact, Saved approvals... and Delete for this session; "Saved approvals..." runs `opencode.approvals.show` for it, with or without a connection (SPEC-SES-02, SPEC-PERM-09); named "Session actions" | – |
 | `chat.session-actions-icon` | Session actions icon | session actions | the ellipsis (`ellipsis`), hidden from screen readers | – |
 | `chat.folder` | Folder | header, multi-root workspaces only | the folder in use (SPEC-INST-12) | – |
@@ -282,6 +285,7 @@ The files a turn changed, under the last message of its answer, below its status
 | `chat.changes-note` | Changed files note | changed files, or in its place | "Reading the changed files...", "The changed files could not be read.", "N more files are not listed here. …" (past 1,000 files), or in place of the block "Changes are not tracked here: …" (no snapshots, F4) | `snapshots-off`, `reading`, `failed`, `more` |
 | `chat.changes-list` | Changed files list | changed files | one row per file, in OpenCode's path order | – |
 | `chat.changes-show-all` | Show all files | below the first 50 rows | "Show all N files": runs `opencode.chat.showAll` | – |
+| `chat.changes-panel-link` | Show in Changes | changed files note `more`, after its text | "Show in Changes": runs `opencode.review.showChanges` with the turn and its second page, the session's changes panel opens at the turn's group, on files 1,001 and on (#254) | – |
 | `chat.change` | Changed file | changed files list | one file; the state is its kind | `added`, `modified`, `deleted` |
 | `chat.change-line` | Changed file line | changed file | the row, and Open diff, Accept and Discard beside it (no button inside a button) | – |
 | `chat.change-open-diff` | Open diff | end of the changed file line | an icon button named "Open diff", with that tooltip: runs `opencode.review.openDiff` with the change, VS Code's diff editor with the content before the agent's change against the file now (SPEC-CHG-04, FR-CHG-02). It sits on the right text column, as a tool row's file link, unless Accept and Discard follow it. Disabled (`aria-disabled`, focusable) with a tooltip that says why: "Binary file: no diff." or "The content before this change is not available." | `binary`, `no-before`: disabled, and why |
@@ -319,6 +323,34 @@ The files a turn changed, under the last message of its answer, below its status
 | `chat.diff-text` | Line text | diff line | the line, as `ins`, `del` or text; removed lines are struck through in the whole view | – |
 | `chat.diff-spoken` | Line for screen readers | line text | "added line 12: ", "removed line 9: ", "line 4: "; visually hidden and not copied | – |
 | `chat.diff-hunk-text` | Hunk header | diff line | "@@ -1,3 +1,3 @@" or "No newline at end of file" | – |
+
+### Changes panel
+
+The session's changes, below the header (SPEC-CHG-02 per session, FR-CHG-01; #254, decision 4 of #16): "Changes (n)" in the header opens and closes it (`opencode.review.showChanges`); n counts the distinct files the turns of the loaded history changed. One group per turn, newest first: the first line of the user message, its time, the turn's files and how many of them are reviewed, "Reverted" or "Running" where it applies, and Open all. The first 20 groups are open, the others closed until opened; only an open group's rows come from the host, as the host reads them. The rows are those of the answers' lists (`chat.change` and on): Open diff, Accept, Discard and the diff; 50 first, then "Show all". At most 50 groups and 2,000 rows get their rows at a time, those opened last first; a group is read once each time the user opens, closes or pages a group, and one whose list the cache let go says so instead of being read again. A turn of more than 1,000 files shows them in pages of 1,000. "Load earlier messages" at the end loads the next older page of the history (`opencode.chat.loadOlder`, SPEC-API-10). Escape closes the panel and puts the focus back on "Changes". The answer's note of more than 1,000 files links to the panel at its group (`chat.changes-panel-link`).
+
+![The header's Changes button and the open panel: three groups, the newest open with its rows, a reverted one and a running one; Load earlier messages](ui/changes-panel.png)
+
+![A group of 2,345 files on its second page with its first 50 rows, Show all, the range, previous and next; two open groups the host did not load, with their notes; older messages loading](ui/changes-panel-pages.png)
+
+| ID | Name | Where | What for | States |
+| --- | --- | --- | --- | --- |
+| `chat.changes-panel` | Changes panel | below the header, while open | the session's changes, a region named by its heading; at most half the window high, then it scrolls. Escape in it closes it and puts the focus on `chat.changes-button` | `reading`: its first answer is on its way |
+| `chat.changes-panel-heading` | Changes panel heading | changes panel, at the top | "Changes" (level 2 heading) | – |
+| `chat.changes-panel-note` | Changes panel note | changes panel | "Reading the changes...", "No changes in the loaded messages.", "Loading earlier messages..." | `reading`, `no-changes`, `loading-earlier` |
+| `chat.changes-groups` | Groups | changes panel | one group per turn of the loaded history that changed files, newest first | – |
+| `chat.changes-group` | Group | groups | the changes of one turn, by the user message that started it | `reverted`: a staged revert took the turn back (dimmed like the answer's block); `running`: the turn still runs (no Accept or Discard yet) |
+| `chat.changes-group-bar` | Group bar | group, at the top | the group's button, and Open all at its right | – |
+| `chat.changes-group-toggle` | Group button | group bar | opens or closes the group: runs `opencode.chat.toggleBlock`; the first 20 groups are open until closed | `expanded` |
+| `chat.changes-group-title` | Group title | group button | the first line of the user message, cut to 200 characters, then with an ellipsis; "Message without text" for a message of attachments only. Its tooltip is the whole of it, as the line may be cut by the width | – |
+| `chat.changes-group-time` | Group time | group button | when the message was sent, the full date and time as its hover text | – |
+| `chat.changes-group-counts` | Group counts | group button | "5 files · 2 of 5 reviewed", then "Reverted" or "Running" | – |
+| `chat.changes-group-open-all` | Open all of a group | group bar, at its right | as `chat.changes-open-all`: runs `opencode.review.openAll` with the turn. Its name is "Open all: <the group's title>" | – |
+| `chat.changes-group-rows` | Group rows | open group | the rows of the page the group shows (`chat.changes-list` with `chat.change` rows), or a note while they are read | – |
+| `chat.changes-group-range` | Page range | group rows, above the rows, for a turn of more than 1,000 files | "Files 1,001 to 2,000 of 2,345" | – |
+| `chat.changes-group-page` | Page button | group rows, before and after the rows | "Show the previous 1,000 files", "Show the next 345 files": runs `opencode.review.showChanges` with the turn and the page | `previous`, `next` |
+| `chat.changes-group-show-all` | Show all of a group | group rows, after the rows, while the group shows the first 50 rows of its page | "Show all 1,000 files", as `chat.changes-show-all`: runs `opencode.chat.showAll`; the host sends the whole page then (at most 2,000 rows in the panel) | – |
+| `chat.changes-group-note` | Group note | group rows, in place of the rows | "These changes did not fit beside the other open groups. Close some of them, then open this one again.": the review manager's cache let the group's list go after the panel read it, and the panel reads it again only when a group is opened or closed; "Too many files are open in this panel. Close some groups to see this one.": past 50 open groups or 2,000 rows (review 1 of #254) | `evicted`, `too-many` |
+| `chat.changes-load-earlier` | Load earlier messages | changes panel, at the end, while the session has older messages | runs `opencode.chat.loadOlder`: the next older page of the history, whose turns join the panel | – |
 
 ### Unknown content and notes
 
@@ -898,6 +930,8 @@ Rendered by VS Code: Command Palette, menus and buttons (SPEC-SES-06).
 | `command.opencode.review.openAll` | OpenCode: Open All Changed Files in Diff Editor | Command Palette in a chat editor, Open all | opens the changed files of an answer in VS Code's multi-file diff editor, at most 500 ("Opened N of M files." when files are left out: past 500, binary, no content before the change, outside the workspace folders; SPEC-CHG-04, FR-CHG-11); from the Command Palette the block with the focus | – |
 | `command.opencode.review.accept` | OpenCode: Accept Changed File | Command Palette in a chat editor, Accept | accepts a changed file under an answer: its state becomes "Accepted", no file changes (SPEC-CHG-05, FR-CHG-03); from the Command Palette the row with the focus | – |
 | `command.opencode.review.discard` | OpenCode: Discard Changed File | Command Palette in a chat editor, Discard | takes the agent's change to a file back out of it, only while the session is idle, and tells the agent; a message with Undo says how to put it back (SPEC-CHG-05, FR-CHG-03); from the Command Palette the row with the focus | – |
+| `command.opencode.review.showChanges` | OpenCode: Show or Hide the Session's Changes | Command Palette in a chat editor, Changes, Show in Changes, the page buttons of the changes panel | opens or closes the session's changes panel (SPEC-CHG-02 per session, #254); with a turn and a page it opens at that turn's group and page | – |
+| `command.opencode.chat.loadOlder` | OpenCode: Load Earlier Messages | Command Palette in a chat editor, Load earlier messages | loads the next older page of the history (SPEC-API-10), as scrolling the history to its top does | – |
 | `command.opencode.review.toggleWhole` | OpenCode: Switch Between Whole File and Compact Diff | Command Palette in a chat editor, Whole file | switches an open diff under an answer between the whole file and the compact diff (SPEC-CHG-03); from the Command Palette the one with the focus | – |
 | `command.opencode.chat.revealChange` | OpenCode: Show Tool Call in Changed Files | Command Palette in a chat editor, Show in changed files | shows the file of a `write` call, or of an `edit` or `patch` call without a diff of its own, in the answer's list of changed files (SPEC-CHAT-04); from the Command Palette the tool call with the focus | – |
 | `command.opencode.chat.jumpToLatest` | OpenCode: Jump to Latest | Command Palette in a chat editor, Jump to latest | follows the newest content of the history again | – |

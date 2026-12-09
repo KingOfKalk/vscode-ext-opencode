@@ -348,6 +348,18 @@ export const EXPECTED_ICONS: Record<string, string[]> = {
     'chat.session-actions-icon',
     'chat.status-icon',
   ],
+  // The session's changes panel (issue 254): the header's Changes, the chevrons of the groups and of
+  // the rows, Open all of a group and the icons of the rows.
+  'changes-panel': [
+    'chat.change-accept-icon',
+    'chat.change-discard-icon',
+    'chat.change-open-diff-icon',
+    'chat.changes-button-icon',
+    'chat.changes-open-all-icon',
+    'chat.disclosure-icon',
+    'chat.session-actions-icon',
+    'chat.status-icon',
+  ],
   // The diffs in the rows of edit and patch calls and the link of a write (#234).
   'tool-diffs': [
     'chat.disclosure-icon',

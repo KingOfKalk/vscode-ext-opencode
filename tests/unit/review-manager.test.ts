@@ -655,6 +655,66 @@ describe('ReviewManager: which turns it reads, and when (SPEC-CHG-01)', () => {
     ]);
   });
 
+  it('pages a turn of 1,001 files by 1,000 for the changes panel, from one read (#254)', async () => {
+    const files = Array.from({ length: 1001 }, (_, i) => `f${String(i).padStart(4, '0')}.txt`);
+    const { client, calls } = fakeClient(() => files.map((file) => diff(file)));
+    const review = managerOf(client);
+    startTurn('ses_a', 'msg_u1');
+    step('ses_a', files);
+    endTurn('ses_a');
+    await vi.advanceTimersByTimeAsync(COALESCE_MS * 2);
+    const reads = calls.length;
+    const first = review.viewChanges('ses_a', 'msg_u1', 0);
+    expect(first?.files).toHaveLength(MAX_VIEW_CHANGES);
+    expect(first?.files[0]?.path).toBe(files[0]);
+    expect(first?.moreChanges).toBe(1);
+    const second = review.viewChanges('ses_a', 'msg_u1', 1);
+    expect(second?.files.map((file) => file.path)).toEqual([files[1000]]);
+    expect(second?.moreChanges).toBeUndefined();
+    // A page past the end lists nothing; a page that is no whole number is the first.
+    expect(review.viewChanges('ses_a', 'msg_u1', 2)?.files).toEqual([]);
+    for (const bad of [-1, 0.5, Number.NaN, Infinity]) {
+      expect(review.viewChanges('ses_a', 'msg_u1', bad)?.files[0]?.path, String(bad)).toBe(
+        files[0],
+      );
+    }
+    await vi.advanceTimersByTimeAsync(COALESCE_MS * 2);
+    expect(calls).toHaveLength(reads);
+  });
+
+  it('gives the paths of a turn only from the cache, and counts its reviewed ones, reading nothing (#254)', async () => {
+    const { client, calls } = fakeClient(() => [diff('a.ts'), diff('b.ts'), diff('c.ts')]);
+    const review = managerOf(client);
+    // Not read yet: no paths, nothing read.
+    expect(review.cachedPaths('ses_a', 'msg_u0')).toBeUndefined();
+    expect(review.reviewedOf('ses_a', 'msg_u0', [])).toBe(0);
+    expect(calls).toEqual([]);
+    startTurn('ses_a', 'msg_u1');
+    step('ses_a', ['a.ts', 'b.ts', 'c.ts']);
+    endTurn('ses_a');
+    await vi.advanceTimersByTimeAsync(COALESCE_MS);
+    const reads = calls.length;
+    expect(review.cachedPaths('ses_a', 'msg_u1')).toEqual(['a.ts', 'b.ts', 'c.ts']);
+    expect(review.reviewedOf('ses_a', 'msg_u1', ['a.ts', 'b.ts', 'c.ts'])).toBe(0);
+    apply(
+      ev('session.metadata.updated', {
+        sessionID: 'ses_a',
+        metadata: {
+          [REVIEW_KEY]: {
+            turns: { msg_u1: { at: 1, files: { 'a.ts': 'accepted', 'b.ts': 'discarded' } } },
+          },
+        },
+      }),
+    );
+    expect(review.reviewedOf('ses_a', 'msg_u1', ['a.ts', 'b.ts', 'c.ts'])).toBe(2);
+    expect(review.reviewedOf('ses_a', 'msg_u1', ['c.ts'])).toBe(0);
+    await vi.advanceTimersByTimeAsync(COALESCE_MS * 2);
+    expect(calls).toHaveLength(reads);
+    review.dispose();
+    expect(review.cachedPaths('ses_a', 'msg_u1')).toBeUndefined();
+    expect(review.reviewedOf('ses_a', 'msg_u1', ['a.ts'])).toBe(0);
+  });
+
   it('writes review states only for changes it lists', async () => {
     const { client } = fakeClient(() => [diff('a.ts')]);
     const set = vi.fn<ReviewStates['set']>(() => Promise.resolve());
@@ -2221,6 +2281,29 @@ describe('a turn larger than the cache (#273)', () => {
     // (n - 1) * n / 2 reads of two calls each, where the loop of #273 never ended.
     expect(calls.length - from).toBeLessThanOrEqual((n - 1) * n);
     expect(review.cacheSize).toEqual({ turns: 1, chars: 2 * BUDGET });
+  });
+
+  it('peekChanges reads nothing (review 1 of #254): undefined for a turn not cached, the page of one cached, undefined once it left', async () => {
+    const { client, calls } = sizedClient(() => (BUDGET * 6) / 10);
+    const review = managerOf(client, { limits: { chars: BUDGET } });
+    await endedTurns(['msg_u1']);
+    expect(review.peekChanges('ses_a', 'msg_u1')).toMatchObject({ state: 'ready' });
+    expect(review.peekChanges('ses_a', 'msg_u1')?.files.map((file) => file.path)).toEqual(['a.ts']);
+    await endedTurns(['msg_u2']);
+    // msg_u1 left the cache: a peek is undefined and starts no read.
+    const from = calls.length;
+    expect(review.peekChanges('ses_a', 'msg_u1')).toBeUndefined();
+    expect(review.peekChanges('ses_a', 'msg_x')).toBeUndefined();
+    expect(review.peekChanges('ses_b', 'msg_u1')).toBeUndefined();
+    await vi.advanceTimersByTimeAsync(5_000);
+    expect(calls.length).toBe(from);
+    expect(review.cacheSize.turns).toBe(1);
+    // Read again when asked: loading while it is read, then ready; the other turn leaves.
+    expect(review.viewChanges('ses_a', 'msg_u1')).toMatchObject({ state: 'loading' });
+    expect(review.peekChanges('ses_a', 'msg_u1')).toMatchObject({ state: 'loading' });
+    await vi.advanceTimersByTimeAsync(5_000);
+    expect(review.peekChanges('ses_a', 'msg_u2')).toBeUndefined();
+    expect(review.peekChanges('ses_a', 'msg_u1')).toMatchObject({ state: 'ready' });
   });
 
   describe('an open "before" document of a turn over the budget (BeforeDocuments.changed)', () => {

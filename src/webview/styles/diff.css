@@ -297,3 +297,89 @@
     margin-top: calc(-1 * var(--oc-inner-gap));
   }
 }
+
+/*
+ * The session's changes panel (SPEC-CHG-02 per session, issue 254): a row of the page between
+ * the header and the history, at most half the window high, then it scrolls. Its content on the
+ * text column, as the messages' text and the blocks under the answers, so that its rows sit where
+ * theirs do. Groups as those blocks: a bar with the group's button (chevron, the message's first
+ * line, its time and counts) and Open all, then the rows.
+ */
+.oc-chat:has(> .oc-changes-panel) {
+  grid-template-rows: auto minmax(0, auto) minmax(0, 1fr) minmax(0, auto);
+}
+
+.oc-changes-panel {
+  max-height: var(--oc-changes-panel-max-share);
+  padding: var(--oc-grid) calc(var(--oc-page-margin) + var(--oc-grid))
+    var(--oc-box-padding-in-border);
+  overflow-y: auto;
+  border-bottom: 1px solid var(--vscode-panel-border, var(--vscode-contrastBorder, transparent));
+
+  & > .oc-note,
+  & > .oc-link-button {
+    margin-top: var(--oc-inner-gap);
+  }
+}
+
+.oc-changes-groups {
+  margin: 0;
+  padding: 0;
+  list-style: none;
+}
+
+.oc-changes-group {
+  min-width: 0;
+  margin-top: var(--oc-inner-gap);
+}
+
+.oc-changes-group-toggle {
+  flex: 1;
+  width: auto;
+  margin-right: 0;
+}
+
+.oc-changes-group-title {
+  flex: 1;
+  min-width: 0;
+  overflow: hidden;
+  color: var(--vscode-foreground);
+  white-space: nowrap;
+  text-overflow: ellipsis;
+}
+
+.oc-changes-group-meta {
+  flex: none;
+  font-size: var(--oc-font-size-small);
+  white-space: nowrap;
+}
+
+.oc-changes-group-rows {
+  & > .oc-note,
+  & > .oc-link-button {
+    margin-top: var(--oc-inner-gap);
+  }
+
+  /* Show all and the pages, one per line (review 1 of #254). */
+  & > .oc-link-button {
+    display: block;
+  }
+}
+
+/* A group a staged revert took back (SPEC-CHG-07): dimmed like the answer's block. */
+.oc-changes-group[data-oc-state='reverted'] {
+  & .oc-changes-group-title,
+  & .oc-change-path,
+  & .oc-change-name {
+    color: var(--vscode-descriptionForeground);
+  }
+}
+
+/* "Changes (n)" of the header: its icon only in the narrow layout (tokens.css). */
+.oc-changes-button {
+  flex: none;
+}
+
+.oc-changes-button-text {
+  display: var(--oc-changes-button-label-display);
+}

@@ -3,10 +3,10 @@
 // it holds types and constants only: no VS Code API, no DOM, no Node.
 //
 // Host to webview: `init`, `patch`, `theme`, `focusInput`, `addDraft`, `addContext`, `run`,
-// `result`, `paths`, `mentionResults`, `models`, `diff`.
+// `result`, `paths`, `mentionResults`, `models`, `diff`, `sessionChanges`.
 // Webview to host: `ready`, `send`, `cancel`, `command`, `copy`, `stateSaved`, `openLink`,
 // `loadOlder`, `inputFocus`, `pageFocus`, `resolvePaths`, `mentionQuery`, `mentionPick`,
-// `modelsQuery`, `diffQuery`.
+// `modelsQuery`, `diffQuery`, `changesQuery`.
 // The host treats every webview message as untrusted (chat/checks.ts).
 import { COMMANDS, GUIDE_SECTIONS } from '../ids';
 import type { Plural } from '../plural';
@@ -182,6 +182,15 @@ export type ViewConnectionState = ConnectionState | 'restricted';
  * `discard`, `useRevert` and `stopToDiscard` of `ChangesStrings`. All of them are optional or new:
  * a webview shows the buttons only where its host sent the strings, and an older webview ignores
  * `running`. The host checks the change as for Open diff (`hasChange`). Saved state is unchanged.
+ * Still 4 with the session's changes panel (#254, unreleased 4): `ViewSession.changes`,
+ * `ChangesStrings.panel`, the messages `changesQuery` and `sessionChanges` (`ViewChangesGroup`),
+ * the actions `showChanges` (argument `block`, run action `showChanges`) and `loadOlder`, and the
+ * elements `chat.changes-group-toggle` (of `toggleBlock`) and `chat.changes-group-open-all` (of
+ * `openAll`). All of them are new or optional: a webview shows the button only where its host sent
+ * the count and the strings, and an older webview ignores them. The host builds the panel only from
+ * the turns of the history the chat editor shows. Saved state is unchanged. Review 1 of #254 added
+ * `ChangesGroupQuery.all`, `ViewChangesGroup.unloaded`, `ViewChangesPage.cut`, four panel strings
+ * and the element `chat.changes-group-show-all` (of `showAll`), all optional.
  */
 export const PROTOCOL = 4;
 
@@ -731,6 +740,54 @@ export interface ChangesStrings {
   useRevert?: string;
   /** "Stop the agent first to discard.": the tooltip of Discard while the session or a subagent works. */
   stopToDiscard?: string;
+  /**
+   * The session's changes panel (SPEC-CHG-02 per session, #254). Never set (an older host): no
+   * "Changes" button and no link from an answer's note.
+   */
+  panel?: ChangesPanelStrings;
+}
+
+/** The texts of the session's changes panel (SPEC-CHG-02 per session, FR-CHG-01; #254). */
+export interface ChangesPanelStrings {
+  /** "Changes ({0})": the header button, {0} the distinct files of the loaded turns. */
+  button: string;
+  /** "Changes": the panel's heading and accessible name. */
+  heading: string;
+  /** "{0} file" and "{0} files": the files of a group. */
+  files: Plural;
+  /** "{0} of {1} reviewed": the reviewed files of a group (accepted or discarded). */
+  reviewed: string;
+  /** "Reverted": a group a staged revert took back. */
+  reverted: string;
+  /** "Running": a group whose turn still runs. */
+  running: string;
+  /** "No changes in the loaded messages.": the panel without a group. */
+  empty: string;
+  /** "Reading the changes...": the panel's first answer is on its way. */
+  loading: string;
+  /** "Load earlier messages": the next older page of the history (SPEC-API-10). */
+  loadEarlier: string;
+  /** "Loading earlier messages...". */
+  loadingEarlier: string;
+  /** "Show 1 more file" and "Show the next {0} files": the next page of a group of more than 1,000 files. */
+  next: Plural;
+  /** "Show the previous {0} files". */
+  previous: string;
+  /** "Files {0} to {1} of {2}": the rows of a group's page. */
+  range: string;
+  /** "Show in Changes": the link of an answer's note to the panel, at the answer's group. */
+  showInPanel: string;
+  /** "Message without text": the title of a group whose message has no text (attachments only). */
+  untitled: string;
+  /** "Open all: {0}": the accessible name of a group's Open all, {0} its title. */
+  openAllOf: string;
+  /**
+   * "These changes did not fit beside the other open groups. Close some of them, then open this one
+   * again.": an open group the review manager's cache let go after this query read it.
+   */
+  evicted: string;
+  /** "Too many files are open in this panel. Close some groups to see this one.": past the bound. */
+  tooMany: string;
 }
 
 /** The texts of the revert (SPEC-CHG-07, FR-CHG-04, -05, -20). */
@@ -1218,6 +1275,12 @@ export interface ViewSession {
    * revert made by another client. Never set means none.
    */
   revert?: ViewRevert;
+  /**
+   * The distinct files the turns of the loaded history changed (SPEC-CHG-02 per session, #254):
+   * the header's "Changes (n)". From a turn's list where it was read, else from its steps' files; a
+   * file changed in 5 turns counts once. Never set means 0: no button.
+   */
+  changes?: number;
 }
 
 /** A staged revert (SPEC-CHG-07). */
@@ -1741,6 +1804,71 @@ export const MAX_DIFF_LINES = 5_000;
 export const MAX_DIFF_CHARS = 1_048_576;
 
 /**
+ * One group of the session's changes panel (SPEC-CHG-02 per session, #254): the changes of one
+ * turn of the loaded history, by the user message that started it.
+ */
+export interface ViewChangesGroup {
+  /** The turn: the ID of its user message, as `ViewTurnChanges.turn`. */
+  turn: string;
+  /** The last message of its answer, which carries the turn's block of changed files. */
+  messageID: string;
+  /** The first line of the user message, cut to `MAX_GROUP_TITLE` characters. */
+  title: string;
+  /** When the user message was sent (epoch ms); never set means unknown. */
+  at?: number;
+  /** The files of the turn: its list where it was read, else its steps' files. */
+  files: number;
+  /** How many of them are reviewed (accepted or discarded). */
+  reviewed: number;
+  /** A staged revert took the turn back (SPEC-CHG-07). */
+  reverted?: true;
+  /** The turn still runs. */
+  running?: true;
+  /**
+   * The rows of an open group (the webview's `changesQuery` names it open, or it is one of the first
+   * `OPEN_GROUPS`): the page it asked for, at most `MAX_VIEW_CHANGES` rows. Absent for a closed one:
+   * nothing of it is read.
+   */
+  rows?: ViewChangesPage;
+  /**
+   * An open group without rows (review 1 of #254): `evicted`, the review manager's cache let its
+   * list go after this query read it (it is read again only by the next query); `tooMany`, past
+   * `MAX_OPEN_GROUPS` open groups or `MAX_PANEL_ROWS` rows.
+   */
+  unloaded?: 'evicted' | 'tooMany';
+}
+
+/** The rows of a page of an open group. */
+export interface ViewChangesPage {
+  /** The page, from 0: rows `page * MAX_VIEW_CHANGES` and on. */
+  page: number;
+  /**
+   * The turn's changes on the page, as `viewChanges` gives them (state, rows, `moreChanges`): the
+   * first `SHOWN_CHANGES` rows, or the whole page once the group shows all.
+   */
+  changes: ViewTurnChanges;
+  /** The rows of the page left out until "Show all" (`ChangesGroupQuery.all`); never set means none. */
+  cut?: number;
+}
+
+/** The panel opens the first this many groups (the newest); the others are closed until opened. */
+export const OPEN_GROUPS = 20;
+/** A group's title is cut to this many characters. */
+export const MAX_GROUP_TITLE = 200;
+/** A `changesQuery` names at most this many groups the user opened or closed. */
+export const MAX_QUERY_GROUPS = 1_000;
+/** The host sends the rows of at most this many open groups at once; the others say their counts. */
+export const MAX_OPEN_GROUPS = 50;
+/** A group's page in a `changesQuery` is at most this (10 million files: no turn has more). */
+export const MAX_GROUP_PAGE = 10_000;
+/**
+ * The host sends at most this many rows in one answer of the panel, over all its groups (review 1 of
+ * #254): an open group whose rows do not fit says so (`unloaded: 'tooMany'`). Well below
+ * `MAX_KEPT_SIZES` (5,000) of the binary sizes, so that the sizes it asks for stay kept.
+ */
+export const MAX_PANEL_ROWS = 2_000;
+
+/**
  * What one step of an answer used and took (SPEC-CHAT-15): the data the footer of the answer sums
  * up; the webview does it, so a step that changes never leaves a stale footer in another message.
  */
@@ -1856,6 +1984,8 @@ export interface AddDraftMessage {
  * (`<message>/change/<path>`): the webview opens that row and takes the focus to it (#234).
  * `openDiff`, `openAll`: the change row or the changed-files block that has the focus posts its
  * command with its change or its turn (SPEC-CHG-04, #232); nothing has the focus, nothing opens.
+ * `showChanges`: the session's changes panel opens, or closes if it is open; with `block`
+ * (`<turn>/page/<n>`) it opens, or stays open, at that turn's group and page (SPEC-CHG-02, #254).
  */
 export type WebviewRunAction =
   | 'copyCode'
@@ -1882,7 +2012,8 @@ export type WebviewRunAction =
   | 'openDiff'
   | 'openAll'
   | 'accept'
-  | 'discard';
+  | 'discard'
+  | 'showChanges';
 
 /**
  * A command of the webview ran (`opencode.chat.*`, `opencode.pending.*`, from a button, the
@@ -2086,6 +2217,20 @@ export interface DiffMessage {
   reason?: DiffReason;
 }
 
+/**
+ * The answer to the newest `changesQuery` (same `seq`) while the panel is open, and again whenever
+ * what it shows changed (a read, a review state, a turn, a page of the history): the groups of the
+ * loaded history, newest first, with the rows of the open ones (SPEC-CHG-02 per session, #254).
+ */
+export interface SessionChangesMessage {
+  type: 'sessionChanges';
+  protocol: number;
+  seq: number;
+  groups: ViewChangesGroup[];
+  /** The paging of the history: "Load earlier messages" while it has older messages. */
+  history: ViewHistory;
+}
+
 export type HostMessage =
   | InitMessage
   | PatchMessage
@@ -2098,7 +2243,8 @@ export type HostMessage =
   | PathsMessage
   | MentionResultsMessage
   | ModelsMessage
-  | DiffMessage;
+  | DiffMessage
+  | SessionChangesMessage;
 
 // Webview to host
 
@@ -2374,6 +2520,31 @@ export interface ToolDiffCall {
   index: number;
 }
 
+/**
+ * The session's changes panel opened, closed, or the user opened, closed or paged a group
+ * (SPEC-CHG-02 per session, #254): the host answers with `sessionChanges` of the same `seq`
+ * (rising) and sends it again while the panel is open; once closed (`open` false) nothing more.
+ * `groups` names the groups the user opened or closed and their pages, at most `MAX_QUERY_GROUPS`;
+ * the others are open among the first `OPEN_GROUPS`, on their first page. The host builds groups
+ * only of the turns of its own history: a turn it does not show is ignored.
+ */
+export interface ChangesQueryMessage {
+  type: 'changesQuery';
+  sessionID: string;
+  seq: number;
+  open: boolean;
+  groups: ChangesGroupQuery[];
+}
+
+/** A group of the panel the user opened or closed, and the page it shows. */
+export interface ChangesGroupQuery {
+  turn: string;
+  open: boolean;
+  page: number;
+  /** The group shows its whole page ("Show all"), not only its first `SHOWN_CHANGES` rows. */
+  all?: boolean;
+}
+
 export type WebviewMessage =
   | ReadyMessage
   | SendMessage
@@ -2389,7 +2560,8 @@ export type WebviewMessage =
   | MentionQueryMessage
   | MentionPickMessage
   | ModelsQueryMessage
-  | DiffQueryMessage;
+  | DiffQueryMessage
+  | ChangesQueryMessage;
 
 /** A button of the webview: the command it runs and the element IDs of its buttons. */
 export interface WebviewAction {
@@ -2461,6 +2633,7 @@ export const WEBVIEW_ACTIONS = {
       'chat.tool-diff-toggle',
       'chat.unknown-toggle',
       'chat.change-toggle',
+      'chat.changes-group-toggle',
     ],
     needsSession: false,
     arg: 'block',
@@ -2469,7 +2642,12 @@ export const WEBVIEW_ACTIONS = {
   /** Shows the whole output of a tool call that was cut after 200 lines (SPEC-CHAT-04). */
   showAll: {
     command: COMMANDS.chatShowAll,
-    elements: ['chat.tool-show-all', 'chat.changes-show-all', 'chat.tool-diffs-show-all'],
+    elements: [
+      'chat.tool-show-all',
+      'chat.changes-show-all',
+      'chat.tool-diffs-show-all',
+      'chat.changes-group-show-all',
+    ],
     needsSession: false,
     arg: 'block',
     run: 'showAll',
@@ -2512,7 +2690,7 @@ export const WEBVIEW_ACTIONS = {
    */
   openAll: {
     command: COMMANDS.reviewOpenAll,
-    elements: ['chat.changes-open-all'],
+    elements: ['chat.changes-open-all', 'chat.changes-group-open-all'],
     needsSession: true,
     arg: 'turn',
     run: 'openAll',
@@ -2540,6 +2718,27 @@ export const WEBVIEW_ACTIONS = {
     needsSession: true,
     arg: 'change',
     run: 'discard',
+  },
+  /**
+   * The session's changes panel (SPEC-CHG-02 per session, FR-CHG-01, #254): "Changes (n)" of the
+   * header opens or closes it; the link of an answer's note and a group's page buttons open it at
+   * a turn's group and page (`block`: `<turn>/page/<n>`). The chat editor carries it out (`run`).
+   */
+  showChanges: {
+    command: COMMANDS.reviewShowChanges,
+    elements: ['chat.changes-button', 'chat.changes-panel-link', 'chat.changes-group-page'],
+    needsSession: false,
+    arg: 'block',
+    run: 'showChanges',
+  },
+  /**
+   * "Load earlier messages" at the end of the changes panel (SPEC-API-10, #254): the next older
+   * page of the history, as when the history is scrolled to its top.
+   */
+  loadOlder: {
+    command: COMMANDS.chatLoadOlder,
+    elements: ['chat.changes-load-earlier'],
+    needsSession: true,
   },
   /** Pins the history to the newest content again (FR-CHAT-22). */
   jumpToLatest: {

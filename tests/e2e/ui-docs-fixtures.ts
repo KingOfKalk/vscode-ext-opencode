@@ -20,7 +20,10 @@ import {
   CLIENT_SLASH_COMMANDS,
   CHANGED_FILES,
   changedFile,
+  changesGroup,
   changesTurn,
+  PANEL_GROUPS,
+  sessionChanges,
   toggleBlockOf,
   toolDiff,
   toolTurn,
@@ -1811,3 +1814,75 @@ export const TOOL_DIFFS_MANY: Step[] = [
 export const TOOL_DIFFS_MANY_ONLY =
   leaveOut('call_edit', 'call_patch', 'call_write') +
   ' [data-oc-id="chat.tool-diffs-list"] > li:nth-child(n + 5) { display: none; }';
+
+/**
+ * The session's changes panel (SPEC-CHG-02 per session, #254): "Changes (7)" in the header, three
+ * groups (the answer's turn, a reverted one, a running one with a long title), "Load earlier
+ * messages".
+ */
+export const CHANGES_PANEL: Step[] = [
+  send(
+    'a session whose loaded turns changed 7 files',
+    init({ messages: changesTurn(CHANGED_FILES), session: session({ changes: 7 }) }),
+  ),
+  send('the panel opened', { type: 'run', protocol: PROTOCOL, action: 'showChanges' }),
+  send('three groups', sessionChanges(0, PANEL_GROUPS, true)),
+];
+
+/**
+ * A group of 2,345 files on its second page, its first 50 rows and "Show all"; two open groups the
+ * host did not load (review 1); older messages loading (#254).
+ */
+export const CHANGES_PANEL_PAGES: Step[] = [
+  send(
+    'a session whose loaded turns changed 2,345 files',
+    init({ messages: changesTurn(CHANGED_FILES), session: session({ changes: 2345 }) }),
+  ),
+  send('the panel opened', { type: 'run', protocol: PROTOCOL, action: 'showChanges' }),
+  send(
+    'the second page of a group of 2,345 files',
+    sessionChanges(
+      0,
+      [
+        {
+          ...changesGroup('msg_c1', 'msg_c2', 'Generate the API clients.', []),
+          files: 2345,
+          rows: {
+            page: 1,
+            changes: {
+              turn: 'msg_c1',
+              state: 'ready',
+              files: Array.from({ length: 50 }, (_, index) =>
+                changedFile(`generated/clients/client-${String(1000 + index)}.ts`),
+              ),
+              moreChanges: 345,
+            },
+            cut: 950,
+          },
+        },
+        {
+          turn: 'msg_p3',
+          messageID: 'msg_p4',
+          title: 'Rename the helper.',
+          files: 12,
+          reviewed: 0,
+          unloaded: 'evicted',
+        },
+        {
+          turn: 'msg_p5',
+          messageID: 'msg_p6',
+          title: 'Move every package.',
+          files: 1500,
+          reviewed: 0,
+          unloaded: 'tooMany',
+        },
+      ],
+      true,
+      true,
+    ),
+  ),
+];
+
+/** Rows 4 to 50 of the page are left out of the picture: the buttons and the other groups fit in it. */
+export const FEW_PANEL_ROWS =
+  '[data-oc-id="chat.changes-group-rows"] [data-oc-id="chat.changes-list"] > li:nth-child(n + 4) { display: none; }';

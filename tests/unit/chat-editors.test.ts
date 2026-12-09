@@ -37,6 +37,7 @@ import {
   PROTOCOL,
   SHOWN_CHANGES,
   type ResultMessage,
+  type SessionChangesMessage,
   type ViewChange,
   type ViewTool,
   type ViewTurnChanges,
@@ -2197,6 +2198,30 @@ describe('ChatEditors', () => {
       panel().receive({ type: 'loadOlder', sessionID: 'ses_b' });
       await settle();
       expect(loadOlder).toHaveBeenCalledTimes(1);
+    });
+
+    it('loads the next older page from the command of the changes panel (#254): the named session or the active one', async () => {
+      const loadOlder = vi.fn<(sessionID: string) => Promise<void>>(() => Promise.resolve());
+      connection.loadOlder = loadOlder;
+      store.registerOpenSessions(() => ['ses_a']);
+      store.applyHistory(
+        'ses_a',
+        [{ id: 'msg_0', type: 'user', text: 'x', time: { created: 10 } }],
+        [],
+        'cursor-1',
+      );
+      await openers.open('ses_a');
+      panel().receive({ type: 'ready' });
+      await mock.commands.get(COMMANDS.chatLoadOlder)?.('ses_a');
+      await settle();
+      expect(loadOlder.mock.calls).toEqual([['ses_a']]);
+      await mock.commands.get(COMMANDS.chatLoadOlder)?.();
+      await settle();
+      expect(loadOlder).toHaveBeenCalledTimes(2);
+      // A session without a chat editor: nothing.
+      await mock.commands.get(COMMANDS.chatLoadOlder)?.('ses_x');
+      await settle();
+      expect(loadOlder).toHaveBeenCalledTimes(2);
     });
   });
 
@@ -5150,6 +5175,7 @@ describe('ChatEditors', () => {
     const make = (
       diffOpener?: ConstructorParameters<typeof ChatEditors>[0]['diffs'],
       reviewActions?: ConstructorParameters<typeof ChatEditors>[0]['reviewActions'],
+      withPanel = false,
     ) => {
       editors.dispose();
       editors = new ChatEditors({
@@ -5163,6 +5189,23 @@ describe('ChatEditors', () => {
         ...(reviewActions ? { reviewActions } : {}),
         review: {
           viewChanges: (sessionID, turn) => lists.get(`${sessionID} ${turn}`),
+          ...(withPanel
+            ? {
+                // The session's changes panel (#254): the paths of the lists, the accepted ones
+                // reviewed, msg_5 running.
+                cachedPaths: (sessionID: string, turn: string) =>
+                  lists.get(`${sessionID} ${turn}`)?.files.map((file) => file.path),
+                reviewedOf: (sessionID: string, turn: string, paths: Iterable<string>) =>
+                  [...paths].filter(
+                    (path) =>
+                      lists.get(`${sessionID} ${turn}`)?.files.find((file) => file.path === path)
+                        ?.state === 'accepted',
+                  ).length,
+                running: (_sessionID: string, turn: string) => turn === 'msg_5',
+                // No cache of its own: what it lists is what it holds.
+                peekChanges: (sessionID: string, turn: string) => lists.get(`${sessionID} ${turn}`),
+              }
+            : {}),
           hasChange: (sessionID, turn, path) =>
             lists.get(`${sessionID} ${turn}`)?.files.some((file) => file.path === path) ?? false,
           diff: diff as never,
@@ -5275,6 +5318,180 @@ describe('ChatEditors', () => {
         ['msg_3', undefined],
         ['msg_6', undefined],
       ]);
+    });
+
+    describe("the session's changes panel (SPEC-CHG-02 per session, #254)", () => {
+      const answers = (chat: FakeWebviewPanel) =>
+        posted(chat).filter(
+          (message): message is SessionChangesMessage => message.type === 'sessionChanges',
+        );
+      const runs = (chat: FakeWebviewPanel) =>
+        posted(chat).filter((message) => message.type === 'run');
+      const open = async () => {
+        make(undefined, undefined, true);
+        await openers.open('ses_a');
+        const chat = mock.panels.at(-1) as FakeWebviewPanel;
+        chat.receive({ type: 'ready' });
+        return chat;
+      };
+
+      it('sends no count and no panel strings to a manager without the panel, and answers no query', () => {
+        expect(inits(panel()).at(-1)?.session.changes).toBeUndefined();
+        expect(inits(panel()).at(-1)?.strings.changes?.panel).toBeUndefined();
+        panel().receive({
+          type: 'changesQuery',
+          sessionID: 'ses_a',
+          seq: 1,
+          open: true,
+          groups: [],
+        });
+        vi.advanceTimersByTime(PATCH_INTERVAL_MS);
+        expect(answers(panel())).toEqual([]);
+      });
+
+      it('counts the distinct files of the loaded turns in the header: 0 sends none, 1, then 2 (a file of 2 turns once)', async () => {
+        lists = new Map();
+        let chat = await open();
+        expect(inits(chat).at(-1)?.session.changes).toBeUndefined();
+        expect(inits(chat).at(-1)?.strings.changes?.panel?.button).toBe('Changes ({0})');
+        lists = new Map([['ses_a msg_1', turnOf([row('src/a.ts')])]]);
+        chat = await open();
+        expect(inits(chat).at(-1)?.session.changes).toBe(1);
+        const before = patches(chat).length;
+        lists.set('ses_a msg_5', turnOf([row('src/a.ts'), row('src/b.ts')], { turn: 'msg_5' }));
+        changed?.('ses_a', 'msg_5');
+        vi.advanceTimersByTime(PATCH_INTERVAL_MS);
+        expect(patches(chat).slice(before).at(-1)?.session?.changes).toBe(2);
+      });
+
+      it('answers an open query with the groups, newest first, again when they change, and nothing once closed', async () => {
+        lists.set('ses_a msg_1', turnOf([row('src/a.ts', { state: 'accepted' }), row('src/b.ts')]));
+        lists.set('ses_a msg_5', turnOf([row('src/c.ts')], { turn: 'msg_5' }));
+        const chat = await open();
+        expect(answers(chat)).toEqual([]);
+        chat.receive({ type: 'changesQuery', sessionID: 'ses_a', seq: 1, open: true, groups: [] });
+        vi.advanceTimersByTime(PATCH_INTERVAL_MS);
+        const first = answers(chat);
+        expect(first).toHaveLength(1);
+        expect(first[0]).toMatchObject({
+          type: 'sessionChanges',
+          protocol: PROTOCOL,
+          seq: 1,
+          history: { older: false, loadingOlder: false },
+        });
+        expect(
+          first[0]?.groups.map((group) => [
+            group.turn,
+            group.messageID,
+            group.title,
+            group.files,
+            group.reviewed,
+            group.running,
+            group.rows?.page,
+            group.rows?.changes.files.length,
+          ]),
+        ).toEqual([
+          ['msg_5', 'msg_6', 'again', 1, 0, true, 0, 1],
+          ['msg_1', 'msg_3', 'go', 2, 1, undefined, 0, 2],
+        ]);
+        // Nothing changed: nothing sent again.
+        vi.advanceTimersByTime(PATCH_INTERVAL_MS * 2);
+        expect(answers(chat)).toHaveLength(1);
+        // A review state changed: sent again under the same seq.
+        lists.set(
+          'ses_a msg_1',
+          turnOf([row('src/a.ts', { state: 'accepted' }), row('src/b.ts', { state: 'accepted' })]),
+        );
+        changed?.('ses_a', 'msg_1');
+        vi.advanceTimersByTime(PATCH_INTERVAL_MS);
+        expect(answers(chat)).toHaveLength(2);
+        expect(answers(chat).at(-1)?.seq).toBe(1);
+        expect(answers(chat).at(-1)?.groups[1]?.reviewed).toBe(2);
+        // The user closed a group: it comes without rows.
+        chat.receive({
+          type: 'changesQuery',
+          sessionID: 'ses_a',
+          seq: 2,
+          open: true,
+          groups: [{ turn: 'msg_1', open: false, page: 0 }],
+        });
+        vi.advanceTimersByTime(PATCH_INTERVAL_MS);
+        expect(answers(chat).at(-1)?.seq).toBe(2);
+        expect(answers(chat).at(-1)?.groups[1]?.rows).toBeUndefined();
+        // Closed: a change sends nothing.
+        chat.receive({ type: 'changesQuery', sessionID: 'ses_a', seq: 3, open: false, groups: [] });
+        lists.set('ses_a msg_1', turnOf([row('src/a.ts')]));
+        changed?.('ses_a', 'msg_1');
+        vi.advanceTimersByTime(PATCH_INTERVAL_MS);
+        expect(answers(chat)).toHaveLength(3);
+      });
+
+      it('drops a query of another session, of a turn that is no ID, of a page out of range and without open', async () => {
+        const chat = await open();
+        const query = (extra: Record<string, unknown>) =>
+          chat.receive({
+            type: 'changesQuery',
+            sessionID: 'ses_a',
+            seq: 1,
+            open: true,
+            groups: [],
+            ...extra,
+          });
+        query({ sessionID: 'ses_b' });
+        query({ groups: [{ turn: '', open: true, page: 0 }] });
+        query({ groups: [{ turn: 'msg_1', open: true, page: -1 }] });
+        query({ groups: [{ turn: 'msg_1', open: true, page: 10_001 }] });
+        query({ open: 'yes' });
+        vi.advanceTimersByTime(PATCH_INTERVAL_MS);
+        expect(answers(chat)).toEqual([]);
+      });
+
+      it('answers a burst of 100 queries through the throttle: at most 2 answers, the newest seq last (review 1)', async () => {
+        const chat = await open();
+        for (let seq = 1; seq <= 100; seq++) {
+          chat.receive({ type: 'changesQuery', sessionID: 'ses_a', seq, open: true, groups: [] });
+        }
+        vi.advanceTimersByTime(PATCH_INTERVAL_MS * 2);
+        expect(answers(chat).length).toBeGreaterThan(0);
+        expect(answers(chat).length).toBeLessThanOrEqual(2);
+        expect(answers(chat).at(-1)?.seq).toBe(100);
+      });
+
+      it('keeps the count of a turn the cache let go: the paths it listed last (review 1)', async () => {
+        lists.set('ses_a msg_5', turnOf([row('src/b.ts'), row('src/c.ts')], { turn: 'msg_5' }));
+        const chat = await open();
+        expect(inits(chat).at(-1)?.session.changes).toBe(3);
+        const before = patches(chat).length;
+        // The cache lets msg_5 go; its steps name no files.
+        lists.delete('ses_a msg_5');
+        changed?.('ses_a', 'msg_5');
+        vi.advanceTimersByTime(PATCH_INTERVAL_MS);
+        expect(
+          patches(chat)
+            .slice(before)
+            .some((patch) => patch.session?.changes !== undefined),
+        ).toBe(false);
+        chat.receive({ type: 'changesQuery', sessionID: 'ses_a', seq: 1, open: true, groups: [] });
+        vi.advanceTimersByTime(PATCH_INTERVAL_MS);
+        expect(
+          answers(chat)
+            .at(-1)
+            ?.groups.map((group) => [group.turn, group.files]),
+        ).toEqual([
+          ['msg_5', 2],
+          ['msg_1', 1],
+        ]);
+      });
+
+      it('has the chat editor open the panel: from the header, or at a turn and its page', async () => {
+        const chat = await open();
+        await mock.commands.get(COMMANDS.reviewShowChanges)?.('ses_a', { block: 'msg_1/page/1' });
+        await mock.commands.get(COMMANDS.reviewShowChanges)?.();
+        expect(runs(chat)).toEqual([
+          { type: 'run', protocol: PROTOCOL, action: 'showChanges', block: 'msg_1/page/1' },
+          { type: 'run', protocol: PROTOCOL, action: 'showChanges' },
+        ]);
+      });
     });
 
     it("answers a diffQuery of a listed change with the manager's patch, under the query's seq", async () => {

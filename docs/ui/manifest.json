@@ -359,6 +359,7 @@
         "chat.changes-heading",
         "chat.changes-list",
         "chat.changes-note",
+        "chat.changes-panel-link",
         "chat.changes-show-all",
         "chat.diff",
         "chat.diff-bar",
@@ -612,6 +613,39 @@
         "chat.text-part",
         "chat.user-message",
         "chat.user-text"
+      ]
+    },
+    "changes-panel.png": {
+      "state": "\"Changes (7)\" in the header, the panel open: three groups, the newest open with its rows, one reverted, one running with a long title; Load earlier messages",
+      "ids": [
+        "chat.changes-button",
+        "chat.changes-button-icon",
+        "chat.changes-button-text",
+        "chat.changes-group",
+        "chat.changes-group-bar",
+        "chat.changes-group-counts",
+        "chat.changes-group-open-all",
+        "chat.changes-group-rows",
+        "chat.changes-group-time",
+        "chat.changes-group-title",
+        "chat.changes-group-toggle",
+        "chat.changes-groups",
+        "chat.changes-load-earlier",
+        "chat.changes-panel",
+        "chat.changes-panel-heading"
+      ]
+    },
+    "changes-panel-pages.png": {
+      "state": "a group of 2,345 files on its second page: 50 of files 1,001 to 2,000, Show all, previous and next (rows 4 to 50 left out of the picture); an open group the cache let go and one past the limit of open files; older messages loading",
+      "ids": [
+        "chat.change",
+        "chat.changes-group",
+        "chat.changes-group-note",
+        "chat.changes-group-page",
+        "chat.changes-group-range",
+        "chat.changes-group-show-all",
+        "chat.changes-panel",
+        "chat.changes-panel-note"
       ]
     },
     "tools-open.png": {

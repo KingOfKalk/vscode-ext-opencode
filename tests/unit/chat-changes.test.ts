@@ -4,14 +4,29 @@ import { describe, expect, it, vi } from 'vitest';
 import type { Json } from '../../src/api/json';
 import {
   ChangeSizes,
+  changeCount,
+  groupTitle,
   MAX_KEPT_SIZES,
   MAX_SIZE_BATCH,
   MAX_SIZE_READS,
+  type PanelAsks,
+  type PanelSource,
+  panelGroups,
+  panelTurns,
   shownChanges,
   type TurnEnd,
   turnEnds,
 } from '../../src/chat/changes';
-import type { ViewChange, ViewTurnChanges } from '../../src/chat/protocol';
+import {
+  MAX_GROUP_TITLE,
+  MAX_OPEN_GROUPS,
+  MAX_PANEL_ROWS,
+  MAX_VIEW_CHANGES,
+  OPEN_GROUPS,
+  SHOWN_CHANGES,
+  type ViewChange,
+  type ViewTurnChanges,
+} from '../../src/chat/protocol';
 import { type Message, parseMessage } from '../../src/store/model';
 
 const messages = (...raw: Json[]): Message[] =>
@@ -376,5 +391,354 @@ describe('ChangeSizes: the sizes of binary files (FR-CHG-18)', () => {
     expect(stat).toHaveBeenCalledTimes(200);
     expect(stat.mock.calls.every((call) => call[1].length === MAX_SIZE_BATCH)).toBe(true);
     expect(performance.now() - started).toBeLessThan(5_000);
+  });
+});
+
+describe("the session's changes panel (SPEC-CHG-02 per session, #254)", () => {
+  /** A history of `answers` turns (user, answer, idle); file `i` goes into turn `i % answers`. */
+  const spread = (files: number, answers: number): Message[] => {
+    const named = Array.from({ length: answers }, () => [] as string[]);
+    for (let i = 0; i < files; i++) named[i % answers]?.push(`src/f${String(i)}.ts`);
+    return messages(
+      ...named.flatMap((paths, index) => [
+        {
+          id: `msg_u${String(index)}`,
+          type: 'user',
+          text: `Ask ${String(index)}`,
+          time: { created: 10 + index },
+        },
+        assistant(`msg_a${String(index)}`, paths.length > 0 ? withFiles(...paths) : {}),
+        idle(`msg_i${String(index)}`),
+      ]),
+    );
+  };
+  const notCached = { cachedPaths: () => undefined };
+  const listed = (history: Message[], source: Pick<PanelSource, 'cachedPaths'> = notCached) =>
+    panelTurns('ses_a', history, turnEnds(history), new Set(), source);
+  /**
+   * A review manager that lists each turn's paths, sliced into pages like `viewChanges`, with a
+   * cache: a turn read is known to `peekChanges` until `evict` lets it go.
+   */
+  const fakeSource = (
+    reviewed: ReadonlySet<string> = new Set(),
+    running: ReadonlySet<string> = new Set(),
+    paths: (turn: string) => readonly string[] = () => [],
+    extra: Partial<ViewChange> = {},
+  ) => {
+    const cached = new Set<string>();
+    const pageOf = (id: string, page: number) => {
+      const all = paths(id);
+      const from = page * MAX_VIEW_CHANGES;
+      const more = all.length - from - MAX_VIEW_CHANGES;
+      return turn(
+        all.slice(from, from + MAX_VIEW_CHANGES).map((path) => row(path, extra)),
+        more > 0 ? { turn: id, moreChanges: more } : { turn: id },
+      );
+    };
+    const viewChanges = vi.fn((_session: string, id: string, page?: number) => {
+      cached.add(id);
+      return pageOf(id, page ?? 0);
+    });
+    const peekChanges = vi.fn((_session: string, id: string, page?: number) =>
+      cached.has(id) ? pageOf(id, page ?? 0) : undefined,
+    );
+    const source: PanelSource = {
+      cachedPaths: () => undefined,
+      reviewedOf: (_session, _turn, list) => [...list].filter((path) => reviewed.has(path)).length,
+      running: (_session, id) => running.has(id),
+      viewChanges,
+      peekChanges,
+    };
+    return { source, viewChanges, evict: (id: string) => cached.delete(id) };
+  };
+  const pathsOfTurns =
+    (turns: readonly { turn: string; paths: readonly string[] }[]) => (id: string) =>
+      turns.filter((each) => each.turn === id).flatMap((each) => each.paths);
+  const noSizes = { get: none, peek: none };
+  const fresh = (): PanelAsks => ({ read: new Set(), sized: new Map() });
+
+  it('counts 0, 1, 30 and 1,000 files, in 1 and in 500 answers: no turn, no button', () => {
+    for (const files of [0, 1, 30, 1000]) {
+      for (const answers of [1, 500]) {
+        const history = spread(files, answers);
+        const turns = listed(history);
+        expect(changeCount(turns), `${String(files)} in ${String(answers)}`).toBe(files);
+        // Only turns that changed files, newest first.
+        expect(turns).toHaveLength(Math.min(files, answers));
+        if (turns.length > 1) expect(turns[0]?.turn).toBe(`msg_u${String(turns.length - 1)}`);
+      }
+    }
+    expect(listed(spread(0, 500))).toEqual([]);
+  });
+
+  it('counts a file edited in 5 turns once', () => {
+    const history = messages(
+      ...Array.from({ length: 5 }, (_, index) => [
+        user(`msg_u${String(index)}`),
+        assistant(`msg_a${String(index)}`, withFiles('src/a.ts', `src/only${String(index)}.ts`)),
+        idle(`msg_i${String(index)}`),
+      ]).flat(),
+    );
+    const turns = listed(history);
+    expect(turns).toHaveLength(5);
+    expect(changeCount(turns)).toBe(6);
+  });
+
+  it("names a turn by its list where the cache holds it, else by its steps' files", () => {
+    const history = spread(2, 1);
+    expect(listed(history)[0]?.paths).toEqual(['src/f0.ts', 'src/f1.ts']);
+    const cached = listed(history, {
+      cachedPaths: () => ['src/f0.ts', 'src/f1.ts', 'src/read.ts'],
+    });
+    expect(cached[0]).toMatchObject({
+      turn: 'msg_u0',
+      messageID: 'msg_a0',
+      title: 'Ask 0',
+      at: 10,
+      paths: ['src/f0.ts', 'src/f1.ts', 'src/read.ts'],
+    });
+    expect(changeCount(cached)).toBe(3);
+    // The cache lists none: the turn is not in the panel.
+    expect(listed(history, { cachedPaths: () => [] })).toEqual([]);
+  });
+
+  it('titles a group by the first line of its message, cut to 200 characters', () => {
+    expect(groupTitle('')).toBe('');
+    expect(groupTitle('  Fix it  \nand more')).toBe('Fix it');
+    expect(groupTitle('\r\n')).toBe('');
+    const long = groupTitle('x'.repeat(10_000));
+    expect(long).toHaveLength(MAX_GROUP_TITLE);
+    expect(long.endsWith('…')).toBe(true);
+    expect(groupTitle('y'.repeat(MAX_GROUP_TITLE))).toBe('y'.repeat(MAX_GROUP_TITLE));
+  });
+
+  it('opens the first 20 groups: 21 groups read 20 turns, the 21st stays closed', () => {
+    const turns = listed(spread(21, 21));
+    const { source, viewChanges } = fakeSource(new Set(), new Set(), pathsOfTurns(turns));
+    const groups = panelGroups('ses_a', turns, [], source, noSizes, fresh());
+    expect(groups).toHaveLength(21);
+    expect(groups.slice(0, OPEN_GROUPS).every((group) => group.rows !== undefined)).toBe(true);
+    expect(groups[20]?.rows).toBeUndefined();
+    expect(groups[20]?.unloaded).toBeUndefined();
+    expect(groups[20]).toMatchObject({ turn: 'msg_u0', files: 1, reviewed: 0 });
+    expect(viewChanges).toHaveBeenCalledTimes(20);
+    // Opened, the 21st is read once; the first, closed, is not read.
+    viewChanges.mockClear();
+    const query = [
+      { turn: 'msg_u0', open: true, page: 0 },
+      { turn: 'msg_u20', open: false, page: 0 },
+    ];
+    const asks = fresh();
+    const opened = panelGroups('ses_a', turns, query, source, noSizes, asks);
+    expect(opened[20]?.rows?.changes.files.map((file) => file.path)).toEqual(['src/f0.ts']);
+    expect(opened[0]?.rows).toBeUndefined();
+    expect(viewChanges.mock.calls.map(([, id]) => id)).toEqual(['msg_u0']);
+    // Sent again for the same query: nothing is read.
+    panelGroups('ses_a', turns, query, source, noSizes, asks);
+    expect(viewChanges).toHaveBeenCalledTimes(1);
+    // A turn the history does not list is ignored.
+    expect(
+      panelGroups(
+        'ses_a',
+        turns,
+        [{ turn: 'msg_x', open: true, page: 0 }],
+        source,
+        noSizes,
+        fresh(),
+      ),
+    ).toHaveLength(21);
+  });
+
+  it('reads an open group once per query: one the cache let go says so, until the next query reads it again', () => {
+    const turns = listed(spread(3, 3));
+    const { source, viewChanges, evict } = fakeSource(new Set(), new Set(), pathsOfTurns(turns));
+    const asks = fresh();
+    panelGroups('ses_a', turns, [], source, noSizes, asks);
+    expect(viewChanges).toHaveBeenCalledTimes(3);
+    evict('msg_u1');
+    for (let again = 0; again < 10; again++) {
+      const groups = panelGroups('ses_a', turns, [], source, noSizes, asks);
+      expect(groups[1]?.unloaded).toBe('evicted');
+      expect(groups[1]?.rows).toBeUndefined();
+      expect(groups[0]?.rows).toBeDefined();
+    }
+    expect(viewChanges).toHaveBeenCalledTimes(3);
+    const next = panelGroups('ses_a', turns, [], source, noSizes, fresh());
+    expect(next[1]?.unloaded).toBeUndefined();
+    expect(next[1]?.rows?.changes.files).toHaveLength(1);
+    expect(viewChanges).toHaveBeenCalledTimes(4);
+  });
+
+  it(`gives rows to at most ${String(MAX_OPEN_GROUPS)} open groups, those the query opened first; the others say so`, () => {
+    const turns = listed(spread(60, 60));
+    const { source, viewChanges } = fakeSource(new Set(), new Set(), pathsOfTurns(turns));
+    // Every group opened, the oldest last: it is the newest choice and gets its rows first.
+    const query = turns.map((each) => ({ turn: each.turn, open: true, page: 0 }));
+    const groups = panelGroups('ses_a', turns, query, source, noSizes, fresh());
+    expect(groups.filter((group) => group.rows !== undefined)).toHaveLength(MAX_OPEN_GROUPS);
+    expect(groups.filter((group) => group.unloaded === 'tooMany')).toHaveLength(10);
+    expect(groups.at(-1)?.rows).toBeDefined();
+    expect(groups[0]?.unloaded).toBe('tooMany');
+    expect(viewChanges).toHaveBeenCalledTimes(MAX_OPEN_GROUPS);
+  });
+
+  it.each([0, 1, 50, 51, 1000])(
+    'shows 50 rows of a page of %i files, then the whole page once the group shows all; 20 groups',
+    (files) => {
+      const turns = listed(spread(files * 20, 20));
+      const { source } = fakeSource(new Set(), new Set(), pathsOfTurns(turns));
+      const groups = panelGroups('ses_a', turns, [], source, noSizes, fresh());
+      expect(groups).toHaveLength(files === 0 ? 0 : 20);
+      for (const group of groups) {
+        expect(group.rows?.changes.files).toHaveLength(Math.min(files, SHOWN_CHANGES));
+        expect(group.rows?.cut).toBe(files > SHOWN_CHANGES ? files - SHOWN_CHANGES : undefined);
+        expect(group.files).toBe(files);
+      }
+      // Each group shown whole: as many as fit in `MAX_PANEL_ROWS`, the others say so.
+      const query = turns.map((each) => ({ turn: each.turn, open: true, page: 0, all: true }));
+      const whole = panelGroups('ses_a', turns, query, source, noSizes, fresh());
+      const shown = whole.filter((group) => group.rows !== undefined);
+      const fit = files === 0 ? 0 : Math.min(20, Math.floor(MAX_PANEL_ROWS / files));
+      expect(shown).toHaveLength(fit);
+      for (const group of shown) expect(group.rows?.changes.files).toHaveLength(files);
+      expect(whole.filter((group) => group.unloaded === 'tooMany')).toHaveLength(
+        files === 0 ? 0 : 20 - fit,
+      );
+      const rows = whole.reduce((sum, group) => sum + (group.rows?.changes.files.length ?? 0), 0);
+      expect(rows).toBeLessThanOrEqual(MAX_PANEL_ROWS);
+    },
+  );
+
+  it('shows a turn of 1,001 files in 2 pages; a page past the end is the last one', () => {
+    const turns = listed(spread(1001, 1));
+    const paths = turns[0]?.paths ?? [];
+    const { source } = fakeSource(new Set(['src/f0.ts', 'src/f1000.ts']), new Set(), () => paths);
+    const first = panelGroups(
+      'ses_a',
+      turns,
+      [{ turn: 'msg_u0', open: true, page: 0, all: true }],
+      source,
+      noSizes,
+      fresh(),
+    )[0];
+    expect(first).toMatchObject({ files: 1001, reviewed: 2 });
+    expect(first?.rows?.page).toBe(0);
+    expect(first?.rows?.changes.files).toHaveLength(MAX_VIEW_CHANGES);
+    expect(first?.rows?.changes.moreChanges).toBe(1);
+    for (const page of [1, 2, 9999]) {
+      const group = panelGroups(
+        'ses_a',
+        turns,
+        [{ turn: 'msg_u0', open: true, page }],
+        source,
+        noSizes,
+        fresh(),
+      )[0];
+      expect(group?.rows?.page, String(page)).toBe(1);
+      expect(group?.rows?.changes.files.map((file) => file.path)).toEqual(['src/f1000.ts']);
+      expect(group?.files).toBe(1001);
+    }
+  });
+
+  it('asks the sizes of the rows once per query, and only looks them up when sent again', () => {
+    const turns = listed(spread(3, 1));
+    const { source } = fakeSource(new Set(), new Set(), pathsOfTurns(turns), {
+      kind: 'added',
+      added: 0,
+      removed: 0,
+      binary: true,
+    });
+    const get = vi.fn<(turn: string, path: string) => number | undefined>(() => undefined);
+    const peek = vi.fn((_turn: string, path: string) => (path === 'src/f0.ts' ? 7 : undefined));
+    const asks = fresh();
+    panelGroups('ses_a', turns, [], source, { get, peek }, asks);
+    expect(get).toHaveBeenCalledTimes(3);
+    const again = panelGroups('ses_a', turns, [], source, { get, peek }, asks);
+    expect(get).toHaveBeenCalledTimes(3);
+    expect(again[0]?.rows?.changes.files.map((file) => file.size)).toEqual([
+      7,
+      undefined,
+      undefined,
+    ]);
+    panelGroups('ses_a', turns, [], source, { get, peek }, fresh());
+    expect(get).toHaveBeenCalledTimes(6);
+  });
+
+  it('marks a reverted and a running turn, and counts what is reviewed', () => {
+    const turns = listed(spread(3, 3)).map((each, index) =>
+      index === 1 ? { ...each, end: { ...each.end, reverted: true } } : each,
+    );
+    const { source } = fakeSource(new Set(['src/f2.ts']), new Set(['msg_u2']), pathsOfTurns(turns));
+    const groups = panelGroups('ses_a', turns, [], source, noSizes, fresh());
+    expect(
+      groups.map((group) => [group.turn, group.reviewed, group.reverted, group.running]),
+    ).toEqual([
+      ['msg_u2', 1, undefined, true],
+      ['msg_u1', 0, true, undefined],
+      ['msg_u0', 0, undefined, undefined],
+    ]);
+  });
+});
+
+describe("the changes panel's binary sizes (#254, review 1)", () => {
+  it('asks each size once while 6 open groups show 1,000 binary files each, more than the sizes kept', async () => {
+    const history = messages(
+      ...Array.from({ length: 6 }, (_, turnIndex) => [
+        user(`msg_u${String(turnIndex)}`),
+        assistant(`msg_a${String(turnIndex)}`, withFiles(`bin/t${String(turnIndex)}/f0.png`)),
+        idle(`msg_i${String(turnIndex)}`),
+      ]).flat(),
+    );
+    const pathsOf = (turn: string) =>
+      Array.from({ length: 1000 }, (_, index) => `bin/${turn}/f${String(index)}.png`);
+    const view = (turn: string): ViewTurnChanges => ({
+      turn,
+      state: 'ready',
+      files: pathsOf(turn).map((path) =>
+        row(path, { kind: 'added', added: 0, removed: 0, binary: true }),
+      ),
+    });
+    const source: PanelSource = {
+      cachedPaths: (_session, turn) => pathsOf(turn),
+      reviewedOf: () => 0,
+      running: () => false,
+      viewChanges: (_session, turn) => view(turn),
+      peekChanges: (_session, turn) => view(turn),
+    };
+    const turns = panelTurns('ses_a', history, turnEnds(history), new Set(), source);
+    // Every group open and shown whole: 6,000 rows asked for, past `MAX_KEPT_SIZES`.
+    const query = turns.map((each) => ({ turn: each.turn, open: true, page: 0, all: true }));
+    let statted = 0;
+    let posts = 0;
+    const asks: PanelAsks = { read: new Set(), sized: new Map() };
+    const post = () => {
+      posts++;
+      panelGroups(
+        'ses_a',
+        turns,
+        query,
+        source,
+        {
+          get: (turn, path) => sizes.get('ses_a', turn, path),
+          peek: (turn, path) => sizes.peek('ses_a', turn, path),
+        },
+        asks,
+      );
+    };
+    // The host sends the panel again whenever sizes came (`changed`), as its flush does.
+    const sizes = new ChangeSizes(
+      (_session, paths) => {
+        statted += paths.length;
+        return Promise.resolve(paths.map(() => 1));
+      },
+      () => {
+        if (posts < 100) post();
+      },
+    );
+    post();
+    for (let i = 0; i < 20; i++) await new Promise((resolve) => setTimeout(resolve, 0));
+    expect(statted).toBeLessThanOrEqual(MAX_PANEL_ROWS);
+    expect(posts).toBeLessThan(100);
+    sizes.dispose();
   });
 });

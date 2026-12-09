@@ -469,15 +469,53 @@ export class ReviewManager {
 
   /**
    * The changes of a turn for the last message of its answer (SPEC-CHG-02): at most
-   * `MAX_VIEW_CHANGES` rows, with their review states.
+   * `MAX_VIEW_CHANGES` rows, with their review states. `page` (the session's changes panel, #254):
+   * the rows from `page * MAX_VIEW_CHANGES` on; `moreChanges` counts the files after the page.
    */
-  viewChanges(sessionID: string, turn: string): ViewTurnChanges | undefined {
+  viewChanges(sessionID: string, turn: string, page = 0): ViewTurnChanges | undefined {
     const changes = this.changes(sessionID, turn);
-    if (!changes) return undefined;
+    return changes ? this.pageOf(sessionID, turn, changes, page) : undefined;
+  }
+
+  /**
+   * A page of the turn's rows as far as the cache knows them (the session's changes panel, review 1
+   * of #254): starts no read and changes no recency, so that a view sent again on every change
+   * never reads a turn the cache let go. Undefined for a turn that is not in the cache (never read,
+   * or evicted); a turn being read is `loading`.
+   */
+  peekChanges(sessionID: string, turn: string, page = 0): ViewTurnChanges | undefined {
+    if (this.disposed || !this.deps.store.session(sessionID) || isUnnamed(turn)) return undefined;
+    const entry = this.entries.get(keyOf(sessionID, turn));
+    let changes: TurnChanges | undefined;
+    if (entry) {
+      changes = this.turnChanges(entry);
+    } else {
+      // What `changes()` answers without a read.
+      const info = this.info(sessionID, turn);
+      if (info.synthetic) changes = this.empty(sessionID, turn, 'unavailable');
+      else if (info.empty === true && !info.running) {
+        changes = this.empty(
+          sessionID,
+          turn,
+          this.deps.store.snapshots(sessionID) === false ? 'snapshotsOff' : 'ready',
+        );
+      }
+    }
+    return changes ? this.pageOf(sessionID, turn, changes, page) : undefined;
+  }
+
+  /** A page of a turn's changes as the webview shows it: its rows with their review states. */
+  private pageOf(
+    sessionID: string,
+    turn: string,
+    changes: TurnChanges,
+    page: number,
+  ): ViewTurnChanges {
     const max = this.deps.maxTextBytes();
     const review = this.review(sessionID);
     const at = this.info(sessionID, turn).at;
-    const files = changes.changes.slice(0, MAX_VIEW_CHANGES).map((change): ViewChange => {
+    const from = Number.isSafeInteger(page) && page > 0 ? page * MAX_VIEW_CHANGES : 0;
+    const files = changes.changes.slice(from, from + MAX_VIEW_CHANGES).map((change): ViewChange => {
       const view: ViewChange = {
         path: change.path,
         kind: change.kind,
@@ -496,10 +534,35 @@ export class ReviewManager {
     const view: ViewTurnChanges = { turn, state: changes.state, files };
     // No Accept or Discard before the turn ended (SPEC-CHG-05, the refinement of #233).
     if (this.info(sessionID, turn).running) view.running = true;
-    if (changes.changes.length > MAX_VIEW_CHANGES) {
-      view.moreChanges = changes.changes.length - MAX_VIEW_CHANGES;
+    if (changes.changes.length > from + MAX_VIEW_CHANGES) {
+      view.moreChanges = changes.changes.length - from - MAX_VIEW_CHANGES;
     }
     return view;
+  }
+
+  /**
+   * The paths of a turn's list as far as the cache holds it (the session's changes panel, #254):
+   * undefined for a turn whose list is not in the cache. Starts no read and changes no recency, so
+   * the header's count and the panel's closed groups never read a turn.
+   */
+  cachedPaths(sessionID: string, turn: string): readonly string[] | undefined {
+    if (this.disposed || isUnnamed(turn)) return undefined;
+    const entry = this.entries.get(keyOf(sessionID, turn));
+    if (!entry?.compact) return undefined;
+    return this.turnChanges(entry).changes.map((change) => change.path);
+  }
+
+  /**
+   * How many of these paths of a turn are reviewed, accepted or discarded (decision 5 of #16): the
+   * count of a group of the session's changes panel (#254). Reads nothing.
+   */
+  reviewedOf(sessionID: string, turn: string, paths: Iterable<string>): number {
+    if (this.disposed) return 0;
+    const review = this.review(sessionID);
+    const at = this.info(sessionID, turn).at;
+    let reviewed = 0;
+    for (const path of paths) if (stateOf(review, turn, path, at) !== 'unreviewed') reviewed++;
+    return reviewed;
   }
 
   /**
