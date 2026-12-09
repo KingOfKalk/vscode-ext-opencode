@@ -383,6 +383,91 @@ describe('SignalDetector', () => {
   });
 });
 
+describe('the task result hears of every task end (SPEC-CHG-10, #235)', () => {
+  let store: SessionStore;
+  let now: number;
+
+  beforeEach(() => {
+    vi.useFakeTimers();
+    now = 100_000;
+    vi.setSystemTime(now);
+    store = newStore();
+    fill(store, [{ id: 'R', title: 'Fix the build' }]);
+  });
+
+  const advance = (ms: number) => {
+    now += ms;
+    vi.setSystemTime(now);
+  };
+
+  it('calls `ended` with the task start for a task that succeeded, failed or was stopped, before the review check', () => {
+    const ends: [string, number][] = [];
+    const detector = new SignalDetector({
+      // The task result sets the flag here: the task waits for review, it is not "finished".
+      ended: (rootID, start) => {
+        ends.push([rootID, start]);
+        store.setFlag(rootID, 'review', true);
+      },
+    });
+    detector.update(store, now, { quiet: true });
+    started(store, 'R');
+    detector.update(store, now);
+    const start = now;
+    advance(2_000);
+    succeeded(store, 'R');
+    detector.update(store, now);
+    advance(1_000);
+    expect(detector.due(store, now)).toEqual([]);
+    expect(ends).toEqual([['R', start]]);
+
+    store.setFlag('R', 'review', false);
+    advance(10);
+    started(store, 'R');
+    detector.update(store, now);
+    failed(store, 'R');
+    detector.update(store, now);
+    advance(1_000);
+    detector.due(store, now);
+    advance(10);
+    started(store, 'R');
+    detector.update(store, now);
+    interrupted(store, 'R');
+    detector.update(store, now);
+    advance(1_000);
+    detector.due(store, now);
+    expect(ends).toHaveLength(3);
+  });
+
+  it('a task result that throws does not cost the notification', () => {
+    const detector = new SignalDetector({
+      ended: () => {
+        throw new Error('boom');
+      },
+    });
+    detector.update(store, now, { quiet: true });
+    started(store, 'R');
+    detector.update(store, now);
+    advance(2_000);
+    succeeded(store, 'R');
+    detector.update(store, now);
+    advance(1_000);
+    expect(detector.due(store, now)).toEqual([{ kind: 'finished', sessionID: 'R', rootID: 'R' }]);
+  });
+
+  it('a review flag that is no news (a reload, another window, a mode switch) does not tell', () => {
+    let news = false;
+    const detector = new SignalDetector({ reviewNews: () => news });
+    detector.update(store, now, { quiet: true });
+    store.setFlag('R', 'review', true);
+    expect(detector.update(store, now)).toEqual([]);
+    store.setFlag('R', 'review', false);
+    detector.update(store, now);
+    news = true;
+    store.setFlag('R', 'review', true);
+    expect(detector.update(store, now)).toEqual([{ kind: 'review', sessionID: 'R', rootID: 'R' }]);
+  });
+});
+
 describe('shouldNotify (SPEC-PERM-07)', () => {
   it.each([
     [{ unattended: false, visible: true, focused: true }, false],

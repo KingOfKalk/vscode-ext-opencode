@@ -1668,3 +1668,114 @@ describe('diffQuery of a tool call (decision 8 of #16, #234)', () => {
     ).toEqual({ ok: false, reason: 'unknown-session' });
   });
 });
+
+describe('a task result (SPEC-CHG-10, #235): `to` names a task the summary recorded', () => {
+  const task = {
+    ...sender,
+    hasChange: (sessionID: string, turn: string, path: string, to?: string) =>
+      sessionID === 'ses_a' &&
+      turn === 'msg_u1' &&
+      path === 'src/a.ts' &&
+      (to === undefined || to === 'msg_u3'),
+    hasTurn: (sessionID: string, turn: string, to?: string) =>
+      sessionID === 'ses_a' && turn === 'msg_u1' && (to === undefined || to === 'msg_u3'),
+  };
+  const command = (extra: Record<string, unknown>) =>
+    checkWebviewMessage({ type: 'command', sessionID: 'ses_a', ...extra }, task);
+  const query = (extra: Record<string, unknown> = {}) =>
+    checkWebviewMessage(
+      {
+        type: 'diffQuery',
+        sessionID: 'ses_a',
+        turn: 'msg_u1',
+        path: 'src/a.ts',
+        view: 'compact',
+        seq: 3,
+        ...extra,
+      },
+      task,
+    );
+
+  it('takes a row, Open all, Accept all and Discard all of a recorded task, with its `to`', () => {
+    for (const name of [COMMANDS.reviewOpenDiff, COMMANDS.reviewAccept, COMMANDS.reviewDiscard]) {
+      expect(
+        command({ command: name, change: { turn: 'msg_u1', path: 'src/a.ts', to: 'msg_u3' } }),
+      ).toEqual({
+        ok: true,
+        message: {
+          type: 'command',
+          sessionID: 'ses_a',
+          command: name,
+          change: { turn: 'msg_u1', path: 'src/a.ts', to: 'msg_u3' },
+        },
+      });
+    }
+    for (const name of [
+      COMMANDS.reviewOpenAll,
+      COMMANDS.reviewAcceptAll,
+      COMMANDS.reviewDiscardAll,
+    ]) {
+      expect(command({ command: name, turn: 'msg_u1', to: 'msg_u3' })).toEqual({
+        ok: true,
+        message: {
+          type: 'command',
+          sessionID: 'ses_a',
+          command: name,
+          turn: 'msg_u1',
+          to: 'msg_u3',
+        },
+      });
+      // A task of one user turn has no `to`.
+      expect(command({ command: name, turn: 'msg_u1' }).ok).toBe(true);
+    }
+    expect(query({ to: 'msg_u3' })).toEqual({
+      ok: true,
+      message: {
+        type: 'diffQuery',
+        sessionID: 'ses_a',
+        turn: 'msg_u1',
+        to: 'msg_u3',
+        path: 'src/a.ts',
+        view: 'compact',
+        seq: 3,
+      },
+    });
+  });
+
+  it('refuses a malformed `to`, a `to` without a turn, and one with a tool call', () => {
+    for (const to of ['', 'x'.repeat(257), 7, null, { id: 'msg_u3' }]) {
+      expect(
+        command({
+          command: COMMANDS.reviewAccept,
+          change: { turn: 'msg_u1', path: 'src/a.ts', to },
+        }).ok,
+      ).toBe(false);
+      expect(command({ command: COMMANDS.reviewAcceptAll, turn: 'msg_u1', to }).ok).toBe(false);
+      expect(query({ to }).ok).toBe(false);
+    }
+    expect(command({ command: COMMANDS.reviewAcceptAll, to: 'msg_u3' }).ok).toBe(false);
+    expect(
+      query({ to: 'msg_u3', call: { messageID: 'msg_a', callID: 'call_1', index: 0 } }).ok,
+    ).toBe(false);
+  });
+
+  it('refuses a task the summary did not record or a path it does not list; a refused query is answered `gone`', () => {
+    expect(
+      command({
+        command: COMMANDS.reviewAccept,
+        change: { turn: 'msg_u1', path: 'src/a.ts', to: 'msg_u2' },
+      }),
+    ).toEqual({ ok: false, reason: 'unknown-change' });
+    expect(command({ command: COMMANDS.reviewDiscardAll, turn: 'msg_u1', to: 'msg_u2' })).toEqual({
+      ok: false,
+      reason: 'unknown-change',
+    });
+    const refused = query({ to: 'msg_u2' });
+    expect(refused).toMatchObject({ ok: false, reason: 'unknown-change' });
+    expect(refused.ok === false && refused.query?.to).toBe('msg_u2');
+    expect(query({ to: 'msg_u3', path: 'src/b.ts' })).toMatchObject({
+      ok: false,
+      reason: 'unknown-change',
+    });
+  });
+});
