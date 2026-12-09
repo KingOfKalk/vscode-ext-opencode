@@ -394,6 +394,7 @@ describe('the times of the messages and steps (FR-CHAT-23)', () => {
     });
     expect(viewMessages(store.messages('ses_a'), format)[0]?.step).toEqual({
       model: 'mock-model',
+      provider: 'mock',
       created: 5_000,
     });
     store.applyEvent({
@@ -405,6 +406,7 @@ describe('the times of the messages and steps (FR-CHAT-23)', () => {
     });
     expect(viewMessages(store.messages('ses_a'), format)[0]?.step).toEqual({
       model: 'mock-model',
+      provider: 'mock',
       created: 5_000,
       firstToken: 5_100,
       completed: 5_900,
@@ -453,7 +455,7 @@ describe('the metrics of an answer (SPEC-CHAT-15)', () => {
       }),
     ]);
     expect(metrics).toEqual({
-      models: ['m'],
+      models: [{ id: 'm' }],
       tokens: { input: 2100, output: 380, reasoning: 0, cacheRead: 0, cacheWrite: 0 },
       cost: 0.004,
       firstOutput: 1200,
@@ -476,7 +478,7 @@ describe('the metrics of an answer (SPEC-CHAT-15)', () => {
       total: 3000,
       endedAt: 4000,
       steps: 3,
-      models: ['m'],
+      models: [{ id: 'm' }],
     });
   });
 
@@ -495,7 +497,7 @@ describe('the metrics of an answer (SPEC-CHAT-15)', () => {
     expect(metrics).toMatchObject({
       cost: 50,
       steps: 50,
-      models: ['a', 'b'],
+      models: [{ id: 'a' }, { id: 'b' }],
       total: 2049,
       endedAt: 3049,
     });
@@ -507,7 +509,53 @@ describe('the metrics of an answer (SPEC-CHAT-15)', () => {
       step('b', { model: 'large', tokens: T(1) }),
       step('c', { model: 'small', tokens: T(1) }),
     ]);
-    expect(metrics?.models).toEqual(['small', 'large']);
+    expect(metrics?.models).toEqual([{ id: 'small' }, { id: 'large' }]);
+  });
+
+  it('the same model ID of two providers is two models (#191)', () => {
+    const metrics = turnMetrics(user(1000), [
+      step('a', { model: 'gpt-5', provider: 'openai', tokens: T(1) }),
+      step('b', { model: 'gpt-5', provider: 'azure', tokens: T(1) }),
+    ]);
+    expect(metrics?.models).toEqual([
+      { id: 'gpt-5', provider: 'openai' },
+      { id: 'gpt-5', provider: 'azure' },
+    ]);
+  });
+
+  it('the same provider and ID over 3 steps is one model; a step without a provider is a model of its own (#191)', () => {
+    const same = turnMetrics(user(1000), [
+      step('a', { model: 'gpt-5', provider: 'openai', tokens: T(1) }),
+      step('b', { model: 'gpt-5', provider: 'openai', tokens: T(1) }),
+      step('c', { model: 'gpt-5', provider: 'openai', tokens: T(1) }),
+    ]);
+    expect(same?.models).toEqual([{ id: 'gpt-5', provider: 'openai' }]);
+    const older = turnMetrics(user(1000), [
+      step('a', { model: 'gpt-5', tokens: T(1) }),
+      step('b', { model: 'gpt-5', provider: 'openai', tokens: T(1) }),
+      step('c', { model: 'gpt-5', tokens: T(1) }),
+    ]);
+    expect(older?.models).toEqual([{ id: 'gpt-5' }, { id: 'gpt-5', provider: 'openai' }]);
+  });
+
+  it('0: no step with a model gives no models; 100 steps over 50 providers and 2 IDs give 100 in answer order (#191)', () => {
+    expect(turnMetrics(user(1000), [step('a', { tokens: T(1) })])?.models).toEqual([]);
+    const steps = Array.from({ length: 100 }, (_, index) =>
+      step(`s${String(index)}`, {
+        model: index % 2 === 0 ? 'a' : 'b',
+        provider: `p${String(Math.floor(index / 2))}`,
+        tokens: T(1),
+      }),
+    );
+    // The same 100 again: every pair is there already.
+    const metrics = turnMetrics(user(1000), [...steps, ...steps]);
+    expect(metrics?.models).toHaveLength(100);
+    expect(metrics?.models.slice(0, 3)).toEqual([
+      { id: 'a', provider: 'p0' },
+      { id: 'b', provider: 'p0' },
+      { id: 'a', provider: 'p1' },
+    ]);
+    expect(metrics?.models.at(-1)).toEqual({ id: 'b', provider: 'p49' });
   });
 
   it('the cost shows only when above 0: a free model and an unknown cost have none (issue 203)', () => {
@@ -524,7 +572,11 @@ describe('the metrics of an answer (SPEC-CHAT-15)', () => {
 
   it('has no times without the message of the user (an older page not loaded), and never a negative one', () => {
     const steps = [step('a', { model: 'm', firstToken: 2000, completed: 3000 })];
-    expect(turnMetrics(undefined, steps)).toEqual({ models: ['m'], endedAt: 3000, steps: 1 });
+    expect(turnMetrics(undefined, steps)).toEqual({
+      models: [{ id: 'm' }],
+      endedAt: 3000,
+      steps: 1,
+    });
     // A clock that went back.
     expect(turnMetrics(user(9000), steps)).toMatchObject({ firstOutput: 0, total: 0 });
     expect(turnMetrics(user(1000), [step('a', { firstToken: Number.NaN })])).toBeUndefined();

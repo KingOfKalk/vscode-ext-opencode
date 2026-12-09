@@ -3,12 +3,16 @@
 // the tokens by kind, the cost and the two times. Pure, no VS Code API and no DOM: the webview
 // computes it from the messages it holds, so a step that changes never leaves a stale footer in
 // another message, and the unit tests drive it with plain messages.
-import type { ViewMessage, ViewTokens } from './protocol';
+import { modelKey, type ViewMessage, type ViewTokens } from './protocol';
 
 /** What the footer of one answer shows. */
 export interface TurnMetrics {
-  /** The models of its steps, once each, in the order they answered (more than one: switched). */
-  models: string[];
+  /**
+   * The models of its steps, once each by provider and ID (#191: the same ID under two providers is
+   * two models), in the order they answered (more than one: switched). A step without a provider
+   * (an older record) gives a model without one, a key of its own.
+   */
+  models: { id: string; provider?: string }[];
   /** The sums by kind; never set when no step reports tokens or they are all 0. */
   tokens?: ViewTokens;
   /** The sum in US dollars; only set when above 0 (issue 203): a free or unknown cost shows nothing. */
@@ -43,7 +47,8 @@ export function turnMetrics(
   steps: readonly ViewMessage[],
 ): TurnMetrics | undefined {
   if (steps.length === 0) return undefined;
-  const models: string[] = [];
+  const models: { id: string; provider?: string }[] = [];
+  const seen = new Set<string>();
   let tokens: ViewTokens | undefined;
   let cost: number | undefined;
   let first: number | undefined;
@@ -51,7 +56,16 @@ export function turnMetrics(
   for (const message of steps) {
     const step = message.step;
     if (!step) continue;
-    if (step.model !== undefined && !models.includes(step.model)) models.push(step.model);
+    if (step.model !== undefined) {
+      // No provider is the empty one, which no real provider has: its own key.
+      const key = modelKey({ providerID: step.provider ?? '', id: step.model });
+      if (!seen.has(key)) {
+        seen.add(key);
+        models.push(
+          step.provider ? { id: step.model, provider: step.provider } : { id: step.model },
+        );
+      }
+    }
     if (step.tokens) {
       const sum = tokens ?? NO_TOKENS;
       tokens = {

@@ -208,6 +208,10 @@ export type ViewConnectionState = ConnectionState | 'restricted';
  * The host sets `sensitive` (only `true`) on a chip whose file name says it may hold secrets; a
  * webview shows the badge for it, an older one ignores the field (the chip shows no badge), and a
  * saved state keeps it like `ignored`.
+ * Still 4 with the provider of a step (`ViewStep.provider`; SPEC-CHAT-15, FR-CHAT-17, #191,
+ * unreleased 4): optional, set only where the step's model names a provider. A webview reads the
+ * models of an answer by provider and ID; a step without it (an older host or record) is a model
+ * of its own, and an older webview ignores the field. Saved state is unchanged.
  */
 export const PROTOCOL = 4;
 
@@ -1200,6 +1204,14 @@ export interface ModelKey {
 /** A provider or model ID is at most this long (`MAX_NAME_LENGTH` of api/pickers.ts). */
 export const MAX_MODEL_ID_LENGTH = 256;
 
+/**
+ * The key of a model: its provider and its ID. The same model ID under two providers is two models
+ * (issue 191); the provider's ID is no longer than `MAX_MODEL_ID_LENGTH`, so the length in front keeps
+ * two keys apart whatever the IDs hold.
+ */
+export const modelKey = (model: ModelKey): string =>
+  `${String(model.providerID.length)}:${model.providerID}/${model.id}`;
+
 /** A model of the model list in the page (SPEC-CFG-07, #204). */
 export interface ViewModel extends ModelKey {
   /** The catalog's name, else its ID, at most 200 characters. */
@@ -2006,7 +2018,12 @@ export const MAX_PANEL_ROWS = 2_000;
 export interface ViewStep {
   /** The ID of the model that answered. */
   model?: string;
-  /** When the step began, when its first output came and when it ended (epoch ms). */
+  /**
+   * The ID of the model's provider (#191); unset when the step names none. The same model ID under
+   * two providers is two models.
+   */
+  provider?: string;
+  /** When the step began,when its first output came and when it ended (epoch ms). */
   created?: number;
   firstToken?: number;
   completed?: number;
