@@ -100,13 +100,14 @@ The messages. An empty session shows a notice; the history scrolls.
 | `chat.user-chip` | Sent chip | sent chips, one per file, folder, lines or agent | one list item, read in words by `chat.user-chip-spoken`; the whole label as the tooltip of its visible label | – |
 | `chat.user-chip-icon` | Sent chip icon | sent chip, first | the kind: `file`, `folder`, `list-selection` (lines) or `hubot` (a subagent); hidden from screen readers | – |
 | `chat.user-chip-label` | Sent chip label | sent chip | the path relative to its workspace folder as it was when the message was shown (a folder ends with `/`, lines follow as `:3-10`), `@name` for a subagent; cut with "…" where the row is too narrow | – |
-| `chat.user-chip-spoken` | Sent chip, spoken | sent chip, for screen readers only | the chip in words, as the remove button of the input row names it without "Remove" ("src/a.ts, lines 3 to 10", "subagent build"); the visible label is hidden from screen readers so a browse mode reads it once | – |
+| `chat.user-chip-badge` | Sent chip badge | sent chip, after the label, only for a file or folder whose name says it may hold secrets (#196) | "sensitive", muted, as the badge of the input row; hidden from screen readers, the spoken words carry it | `sensitive` |
+| `chat.user-chip-spoken` | Sent chip, spoken | sent chip, for screen readers only | the chip in words, as the remove button of the input row names it without "Remove" ("src/a.ts, lines 3 to 10", "subagent build"; ".env, sensitive"); the visible label is hidden from screen readers so a browse mode reads it once | – |
 | `chat.revert` | Revert to before this message | user message, in the first line below the box, at its left | an icon button named "Revert to before this message": runs `opencode.session.revert` with the message (SPEC-CHG-07, FR-CHG-04). Shown while the pointer is over the message or the focus is in it; hidden by opacity only, so Tab reaches it. Inert while the session or a subagent works, with the tooltip "Stop the agent first to revert." (FR-CHG-20), while not connected, and while a revert is on its way | – |
 | `chat.revert-icon` | Revert icon | Revert to before this message | the codicon `discard` | – |
 
 The chips of a sent message (`chat.user-chips`, FR-CTX-05) close the box of its text; they are read-only:
 
-![A sent message with its chips below the text: a file, lines, a folder and a subagent](ui/sent-chips.png)
+![A sent message with its chips below the text: a file, lines, a folder, a file with a sensitive name and a subagent](ui/sent-chips.png)
 
 ### Answer text
 
@@ -705,18 +706,18 @@ The draft, the approval mode picker, the key hint and Send.
 
 What goes with the next message (SPEC-CHAT-09, FR-CTX-05, #168): files, folders and lines that Send to OpenCode, Fix with OpenCode and the `+` added, and subagents. The host checks each one when it adds it and again when the message is sent; a sent message takes them along and the row empties.
 
-![The input box with chips of every kind, two with a badge, and the text Fix with OpenCode put in the draft; the focus on a remove button](ui/context-chips.png)
+![The input box with chips of every kind, three with a badge (ignored, unsaved, sensitive), and the text Fix with OpenCode put in the draft; the focus on a remove button](ui/context-chips.png)
 
 | ID | Name | Where | What for | States |
 | --- | --- | --- | --- | --- |
 | `chat.context-chips` | Context chips | input row, above the input box, while there are chips | a toolbar named "Context" of at most 100 chips, wrapping onto more rows, described by its keys (so a screen reader passes the arrow keys through); its remove buttons are one tab stop: the arrow keys move between them, Home and End go to the first and last, Delete or Backspace removes the chip | – |
 | `chat.context-chips-keys` | Chips keys | context chips, for screen readers only | "Arrow keys move between the items; Delete removes one.": the description of the toolbar; not there when the host sends no such string (an older host) | – |
-| `chat.context-chip-hint` | Badge meaning | context chips, for screen readers only, once per badge in the row | what a badge means, as its tooltip says it: the description of the remove buttons of the chips with that badge, so it is heard without hovering; `agent`: once if a subagent chip is in the row, what the chip does (stored with the message, OpenCode does not call the subagent) | `ignored`, `unsaved`, `agent` |
+| `chat.context-chip-hint` | Badge meaning | context chips, for screen readers only, once per badge in the row | what a badge means, as its tooltip says it: the description of the remove buttons of the chips with that badge, so it is heard without hovering; `agent`: once if a subagent chip is in the row, what the chip does (stored with the message, OpenCode does not call the subagent) | `ignored`, `unsaved`, `sensitive`, `agent` |
 | `chat.context-chip` | Context chip | context chips, one per item | one item: its icon (its kind), its label, its badges and its remove button; the whole label as its tooltip | – |
 | `chat.context-chip-icon` | Chip icon | context chip, first | the kind: `file`, `folder`, `list-selection` (lines) or `hubot` (a subagent); hidden from screen readers | – |
 | `chat.context-chip-label` | Chip label | context chip | the path relative to its workspace folder (a folder ends with `/`, lines follow as `:3-10`), `@name` for a subagent; cut with "…" where the row is too narrow | – |
-| `chat.context-chip-badge` | Chip badge | context chip, after the label | "ignored": the ignore rules of the repository match it, it is sent because you added it (FR-CTX-07); "unsaved": its editor had unsaved changes, the text of the editor is sent. The meaning as its tooltip | `ignored`, `unsaved` |
-| `chat.context-chip-remove` | Remove chip | context chip, last | "Remove src/a.ts, lines 3 to 10", with the badges ("Remove .env, ignored"), described by what the badges mean: runs `opencode.chat.removeContext` for this chip (named by a digest of what it names, not by its place in the row); the focus goes to the next chip's remove button, else the one before, else the input box | – |
+| `chat.context-chip-badge` | Chip badge | context chip, after the label | "ignored": the ignore rules of the repository match it, it is sent because you added it (FR-CTX-07); "unsaved": its editor had unsaved changes, the text of the editor is sent; "sensitive": its name, or its link target's, says it may hold secrets (`.env`, `*.pem`, `.ssh/`; SPEC-CHAT-09, #196), with or without Git. The meaning as its tooltip | `ignored`, `unsaved`, `sensitive` |
+| `chat.context-chip-remove` | Remove chip | context chip, last | "Remove src/a.ts, lines 3 to 10", with the badges ("Remove .env, ignored, sensitive"), described by what the badges mean: runs `opencode.chat.removeContext` for this chip (named by a digest of what it names, not by its place in the row); the focus goes to the next chip's remove button, else the one before, else the input box | – |
 | `chat.context-chip-remove-icon` | Remove icon | remove chip | the cross (`close`), hidden from screen readers | – |
 | `chat.context-add` | Add context | input controls, first, of a known session | "Add Context...": runs `opencode.chat.addContext`, a Quick Pick of "Files and Folders...", "Selection" and "Open Editors..." | – |
 | `chat.context-add-icon` | Add context icon | add context | the plus (`add`), hidden from screen readers | – |

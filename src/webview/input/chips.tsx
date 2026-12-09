@@ -3,8 +3,9 @@
 //
 // The chips row is a toolbar above the text, inside the box, named "Context" and described by its
 // keys, so a screen reader passes the arrow keys through. A chip shows an icon for its kind, its
-// label (a selection with its lines, `src/a.ts:3-10`), the badges "ignored" (FR-CTX-07) and
-// "unsaved", and a remove button named with the badges too ("Remove .env, ignored") and described by
+// label (a selection with its lines, `src/a.ts:3-10`), the badges "ignored" (FR-CTX-07), "unsaved"
+// and "sensitive" (by its name, issue 196), and a remove button named with the badges too ("Remove
+// .env, ignored, sensitive") and described by
 // what they mean, without hovering. The remove buttons are one tab stop (a roving tabindex): the
 // arrow keys move between them, Home and End go to the first and the last, Delete or Backspace
 // removes the chip. A remove runs `opencode.chat.removeContext` through the host (FR-UI-01), naming
@@ -51,6 +52,7 @@ const KEYS_ID = 'oc-chips-keys';
 const HINT_IDS = {
   ignored: 'oc-chip-hint-ignored',
   unsaved: 'oc-chip-hint-unsaved',
+  sensitive: 'oc-chip-hint-sensitive',
   agent: 'oc-chip-hint-agent',
 } as const;
 
@@ -133,7 +135,18 @@ export function SentChips({
               icon="chat.user-chip-icon"
               label="chat.user-chip-label"
               tooltip={text}
-            />
+            >
+              {chip.sensitive === true && (
+                <span
+                  {...elementProps('chat.user-chip-badge', 'sensitive')}
+                  class="oc-chip-badge"
+                  // The spoken words below say it: hidden from screen readers like the label.
+                  aria-hidden="true"
+                >
+                  {strings.sensitive}
+                </span>
+              )}
+            </ChipFace>
             <span {...elementProps('chat.user-chip-spoken')} class="oc-visually-hidden">
               {chipSpoken(facts, strings, language)}
             </span>
@@ -235,7 +248,7 @@ export function ContextChips({ state, api, strings }: ChipsProps) {
     event.stopPropagation();
   };
   const agentHint = strings.agentHint;
-  const badged = (badge: 'ignored' | 'unsaved') =>
+  const badged = (badge: 'ignored' | 'unsaved' | 'sensitive') =>
     items.some((item) => item.kind !== 'agent' && item[badge] === true);
   return (
     <div
@@ -270,6 +283,15 @@ export function ContextChips({ state, api, strings }: ChipsProps) {
           {strings.unsavedHint}
         </span>
       )}
+      {badged('sensitive') && (
+        <span
+          {...elementProps('chat.context-chip-hint', 'sensitive')}
+          class="oc-visually-hidden"
+          id={HINT_IDS.sensitive}
+        >
+          {strings.sensitiveHint}
+        </span>
+      )}
       {/* What an agent chip does (issue 169): OpenCode only stores it with the message. */}
       {agentHint !== undefined && items.some((item) => item.kind === 'agent') && (
         <span
@@ -285,9 +307,11 @@ export function ContextChips({ state, api, strings }: ChipsProps) {
         const spoken = chipSpoken(item, strings, language);
         const ignored = item.kind !== 'agent' && item.ignored === true;
         const unsaved = item.kind !== 'agent' && item.unsaved === true;
+        const sensitive = item.kind !== 'agent' && item.sensitive === true;
         const hints: string[] = [];
         if (ignored) hints.push(HINT_IDS.ignored);
         if (unsaved) hints.push(HINT_IDS.unsaved);
+        if (sensitive) hints.push(HINT_IDS.sensitive);
         const agent = item.kind === 'agent' && agentHint !== undefined;
         if (agent) hints.push(HINT_IDS.agent);
         return (
@@ -319,6 +343,15 @@ export function ContextChips({ state, api, strings }: ChipsProps) {
                   title={strings.unsavedHint}
                 >
                   {strings.unsaved}
+                </span>
+              )}
+              {sensitive && (
+                <span
+                  {...elementProps('chat.context-chip-badge', 'sensitive')}
+                  class="oc-chip-badge"
+                  title={strings.sensitiveHint}
+                >
+                  {strings.sensitive}
                 </span>
               )}
             </ChipFace>

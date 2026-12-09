@@ -31,10 +31,15 @@ function isFileUri(value: string): boolean {
 }
 
 /** The badges of a file, folder or selection item: only `true` counts. */
-function flags(value: Record<string, unknown>): { ignored?: true; unsaved?: true } {
+function flags(value: Record<string, unknown>): {
+  ignored?: true;
+  unsaved?: true;
+  sensitive?: true;
+} {
   return {
     ...(value.ignored === true ? { ignored: true as const } : {}),
     ...(value.unsaved === true ? { unsaved: true as const } : {}),
+    ...(value.sensitive === true ? { sensitive: true as const } : {}),
   };
 }
 
@@ -131,15 +136,17 @@ export const isContextSeq = (value: unknown): value is number =>
  * The chip of a sent message `value` stands for (SPEC-CHAT-09, #195), a copy with its known fields
  * only; undefined if it is none. A kind of the four, a label of 1 to `MAX_CONTEXT_FIELD_LENGTH`
  * characters; a `selection` names its lines as safe integers from 1 with `end >= start` (the other
- * kinds have none). The webview renders what the host sends, so it takes nothing on trust.
+ * kinds have none); `sensitive` only as `true`, on a file, folder or selection (#196). The webview
+ * renders what the host sends, so it takes nothing on trust.
  */
 export function viewChipOf(value: unknown): ViewChip | undefined {
   if (!isRecord(value) || !isField(value.label)) return undefined;
   const { kind, label } = value;
-  if (kind === 'file' || kind === 'folder' || kind === 'agent') return { kind, label };
+  const badge = kind !== 'agent' && value.sensitive === true ? { sensitive: true as const } : {};
+  if (kind === 'file' || kind === 'folder' || kind === 'agent') return { kind, label, ...badge };
   if (kind !== 'selection' || !isLine(value.start) || !isLine(value.end)) return undefined;
   if (value.end < value.start) return undefined;
-  return { kind, label, start: value.start, end: value.end };
+  return { kind, label, start: value.start, end: value.end, ...badge };
 }
 
 /**

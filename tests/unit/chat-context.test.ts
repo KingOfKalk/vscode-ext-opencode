@@ -351,6 +351,87 @@ describe('contextItemFor (adding a chip)', () => {
     expect(plain.ok && 'target' in plain).toBe(false);
   });
 
+  describe('the name-based sensitive badge (FR-CTX-07, #196)', () => {
+    const sensitive = (result: Awaited<ReturnType<typeof contextItemFor>>) =>
+      result.ok && 'sensitive' in result.item ? result.item.sensitive : undefined;
+
+    it('is set by the path of a file, a folder and lines, and not for a plain file', async () => {
+      const files: Record<string, FakeFile> = {
+        [`${ROOT}/.env`]: { kind: 'file', size: 10, text: 'A=1\nB=2' },
+        [`${ROOT}/keys/server.pem`]: { kind: 'file', size: 10 },
+        [`${ROOT}/.ssh`]: { kind: 'folder', entries: 2 },
+        [`${ROOT}/src/a.ts`]: { kind: 'file', size: 10 },
+        [`${ROOT}/src`]: { kind: 'folder', entries: 2 },
+      };
+      const fake = host(files);
+      expect(sensitive(await contextItemFor({ kind: 'file', path: `${ROOT}/.env` }, fake))).toBe(
+        true,
+      );
+      expect(
+        sensitive(await contextItemFor({ kind: 'file', path: `${ROOT}/keys/server.pem` }, fake)),
+      ).toBe(true);
+      expect(sensitive(await contextItemFor({ kind: 'folder', path: `${ROOT}/.ssh` }, fake))).toBe(
+        true,
+      );
+      expect(
+        sensitive(
+          await contextItemFor({ kind: 'selection', path: `${ROOT}/.env`, start: 1, end: 2 }, fake),
+        ),
+      ).toBe(true);
+      for (const candidate of [
+        { kind: 'file' as const, path: `${ROOT}/src/a.ts` },
+        { kind: 'folder' as const, path: `${ROOT}/src` },
+      ]) {
+        const result = await contextItemFor(candidate, fake);
+        expect(result.ok && 'sensitive' in result.item, candidate.path).toBe(false);
+      }
+    });
+
+    it('is set by the target a link leads to (notes.txt -> .env), the chip stays the link', async () => {
+      const fake = host({
+        [`${ROOT}/notes.txt`]: { kind: 'file', size: 10, target: `${ROOT}/.env` },
+        [`${ROOT}/lnk`]: { kind: 'file', size: 10, target: `${ROOT}/keys/id_rsa` },
+        [`${ROOT}/.env.link`]: { kind: 'file', size: 10, target: `${ROOT}/README.md` },
+      });
+      const linked = await contextItemFor({ kind: 'file', path: `${ROOT}/notes.txt` }, fake);
+      expect(sensitive(linked)).toBe(true);
+      expect(linked.ok && linked.item).toMatchObject({ label: 'notes.txt' });
+      expect(sensitive(await contextItemFor({ kind: 'file', path: `${ROOT}/lnk` }, fake))).toBe(
+        true,
+      );
+      // The path itself says it, whatever the link leads to.
+      expect(
+        sensitive(await contextItemFor({ kind: 'file', path: `${ROOT}/.env.link` }, fake)),
+      ).toBe(true);
+    });
+
+    it('judges the path inside its workspace folder, not the folders above it', async () => {
+      const fake = host({ [`${ROOT}/a.ts`]: { kind: 'file', size: 10 } });
+      const home: ContextHost = {
+        ...fake,
+        check: (path, kind) =>
+          fake
+            .check(path, kind)
+            .then((found) =>
+              found === undefined
+                ? undefined
+                : { ...found, path: `/home/me/.ssh/proj/${found.relative}`, relative: 'a.ts' },
+            ),
+      };
+      expect(sensitive(await contextItemFor({ kind: 'file', path: `${ROOT}/a.ts` }, home))).toBe(
+        undefined,
+      );
+    });
+
+    it('keeps the unsaved badge next to it', async () => {
+      const result = await contextItemFor(
+        { kind: 'file', path: `${ROOT}/.env` },
+        host({ [`${ROOT}/.env`]: { kind: 'file', size: 10, unsaved: 'A=1' } }),
+      );
+      expect(result).toMatchObject({ ok: true, item: { unsaved: true, sensitive: true } });
+    });
+  });
+
   it('never reads the document of a path the resolver refused', async () => {
     const fake = host({});
     const result = await contextItemFor(
@@ -739,6 +820,37 @@ describe('historyChips (the chips of a sent message, SPEC-CHAT-09, #195)', () =>
     expect(
       historyChips([{ uri: contextUri(`${ROOT}/src/a.ts`), name: 'a.ts' }], undefined, relative),
     ).toEqual([{ kind: 'file', label: 'src/a.ts' }]);
+  });
+
+  it('marks a file by its name as sensitive, as the input row does (#196)', () => {
+    const chips = historyChips(
+      [
+        { uri: contextUri(`${ROOT}/.env`), name: '.env' },
+        { uri: `${contextUri(`${ROOT}/keys/a.pem`)}?start=2&end=4`, name: 'a.pem' },
+        { uri: contextUri(`${ROOT}/.ssh`), name: '.ssh', mime: FOLDER_MIME },
+        { uri: contextUri(`${ROOT}/.env.example`), name: '.env.example' },
+        { uri: contextUri(`${ROOT}/src/a.ts`), name: 'a.ts' },
+        { uri: 'https://example.com/x/.env', name: '.env' },
+      ],
+      ['id_rsa'],
+      relative,
+    );
+    expect(chips.map((chip) => [chip.label, chip.sensitive])).toEqual([
+      ['.env', true],
+      ['keys/a.pem', true],
+      ['.ssh/', true],
+      ['.env.example', undefined],
+      ['src/a.ts', undefined],
+      // Another client's file by its name; an agent is no file.
+      ['.env', true],
+      ['id_rsa', undefined],
+    ]);
+  });
+
+  it('judges a very long label as fast as a short one (very large)', () => {
+    const long = `${'deep/'.repeat(800)}.env`;
+    const [chip] = historyChips([{ uri: 'x:y', name: long }], undefined, relative);
+    expect(chip?.sensitive).toBe(true);
   });
 
   it('labels a folder with a "/" at its end, the workspace folder itself too', () => {
