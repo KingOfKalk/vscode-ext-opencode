@@ -737,12 +737,26 @@ async function deliver(
  * An @-mention picked in the chat editor of `sessionID` (SPEC-CHAT-09, #169): the file or folder
  * the host offered there, through the same checks as the `+` (`deliver`), as a chip of that chat
  * editor. The path comes from the host's own answer (chat/mentions.ts), never from the webview.
+ * First the checks of `@` run again (`stillOffered`, security review 1 of #242): a pick that `@`
+ * would not offer now (a hidden folder with an ignored entry since, a link turned to a Git
+ * directory) is not added, with a warning.
  */
 export async function addMentioned(
   deps: ContextCommandDeps,
   sessionID: string,
   candidate: ContextCandidate,
+  stillOffered: (candidate: ContextCandidate) => Promise<boolean>,
 ): Promise<void> {
+  if (!(await stillOffered(candidate).catch(() => false))) {
+    deps.logger.debug('Context: a picked @-mention no longer passed the checks of @');
+    void vscode.window.showWarningMessage(
+      t(
+        '{0} is no longer offered by @ (hidden, ignored or in a Git folder now). It was not added.',
+        relativeLabel(candidate.path),
+      ),
+    );
+    return;
+  }
   await deliver(deps, [candidate], { target: sessionID });
 }
 

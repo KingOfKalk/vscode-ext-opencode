@@ -351,9 +351,15 @@ export function activate(context: vscode.ExtensionContext): void {
     revert,
     mentions: {
       search: (query, signal) => mentions.search(query, signal),
-      // A picked file or folder goes through the checks of the `+` into this chat editor.
+      // A picked file or folder goes through the checks of `@` again (#242), then those of the `+`,
+      // into this chat editor.
       add: (sessionID, candidate) =>
-        addMentioned({ chats, newSession, logger: instance.logger }, sessionID, candidate),
+        addMentioned(
+          { chats, newSession, logger: instance.logger },
+          sessionID,
+          candidate,
+          (picked) => mentions.stillOffered(picked),
+        ),
     },
     // The changed files under each answer and their diffs (SPEC-CHG-02, -03; #228).
     review,

@@ -9,7 +9,10 @@ import * as path from 'node:path';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import type { ApiClient } from '../../src/api/client';
 import type { Json } from '../../src/api/json';
+import type { ContextCandidate } from '../../src/chat/context';
 import {
+  addMentioned,
+  type ContextCommandDeps,
   forgetIgnoreFailures,
   IGNORE_CHECK_TIMEOUT_MS,
   IGNORE_FAILURE_RETRY_MS,
@@ -23,6 +26,7 @@ import {
   MentionService,
 } from '../../src/chat/mentionHost';
 import { MAX_INDEX_FILES, type MentionTarget } from '../../src/chat/mentions';
+import type { ContextItem } from '../../src/chat/protocol';
 import { gitInitialized, gitStateListenerCount, mock, Uri } from './vscode-mock';
 
 /** Paths whose `lstat` fails with `EACCES` (a folder above the workspace that cannot be read). */
@@ -527,12 +531,13 @@ describe('the @-mentions on VS Code (SPEC-CHAT-09, #169)', () => {
       expect(found).not.toContain('.prettierrc.json');
     });
 
-    it('isIgnoreRulesFile: a .gitignore or a .git/info/exclude, nothing else', () => {
+    it('isIgnoreRulesFile: a .gitignore, an info/exclude, a config in .git; nothing else', () => {
       expect(isIgnoreRulesFile(file('.gitignore'))).toBe(true);
       expect(isIgnoreRulesFile(file('sub', '.gitignore'))).toBe(true);
       expect(isIgnoreRulesFile(file('.git', 'info', 'exclude'))).toBe(true);
       expect(isIgnoreRulesFile('C:\\w\\.GIT\\info\\exclude')).toBe(true);
-      expect(isIgnoreRulesFile(file('info', 'exclude'))).toBe(false);
+      expect(isIgnoreRulesFile(file('.git', 'config'))).toBe(true);
+      expect(isIgnoreRulesFile(file('src', 'config'))).toBe(false);
       expect(isIgnoreRulesFile(file('.git', 'exclude'))).toBe(false);
       expect(isIgnoreRulesFile(file('.gitignore.bak'))).toBe(false);
       expect(isIgnoreRulesFile('')).toBe(false);
@@ -545,6 +550,153 @@ describe('the @-mentions on VS Code (SPEC-CHAT-09, #169)', () => {
       mock.gitIgnored = new Set();
       expect(labels(await search('prettier'))).toEqual(['.prettierrc.json']);
     }, 15_000);
+  });
+
+  describe('hardening of hidden files (#242)', () => {
+    beforeEach(() => {
+      writeFileSync(file('.prettierrc.json'), '{}');
+      mock.files.push(Uri.file(file('.prettierrc.json')));
+    });
+
+    it('a git.* setting change drops the kept answers; another setting does not', async () => {
+      mock.gitIgnored = new Set();
+      expect(labels(await search('prettier'))).toEqual(['.prettierrc.json']);
+      mock.gitIgnored = new Set([file('.prettierrc.json')]);
+      mock.changeConfiguration('editor.fontSize');
+      expect(labels(await search('prettier'))).toEqual(['.prettierrc.json']);
+      expect(mock.gitAsked).toHaveLength(1);
+      mock.changeConfiguration('git.ignoredRepositories');
+      expect(await search('prettier')).toEqual([]);
+      expect(mock.gitAsked).toHaveLength(2);
+    });
+
+    it('Workspace Trust granted drops the kept answers', async () => {
+      mock.gitIgnored = new Set();
+      expect(labels(await search('prettier'))).toEqual(['.prettierrc.json']);
+      mock.gitIgnored = new Set([file('.prettierrc.json')]);
+      expect(labels(await search('prettier'))).toEqual(['.prettierrc.json']);
+      mock.grantTrust();
+      expect(await search('prettier')).toEqual([]);
+    });
+
+    it("a submodule's .git/modules/<name>/info/exclude drops the kept answers", async () => {
+      mock.gitIgnored = new Set();
+      expect(labels(await search('prettier'))).toEqual(['.prettierrc.json']);
+      mock.gitIgnored = new Set([file('.prettierrc.json')]);
+      const [watcher] = mock.watchers;
+      watcher?.changed.fire(Uri.file(file('.git', 'modules', 'lib', 'info', 'exclude')));
+      expect(await search('prettier')).toEqual([]);
+    });
+
+    it('isIgnoreRulesFile: the info/exclude of a submodule, at any depth', () => {
+      expect(isIgnoreRulesFile(file('.git', 'modules', 'lib', 'info', 'exclude'))).toBe(true);
+      expect(
+        isIgnoreRulesFile(file('.git', 'modules', 'a', 'modules', 'b', 'info', 'exclude')),
+      ).toBe(true);
+      expect(isIgnoreRulesFile(file('sub', '.git', 'info', 'exclude'))).toBe(true);
+      // Any info/exclude (security review 1, R6): one of a Git directory under another name too.
+      expect(isIgnoreRulesFile(file('.bare', 'info', 'exclude'))).toBe(true);
+      expect(isIgnoreRulesFile(file('modules', 'lib', 'info', 'exclude'))).toBe(true);
+      expect(isIgnoreRulesFile(file('.git', 'modules', 'lib', 'config'))).toBe(true);
+      expect(isIgnoreRulesFile(file('.git', 'modules', 'lib', 'info'))).toBe(false);
+      expect(isIgnoreRulesFile(file('.git', 'modules', 'lib', 'exclude'))).toBe(false);
+    });
+
+    it('.bare, x.git and .repo/projects/a.git (HEAD, objects/, refs/): nothing in them is offered, though Git does not ignore it', async () => {
+      const names = ['.bare', 'x.git', path.join('.repo', 'projects', 'a.git')];
+      for (const name of names) {
+        const folder = file(name);
+        mkdirSync(path.join(folder, 'objects'), { recursive: true });
+        mkdirSync(path.join(folder, 'refs'), { recursive: true });
+        writeFileSync(path.join(folder, 'HEAD'), 'ref: refs/heads/main\n');
+        writeFileSync(path.join(folder, 'config'), '[remote "origin"]\n');
+        mock.files.push(Uri.file(path.join(folder, 'config')));
+      }
+      // Two of the three: not a Git directory, offered.
+      mkdirSync(file('plain', 'objects'), { recursive: true });
+      writeFileSync(file('plain', 'HEAD'), '');
+      writeFileSync(file('plain', 'config'), '');
+      mock.files.push(Uri.file(file('plain', 'config')));
+      mock.gitIgnored = new Set();
+      expect(labels(await search('config'))).toEqual(['plain/config']);
+      expect(labels(await search('git'))).not.toContain('x.git/');
+    });
+
+    it('.vscode/ whose other entries are ignored (.vscode/* and !settings.json) is not offered; settings.json is; .github/ is', async () => {
+      mkdirSync(file('.vscode'));
+      mkdirSync(file('.github'));
+      writeFileSync(file('.vscode', 'settings.json'), '{}');
+      writeFileSync(file('.vscode', 'launch.local.json'), '{}');
+      writeFileSync(file('.github', 'dependabot.yml'), '');
+      mock.files.push(
+        ...['settings.json', 'launch.local.json'].map((name) => Uri.file(file('.vscode', name))),
+        Uri.file(file('.github', 'dependabot.yml')),
+      );
+      mock.gitIgnored = new Set([file('.vscode', 'launch.local.json')]);
+      expect(labels(await search('vscode'))).toEqual(['.vscode/settings.json']);
+      expect(labels(await search('github'))).toEqual(['.github/', '.github/dependabot.yml']);
+    });
+
+    describe('a pick runs the checks of @ again (security review 1, R1)', () => {
+      const picked: { sessionID: string; items: readonly ContextItem[] }[] = [];
+      const deps: ContextCommandDeps = {
+        chats: {
+          recentSessionID: 's1',
+          activeSessionID: 's1',
+          addContext: (sessionID, items) => {
+            picked.push({ sessionID, items });
+            return true;
+          },
+        },
+        newSession: () => Promise.resolve(undefined),
+        logger: { debug: () => undefined },
+      };
+      const pick = (candidate: ContextCandidate) =>
+        addMentioned(deps, 's1', candidate, (each) => service.stillOffered(each));
+
+      beforeEach(() => {
+        picked.length = 0;
+        mkdirSync(file('.github'));
+        writeFileSync(file('.github', 'dependabot.yml'), '');
+        mock.files.push(Uri.file(file('.github', 'dependabot.yml')));
+      });
+
+      it('a hidden folder offered, then an ignored entry in it before the pick: not added, with a warning', async () => {
+        mock.gitIgnored = new Set([file('.github', 'secret.env')]);
+        expect(labels(await search('github'))).toContain('.github/');
+        writeFileSync(file('.github', 'secret.env'), 'TOKEN=x\n');
+        await pick({ kind: 'folder', path: file('.github') });
+        expect(picked).toEqual([]);
+        expect(mock.notifications.map((each) => each.kind)).toEqual(['warning']);
+        expect(mock.notifications[0]?.message).toContain('.github');
+        // Without it, the pick goes through.
+        rmSync(file('.github', 'secret.env'));
+        await pick({ kind: 'folder', path: file('.github') });
+        expect(picked).toHaveLength(1);
+      });
+
+      it('a link offered, then turned to the config of a Git directory under another name: not added', async () => {
+        const bare = file('x.git');
+        mkdirSync(path.join(bare, 'objects'), { recursive: true });
+        mkdirSync(path.join(bare, 'refs'));
+        writeFileSync(path.join(bare, 'HEAD'), 'ref: refs/heads/main\n');
+        writeFileSync(path.join(bare, 'config'), '[remote "origin"]\n');
+        symlinkSync(file('src', 'a.ts'), file('alias.ts'));
+        mock.files.push(Uri.file(file('alias.ts')));
+        mock.gitIgnored = new Set();
+        expect(labels(await search('alias'))).toEqual(['alias.ts']);
+        rmSync(file('alias.ts'));
+        symlinkSync(path.join(bare, 'config'), file('alias.ts'));
+        await pick({ kind: 'file', path: file('alias.ts') });
+        expect(picked).toEqual([]);
+        // A plain file still goes through; a selection is never an @ pick.
+        await pick({ kind: 'file', path: file('src', 'a.ts') });
+        expect(picked).toHaveLength(1);
+        expect(await service.stillOffered({ kind: 'selection', path: file('src', 'a.ts') })).toBe(
+          false,
+        );
+      });
+    });
   });
 
   describe("OpenCode's finder past the index's cap (finding 7)", () => {

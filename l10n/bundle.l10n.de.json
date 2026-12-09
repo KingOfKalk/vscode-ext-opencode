@@ -793,6 +793,7 @@
   "{0} more file needs Revert to before this message and is not discarded.": "{0} weitere Datei braucht „Auf den Stand vor dieser Nachricht zurücksetzen“ und wird nicht verworfen.",
   "{0} more files need Revert to before this message and are not discarded.": "{0} weitere Dateien brauchen „Auf den Stand vor dieser Nachricht zurücksetzen“ und werden nicht verworfen.",
   "No file of this task can be discarded on its own. Use Revert to before this message.": "Keine Datei dieser Aufgabe kann für sich verworfen werden. Verwenden Sie „Auf den Stand vor dieser Nachricht zurücksetzen“.",
+  "{0} is no longer offered by @ (hidden, ignored or in a Git folder now). It was not added.": "{0} wird von @ nicht mehr angeboten (jetzt verborgen, ignoriert oder in einem Git-Ordner). Es wurde nicht hinzugefügt.",
   "Changed again after this task": "Nach dieser Aufgabe erneut geändert",
   "{0} changed again after this task.": "{0} wurde nach dieser Aufgabe erneut geändert.",
   "Accept all skipped {0} file that changed again after this task. Accept it on its row.": "„Alle annehmen“ hat {0} Datei übersprungen, die nach dieser Aufgabe erneut geändert wurde. Nehmen Sie sie in ihrer Zeile an.",

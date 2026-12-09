@@ -195,6 +195,8 @@ export class FileResolver {
   private readonly checked = new Map<string, Promise<string | undefined>>();
   /** Walked paths: the node they lead to, or null for none. Only finished steps, so no cycles. */
   private readonly walked = new Map<string, Node | null>();
+  /** Real folders `inGitDirectory` looked at: whether each is a Git directory. */
+  private readonly gitDirectories = new Map<string, Promise<boolean>>();
 
   constructor(
     private readonly roots: FileRoots,
@@ -238,6 +240,74 @@ export class FileResolver {
   async locate(written: string, kind: 'file' | 'folder'): Promise<CheckedPath | undefined> {
     if (!this.path.isAbsolute(written)) return undefined;
     return this.lookUp(written, kind).catch(() => undefined);
+  }
+
+  /**
+   * Whether the target of `found` (`locate`) is in a Git directory under another name (#242): a
+   * folder that holds `HEAD` and either `commondir` (the administrative folder of a linked work
+   * tree) or `objects` and `refs`, as Git takes one (a bare repository `x.git`, the `.bare` a work
+   * tree's `.git` file points to, the repositories in `.repo`; security review 1, R2a). Checked from
+   * the outermost workspace folder whose real path holds the target (nested workspace folders: the
+   * folders above an inner one too, R2b) down to the folder the target is in, or the target itself
+   * if it is a folder. Its `config` can hold credentials, and `inGitFolder` knows only the name
+   * `.git`. The `lstat`s stay in the real path of that workspace folder, in folders the walk found
+   * real; one that fails otherwise than "not there" counts as yes, as does a target in no workspace
+   * folder. Each folder is looked at once per resolver. Never throws.
+   */
+  async inGitDirectory(found: CheckedPath, kind: 'file' | 'folder'): Promise<boolean> {
+    const { path } = this;
+    try {
+      const folders = await this.folders();
+      const home = folders.find(
+        (each) => path.resolve(each.shown, found.targetRelative) === found.target,
+      );
+      if (!home) return true;
+      const real = path.resolve(home.real, found.targetRelative);
+      // The outermost workspace folder whose real path holds the target.
+      let top = home;
+      for (const each of folders) {
+        const holds = path.relative(each.real, real) === '' || isInside(path, each.real, real);
+        if (holds && each.real.length < top.real.length) top = each;
+      }
+      const segments = path
+        .relative(top.real, real)
+        .split(path.sep)
+        .filter((segment) => segment !== '');
+      if (kind === 'file') segments.pop();
+      for (let depth = 0; depth <= segments.length; depth++) {
+        if (await this.gitDirectory(path.resolve(top.real, ...segments.slice(0, depth)))) {
+          return true;
+        }
+      }
+      return false;
+    } catch {
+      return true;
+    }
+  }
+
+  /**
+   * Whether a real folder holds `HEAD` and either `commondir` or `objects` and `refs`
+   * (`inGitDirectory`).
+   */
+  private gitDirectory(folder: string): Promise<boolean> {
+    let known = this.gitDirectories.get(folder);
+    if (!known) {
+      const there = (name: string) =>
+        this.fs.lstat(this.path.resolve(folder, name)).then(
+          () => true,
+          (error: unknown) => {
+            const code = (error as { code?: unknown } | null)?.code;
+            return code === 'ENOENT' || code === 'ENOTDIR' ? false : 'error';
+          },
+        );
+      known = Promise.all(['HEAD', 'commondir', 'objects', 'refs'].map(there)).then(
+        ([head, commondir, objects, refs]) =>
+          [head, commondir, objects, refs].includes('error') ||
+          (head === true && (commondir === true || (objects === true && refs === true))),
+      );
+      this.gitDirectories.set(folder, known);
+    }
+    return known;
   }
 
   private async lookUp(
