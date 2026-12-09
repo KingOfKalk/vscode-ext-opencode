@@ -46,7 +46,7 @@ import {
   type TurnEnd,
   turnEnds,
 } from './changes';
-import { type ContextRecheck, stayedWarning } from './contextCommands';
+import { type ContextRecheck, relativeLabel, stayedWarning } from './contextCommands';
 import { ContextGrants, type GrantPersistence } from './contextGrants';
 import { contextKey } from './contextItems';
 import { MentionSession, type MentionTarget } from './mentions';
@@ -1516,6 +1516,7 @@ export class ChatEditors implements vscode.Disposable {
       t,
       this.deps.store,
       this.deps.store.session(chat.sessionID)?.directory,
+      relativeLabel,
     );
     const end = ends.get(message.id);
     const review = this.deps.review;

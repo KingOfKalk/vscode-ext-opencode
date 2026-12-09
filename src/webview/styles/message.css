@@ -44,6 +44,17 @@
     border-radius: var(--oc-radius);
     background: var(--vscode-input-background);
   }
+
+  /*
+   * With the chips of the message below it (chips.css) the text is the upper part of the box: its
+   * bottom border is there for the padding (a unit all round) but not drawn, and its bottom corners
+   * are square.
+   */
+  & > .oc-text:has(+ .oc-chips-sent) {
+    border-bottom-color: transparent;
+    border-bottom-left-radius: 0;
+    border-bottom-right-radius: 0;
+  }
 }
 
 /*
@@ -271,8 +282,14 @@
   color: var(--vscode-descriptionForeground);
 }
 
-.oc-message-user[data-oc-state='reverted'] > .oc-text {
+.oc-message-user[data-oc-state='reverted'] > .oc-text,
+.oc-message-user[data-oc-state='reverted'] > .oc-chips-sent {
   border-style: dashed;
+}
+
+/* Its chips are dimmed with it: the description colour in place of the input's. */
+.oc-message-user[data-oc-state='reverted'] .oc-chip-sent {
+  color: var(--vscode-descriptionForeground);
 }
 
 .oc-message-assistant[data-oc-state='reverted'] {

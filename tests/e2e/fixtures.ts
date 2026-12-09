@@ -9,6 +9,7 @@ import type {
   ViewAgent,
   ViewChange,
   ViewChangesGroup,
+  ViewChip,
   ViewCommand,
   ViewFormField,
   ViewMessage,
@@ -1195,14 +1196,30 @@ const connection: Fixture = {
   ],
 };
 
-/** 1000 messages: user and assistant by turns, the virtualizer draws a window of them. */
+/**
+ * The chips a sent user message shows (SPEC-CHAT-09, #195): `count` files of `src/`, the first with
+ * a long path.
+ */
+export const sentChips = (count: number): ViewChip[] =>
+  Array.from({ length: count }, (_, index) => ({
+    kind: 'file' as const,
+    label: index === 0 ? `src/${'deep/'.repeat(40)}x.ts` : `src/part-${String(index)}.ts`,
+  }));
+
+/**
+ * 1000 messages: user and assistant by turns, the virtualizer draws a window of them. Every user
+ * message carries 1 to 3 chips (#195), so the page of issue 115 is laid out with them.
+ */
 const manyMessages = (count: number): ViewMessage[] =>
   Array.from({ length: count }, (_, index) =>
     index % 2 === 0
-      ? user(
-          `msg_${String(index)}`,
-          `Question ${String(index / 2 + 1)}: what does step ${String(index)} do?`,
-        )
+      ? {
+          ...user(
+            `msg_${String(index)}`,
+            `Question ${String(index / 2 + 1)}: what does step ${String(index)} do?`,
+          ),
+          context: sentChips(1 + ((index / 2) % 3)),
+        }
       : {
           id: `msg_${String(index)}`,
           role: 'assistant' as const,
@@ -2786,6 +2803,81 @@ export const contextChips: Fixture = {
   ],
 };
 
+/** One user message of the `sent-chips` fixture with `context` as its chips (#195). */
+const withChips = (context: ViewChip[] | undefined, id = 'msg_1'): ViewMessage => ({
+  ...user(id, 'Fix the build, look at these'),
+  ...(context === undefined ? {} : { context }),
+});
+const expectSentChips = (count: number) => async (page: Page) => {
+  await expect(page.locator('[data-oc-id="chat.user-chip"]')).toHaveCount(count);
+};
+/** A file, lines, a folder, a name of 600 characters and a subagent: every kind of a sent chip. */
+export const SENT_CHIPS: ViewChip[] = [
+  { kind: 'file', label: 'src/build.ts' },
+  { kind: 'selection', label: 'src/my file.ts', start: 3, end: 10 },
+  { kind: 'selection', label: 'docs/Übersicht.md', start: 7, end: 7 },
+  { kind: 'folder', label: 'src/' },
+  { kind: 'file', label: `src/${'deep/'.repeat(119)}x.ts` },
+  { kind: 'agent', label: 'explore' },
+];
+
+/** The chips of sent messages in the history (SPEC-CHAT-09, FR-CTX-05, #195): 0, 1, n, 100 and reverted. */
+export const sentChipsFixture: Fixture = {
+  name: 'sent-chips',
+  steps: [
+    {
+      label: '0: a message without chips shows no list',
+      message: init({ messages: [withChips(undefined)] }),
+      shows: async (page) => {
+        await expectSentChips(0)(page);
+        await expect(page.locator('[data-oc-id="chat.user-chips"]')).toHaveCount(0);
+      },
+    },
+    {
+      label: '1: one chip',
+      message: patch({ messages: [withChips([{ kind: 'file', label: 'src/build.ts' }])] }),
+      shows: expectSentChips(1),
+    },
+    {
+      label: 'n: a file, lines, a folder, a very long path and a subagent',
+      message: patch({ messages: [withChips(SENT_CHIPS)] }),
+      shows: async (page) => {
+        await expectSentChips(SENT_CHIPS.length)(page);
+        await expect(page.locator('[data-oc-id="chat.user-chips"]')).toBeVisible();
+        await expect(page.locator('[data-oc-id="chat.user-chip"] button')).toHaveCount(0);
+      },
+    },
+    {
+      label: 'very large: 100 files and 100 subagents, the most a message carries',
+      message: patch({
+        messages: [
+          withChips([
+            ...sentChips(100),
+            ...Array.from({ length: 100 }, (_, index) => ({
+              kind: 'agent' as const,
+              label: `agent-${String(index)}`,
+            })),
+          ]),
+        ],
+      }),
+      shows: expectSentChips(200),
+    },
+    {
+      label: 'a staged revert from this message on: its chips are dimmed with it',
+      message: patch({
+        session: session({ revert: { messageID: 'msg_1' } }),
+        messages: [withChips(SENT_CHIPS)],
+      }),
+      shows: async (page) => {
+        await expectSentChips(SENT_CHIPS.length)(page);
+        await expect(
+          page.locator('[data-oc-id="chat.user-message"][data-oc-state="reverted"]'),
+        ).toHaveCount(1);
+      },
+    },
+  ],
+};
+
 /** The extension's own slash commands, as the host lists them (SPEC-CHAT-08). */
 export const CLIENT_SLASH_COMMANDS: ViewSlashCommand[] = [
   { name: 'new', description: 'Start a new session in a new chat editor', source: 'client' },
@@ -4008,6 +4100,7 @@ export const FIXTURES: Fixture[] = [
   turn,
   filePaths,
   contextChips,
+  sentChipsFixture,
   pending,
   forms,
   manyPending,

@@ -547,6 +547,22 @@ const DIFF_PATCH = [
 const CHANGE = (path: string) => `msg_ch2/change/${path}`;
 
 const FIXTURES: (HostMessage | (() => void))[] = [
+  // The chips of a sent message (issue 195): every kind, read-only.
+  init({
+    messages: [
+      {
+        id: 'msg_chips',
+        role: 'user',
+        text: 'Look at these',
+        context: [
+          { kind: 'file', label: 'a.ts' },
+          { kind: 'selection', label: 'b.ts', start: 3, end: 10 },
+          { kind: 'folder', label: 'src/' },
+          { kind: 'agent', label: 'reviewer' },
+        ],
+      },
+    ],
+  }),
   // A staged revert (SPEC-CHG-07): every message reverted, the banner with Undo revert.
   // The boundary sorts before both messages' IDs: both are reverted.
   init({ messages: MESSAGES.slice(0, 2), session: session({ revert: { messageID: 'msg_a' } }) }),

@@ -5,7 +5,7 @@
 // is dropped on its own; the rest stay, in order, at most `MAX_CONTEXT_ITEMS`. A send is stricter
 // (`sentContextItems`): one item that is none, or one too many, and the send is none. No DOM and no
 // VS Code API.
-import { type ContextItem, MAX_CONTEXT_ITEMS } from './protocol';
+import { type ContextItem, MAX_CONTEXT_ITEMS, MAX_VIEW_CHIPS, type ViewChip } from './protocol';
 
 /** A label, a URI or a name longer than this is no context item of ours. */
 export const MAX_CONTEXT_FIELD_LENGTH = 4096;
@@ -126,3 +126,33 @@ export function mergeContextItems(
  */
 export const isContextSeq = (value: unknown): value is number =>
   typeof value === 'number' && Number.isSafeInteger(value) && value >= 0;
+
+/**
+ * The chip of a sent message `value` stands for (SPEC-CHAT-09, #195), a copy with its known fields
+ * only; undefined if it is none. A kind of the four, a label of 1 to `MAX_CONTEXT_FIELD_LENGTH`
+ * characters; a `selection` names its lines as safe integers from 1 with `end >= start` (the other
+ * kinds have none). The webview renders what the host sends, so it takes nothing on trust.
+ */
+export function viewChipOf(value: unknown): ViewChip | undefined {
+  if (!isRecord(value) || !isField(value.label)) return undefined;
+  const { kind, label } = value;
+  if (kind === 'file' || kind === 'folder' || kind === 'agent') return { kind, label };
+  if (kind !== 'selection' || !isLine(value.start) || !isLine(value.end)) return undefined;
+  if (value.end < value.start) return undefined;
+  return { kind, label, start: value.start, end: value.end };
+}
+
+/**
+ * The chips of a sent message: those that are chips, in order, at most `MAX_VIEW_CHIPS`; each one
+ * that is none is dropped. Anything but a list, or a list without a chip, is none: `undefined`.
+ */
+export function viewChipsOf(value: unknown): ViewChip[] | undefined {
+  if (!Array.isArray(value)) return undefined;
+  const chips: ViewChip[] = [];
+  for (const raw of value as unknown[]) {
+    if (chips.length >= MAX_VIEW_CHIPS) break;
+    const chip = viewChipOf(raw);
+    if (chip) chips.push(chip);
+  }
+  return chips.length > 0 ? chips : undefined;
+}

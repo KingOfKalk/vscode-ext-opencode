@@ -1505,6 +1505,32 @@ export const REVERT: Step[] = [
   ),
 ];
 
+/**
+ * The chips of a sent message (SPEC-CHAT-09, FR-CTX-05, #195): below its text in its box, a file,
+ * lines, a folder and a subagent, read-only; the message before it was sent without any.
+ */
+export const SENT_CHIPS: Step[] = [
+  send(
+    'a message sent with a file, lines, a folder and a subagent',
+    init({
+      messages: [
+        user('msg_1', 'What does the build do?'),
+        assistant('msg_2', [text('It compiles and runs the tests.')]),
+        {
+          ...user('msg_3', 'Fix the failing build, look at these'),
+          context: [
+            { kind: 'file', label: 'src/build.ts' },
+            { kind: 'selection', label: 'src/my file.ts', start: 3, end: 10 },
+            { kind: 'folder', label: 'docs/' },
+            { kind: 'agent', label: 'explore' },
+          ],
+        },
+        assistant('msg_4', [text('I fixed it.')]),
+      ],
+    }),
+  ),
+];
+
 /** A deleted session. */
 export const DELETED: Step[] = [
   send('the session was deleted', init({ session: session({ presence: 'deleted' }) })),
