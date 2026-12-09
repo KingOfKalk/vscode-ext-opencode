@@ -21,7 +21,11 @@ export type Reply =
   /** `chunk`: the reasoning and the text in deltas of this many characters, 10 ms apart. */
   (
     | { kind: 'text'; text: string; reasoning?: string; chunk?: number }
-    | { kind: 'tools'; calls: ToolCall[]; text?: string }
+    /**
+     * `argChunk`: the arguments of each call stream in deltas of this many characters (the first
+     * delta has the ID and the name, no arguments), 10 ms apart, so that OpenCode streams the input.
+     */
+    | { kind: 'tools'; calls: ToolCall[]; text?: string; argChunk?: number }
     | { kind: 'error'; status: number; body: unknown; headers?: Record<string, string> }
     /** Sends the response headers and one chunk, then nothing until the client gives up. */
     | { kind: 'stall' }
@@ -58,6 +62,15 @@ export interface LoggedRequest {
 }
 
 export const DEFAULT_REPLY: Reply = { kind: 'text', text: 'OK' };
+
+/**
+ * A `subagent` call of the agent `general` with the task `prompt` as the child's first message;
+ * `extra` adds or replaces input fields (`sessionID` resumes a child, `agent` names another agent).
+ */
+export const subagentCall = (prompt: string, extra: Record<string, unknown> = {}): ToolCall => ({
+  name: 'subagent',
+  args: { agent: 'general', description: 'Child task', prompt, ...extra },
+});
 
 /** Matches a request whose conversation contains `marker` (in a user message or tool result). */
 export const containing =
@@ -256,6 +269,36 @@ export async function startMockLlm(): Promise<MockLlm> {
         } else {
           clearInterval(timer);
           send({}, 'stop');
+          finish();
+        }
+      }, 10);
+      return;
+    }
+    if (reply.kind === 'tools' && reply.argChunk !== undefined) {
+      // The arguments in deltas, one every 10 ms, so that OpenCode streams the input as events.
+      const size = reply.argChunk;
+      const deltas: Record<string, unknown>[] = [];
+      if (reply.text) deltas.push({ content: reply.text });
+      reply.calls.forEach((call, index) => {
+        const id = `call_${String(n)}_${String(index)}`;
+        deltas.push({
+          tool_calls: [
+            { index, id, type: 'function', function: { name: call.name, arguments: '' } },
+          ],
+        });
+        for (const piece of pieces(JSON.stringify(call.args), size)) {
+          deltas.push({ tool_calls: [{ index, function: { arguments: piece } }] });
+        }
+      });
+      const timer = setInterval(() => {
+        const delta = deltas.shift();
+        if (res.destroyed) {
+          clearInterval(timer);
+        } else if (delta) {
+          send(delta);
+        } else {
+          clearInterval(timer);
+          send({}, 'tool_calls');
           finish();
         }
       }, 10);
