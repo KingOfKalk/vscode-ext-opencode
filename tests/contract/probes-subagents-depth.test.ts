@@ -33,6 +33,7 @@ import {
   rule,
   settle,
   startWorld,
+  waitChildren,
   wrapper,
 } from './subagents';
 import { TARGETS } from './versions';
@@ -319,7 +320,7 @@ describe.each(TARGETS)('OpenCode $version', ({ binary }) => {
             ? true
             : undefined,
         );
-        const [child] = childrenOf(stream, parent);
+        const [child] = await waitChildren(stream, parent);
         const from = stream.mark();
         expect(await instance.api('POST', `/api/session/${parent}/interrupt`)).toEqual({
           status: 200,
@@ -468,7 +469,7 @@ describe.each(TARGETS)('OpenCode $version', ({ binary }) => {
           resultsOf(stream, parent).length > 0 ? true : undefined,
         );
         await settle(instance, 1200);
-        const [child] = childrenOf(stream, parent);
+        const [child] = await waitChildren(stream, parent);
         const before = await messages(instance, parent);
         expect((await instance.api('DELETE', `/api/session/${child!}`)).status).toBe(204);
         await sleep(LAG + 500);
@@ -573,7 +574,7 @@ describe.each(TARGETS)('OpenCode $version', ({ binary }) => {
       );
       await prompt(instance, parent, { text: 'PARENT' });
       await asked(mock, 'CH1X');
-      const [child] = childrenOf(stream, parent);
+      const [child] = await waitChildren(stream, parent);
       const job = {
         kind: 'subagent',
         id: child,
@@ -621,8 +622,13 @@ describe.each(TARGETS)('OpenCode $version', ({ binary }) => {
       );
       await prompt(instance, parent, { text: 'PARENT' });
       await asked(mock, 'CH1X');
-      const [child] = childrenOf(stream, parent);
-      const from = stream.mark();
+      const [child] = await waitChildren(stream, parent);
+      const running = await eventually('the job update', () =>
+        stream.events.find(
+          (event) => event.type === 'experimental.job.updated' && event.data.info.id === child,
+        ),
+      );
+      const from = stream.events.indexOf(running) + 1;
       expect((await instance.api('POST', `/api/experimental/job/${child!}/cancel`)).status).toBe(
         204,
       );

@@ -15,10 +15,10 @@ import {
   subagentCall,
 } from './mock-llm';
 import {
+  afterStart,
   asked,
   CHILD_PREFIX,
   childRequests,
-  childrenOf,
   count,
   fromParent,
   gate,
@@ -32,6 +32,7 @@ import {
   resultsOf,
   settle,
   startWorld,
+  waitChildren,
   wrapper,
   write,
   lines,
@@ -60,7 +61,7 @@ describe.each(TARGETS)('OpenCode $version', ({ binary }) => {
         resultsOf(stream, parent).length > 0 ? true : undefined,
       );
       await settle(instance, 1200);
-      const [child] = childrenOf(stream, parent);
+      const [child] = await waitChildren(stream, parent);
       const payload = {
         text: wrapper(child!, 'completed', 'Child result.'),
         description: 'Child task',
@@ -185,7 +186,7 @@ describe.each(TARGETS)('OpenCode $version', ({ binary }) => {
           40_000,
         );
         await settle(instance, 1200);
-        const [child] = childrenOf(stream, parent);
+        const [child] = await waitChildren(stream, parent);
         const [result] = resultsOf(stream, parent);
         expect(result!.data.item.payload).toEqual({
           text: wrapper(child!, state, body),
@@ -216,7 +217,7 @@ describe.each(TARGETS)('OpenCode $version', ({ binary }) => {
       );
       await prompt(instance, parent, { text: 'PARENT' });
       await asked(mock, 'CH1X');
-      const [child] = childrenOf(stream, parent);
+      const [child] = await waitChildren(stream, parent);
       await instance.api('POST', `/api/session/${child!}/interrupt`);
       await eventually('the result', () =>
         resultsOf(stream, parent).length > 0 ? true : undefined,
@@ -243,7 +244,7 @@ describe.each(TARGETS)('OpenCode $version', ({ binary }) => {
         resultsOf(stream, parent).length > 0 ? true : undefined,
       );
       await settle(instance);
-      const [child] = childrenOf(stream, parent);
+      const [child] = await waitChildren(stream, parent);
       expect((await record(instance, child!)).title).toBe(description);
       expect(resultsOf(stream, parent)[0]!.data.item.payload).toEqual({
         text: wrapper(child!, 'completed', answer, description),
@@ -319,7 +320,15 @@ describe.each(TARGETS)('OpenCode $version', ({ binary }) => {
       await eventually('the parent works in its shell', () =>
         existsSync(started) ? true : undefined,
       );
-      const mark = stream.mark();
+      // The mark is an event of the turn (the shell call), not a position after an API call.
+      const shell = await eventually('the shell call', () =>
+        eventsOf(stream, parent, from).find(
+          (event) =>
+            event.type === 'session.tool.called' &&
+            String(event.data.input?.command ?? '').includes(started),
+        ),
+      );
+      const mark = stream.events.indexOf(shell);
       release.open();
       await eventually('the result', () =>
         resultsOf(stream, parent, mark).length > 0 ? true : undefined,
@@ -376,9 +385,7 @@ describe.each(TARGETS)('OpenCode $version', ({ binary }) => {
       expect(staged.status).toBe(200);
       const mark = stream.mark();
       release.open();
-      await eventually('the result', () =>
-        resultsOf(stream, parent, mark).length > 0 ? true : undefined,
-      );
+      const result = await eventually('the result', () => resultsOf(stream, parent, mark)[0]);
       await sleep(LAG + 1500);
       const held = (await instance.api('GET', `/api/session/${parent}/inbox`)).body.data as any[];
       expect(held.map((item) => [item.type, item.delivery])).toEqual([['synthetic', 'steer']]);
@@ -386,7 +393,9 @@ describe.each(TARGETS)('OpenCode $version', ({ binary }) => {
         status: 204,
       });
       await sleep(LAG + 2500);
-      expect(typesOf(stream, parent, mark)).not.toContain('session.execution.started');
+      expect(typesOf(stream, parent, stream.events.indexOf(result))).not.toContain(
+        'session.execution.started',
+      );
       expect((await instance.api('GET', `/api/session/${parent}/inbox`)).body.data).toEqual([]);
       expect(
         (await messages(instance, parent)).filter((message) => message.type === 'synthetic'),
@@ -412,7 +421,7 @@ describe.each(TARGETS)('OpenCode $version', ({ binary }) => {
         resultsOf(stream, parent).length > 0 ? true : undefined,
       );
       await settle(instance, 1200);
-      const [child] = childrenOf(stream, parent);
+      const [child] = await waitChildren(stream, parent);
       const before = await record(instance, child!);
       const from = stream.mark();
       const sent = await instance.api('POST', `/api/session/${child!}/prompt`, { text: 'FOLLOWX' });
@@ -482,8 +491,8 @@ describe.each(TARGETS)('OpenCode $version', ({ binary }) => {
         );
         await prompt(instance, parent, { text: 'PARENT' });
         await asked(mock, 'CH1X');
-        const [child] = childrenOf(stream, parent);
-        const from = stream.mark();
+        const [child] = await waitChildren(stream, parent);
+        const from = await afterStart(stream, child!);
         const sent = await instance.api('POST', `/api/session/${child!}/prompt`, {
           text: 'FOLLOWX',
           ...(delivery ? { delivery } : {}),

@@ -26,6 +26,7 @@ import {
   settle,
   startWorld,
   toolNames,
+  waitChildren,
   wrapper,
 } from './subagents';
 import { TARGETS } from './versions';
@@ -243,7 +244,7 @@ describe.each(TARGETS)('OpenCode $version', ({ binary }) => {
         resultsOf(stream, parent).length > 0 ? true : undefined,
       );
       await settle(instance);
-      const [child] = childrenOf(stream, parent);
+      const [child] = await waitChildren(stream, parent);
       const tool = eventsOf(stream, parent).filter((event) =>
         event.type.startsWith('session.tool.'),
       );
@@ -300,7 +301,7 @@ describe.each(TARGETS)('OpenCode $version', ({ binary }) => {
         await prompt(instance, parent, { text: 'PARENT' });
         await asked(mock, 'CHILDBIG');
         await settle(instance);
-        const [child] = childrenOf(stream, parent);
+        const [child] = await waitChildren(stream, parent);
         expect(lastUser(mock.turns().find(fromUser('CHILDBIG'))!)).toBe(`${CHILD_PREFIX}${text}`);
         const mine = eventsOf(stream, parent);
         expect(mine.some((event) => event.type === 'session.tool.input.delta')).toBe(false);
@@ -328,7 +329,7 @@ describe.each(TARGETS)('OpenCode $version', ({ binary }) => {
         resultsOf(stream, parent).length > 0 ? true : undefined,
       );
       await settle(instance, 1200);
-      const [child] = childrenOf(stream, parent);
+      const [child] = await waitChildren(stream, parent);
       const first = await record(instance, child!);
       mock.script(
         {
@@ -407,7 +408,7 @@ describe.each(TARGETS)('OpenCode $version', ({ binary }) => {
         );
         await prompt(instance, parent, { text: 'PARENT' });
         await asked(mock, 'CH1X');
-        const [child] = childrenOf(stream, parent);
+        const [child] = await waitChildren(stream, parent);
         const id = {
           'a working child': child,
           'an unknown ID': 'ses_doesnotexist',
@@ -424,7 +425,7 @@ describe.each(TARGETS)('OpenCode $version', ({ binary }) => {
         );
         const from = stream.mark();
         await prompt(instance, parent, { text: 'AGAIN' });
-        const end = await callEnded(stream, parent, from);
+        const end = await callEnded(stream, parent, from, 'SECONDX');
         const inbox = (await instance.api('GET', `/api/session/${child!}/inbox`)).body
           .data as any[];
         if (expected === undefined) {
@@ -504,7 +505,7 @@ describe.each(TARGETS)('OpenCode $version', ({ binary }) => {
           resultsOf(stream, parent).length > 0 ? true : undefined,
         );
         await settle(instance);
-        const [child] = childrenOf(stream, parent);
+        const [child] = await waitChildren(stream, parent);
         expect((await record(instance, child!)).title).toBe(description);
         expect(resultsOf(stream, parent)[0]!.data.item.payload).toMatchObject({
           text: expect.stringContaining(`state="completed" description="${description}">`),

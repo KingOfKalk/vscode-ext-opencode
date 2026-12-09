@@ -109,6 +109,22 @@ export const childrenOf = (stream: EventStream, parent: string) =>
     .filter((event) => event.type === 'session.created' && event.data.parentID === parent)
     .map((event) => event.data.sessionID as string);
 
+/** Waits for `n` children of `parent`: the stream may reach the test after the mock saw a request. */
+export const waitChildren = (stream: EventStream, parent: string, n = 1) =>
+  eventually(`${String(n)} children of the session`, () => {
+    const children = childrenOf(stream, parent);
+    return children.length >= n ? children : undefined;
+  });
+
+/** A position in the stream right after `id` started its execution, once that event arrived. */
+export const afterStart = (stream: EventStream, id: string) =>
+  eventually('the session started', () => {
+    const started = eventsOf(stream, id).find(
+      (event) => event.type === 'session.execution.started',
+    );
+    return started ? stream.events.indexOf(started) + 1 : undefined;
+  });
+
 /** The descendants of `root`, parents before their children. */
 export function descendantsOf(stream: EventStream, root: string): string[] {
   const found: string[] = [];
@@ -234,13 +250,26 @@ export const stepFiles = (stream: EventStream, id: string, from = 0) =>
     .filter((event) => event.type === 'session.step.ended')
     .map((event) => event.data.files as string[] | undefined);
 
-/** The call ended: its success or its failure. */
-export const callEnded = (stream: EventStream, session: string, from = 0) =>
-  eventually('the call ended', () =>
-    eventsOf(stream, session, from).find(
-      (event) => event.type === 'session.tool.success' || event.type === 'session.tool.failed',
-    ),
-  );
+/**
+ * The call ended: its success or its failure. With `prompt` it is the call that has that prompt
+ * (found by its `called` event and its ID), so a delayed stream cannot hand back an earlier call.
+ */
+export const callEnded = (stream: EventStream, session: string, from = 0, prompt?: string) =>
+  eventually('the call ended', () => {
+    const events = eventsOf(stream, session, from);
+    const id =
+      prompt === undefined
+        ? undefined
+        : events.find(
+            (event) => event.type === 'session.tool.called' && event.data.input?.prompt === prompt,
+          )?.data.id;
+    if (prompt !== undefined && id === undefined) return undefined;
+    return events.find(
+      (event) =>
+        (event.type === 'session.tool.success' || event.type === 'session.tool.failed') &&
+        (id === undefined || event.data.id === id),
+    );
+  });
 
 /** An instance of `binary` with the mock LLM and a root session `parent`. */
 export async function startWorld(binary: string, config: Record<string, unknown> = {}) {

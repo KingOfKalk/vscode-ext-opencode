@@ -31,6 +31,7 @@ import {
   startWorld,
   stepFiles,
   userIds,
+  waitChildren,
   write,
 } from './subagents';
 import { TARGETS } from './versions';
@@ -65,7 +66,7 @@ describe.each(TARGETS)('OpenCode $version', ({ binary }) => {
       const user = (await prompt(instance, parent, { text: 'PARENT' })).id as string;
       await executionEnd(stream, parent, { from });
       await asked(mock, 'CH1X');
-      const [child] = childrenOf(stream, parent);
+      const [child] = await waitChildren(stream, parent);
       expect(await diffOf(instance, child!)).toEqual([]);
       release.open();
       await settle(instance, 1200);
@@ -110,7 +111,7 @@ describe.each(TARGETS)('OpenCode $version', ({ binary }) => {
       await asked(mock, 'T1X');
       release.open();
       await settle(instance, 1200);
-      const [child] = childrenOf(stream, parent);
+      const [child] = await waitChildren(stream, parent);
       await prompt(instance, child!, { text: 'T2X' });
       await settle(instance, 1200);
       await prompt(instance, child!, { text: 'T3X' });
@@ -268,7 +269,7 @@ describe.each(TARGETS)('OpenCode $version', ({ binary }) => {
         expect(await diffOf(instance, parent, `?from=${user}`)).toEqual(expectedParent);
         release.open();
         await settle(instance, 1200);
-        const [child] = childrenOf(stream, parent);
+        const [child] = await waitChildren(stream, parent);
         expect(await diffOf(instance, parent, `?from=${user}`)).toEqual(expectedParent);
         expect(await diffOf(instance, child!)).toEqual(expectedChild);
         expect(read(join(sandbox.work, 'a.ts'))).toBe('child\n');
