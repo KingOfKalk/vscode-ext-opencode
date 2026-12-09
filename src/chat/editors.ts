@@ -46,6 +46,7 @@ import {
   type TurnEnd,
   turnEnds,
 } from './changes';
+import { type ContextRecheck, refusedWarning } from './contextCommands';
 import { ContextGrants, type GrantPersistence } from './contextGrants';
 import { MentionSession, type MentionTarget } from './mentions';
 import { FileResolver, type FileRoots, resolvedCandidates } from './files';
@@ -268,6 +269,13 @@ const CHANGES_BLOCK = '/changes/0';
 /** Between the message and the path in the key of a change's row (`blockKey(message, 'change', path)`). */
 const CHANGE_BLOCK = '/change/';
 
+/** Why a send (or `/new`) with a chip the host did not add to the chat editor is refused. */
+const notAddedError = (item: ContextItem) =>
+  t(
+    'The message was not sent: {0} was not added in this chat editor. Remove it and add it again.',
+    notifyText(item.label),
+  );
+
 /** An answer of a permission card: a decision, or "Allow for this session" (`session`, #86). */
 type CardDecision = Decision | 'session';
 
@@ -312,6 +320,11 @@ export interface ChatEditorDeps {
    * workspace state. Without it, in memory.
    */
   contextGrants?: GrantPersistence;
+  /**
+   * The check of chips that are in a row already (SPEC-CHAT-09, #206; `recheckContext` of
+   * chat/contextCommands.ts): `/new` takes the chips along through it. Without it they stay.
+   */
+  recheckContext?: (items: readonly ContextItem[]) => Promise<ContextRecheck>;
   /** The slash commands (SPEC-CHAT-08): without them, none are offered or run. */
   commands?: SlashCommands;
   /**
@@ -1090,6 +1103,40 @@ export class ChatEditors implements vscode.Disposable {
   }
 
   /** Hands a draft to a chat editor; one that is hidden gets it after its next `init`. */
+  /**
+   * `/new` takes the chips along (SPEC-CHAT-09, #206): `items` are the host's copies from the
+   * grants of `from`, checked on disk again (`recheckContext`: a file may have changed since the
+   * add, and the grants are per session, so the new chat editor needs its own). Each one that passes
+   * is added to the chat editor of `to` (new grants, a numbered add) and leaves the grants of
+   * `from`; the answer names the chips of `from` that moved, which leave its row. One that fails
+   * stays in the old row, with a warning. Nothing moves if the new chat editor is gone. The old chat
+   * editor closed meanwhile does not matter: its result goes nowhere, and its grants are gone.
+   */
+  private async moveContext(
+    from: string,
+    to: string,
+    items: readonly ContextItem[],
+  ): Promise<ContextItem[]> {
+    const { recheckContext } = this.deps;
+    if (items.length === 0 || !recheckContext) return [];
+    let checked: ContextRecheck;
+    try {
+      checked = await recheckContext(items);
+    } catch {
+      this.deps.logger.warn('The context items could not be checked for /new');
+      return [];
+    }
+    this.deps.logger.debug(
+      `Context: /new moved ${String(checked.items.length)}, kept ${String(checked.errors.length)}`,
+    );
+    const warning = refusedWarning(checked.errors);
+    if (warning !== undefined) void vscode.window.showWarningMessage(warning);
+    // False once the new chat editor is closed: nothing was granted, so nothing leaves the old one.
+    if (checked.items.length === 0 || !this.addContext(to, checked.items)) return [];
+    this.grants.sent(from, checked.from);
+    return checked.from;
+  }
+
   private addDraft(chat: ChatPanel, text: string): void {
     const message: AddDraftMessage = { type: 'addDraft', protocol: PROTOCOL, text };
     if (chat.ready) chat.post(message);
@@ -1721,15 +1768,17 @@ export class ChatEditors implements vscode.Disposable {
    * compacts the session (refused while it or a subagent works); `/models` and `/agents` open the
    * pickers; `/rename` alone opens the Rename input box, with a text it renames the session of this
    * chat editor to it (the checks and messages of Rename). The others take no text after them. The command leaves the draft once it ran; the
-   * chips stay, for the next message.
+   * chips stay, for the next message, except those `/new` takes along (`moveContext`, #206).
    */
   private async clientCommand(
     chat: ChatPanel,
     name: ClientCommand,
     rest: string,
     text: string,
+    items: readonly ContextItem[],
   ): Promise<void> {
-    const done = (outcome: ActionOutcome) =>
+    // `moved`: the chips that left this chat editor with the command; the others stay in its row.
+    const done = (outcome: ActionOutcome, moved: ContextItem[] = []) =>
       this.postResult(
         chat,
         'send',
@@ -1737,7 +1786,7 @@ export class ChatEditors implements vscode.Disposable {
         outcome.ok ? text : undefined,
         undefined,
         undefined,
-        [],
+        moved,
       );
     if (name !== 'new' && name !== 'rename' && rest !== '') {
       done({
@@ -1752,6 +1801,14 @@ export class ChatEditors implements vscode.Disposable {
     const { sessionID } = chat;
     switch (name) {
       case 'new': {
+        // SPEC-CHAT-09 (#206): the chips go along, but only those the host added to this chat
+        // editor, checked before anything is created, as for any send.
+        const granted = this.grants.check(sessionID, items);
+        if (!granted.ok) {
+          this.deps.logger.debug('Refused /new with a context item the host did not add');
+          done({ ok: false, error: notAddedError(granted.item) });
+          return;
+        }
         const created: unknown = await vscode.commands.executeCommand(COMMANDS.sessionNew);
         if (typeof created !== 'string') {
           done({ ok: false, error: t('No new session was created.') });
@@ -1759,7 +1816,8 @@ export class ChatEditors implements vscode.Disposable {
         }
         const opened = this.panels.get(created);
         if (rest !== '' && opened) this.addDraft(opened, rest);
-        done({ ok: true });
+        const moved = opened ? await this.moveContext(sessionID, created, granted.items) : [];
+        done({ ok: true }, moved);
         return;
       }
       case 'compact':
@@ -2690,7 +2748,7 @@ export class ChatEditors implements vscode.Disposable {
           ? slashCall(text, (name) => commands.catalog.has(name), message.slash)
           : undefined;
         if (call?.kind === 'client') {
-          await this.clientCommand(chat, call.name, call.text, text);
+          await this.clientCommand(chat, call.name, call.text, text, contextItems ?? []);
           return;
         }
         // SPEC-CHAT-09: only items the host added to this chat editor go, by the host's copy; any
@@ -2698,11 +2756,7 @@ export class ChatEditors implements vscode.Disposable {
         const granted = this.grants.check(sessionID, contextItems ?? []);
         if (!granted.ok) {
           this.deps.logger.debug('Refused a send with a context item the host did not add');
-          const error = t(
-            'The message was not sent: {0} was not added in this chat editor. Remove it and add it again.',
-            notifyText(granted.item.label),
-          );
-          this.postResult(chat, 'send', { ok: false, error });
+          this.postResult(chat, 'send', { ok: false, error: notAddedError(granted.item) });
           return;
         }
         // A queued send (SPEC-CHAT-05) carries its items too: OpenCode keeps them with the inbox item
