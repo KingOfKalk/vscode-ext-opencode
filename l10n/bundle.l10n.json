@@ -55,6 +55,8 @@
   "Interrupted": "Interrupted",
   "Error": "Error",
   "Untitled session": "Untitled session",
+  "Subagent": "Subagent",
+  "Subagent {0}": "Subagent {0}",
   "Status: {0}": "Status: {0}",
   "Last activity: {0} ({1})": "Last activity: {0} ({1})",
   "Model: {0}": "Model: {0}",

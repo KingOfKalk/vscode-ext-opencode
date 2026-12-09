@@ -28,6 +28,7 @@ Send and Stop while subagents work, and the cancel cascade of SPEC-SUB-05, as th
 - The store keeps `children(sessionID)` from `parentID` of all sessions (the session list has a `parentID` filter in 2.4.1–2.4.3, overview §4, but the store still filters client-side, SPEC-API-05) and updates it on `session.created` and `session.deleted`.
 - Child events are routed like any session's (SPEC-API-07); each child has its own messages, status, usage, changes and pending prompts.
 - Depth is not limited by the extension (OpenCode's `experimental.subagent_depth` defaults to 1); all functions work recursively.
+- **The tree in the Sessions view (v0.6.0, #298):** the children are rows below their parent, collapsed at first, expanded by themselves while one of them waits for the user, with Open and Rename only in their menu: [SPEC-SES-01](sessions-statusbar.md#spec-ses-01-view-container-and-sessions-view), "How v0.6.0 builds it".
 
 ## SPEC-SUB-02 Subagent block in the parent stream
 
