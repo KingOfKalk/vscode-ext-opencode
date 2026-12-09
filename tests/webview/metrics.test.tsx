@@ -588,6 +588,43 @@ describe('metrics, clock times and the usage indicator', () => {
       expect(byID('chat.metrics-value')[6]?.textContent).toBe('$50.00');
     });
 
+    it('the same model ID of two providers reads with its provider, only those (#191)', async () => {
+      const steps = (models: [string, string?][]) =>
+        models.map(([model, provider], index) =>
+          answer(`s${String(index)}`, {
+            step: {
+              model,
+              ...(provider ? { provider } : {}),
+              created: AT + index,
+              tokens: TOKENS,
+              completed: AT + 1000 + index,
+            },
+          }),
+        );
+      const value = async (models: [string, string?][]) => {
+        await show([user('msg_u', AT), ...steps(models)]);
+        await click(byID('chat.metrics-toggle')[0] as HTMLElement);
+        return {
+          label: byID('chat.metrics-label')[0]?.textContent,
+          value: byID('chat.metrics-value')[0]?.textContent,
+        };
+      };
+      expect(
+        await value([
+          ['gpt-5', 'openai'],
+          ['gpt-5', 'azure'],
+        ]),
+      ).toEqual({ label: 'Models', value: 'gpt-5 (openai), gpt-5 (azure)' });
+      expect(await value([['gpt-5', 'openai']])).toEqual({ label: 'Model', value: 'gpt-5' });
+      expect(
+        await value([
+          ['gpt-5', 'openai'],
+          ['gpt-5', 'azure'],
+          ['o4', 'openai'],
+        ]),
+      ).toEqual({ label: 'Models', value: 'gpt-5 (openai), gpt-5 (azure), o4' });
+    });
+
     it('a duration of 1 min 7 s and one of over an hour read in the one format', async () => {
       await show([
         user('msg_u', AT),
