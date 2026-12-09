@@ -2095,7 +2095,9 @@ export interface ResultMessage {
   text?: string;
   /**
    * Of a send: the context items that went with it (SPEC-CHAT-09), so that the chat editor takes
-   * them from its chips row, also one that was hidden or reloaded meanwhile.
+   * them from its chips row, also one that was hidden or reloaded meanwhile. For `/new` (#206):
+   * the chips that went to the new chat editor, which may be fewer than the chips row holds; an
+   * empty list says none went, and the row stays.
    */
   contextItems?: ContextItem[];
   /** Of a form answer (`form`): the form (SPEC-PERM-05). */
