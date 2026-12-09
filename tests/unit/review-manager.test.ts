@@ -2376,3 +2376,153 @@ describe('laterTurns (review 2 of #279): the turns after one that changed the sa
     expect(review.laterTurns('ses_b', 'msg_u1', 'a.ts')).toEqual([]);
   });
 });
+
+describe('a task of several user turns: the range read (SPEC-CHG-10, #235)', () => {
+  const KEY = 'msg_u1\u0001msg_u3';
+  /** Three turns: msg_u1 (a.ts), msg_u2 (b.ts, a.ts), msg_u3 (c.ts); the range also lists d.ts. */
+  async function threeTurns(recorded = true, unlisted: string[] = []) {
+    const { client, calls } = fakeClient((_id, query) =>
+      query.to !== undefined
+        ? [diff('a.ts'), diff('b.ts'), diff('c.ts'), diff('d.ts')]
+        : query.from === 'msg_u2'
+          ? [diff('b.ts'), diff('a.ts')]
+          : query.from === 'msg_u3'
+            ? [diff('c.ts')]
+            : [diff('a.ts')],
+    );
+    const set = vi.fn<ReviewStates['set']>(() => Promise.resolve());
+    const review = managerOf(client, { states: { set } });
+    review.tasks = {
+      has: (sessionID, from, to) =>
+        recorded && sessionID === 'ses_a' && from === 'msg_u1' && to === 'msg_u3',
+      unlisted: (_sessionID, key) => new Set(key === KEY ? unlisted : []),
+    };
+    for (const [user, files] of [
+      ['msg_u1', ['a.ts']],
+      ['msg_u2', ['b.ts', 'a.ts']],
+      ['msg_u3', ['c.ts']],
+    ] as const) {
+      startTurn('ses_a', user);
+      step('ses_a', [...files]);
+      endTurn('ses_a');
+      await vi.advanceTimersByTimeAsync(COALESCE_MS);
+    }
+    calls.length = 0;
+    return { review, calls, set };
+  }
+
+  it('reads the task from its first to its last user turn, in one read, and lists its combined set', async () => {
+    const { review, calls } = await threeTurns();
+    review.changes('ses_a', KEY);
+    await vi.advanceTimersByTimeAsync(COALESCE_MS);
+    expect(
+      calls.filter((call) => call.query.to !== undefined).map((call) => call.query),
+    ).toContainEqual(expect.objectContaining({ from: 'msg_u1', to: 'msg_u3' }));
+    expect(review.viewChanges('ses_a', KEY)?.files.map((file) => file.path)).toEqual([
+      'a.ts',
+      'b.ts',
+      'c.ts',
+      'd.ts',
+    ]);
+    expect(review.hasChange('ses_a', KEY, 'b.ts')).toBe(true);
+    expect(review.hasChange('ses_a', KEY, 'z.ts')).toBe(false);
+  });
+
+  it('a range the summary did not record lists nothing and reads nothing', async () => {
+    const { review, calls } = await threeTurns(false);
+    expect(review.changes('ses_a', KEY)).toBeUndefined();
+    await vi.advanceTimersByTimeAsync(COALESCE_MS);
+    expect(calls).toEqual([]);
+    expect(review.hasChange('ses_a', KEY, 'a.ts')).toBe(false);
+  });
+
+  it('M4: a state of a row goes to every turn of the task that lists the file; to the first turn only a file no turn lists; in one burst', async () => {
+    const { review, set } = await threeTurns(true, ['gen/x.ts']);
+    review.changes('ses_a', KEY);
+    await vi.advanceTimersByTimeAsync(COALESCE_MS);
+    await review.setStates(
+      'ses_a',
+      KEY,
+      new Map([
+        ['a.ts', 'accepted'],
+        ['c.ts', 'accepted'],
+        ['d.ts', 'accepted'],
+        ['gen/x.ts', 'accepted'],
+        ['z.ts', 'accepted'],
+      ]),
+    );
+    const written = new Map(
+      set.mock.calls.map(([, turn, , files]) => [turn, [...files.keys()].sort()]),
+    );
+    expect(written.get('msg_u1')).toEqual(['a.ts', 'd.ts', 'gen/x.ts']);
+    expect(written.get('msg_u2')).toEqual(['a.ts']);
+    expect(written.get('msg_u3')).toEqual(['c.ts']);
+    // One entry per path and turn that lists it: c.ts not again under msg_u1.
+    expect([...written.values()].flat()).toHaveLength(5);
+    // A path the task does not list, or no diff lists and the summary did not name: never written.
+    expect([...written.values()].flat()).not.toContain('z.ts');
+  });
+
+  it('a row counts as reviewed when its state is under the first turn, or every turn that lists it has one', async () => {
+    const { review } = await threeTurns();
+    review.changes('ses_a', KEY);
+    await vi.advanceTimersByTimeAsync(COALESCE_MS);
+    apply(
+      ev('session.metadata.updated', {
+        sessionID: 'ses_a',
+        metadata: {
+          [REVIEW_KEY]: {
+            turns: {
+              msg_u1: { at: 1, files: { 'b.ts': 'accepted' } },
+              msg_u3: { at: 3, files: { 'c.ts': 'discarded' } },
+            },
+          },
+        },
+      }),
+    );
+    const state = review.statesOf('ses_a', KEY);
+    expect(state('b.ts')).toBe('accepted');
+    expect(state('c.ts')).toBe('discarded');
+    // a.ts: msg_u1 and msg_u2 list it, neither has a state.
+    expect(state('a.ts')).toBe('unreviewed');
+  });
+
+  it('R2-4: a turn of the task that left the index and the cache keeps the states it has: accepted stays accepted', async () => {
+    const { review } = await threeTurns();
+    review.changes('ses_a', KEY);
+    await vi.advanceTimersByTimeAsync(COALESCE_MS);
+    // msg_u2z: a turn of the range neither the index nor the cache knows any more (the index's cap).
+    apply(
+      ev('session.metadata.updated', {
+        sessionID: 'ses_a',
+        metadata: {
+          [REVIEW_KEY]: {
+            turns: {
+              msg_u2z: {
+                at: 2,
+                files: { 'e.ts': 'accepted', 'f.ts': 'discarded', 'c.ts': 'accepted' },
+              },
+              msg_u4: { at: 4, files: { 'g.ts': 'accepted' } },
+            },
+          },
+        },
+      }),
+    );
+    const state = review.statesOf('ses_a', KEY);
+    expect(state('e.ts')).toBe('accepted');
+    expect(state('f.ts')).toBe('discarded');
+    // msg_u3 lists c.ts and has no state: still to review.
+    expect(state('c.ts')).toBe('unreviewed');
+    // A turn after the range is no part of it.
+    expect(state('g.ts')).toBe('unreviewed');
+  });
+
+  it('a commit from inside the task drops the range; one after it keeps it, to be read again', async () => {
+    const { review } = await threeTurns();
+    review.changes('ses_a', KEY);
+    await vi.advanceTimersByTimeAsync(COALESCE_MS);
+    expect(review.hasChange('ses_a', KEY, 'c.ts')).toBe(true);
+    apply(ev('session.revert.committed', { sessionID: 'ses_a', to: 'msg_u3' }));
+    expect(review.cachedChanges('ses_a', KEY)).toBeUndefined();
+  });
+});

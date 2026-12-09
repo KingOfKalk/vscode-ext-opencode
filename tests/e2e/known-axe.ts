@@ -362,6 +362,20 @@ export const EXPECTED_ICONS: Record<string, string[]> = {
     'chat.session-actions-icon',
     'chat.status-icon',
   ],
+  // The task result (issue 235): Accept all, Discard all and Open all of its bar, the icons of its
+  // rows, and Open file of a file no diff lists.
+  'task-result': [
+    'chat.change-accept-icon',
+    'chat.change-discard-icon',
+    'chat.change-open-diff-icon',
+    'chat.disclosure-icon',
+    'chat.session-actions-icon',
+    'chat.status-icon',
+    'chat.task-accept-all-icon',
+    'chat.task-discard-all-icon',
+    'chat.task-open-all-icon',
+    'chat.task-open-file-icon',
+  ],
   // The diffs in the rows of edit and patch calls and the link of a write (#234).
   'tool-diffs': [
     'chat.disclosure-icon',

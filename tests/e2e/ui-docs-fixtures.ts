@@ -22,6 +22,7 @@ import {
   changedFile,
   changesGroup,
   changesTurn,
+  taskTurns,
   PANEL_GROUPS,
   sessionChanges,
   toggleBlockOf,
@@ -1912,3 +1913,20 @@ export const CHANGES_PANEL_PAGES: Step[] = [
 /** Rows 4 to 50 of the page are left out of the picture: the buttons and the other groups fit in it. */
 export const FEW_PANEL_ROWS =
   '[data-oc-id="chat.changes-group-rows"] [data-oc-id="chat.changes-list"] > li:nth-child(n + 4) { display: none; }';
+
+/**
+ * The result of a task of two user turns (SPEC-CHG-10, #235): its heading, Accept all, Discard all
+ * and Open all, its rows, a file a subagent's result changed after it (Open file and Accept only)
+ * and the note under the list.
+ */
+export const TASK_RESULT: Step[] = [
+  send(
+    'a task of two user turns, its files and one a subagent changed after it',
+    init({
+      messages: taskTurns({
+        unlisted: [{ path: 'generated/api-client/index.ts', state: 'unreviewed' }],
+        unresolved: 4,
+      }),
+    }),
+  ),
+];

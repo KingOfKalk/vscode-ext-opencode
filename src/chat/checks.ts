@@ -48,7 +48,9 @@
 //    answers `gone` for one it does not have; it never reads `turn` or `path` of such a query.
 //    Open diff (`change`) and Open all (`turn`, SPEC-CHG-04, #232) go with their actions only: a
 //    change the review manager lists (`hasChange`), a turn of an answer the chat editor shows
-//    (`hasTurn`); any other is dropped (`unknown-change`), nothing opens.
+//    (`hasTurn`); any other is dropped (`unknown-change`), nothing opens. A task result's row, its
+//    Open all, Accept all and Discard all (#235) add the task's last user turn (`to`): the host
+//    takes it only for a task its summary recorded, and only a path that task lists.
 // 7. Panel: a `changesQuery` (SPEC-CHG-02 per session, #254) is for the chat editor's session, with a
 //    rising number, at most `MAX_QUERY_GROUPS` groups of a turn ID, a flag and a page of 0 to
 //    `MAX_GROUP_PAGE`. The host builds the panel from the turns of its own history only; a turn of
@@ -160,9 +162,9 @@ export interface SenderContext {
    * Whether the review manager lists this change: the path in the changes of the session's turn
    * (SPEC-CHG-02, the rule of #16 for every webview message).
    */
-  hasChange?(sessionID: string, turn: string, path: string): boolean;
+  hasChange?(sessionID: string, turn: string, path: string, to?: string): boolean;
   /** Whether the turn is one of an answer the chat editor shows (Open all, SPEC-CHG-04). */
-  hasTurn?(sessionID: string, turn: string): boolean;
+  hasTurn?(sessionID: string, turn: string, to?: string): boolean;
 }
 
 /** A plausible ID of OpenCode (a message, a request, an inbox item): a string, not empty, not huge. */
@@ -419,10 +421,20 @@ export function parseWebviewMessage(raw: unknown): WebviewMessage | undefined {
           return undefined;
         }
         command.change = { turn: raw.change.turn, path: raw.change.path };
+        // A task result's row (#235): the task's last user turn.
+        if (raw.change.to !== undefined) {
+          if (!isId(raw.change.to)) return undefined;
+          command.change.to = raw.change.to;
+        }
       }
       if (raw.turn !== undefined) {
         if (!isId(raw.turn)) return undefined;
         command.turn = raw.turn;
+      }
+      // A task of several user turns (#235): only with `turn`.
+      if (raw.to !== undefined) {
+        if (!isId(raw.to) || command.turn === undefined) return undefined;
+        command.to = raw.to;
       }
       return command;
     }
@@ -532,6 +544,11 @@ export function parseWebviewMessage(raw: unknown): WebviewMessage | undefined {
         view: raw.view,
         seq: raw.seq,
       };
+      // A task result's row (#235): a `to` of the query's shape, checked against the summary.
+      if (raw.to !== undefined) {
+        if (!isQueryField(raw.to) || raw.call !== undefined) return undefined;
+        query.to = raw.to;
+      }
       if (raw.call === undefined) return query;
       const call = toolDiffCallOf(raw.call);
       return call ? { ...query, call } : undefined;
@@ -593,11 +610,12 @@ export function checkWebviewMessage(raw: unknown, sender: SenderContext): Checke
         const item = message.item !== undefined;
         // A path goes with the file link's command only (SPEC-CHAT-12).
         const path = message.path !== undefined;
-        // A change goes with Open diff only, a turn with Open all only (SPEC-CHG-04).
+        // A change goes with Open diff, Accept and Discard, and with Open file of a task result's row
+        // of a file no diff lists (#235, review 1); a turn with Open all only (SPEC-CHG-04).
         const change = message.change !== undefined;
         const turn = message.turn !== undefined;
         if (
-          (change && action.arg !== 'change') ||
+          (change && action.arg !== 'change' && action !== WEBVIEW_ACTIONS.openFile) ||
           (turn && action.arg !== 'turn') ||
           (item && action.arg !== 'item') ||
           (path && action.arg !== 'path') ||
@@ -666,14 +684,19 @@ export function checkWebviewMessage(raw: unknown, sender: SenderContext): Checke
       if (
         message.type === 'command' &&
         message.change !== undefined &&
-        sender.hasChange?.(message.sessionID, message.change.turn, message.change.path) !== true
+        sender.hasChange?.(
+          message.sessionID,
+          message.change.turn,
+          message.change.path,
+          message.change.to,
+        ) !== true
       ) {
         return { ok: false, reason: 'unknown-change' };
       }
       if (
         message.type === 'command' &&
         message.turn !== undefined &&
-        sender.hasTurn?.(message.sessionID, message.turn) !== true
+        sender.hasTurn?.(message.sessionID, message.turn, message.to) !== true
       ) {
         return { ok: false, reason: 'unknown-change' };
       }
@@ -704,7 +727,7 @@ export function checkWebviewMessage(raw: unknown, sender: SenderContext): Checke
       if (message.call !== undefined) return { ok: true, message };
       return isId(message.turn) &&
         isPath(message.path) &&
-        sender.hasChange?.(message.sessionID, message.turn, message.path) === true
+        sender.hasChange?.(message.sessionID, message.turn, message.path, message.to) === true
         ? { ok: true, message }
         : { ok: false, reason: 'unknown-change', query: message };
     case 'openLink':

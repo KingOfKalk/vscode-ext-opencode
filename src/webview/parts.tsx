@@ -25,6 +25,7 @@ import {
 import type { TurnMetrics } from '../chat/metrics';
 import { blockKey, domId } from './blocks';
 import { ChangesBlock } from './changes';
+import { TaskResultBlock } from './taskResult';
 import { Codicon } from './codicon';
 import { type ElementState, elementProps } from './elements';
 import { FILE_OF, Gap, Markdown, type MarkdownContext } from './markdown';
@@ -59,8 +60,10 @@ export interface PartsContext {
     args?: {
       block?: string;
       message?: string;
-      change?: { turn: string; path: string };
+      change?: { turn: string; path: string; to?: string };
       turn?: string;
+      to?: string;
+      path?: string;
     },
   ) => void;
   /**
@@ -805,6 +808,10 @@ export class MessageView extends Component<MessageViewProps> {
         {/* SPEC-CHG-02 (issue 228): the files the turn changed, by the footer of its answer. */}
         {message.changes && (
           <ChangesBlock messageID={message.id} changes={message.changes} context={context} />
+        )}
+        {/* SPEC-CHG-10 (issue 235): what the whole task changed, under its last answer. */}
+        {message.taskResult && (
+          <TaskResultBlock messageID={message.id} task={message.taskResult} context={context} />
         )}
       </article>
     );

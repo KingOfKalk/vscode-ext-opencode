@@ -14,8 +14,9 @@ export function postCommand(
     message?: string;
     path?: string;
     item?: string;
-    change?: { turn: string; path: string };
+    change?: { turn: string; path: string; to?: string };
     turn?: string;
+    to?: string;
   } = {},
 ): void {
   api.postMessage({ type: 'command', command: action.command, sessionID, ...args });

@@ -14,6 +14,11 @@
 //   its own. A file entry this version cannot read (a state it does not know, another shape) is
 //   written back as it came too, until this version sets that path; it counts for no cap and goes
 //   with its turn.
+// - Tasks (SPEC-CHG-06, -10, #235): `tasks: {[from]: {to?, at, done?: true}}`, one record per task
+//   of the session that has a user turn, keyed by its first user turn, written at its end; `done`
+//   once every file of it is resolved (with the write that resolves the last one). At most
+//   `MAX_REVIEW_TASKS`; the oldest (by `at`) go first. A task that started at or before
+//   `acceptedBefore` counts as done. A record this version cannot read is written back as it came.
 // - Every write goes through `MetadataWriter` (SPEC-CHG-11): read, change this key, keep every
 //   other one, also those of other clients, write the whole object, one write per session at a
 //   time. The states of one burst (Accept all of 1,000 files) are one write. Two windows or clients
@@ -27,6 +32,9 @@ export const REVIEW_KEY = 'vscodeExt.review';
 
 /** The review states keep at most this many entries (decision 5 of #16). */
 export const MAX_REVIEW_ENTRIES = 2_000;
+
+/** The review states keep at most this many task records per session (#235); the oldest go. */
+export const MAX_REVIEW_TASKS = 100;
 
 /** A turn ID or a path longer than this is not kept (a path of 4,096 is the usual OS limit). */
 const MAX_KEY_LENGTH = 4_096;
@@ -58,7 +66,26 @@ export interface StoredReview {
   otherTurns?: Json;
   /** An `acceptedBefore` this version ignores (later than now, not a number), written back as it came. */
   otherAcceptedBefore?: unknown;
+  /** The task records (#235), by their first user turn. */
+  tasks: Record<string, StoredTask>;
+  /** Task records this version cannot read, written back as they came. */
+  otherTasks?: Json;
 }
+
+/** The record of one task (SPEC-CHG-06, -10, #235), keyed by its first user turn (`from`). */
+export interface StoredTask {
+  /** Its last user turn, if it has more than one. */
+  to?: string;
+  /** When it ended (epoch ms). */
+  at: number;
+  /** Every file of it is resolved (accepted or discarded). */
+  done?: true;
+  /** The record's other keys (a later version's), written back as they came. */
+  rest?: Json;
+}
+
+/** A record to write: the whole of it (`rest` is kept from the one there), or null to remove it. */
+export type TaskPatch = Omit<StoredTask, 'rest'> | null;
 
 const isStored = (value: unknown): value is StoredState =>
   value === 'accepted' || value === 'discarded';
@@ -88,9 +115,12 @@ function restOf(raw: Json, known: readonly string[]): Json | undefined {
  */
 export function reviewOf(metadata: unknown, now: number = Date.now()): StoredReview {
   const raw = isRecord(metadata) ? metadata[REVIEW_KEY] : undefined;
-  const review: StoredReview = { turns: Object.create(null) as Record<string, StoredTurn> };
+  const review: StoredReview = {
+    turns: Object.create(null) as Record<string, StoredTurn>,
+    tasks: Object.create(null) as Record<string, StoredTask>,
+  };
   if (!isRecord(raw)) return review;
-  const rest = restOf(raw, ['turns', 'acceptedBefore']);
+  const rest = restOf(raw, ['turns', 'acceptedBefore', 'tasks']);
   if (rest) review.rest = rest;
   const before = num(raw.acceptedBefore);
   if (before !== undefined && Number.isFinite(before) && before <= now) {
@@ -98,6 +128,7 @@ export function reviewOf(metadata: unknown, now: number = Date.now()): StoredRev
   } else if (raw.acceptedBefore !== undefined) {
     review.otherAcceptedBefore = raw.acceptedBefore;
   }
+  if (isRecord(raw.tasks)) readTasks(raw.tasks, review);
   if (!isRecord(raw.turns)) return review;
   for (const [turnID, turn] of Object.entries(raw.turns)) {
     if (!isKey(turnID)) continue;
@@ -124,6 +155,40 @@ export function reviewOf(metadata: unknown, now: number = Date.now()): StoredRev
     review.turns[turnID] = stored;
   }
   return review;
+}
+
+/** The task records of a review object: those this version reads, the others kept as they came. */
+function readTasks(raw: Json, review: StoredReview): void {
+  for (const [from, task] of Object.entries(raw)) {
+    if (!isKey(from)) continue;
+    const at = isRecord(task) ? num(task.at) : undefined;
+    const to = isRecord(task) ? task.to : undefined;
+    const done = isRecord(task) ? task.done : undefined;
+    if (
+      !isRecord(task) ||
+      at === undefined ||
+      !Number.isFinite(at) ||
+      (to !== undefined && (typeof to !== 'string' || !isKey(to))) ||
+      (done !== undefined && done !== true)
+    ) {
+      review.otherTasks ??= {};
+      review.otherTasks[from] = task;
+      continue;
+    }
+    const stored: StoredTask = { at };
+    if (typeof to === 'string') stored.to = to;
+    if (done === true) stored.done = true;
+    const rest = restOf(task, ['to', 'at', 'done']);
+    if (rest) stored.rest = rest;
+    review.tasks[from] = stored;
+  }
+}
+
+/** Whether a task counts as done: its record says so, or it ended at or before `acceptedBefore`. */
+export function taskDone(review: StoredReview, task: StoredTask): boolean {
+  return (
+    task.done === true || (review.acceptedBefore !== undefined && task.at <= review.acceptedBefore)
+  );
 }
 
 /**
@@ -162,20 +227,72 @@ const turnJson = (turn: StoredTurn): Json => ({
   ]),
 });
 
+const taskJson = (task: StoredTask): Json => {
+  const json: Json = { ...task.rest };
+  if (task.to !== undefined) json.to = task.to;
+  json.at = task.at;
+  if (task.done) json.done = true;
+  return json;
+};
+
+/**
+ * The task records with `patches` (#235): each record replaced (its unknown keys kept) or removed
+ * (null), then at most `MAX_REVIEW_TASKS`, the oldest by `at` (then ID) first, never one of
+ * `patches`. Undefined if nothing changes.
+ */
+function patchedTasks(
+  tasks: Record<string, StoredTask>,
+  patches: ReadonlyMap<string, TaskPatch>,
+): Map<string, StoredTask> | undefined {
+  const next = new Map(Object.entries(tasks));
+  let changed = false;
+  for (const [from, patch] of patches) {
+    if (!isKey(from) || (patch?.to !== undefined && !isKey(patch.to))) continue;
+    const was = next.get(from);
+    if (patch === null) {
+      if (was) {
+        next.delete(from);
+        changed = true;
+      }
+      continue;
+    }
+    const task: StoredTask = { at: patch.at };
+    if (patch.to !== undefined) task.to = patch.to;
+    // The same task recorded again (another window) stays done (review 1, M1).
+    if (patch.done || (was?.done === true && was.to === patch.to)) task.done = true;
+    if (was?.rest) task.rest = was.rest;
+    if (was && was.at === task.at && was.to === task.to && was.done === task.done) continue;
+    next.set(from, task);
+    changed = true;
+  }
+  if (next.size > MAX_REVIEW_TASKS) {
+    const order = [...next].sort(([a, x], [b, y]) => x.at - y.at || (a < b ? -1 : 1));
+    for (const [from] of order) {
+      if (next.size <= MAX_REVIEW_TASKS) break;
+      if (patches.has(from)) continue;
+      next.delete(from);
+      changed = true;
+    }
+  }
+  return changed ? next : undefined;
+}
+
 /**
  * The metadata with new review states: `changes` by turn ID, each path set (`unreviewed` removes
- * its entry), trimmed to `MAX_REVIEW_ENTRIES`. Every other key is kept, also those of other
- * clients and those of the review object and its turns that this version does not know. Undefined
- * if nothing changes (no write).
+ * its entry), trimmed to `MAX_REVIEW_ENTRIES`, and the task records of `tasks` (#235). Every other
+ * key is kept, also those of other clients and those of the review object and its turns that this
+ * version does not know. Undefined if nothing changes (no write).
  */
 export function withStates(
   metadata: Json,
   changes: ReadonlyMap<string, TurnStates>,
   now: number = Date.now(),
+  tasks: ReadonlyMap<string, TaskPatch> = new Map(),
 ): Json | undefined {
   const review = reviewOf(metadata, now);
   const turns = new Map(Object.entries(review.turns));
-  let changed = false;
+  const records = patchedTasks(review.tasks, tasks);
+  let changed = records !== undefined;
   for (const [turnID, update] of changes) {
     if (!isKey(turnID)) continue;
     const turn = turns.get(turnID) ?? {
@@ -210,6 +327,13 @@ export function withStates(
       ...Object.fromEntries([...trimmed.turns].map(([id, turn]) => [id, turnJson(turn)])),
     },
   };
+  const kept = records ?? new Map(Object.entries(review.tasks));
+  if (kept.size > 0 || review.otherTasks !== undefined) {
+    next.tasks = {
+      ...review.otherTasks,
+      ...Object.fromEntries([...kept].map(([from, task]) => [from, taskJson(task)])),
+    };
+  }
   if (trimmed.acceptedBefore !== undefined) next.acceptedBefore = trimmed.acceptedBefore;
   // An `acceptedBefore` this version ignores is another client's: it stays as it came.
   else if (review.otherAcceptedBefore !== undefined) {
@@ -267,13 +391,23 @@ function trim(
   return before === undefined ? { turns } : { turns, acceptedBefore: before };
 }
 
+/** What one write of a session carries: states by turn, and task records (#235). */
+interface PendingWrite {
+  turns: Map<string, TurnStates>;
+  tasks: Map<string, TaskPatch>;
+}
+
 /**
- * Writes review states, one write per session and burst: the states set while a write of the
- * session waits for its turn in the `MetadataWriter` go with it.
+ * Writes review states, one write per session and burst: the states and task records set while a
+ * write of the session waits for its turn in the `MetadataWriter` go with it. `finish` (the task
+ * summary, #235) may add to the metadata of a write that changes something: the `done` of a task
+ * whose last file the write resolves goes with it.
  */
 export class ReviewStates {
-  private readonly pending = new Map<string, Map<string, TurnStates>>();
+  private readonly pending = new Map<string, PendingWrite>();
   private readonly queued = new Map<string, Promise<void>>();
+  /** Called with the metadata a write is about to send; returns it with more, or undefined. */
+  finish: ((sessionID: string, metadata: Json) => Json | undefined) | undefined;
 
   constructor(private readonly writer: Pick<MetadataWriter, 'update'>) {}
 
@@ -287,16 +421,32 @@ export class ReviewStates {
     at: number,
     files: ReadonlyMap<string, ReviewState>,
   ): Promise<void> {
-    let session = this.pending.get(sessionID);
-    if (!session) {
-      session = new Map();
-      this.pending.set(sessionID, session);
-    }
-    const turn = session.get(turnID);
-    session.set(turnID, {
+    const session = this.pendingOf(sessionID);
+    const turn = session.turns.get(turnID);
+    session.turns.set(turnID, {
       at: turn?.at ?? at,
       files: new Map([...(turn?.files ?? []), ...files]),
     });
+    return this.write(sessionID);
+  }
+
+  /** Writes task records (#235): each replaced, or removed (null). Resolves as `set`. */
+  setTasks(sessionID: string, tasks: ReadonlyMap<string, TaskPatch>): Promise<void> {
+    const session = this.pendingOf(sessionID);
+    for (const [from, patch] of tasks) session.tasks.set(from, patch);
+    return this.write(sessionID);
+  }
+
+  private pendingOf(sessionID: string): PendingWrite {
+    let session = this.pending.get(sessionID);
+    if (!session) {
+      session = { turns: new Map(), tasks: new Map() };
+      this.pending.set(sessionID, session);
+    }
+    return session;
+  }
+
+  private write(sessionID: string): Promise<void> {
     const queued = this.queued.get(sessionID);
     if (queued) return queued;
     const write = this.writer.update(sessionID, (metadata) => {
@@ -304,7 +454,10 @@ export class ReviewStates {
       this.queued.delete(sessionID);
       const taken = this.pending.get(sessionID);
       this.pending.delete(sessionID);
-      return taken ? withStates(metadata, taken) : undefined;
+      if (!taken) return undefined;
+      const next = withStates(metadata, taken.turns, Date.now(), taken.tasks);
+      if (next === undefined) return undefined;
+      return this.finish?.(sessionID, next) ?? next;
     });
     this.queued.set(sessionID, write);
     // A write that failed before its change ran (not connected) takes its states along.

@@ -21,6 +21,7 @@ import type {
   ViewSlashCommand,
   ViewTool,
   ViewToolFile,
+  ViewTaskResult,
   ViewTurnChanges,
 } from '../../src/chat/protocol';
 import { MAX_CONTEXT_ITEMS, MAX_PROMPT_LENGTH, PROTOCOL } from '../../src/chat/protocol';
@@ -3829,6 +3830,110 @@ export const PANEL_GROUPS: ViewChangesGroup[] = [
  * header, the panel reading, three groups (one reverted, one running) with "Load earlier
  * messages", a group of 2,345 files on its second page, and no changes while older messages load.
  */
+/** A task of two user turns whose result shows under msg_t4 (SPEC-CHG-10, #235). */
+export const taskTurns = (task: Partial<ViewTaskResult> = {}) => [
+  user('msg_t1', 'Fix the build config.'),
+  {
+    id: 'msg_t2',
+    role: 'assistant' as const,
+    parts: [{ kind: 'text' as const, text: 'Fixed it.', state: 'done' as const }],
+  },
+  user('msg_t3', 'Now the tests.'),
+  {
+    id: 'msg_t4',
+    role: 'assistant' as const,
+    parts: [{ kind: 'text' as const, text: 'The tests pass.', state: 'done' as const }],
+    taskResult: {
+      from: 'msg_t1',
+      to: 'msg_t3',
+      state: 'ready' as const,
+      files: CHANGED_FILES,
+      unresolved: 4,
+      ...task,
+    },
+  },
+];
+
+const taskResult: Fixture = {
+  name: 'task-result',
+  steps: [
+    {
+      label: 'the result of a task: its files, a file a subagent changed after it, Accept all',
+      message: init({
+        messages: taskTurns({
+          unlisted: [{ path: 'generated/api-client/index.ts', state: 'unreviewed' }],
+          unresolved: 5,
+        }),
+      }),
+      shows: async (page) => {
+        await expect(page.locator('[data-oc-id="chat.task-result"]')).toHaveAttribute(
+          'data-oc-state',
+          'ready',
+        );
+        await expect(page.locator('[data-oc-id="chat.task-unlisted"]')).toHaveCount(1);
+        await expect(page.locator('[data-oc-id="chat.task-accept-all"]')).toBeVisible();
+      },
+    },
+    {
+      label: '1,000 files and more: 50 rows, Show all, the note of the files past them',
+      message: init({
+        messages: taskTurns({
+          files: Array.from({ length: 1000 }, (_, index) =>
+            changedFile(`src/generated/file-${String(index)}.ts`),
+          ),
+          moreChanges: 40,
+          unresolved: 1040,
+        }),
+      }),
+      shows: async (page) => {
+        await expect(page.locator('[data-oc-id="chat.change"]')).toHaveCount(50);
+        await expect(
+          page.locator('[data-oc-id="chat.task-note"][data-oc-state="more"]'),
+        ).toBeVisible();
+      },
+    },
+    {
+      label: 'everything reviewed: Accept all off; the agent works: Discard all off',
+      message: init({
+        messages: taskTurns({
+          files: [changedFile('src/a.ts', { state: 'accepted' })],
+          unresolved: 0,
+        }),
+        session: session({ busy: true }),
+      }),
+      shows: async (page) => {
+        await expect(page.locator('[data-oc-id="chat.task-accept-all"]')).toHaveAttribute(
+          'data-oc-state',
+          'done',
+        );
+        await expect(page.locator('[data-oc-id="chat.task-discard-all"]')).toHaveAttribute(
+          'data-oc-state',
+          'busy',
+        );
+      },
+    },
+    {
+      label: 'a task that changed no file',
+      message: init({ messages: taskTurns({ files: [], unresolved: 0 }) }),
+      shows: async (page) => {
+        await expect(
+          page.locator('[data-oc-id="chat.task-note"][data-oc-state="none"]'),
+        ).toBeVisible();
+      },
+    },
+    {
+      label: 'a staged revert took the task back: dimmed, no review',
+      message: init({ messages: taskTurns({ reverted: true }) }),
+      shows: async (page) => {
+        await expect(page.locator('[data-oc-id="chat.task-result"]')).toHaveAttribute(
+          'data-oc-state',
+          'reverted',
+        );
+      },
+    },
+  ],
+};
+
 const changesPanel: Fixture = {
   name: 'changes-panel',
   steps: [
@@ -4125,5 +4230,6 @@ export const FIXTURES: Fixture[] = [
   modelList,
   changes,
   changesPanel,
+  taskResult,
   toolDiffs,
 ];

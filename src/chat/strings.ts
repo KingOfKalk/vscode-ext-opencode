@@ -416,6 +416,20 @@ export function chatStrings(t: Translate): ChatStrings {
       discard: t('Discard'),
       useRevert: t('Use Revert to before this message'),
       stopToDiscard: t('Stop the agent first to discard.'),
+      // The task result (SPEC-CHG-10, #235).
+      task: {
+        title: t('Task result'),
+        heading: t('Task result: {0}, {1} to review', '{0}', '{1}'),
+        headingReverted: t('Task result: {0}, reverted', '{0}'),
+        files: { one: t('{0} file changed', '{0}'), other: t('{0} files changed', '{0}') },
+        none: t('No files changed.'),
+        acceptAll: t('Accept all'),
+        discardAll: t('Discard all'),
+        unlisted: t(
+          'Changed after a subagent’s result: Discard is not offered here. Use Revert to before this message.',
+        ),
+        openFile: t('Open file'),
+      },
       // The session's changes panel (SPEC-CHG-02 per session, #254).
       panel: {
         button: t('Changes ({0})', '{0}'),

@@ -19,6 +19,7 @@
 import {
   type ChangesStrings,
   SHOWN_CHANGES,
+  splitRange,
   type ViewChange,
   type ViewTurnChanges,
   WEBVIEW_ACTIONS,
@@ -41,6 +42,14 @@ export { SHOWN_CHANGES };
  */
 export const CHANGE_OF = new WeakMap<Element, { turn: string; path: string }>();
 export const TURN_OF = new WeakMap<Element, string>();
+
+/**
+ * The change a command names: `{turn, path}`, and for a task result's row (issue 235), whose turn
+ * is the task's key (`rangeKey`), the task's last user turn as `to`.
+ */
+export function changeRef(turn: string, path: string): { turn: string; path: string; to?: string } {
+  return { ...splitRange(turn), path };
+}
 
 /** Why Open diff of a change is disabled, if it is: a binary file, or no content before it. */
 export function openDiffBlock(change: ViewChange): 'binary' | 'no-before' | undefined {
@@ -75,7 +84,7 @@ export function OpenDiffButton({
         : strings.openDiff;
   const run = () => {
     if (blocked !== undefined) return;
-    context.command(WEBVIEW_ACTIONS.openDiff, { change: { turn, path: change.path } });
+    context.command(WEBVIEW_ACTIONS.openDiff, { change: changeRef(turn, change.path) });
   };
   return bar ? (
     <button
@@ -148,7 +157,7 @@ export function ReviewButtons({
         : blocked === 'busy'
           ? (strings.stopToDiscard ?? strings.discard)
           : strings.discard;
-  const ref = { turn, path: change.path };
+  const ref = changeRef(turn, change.path);
   return (
     <>
       {change.state !== 'discarded' && (

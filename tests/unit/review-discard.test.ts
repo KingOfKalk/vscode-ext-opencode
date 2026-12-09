@@ -737,6 +737,59 @@ describe('ReviewActions.discard (SPEC-CHG-05)', () => {
     expect(s.ui.infos[0]?.message).toBe('Discarded the changes to 30 files. Undo puts them back.');
   });
 
+  describe('Discard all of a task result (#235): a batch', () => {
+    it('skips a conflict and unsaved changes without asking, one note, one state write, one message naming 3', async () => {
+      const s = setup();
+      modified(s, 'src/a.ts');
+      // The user changed the agent's line: a conflict, skipped, not asked about.
+      modified(s, 'src/b.ts');
+      s.files.disk.set('/ws/src/b.ts', 'mine\n');
+      // Unsaved changes: skipped.
+      modified(s, 'src/c.ts');
+      s.files.dirty.add('/ws/src/c.ts');
+      await s.actions.discard(
+        'ses_a',
+        ['src/a.ts', 'src/b.ts', 'src/c.ts'].map((path) => ({ turn: 'msg_u1', path })),
+        { batch: { skipped: ['img/logo.png', 'docs/latin1.txt'] } },
+      );
+      expect(s.ui.confirms).toEqual([]);
+      expect(s.ui.warnings).toEqual([]);
+      expect(s.files.disk.get('/ws/src/a.ts')).toBe('old\n');
+      expect(s.files.disk.get('/ws/src/b.ts')).toBe('mine\n');
+      expect(s.notes).toHaveLength(1);
+      expect(s.states).toEqual([{ turn: 'msg_u1', files: new Map([['src/a.ts', 'discarded']]) }]);
+      expect(s.ui.infos.map((info) => info.message)).toEqual([
+        '1 file discarded, 4 not discarded: logo.png, latin1.txt, b.ts and 1 more. Undo puts them back.',
+      ]);
+    });
+
+    it('1,000 files: one note naming 50 and "and 950 more", one state write', async () => {
+      const s = setup();
+      const refs = Array.from({ length: 1000 }, (_, index) => ({
+        turn: 'msg_u1',
+        path: `f${String(index)}.ts`,
+      }));
+      for (const ref of refs) modified(s, ref.path);
+      await s.actions.discard('ses_a', refs, { batch: { skipped: [] } });
+      expect(s.notes).toHaveLength(1);
+      expect(s.notes[0]?.body.text).toContain('and 950 more');
+      expect(s.states).toHaveLength(1);
+      expect(s.ui.infos.map((info) => info.message)).toEqual([
+        '1000 files discarded. Undo puts them back.',
+      ]);
+    });
+
+    it('nothing could be discarded: only the message, no note, no state', async () => {
+      const s = setup();
+      await s.actions.discard('ses_a', [], { batch: { skipped: ['img/logo.png'] } });
+      expect(s.notes).toEqual([]);
+      expect(s.states).toEqual([]);
+      expect(s.ui.infos.map((info) => info.message)).toEqual([
+        '0 files discarded, 1 not discarded: logo.png.',
+      ]);
+    });
+  });
+
   it('while the session or a subagent works, or not connected: nothing read or written', async () => {
     const s = setup();
     modified(s, 'a.ts');

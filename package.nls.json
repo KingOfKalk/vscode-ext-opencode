@@ -29,6 +29,8 @@
   "command.review.openAll.title": "Open All Changed Files in Diff Editor",
   "command.review.accept.title": "Accept Changed File",
   "command.review.discard.title": "Discard Changed File",
+  "command.review.acceptAll.title": "Accept All Changes of the Task",
+  "command.review.discardAll.title": "Discard All Changes of the Task",
   "command.review.showChanges.title": "Show or Hide the Session's Changes",
   "command.chat.loadOlder.title": "Load Earlier Messages",
   "command.chat.jumpToLatest.title": "Jump to Latest",

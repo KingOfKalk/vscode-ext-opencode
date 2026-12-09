@@ -191,6 +191,13 @@ export type ViewConnectionState = ConnectionState | 'restricted';
  * the turns of the history the chat editor shows. Saved state is unchanged. Review 1 of #254 added
  * `ChangesGroupQuery.all`, `ViewChangesGroup.unloaded`, `ViewChangesPage.cut`, four panel strings
  * and the element `chat.changes-group-show-all` (of `showAll`), all optional.
+ * Still 4 with the task result (#235, unreleased 4): `ViewMessage.taskResult` (`ViewTaskResult`,
+ * `ViewUnlistedChange`), `ChangesStrings.task`, the `to` of `CommandMessage`, of its `change`, of
+ * `DiffQueryMessage` and of `DiffMessage`, the actions `acceptAll` and `discardAll` and the elements
+ * of the block (SPEC-CHG-06, -10, FR-CHG-10, -11, -16). All of them are optional or new: a webview
+ * shows the block only where its host sent it and the strings, so an older host never gets a `to`;
+ * an older webview ignores `taskResult`, whose message then shows no list of its own. The host
+ * takes a `to` only for a task its summary recorded. Saved state is unchanged.
  * Still 4 with the chips of a sent message (`ViewMessage.context`, `ViewChip`; SPEC-CHAT-09,
  * FR-CTX-05, #195, unreleased 4): optional, set only for a user message that went with files,
  * folders, lines or agents. A webview shows the read-only row only where its host sent the field,
@@ -198,6 +205,23 @@ export type ViewConnectionState = ConnectionState | 'restricted';
  * name nothing to act on. Saved state is unchanged.
  */
 export const PROTOCOL = 4;
+
+/**
+ * The key of a task's rows when it spans several user turns (#235): its first and last user turn.
+ * The host builds it only for a task its summary recorded; the webview keys its diffs by it. No
+ * OpenCode ID holds the separator.
+ */
+export const RANGE_SEPARATOR = '\u0001';
+
+/** The rows' key of a task: `from` alone, or `from` and `to` (several user turns). */
+export const rangeKey = (from: string, to?: string): string =>
+  to === undefined ? from : `${from}${RANGE_SEPARATOR}${to}`;
+
+/** The turn and the `to` of a rows' key (`rangeKey`): `to` only for a range. */
+export function splitRange(key: string): { turn: string; to?: string } {
+  const at = key.indexOf(RANGE_SEPARATOR);
+  return at < 0 ? { turn: key } : { turn: key.slice(0, at), to: key.slice(at + 1) };
+}
 
 /**
  * What happens to the held messages when the user sends while some are held (SPEC-CHAT-07,
@@ -750,6 +774,36 @@ export interface ChangesStrings {
    * "Changes" button and no link from an answer's note.
    */
   panel?: ChangesPanelStrings;
+  /**
+   * The task result (SPEC-CHG-10, #235). Never set (an older host): no block, and the webview never
+   * posts Accept all or Discard all.
+   */
+  task?: TaskResultStrings;
+}
+
+/** The texts of the task result (SPEC-CHG-10, FR-CHG-10, -11; #235). */
+export interface TaskResultStrings {
+  /** "Task result": the heading while the task's files are read (no count yet). */
+  title: string;
+  /** "Task result: {0}, {1} to review": the heading, {0} the files (`files`), {1} the unresolved. */
+  heading: string;
+  /** "Task result: {0}, reverted": the heading of a task a staged revert took back. */
+  headingReverted: string;
+  /** "{0} file changed" and "{0} files changed". */
+  files: Plural;
+  /** "No files changed.": a task whose turns changed no file. */
+  none: string;
+  /** "Accept all": every file of the task not reviewed yet (`opencode.review.acceptAll`). */
+  acceptAll: string;
+  /** "Discard all": every file of the task that can be discarded (`opencode.review.discardAll`). */
+  discardAll: string;
+  /**
+   * "Changed after a subagent's result: Discard is not offered here. Use Revert to before this
+   * message.": the note of the rows no diff lists (a root turn started by a subagent's result).
+   */
+  unlisted: string;
+  /** "Open file": the file of such a row in an editor (`opencode.chat.openFile`). */
+  openFile: string;
 }
 
 /** The texts of the session's changes panel (SPEC-CHG-02 per session, FR-CHG-01; #254). */
@@ -1762,6 +1816,45 @@ export interface ViewMessage {
   step?: ViewStep;
   /** The last message of an answer whose turn changed files: the turn's changes (SPEC-CHG-02). */
   changes?: ViewTurnChanges;
+  /**
+   * The last assistant message of a task of the root session: the task result (SPEC-CHG-10,
+   * #235). It takes the place of the message's own `changes`: no file is listed twice.
+   */
+  taskResult?: ViewTaskResult;
+}
+
+/**
+ * The result of a task (SPEC-CHG-10, FR-CHG-10, -11; #235): the combined changes of its root turns,
+ * in OpenCode's path order. One user turn: that turn's changes (`from`); several: the range from the
+ * first to the last user turn (`to`), read as one diff. Rows key their diffs and commands by
+ * `rangeKey(from, to)`.
+ */
+export interface ViewTaskResult {
+  /** The first user turn of the task. */
+  from: string;
+  /** The last user turn, if the task has more than one. */
+  to?: string;
+  state: ViewChangesState;
+  /** At most `MAX_VIEW_CHANGES`, with their review states as the task counts them. */
+  files: ViewChange[];
+  /** How many more files the task changed. */
+  moreChanges?: number;
+  /**
+   * Files a root turn started by a subagent's result changed after `to` (the store's index), that
+   * no diff of the task lists: Accept and Open file only. With `files` at most `MAX_VIEW_CHANGES`.
+   */
+  unlisted?: ViewUnlistedChange[];
+  /** How many files of the task are not reviewed yet, also those past the rows. */
+  unresolved: number;
+  /** A staged revert took the task's first turn back (SPEC-CHG-07): shown dimmed, no review. */
+  reverted?: true;
+}
+
+/** A file of a task that no diff lists (`ViewTaskResult.unlisted`). */
+export interface ViewUnlistedChange {
+  /** Relative to the Git root, as OpenCode names it. */
+  path: string;
+  state: ViewReviewState;
 }
 
 /** What a change did to its file (`FileDiff.status`); a rename is a `deleted` plus an `added`. */
@@ -2013,6 +2106,8 @@ export interface AddDraftMessage {
  * command with its change or its turn (SPEC-CHG-04, #232); nothing has the focus, nothing opens.
  * `showChanges`: the session's changes panel opens, or closes if it is open; with `block`
  * (`<turn>/page/<n>`) it opens, or stays open, at that turn's group and page (SPEC-CHG-02, #254).
+ * `acceptAll`, `discardAll`: the task result that has the focus posts its command with its task
+ * (SPEC-CHG-10, #235); nothing has the focus, nothing happens.
  */
 export type WebviewRunAction =
   | 'copyCode'
@@ -2040,7 +2135,9 @@ export type WebviewRunAction =
   | 'openAll'
   | 'accept'
   | 'discard'
-  | 'showChanges';
+  | 'showChanges'
+  | 'acceptAll'
+  | 'discardAll';
 
 /**
  * A command of the webview ran (`opencode.chat.*`, `opencode.pending.*`, from a button, the
@@ -2235,6 +2332,8 @@ export interface DiffMessage {
   protocol: number;
   seq: number;
   turn: string;
+  /** The task's last user turn, as the query named it (#235). */
+  to?: string;
   path: string;
   /** The view of the patch: `compact` also when the whole file was asked for but is `truncated`. */
   view: DiffView;
@@ -2382,9 +2481,14 @@ export interface CommandMessage {
    * Open diff (SPEC-CHG-04): the change by its turn and its path; the review manager must list it
    * for the chat editor's session, in a turn of an answer the chat editor shows (as a `diffQuery`).
    */
-  change?: { turn: string; path: string };
+  change?: { turn: string; path: string; to?: string };
   /** Open all (SPEC-CHG-04): the turn of an answer the chat editor shows. */
   turn?: string;
+  /**
+   * Open all, Accept all and Discard all of a task result, and its rows' `change` (#235): the
+   * task's last user turn, `turn` its first. The host takes it only for a task its summary recorded.
+   */
+  to?: string;
 }
 
 /**
@@ -2530,6 +2634,11 @@ export interface DiffQueryMessage {
   type: 'diffQuery';
   sessionID: string;
   turn: string;
+  /**
+   * A task result's row (#235): the task's last user turn, `turn` its first. The host answers only
+   * for a task its summary recorded and a path its combined set lists.
+   */
+  to?: string;
   path: string;
   view: DiffView;
   seq: number;
@@ -2719,10 +2828,32 @@ export const WEBVIEW_ACTIONS = {
    */
   openAll: {
     command: COMMANDS.reviewOpenAll,
-    elements: ['chat.changes-open-all', 'chat.changes-group-open-all'],
+    elements: ['chat.changes-open-all', 'chat.changes-group-open-all', 'chat.task-open-all'],
     needsSession: true,
     arg: 'turn',
     run: 'openAll',
+  },
+  /**
+   * Accept all of a task result (SPEC-CHG-10, FR-CHG-11, #235): the task goes along (`turn`, and
+   * `to` for several user turns); the host accepts only for a task its summary recorded.
+   */
+  acceptAll: {
+    command: COMMANDS.reviewAcceptAll,
+    elements: ['chat.task-accept-all'],
+    needsSession: true,
+    arg: 'turn',
+    run: 'acceptAll',
+  },
+  /**
+   * Discard all of a task result (SPEC-CHG-10, FR-CHG-11, decision 7 of #16): a modal names the
+   * count first; files that conflict, have unsaved changes or that Revert must restore are skipped.
+   */
+  discardAll: {
+    command: COMMANDS.reviewDiscardAll,
+    elements: ['chat.task-discard-all'],
+    needsSession: true,
+    arg: 'turn',
+    run: 'discardAll',
   },
   /**
    * Accept of a change row (SPEC-CHG-05, FR-CHG-03): the change goes along; the host sets the state
@@ -2944,11 +3075,13 @@ export const WEBVIEW_ACTIONS = {
   },
   /**
    * A file link of an answer or a tool row (SPEC-CHAT-12): the host checks the path again and
-   * opens the file beside the chat editor. From the Command Palette: the focused file link.
+   * opens the file beside the chat editor. Open file of a task result's row no diff lists sends its
+   * `change` instead: the host opens that path under the Git root (#235). From the Command
+   * Palette: the focused file link.
    */
   openFile: {
     command: COMMANDS.chatOpenFile,
-    elements: ['chat.file-link', 'chat.tool-file-link'],
+    elements: ['chat.file-link', 'chat.tool-file-link', 'chat.task-open-file'],
     needsSession: false,
     arg: 'path',
     run: 'openFile',

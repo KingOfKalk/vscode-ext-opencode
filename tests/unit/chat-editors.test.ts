@@ -42,6 +42,7 @@ import {
   type SessionChangesMessage,
   type ViewChange,
   type ViewTool,
+  type ViewTaskResult,
   type ViewTurnChanges,
 } from '../../src/chat/protocol';
 import { COMMANDS } from '../../src/ids';
@@ -5645,6 +5646,7 @@ describe('ChatEditors', () => {
       diffOpener?: ConstructorParameters<typeof ChatEditors>[0]['diffs'],
       reviewActions?: ConstructorParameters<typeof ChatEditors>[0]['reviewActions'],
       withPanel = false,
+      tasks?: ConstructorParameters<typeof ChatEditors>[0]['tasks'],
     ) => {
       editors.dispose();
       editors = new ChatEditors({
@@ -5656,6 +5658,7 @@ describe('ChatEditors', () => {
         start,
         ...(diffOpener ? { diffs: diffOpener } : {}),
         ...(reviewActions ? { reviewActions } : {}),
+        ...(tasks ? { tasks } : {}),
         review: {
           viewChanges: (sessionID, turn) => lists.get(`${sessionID} ${turn}`),
           ...(withPanel
@@ -6405,6 +6408,321 @@ describe('ChatEditors', () => {
       expect(changes?.discard).toBeUndefined();
       expect(changes?.useRevert).toBeUndefined();
       expect(changes?.stopToDiscard).toBeUndefined();
+    });
+
+    describe('the task result (SPEC-CHG-10, #235)', () => {
+      const KEY = 'msg_1\u0001msg_5';
+      let tasksChanged: ((sessionID: string, key?: string) => void) | undefined;
+      let view: ViewTaskResult;
+      const tasks = {
+        placements: vi.fn(
+          () => new Map([['msg_6', { task: { from: 'msg_1', to: 'msg_5', at: 1 }, key: KEY }]]),
+        ),
+        view: vi.fn<(...args: unknown[]) => ViewTaskResult>(() => view),
+        has: (sessionID: string, from: string, to: string) =>
+          sessionID === 'ses_a' && from === 'msg_1' && to === 'msg_5',
+        acceptAll: vi.fn<(...args: unknown[]) => Promise<void>>(() => Promise.resolve()),
+        discardAll: vi.fn<(...args: unknown[]) => Promise<void>>(() => Promise.resolve()),
+        forget: vi.fn<(sessionID: string) => void>(),
+        onDidChange: (listener: (sessionID: string, key?: string) => void) => {
+          tasksChanged = listener;
+          return { dispose: () => (tasksChanged = undefined) };
+        },
+      };
+      const actions = {
+        accept: vi.fn<(...args: unknown[]) => Promise<void>>(() => Promise.resolve()),
+        discard: vi.fn<(...args: unknown[]) => Promise<void>>(() => Promise.resolve()),
+      };
+      let chat: FakeWebviewPanel;
+      const command = (extra: Record<string, unknown>) =>
+        chat.receive({ type: 'command', sessionID: 'ses_a', ...extra });
+
+      beforeEach(async () => {
+        view = {
+          from: 'msg_1',
+          to: 'msg_5',
+          state: 'ready',
+          files: [row('src/a.ts')],
+          unresolved: 1,
+        };
+        lists.set(`ses_a ${KEY}`, turnOf([row('src/a.ts')], { turn: KEY }));
+        lists.set('ses_a msg_5', turnOf([row('src/b.ts')], { turn: 'msg_5' }));
+        make(undefined, actions, false, tasks);
+        await openers.open('ses_a');
+        chat = mock.panels.at(-1) as FakeWebviewPanel;
+        chat.receive({ type: 'ready' });
+      });
+
+      it("shows under its last answer in place of that answer's own list; the other answers keep theirs", () => {
+        const messages = inits(chat).at(-1)?.messages ?? [];
+        const last = messages.find((message) => message.id === 'msg_6');
+        expect(last?.taskResult).toEqual(view);
+        expect(last?.changes).toBeUndefined();
+        expect(messages.find((message) => message.id === 'msg_3')?.changes).toBeDefined();
+        expect(inits(chat).at(-1)?.strings.changes?.task?.acceptAll).toBe('Accept all');
+      });
+
+      it("is sent again when the session's tasks change, only that answer", () => {
+        const before = patches(chat).length;
+        view = { ...view, unresolved: 0, files: [row('src/a.ts', { state: 'accepted' })] };
+        tasksChanged?.('ses_a');
+        vi.advanceTimersByTime(PATCH_INTERVAL_MS);
+        const sent = patches(chat)
+          .slice(before)
+          .flatMap((patch) => patch.messages ?? []);
+        expect(sent.map((message) => message.id)).toEqual(['msg_6']);
+        expect(sent[0]?.taskResult?.unresolved).toBe(0);
+      });
+
+      it('a row, Accept all and Discard all of a recorded task run their commands with the task; any other runs nothing', async () => {
+        const ran = () =>
+          mock.executed.filter(([id]) =>
+            [
+              COMMANDS.reviewAccept,
+              COMMANDS.reviewAcceptAll,
+              COMMANDS.reviewDiscardAll,
+              COMMANDS.reviewOpenAll,
+            ].includes(id as never),
+          );
+        command({
+          command: COMMANDS.reviewAccept,
+          change: { turn: 'msg_1', path: 'src/a.ts', to: 'msg_5' },
+        });
+        command({ command: COMMANDS.reviewAcceptAll, turn: 'msg_1', to: 'msg_5' });
+        command({ command: COMMANDS.reviewDiscardAll, turn: 'msg_1', to: 'msg_5' });
+        command({ command: COMMANDS.reviewOpenAll, turn: 'msg_1', to: 'msg_5' });
+        // A task the summary did not record, a path it does not list.
+        command({ command: COMMANDS.reviewAcceptAll, turn: 'msg_1', to: 'msg_3' });
+        command({
+          command: COMMANDS.reviewAccept,
+          change: { turn: 'msg_1', path: 'src/z.ts', to: 'msg_5' },
+        });
+        await settle();
+        expect(ran()).toEqual([
+          [COMMANDS.reviewAccept, 'ses_a', { turn: 'msg_1', path: 'src/a.ts', to: 'msg_5' }],
+          [COMMANDS.reviewAcceptAll, 'ses_a', { turn: 'msg_1', to: 'msg_5' }],
+          [COMMANDS.reviewDiscardAll, 'ses_a', { turn: 'msg_1', to: 'msg_5' }],
+          [COMMANDS.reviewOpenAll, 'ses_a', { turn: 'msg_1', to: 'msg_5' }],
+        ]);
+        for (const [id, ...args] of ran()) await mock.commands.get(id as string)?.(...args);
+        expect(actions.accept).toHaveBeenCalledWith('ses_a', [{ turn: KEY, path: 'src/a.ts' }]);
+        expect(tasks.acceptAll).toHaveBeenCalledWith('ses_a', 'msg_1', 'msg_5');
+        expect(tasks.discardAll).toHaveBeenCalledWith('ses_a', 'msg_1', 'msg_5');
+      });
+
+      it('the commands: an unrecorded or malformed `to` does nothing; without arguments the focused task result runs them', async () => {
+        await mock.commands.get(COMMANDS.reviewAccept)?.('ses_a', {
+          turn: 'msg_1',
+          path: 'src/a.ts',
+          to: 'msg_9',
+        });
+        await mock.commands.get(COMMANDS.reviewAcceptAll)?.('ses_a', { turn: 'msg_1', to: 7 });
+        await mock.commands.get(COMMANDS.reviewDiscardAll)?.('ses_a', { turn: '' });
+        expect(actions.accept).not.toHaveBeenCalled();
+        expect(tasks.acceptAll).not.toHaveBeenCalled();
+        expect(tasks.discardAll).not.toHaveBeenCalled();
+        // A task of one user turn: no `to`.
+        await mock.commands.get(COMMANDS.reviewAcceptAll)?.('ses_a', { turn: 'msg_1' });
+        expect(tasks.acceptAll).toHaveBeenCalledWith('ses_a', 'msg_1', undefined);
+        await mock.commands.get(COMMANDS.reviewAcceptAll)?.();
+        await mock.commands.get(COMMANDS.reviewDiscardAll)?.('ses_a');
+        expect(
+          posted(chat)
+            .filter((message) => message.type === 'run')
+            .slice(-2),
+        ).toEqual([
+          { type: 'run', protocol: PROTOCOL, action: 'acceptAll' },
+          { type: 'run', protocol: PROTOCOL, action: 'discardAll' },
+        ]);
+      });
+
+      it("a diff query of a row reads the task's set and names the row as asked; an unrecorded task is gone without a read", async () => {
+        diff.mockImplementation(() =>
+          Promise.resolve({
+            turn: KEY,
+            path: 'src/a.ts',
+            view: 'compact',
+            patch: '@@ -1 +1 @@\n-a\n+b\n',
+          }),
+        );
+        chat.receive({
+          type: 'diffQuery',
+          sessionID: 'ses_a',
+          turn: 'msg_1',
+          to: 'msg_5',
+          path: 'src/a.ts',
+          view: 'compact',
+          seq: 1,
+        });
+        chat.receive({
+          type: 'diffQuery',
+          sessionID: 'ses_a',
+          turn: 'msg_1',
+          to: 'msg_3',
+          path: 'src/a.ts',
+          view: 'compact',
+          seq: 2,
+        });
+        await settle();
+        expect(diff).toHaveBeenCalledTimes(1);
+        expect(diff).toHaveBeenCalledWith('ses_a', KEY, 'src/a.ts', 'compact');
+        const answers = posted(chat).filter(
+          (message): message is DiffMessage => message.type === 'diff',
+        );
+        expect(answers.map(({ seq, turn, to, reason }) => ({ seq, turn, to, reason }))).toEqual([
+          { seq: 2, turn: 'msg_1', to: 'msg_3', reason: 'gone' },
+          { seq: 1, turn: 'msg_1', to: 'msg_5', reason: undefined },
+        ]);
+      });
+
+      it("I2: a change of the task's rows sends its answer again without a read; another task's change sends nothing", () => {
+        // The first view (init) may read.
+        expect(tasks.view.mock.calls.at(-1)?.[3]).toEqual({ again: false, all: false });
+        let before = patches(chat).length;
+        view = { ...view, unresolved: 0, files: [row('src/a.ts', { state: 'accepted' })] };
+        tasksChanged?.('ses_a', KEY);
+        vi.advanceTimersByTime(PATCH_INTERVAL_MS);
+        const sent = patches(chat)
+          .slice(before)
+          .flatMap((patch) => patch.messages ?? []);
+        expect(sent.map((message) => message.id)).toEqual(['msg_6']);
+        // Sent again: no read.
+        expect(tasks.view.mock.calls.at(-1)?.[3]).toEqual({ again: true, all: false });
+        before = patches(chat).length;
+        const calls = tasks.view.mock.calls.length;
+        view = { ...view, unresolved: 1, files: [row('src/a.ts')] };
+        tasksChanged?.('ses_a', 'msg_9');
+        vi.advanceTimersByTime(PATCH_INTERVAL_MS);
+        expect(
+          patches(chat)
+            .slice(before)
+            .flatMap((patch) => patch.messages ?? []),
+        ).toEqual([]);
+        expect(tasks.view.mock.calls.length).toBe(calls);
+      });
+
+      it("review 2: the revisions of rows' keys no result shows any more go; closing the editor frees the rows seen", () => {
+        const revisions = () =>
+          (
+            editors as unknown as {
+              panels: Map<string, { taskRevision: ReadonlyMap<string, number> }>;
+            }
+          ).panels.get('ses_a')?.taskRevision;
+        view = { ...view, unresolved: 0 };
+        tasksChanged?.('ses_a', KEY);
+        tasksChanged?.('ses_a', 'msg_9');
+        vi.advanceTimersByTime(PATCH_INTERVAL_MS);
+        expect([...(revisions()?.keys() ?? [])]).toEqual([KEY]);
+        const placements = tasks.placements.getMockImplementation();
+        tasks.placements.mockImplementation(() => new Map());
+        tasksChanged?.('ses_a');
+        vi.advanceTimersByTime(PATCH_INTERVAL_MS);
+        expect(revisions()?.size).toBe(0);
+        if (placements) tasks.placements.mockImplementation(placements);
+        tasks.forget.mockClear();
+        chat.dispose();
+        expect(tasks.forget).toHaveBeenCalledWith('ses_a');
+      });
+
+      it("a turn or `to` with the separator of a rows' key runs nothing (review 1)", async () => {
+        await mock.commands.get(COMMANDS.reviewAcceptAll)?.('ses_a', { turn: KEY });
+        await mock.commands.get(COMMANDS.reviewAcceptAll)?.('ses_a', {
+          turn: 'msg_1',
+          to: `msg_5\u0001msg_5`,
+        });
+        await mock.commands.get(COMMANDS.reviewAccept)?.('ses_a', { turn: KEY, path: 'src/a.ts' });
+        expect(tasks.acceptAll).not.toHaveBeenCalled();
+        expect(actions.accept).not.toHaveBeenCalled();
+      });
+
+      describe('I4: Open file of a file no diff lists resolves it against the Git root', () => {
+        let root: string;
+        let work: string;
+        const opened = () => mock.executed.filter((call) => call[0] === 'vscode.open');
+
+        beforeEach(() => {
+          vi.useRealTimers();
+          root = realpathSync(mkdtempSync(join(tmpdir(), 'oc-task-')));
+          work = join(root, 'work');
+          // The repository is `work`; the session runs in `work/pkg`, which has a decoy.
+          mkdirSync(join(work, '.git'), { recursive: true });
+          mkdirSync(join(work, 'gen'), { recursive: true });
+          mkdirSync(join(work, 'pkg', 'gen'), { recursive: true });
+          writeFileSync(join(work, 'gen', 'out.ts:3'), 'x');
+          writeFileSync(join(work, 'gen', 'api.ts'), 'x');
+          writeFileSync(join(work, 'pkg', 'gen', 'api.ts'), 'decoy');
+          mock.folders = [{ uri: { scheme: 'file', fsPath: work } }];
+          store.applyEvent(
+            ev('session.moved', {
+              sessionID: 'ses_a',
+              location: { directory: join(work, 'pkg') },
+            }),
+          );
+          lists.set(
+            `ses_a ${KEY}`,
+            turnOf([row('src/a.ts'), row('gen/api.ts'), row('gen/out.ts:3')], { turn: KEY }),
+          );
+        });
+
+        afterEach(() => {
+          rmSync(root, { recursive: true, force: true });
+        });
+
+        it('opens the file under the Git root, not under the session folder, and reads no line from the path', async () => {
+          // The row's button: Open file with the change (the webview sends no path of its own).
+          command({
+            command: COMMANDS.chatOpenFile,
+            change: { turn: 'msg_1', to: 'msg_5', path: 'gen/api.ts' },
+          });
+          await new Promise((resolve) => setTimeout(resolve, 20));
+          const sent = mock.executed.filter((call) => call[0] === COMMANDS.chatOpenFile);
+          expect(sent).toEqual([
+            [COMMANDS.chatOpenFile, 'ses_a', { turn: 'msg_1', path: 'gen/api.ts', to: 'msg_5' }],
+          ]);
+          for (const [id, ...args] of sent) await mock.commands.get(id as string)?.(...args);
+          await mock.commands.get(COMMANDS.chatOpenFile)?.('ses_a', {
+            turn: 'msg_1',
+            to: 'msg_5',
+            path: 'gen/out.ts:3',
+          });
+          expect(opened()).toEqual([
+            [
+              'vscode.open',
+              Uri.file(join(work, 'gen', 'api.ts')),
+              { viewColumn: ViewColumn.Beside, preview: true },
+            ],
+            [
+              'vscode.open',
+              Uri.file(join(work, 'gen', 'out.ts:3')),
+              { viewColumn: ViewColumn.Beside, preview: true },
+            ],
+          ]);
+        });
+
+        it('a change the manager does not list, or of an unrecorded task, opens nothing', async () => {
+          await mock.commands.get(COMMANDS.chatOpenFile)?.('ses_a', {
+            turn: 'msg_1',
+            to: 'msg_5',
+            path: 'gen/other.ts',
+          });
+          await mock.commands.get(COMMANDS.chatOpenFile)?.('ses_a', {
+            turn: 'msg_1',
+            to: 'msg_3',
+            path: 'gen/api.ts',
+          });
+          expect(opened()).toEqual([]);
+        });
+      });
+
+      it('without the task results: no task result and no task strings', async () => {
+        make(undefined, actions);
+        await openers.open('ses_a');
+        const other = mock.panels.at(-1) as FakeWebviewPanel;
+        other.receive({ type: 'ready' });
+        const messages = inits(other).at(-1)?.messages ?? [];
+        expect(messages.some((message) => message.taskResult !== undefined)).toBe(false);
+        expect(inits(other).at(-1)?.strings.changes?.task).toBeUndefined();
+      });
     });
 
     it('runs toggleWhole in the chat editor: the row named, else the focused one (FR-UI-01)', () => {
