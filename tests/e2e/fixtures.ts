@@ -24,7 +24,13 @@ import type {
   ViewTaskResult,
   ViewTurnChanges,
 } from '../../src/chat/protocol';
-import { MAX_CONTEXT_ITEMS, MAX_PROMPT_LENGTH, PROTOCOL } from '../../src/chat/protocol';
+import { filterWords, matchesWords } from '../../src/chat/modelFilter';
+import {
+  MAX_CONTEXT_ITEMS,
+  MAX_PROMPT_LENGTH,
+  MAX_SHOWN_MODELS,
+  PROTOCOL,
+} from '../../src/chat/protocol';
 import type { Bundle } from './harness';
 import { chatStrings } from '../../src/chat/strings';
 import { viewCommand } from '../../src/chat/view';
@@ -3355,6 +3361,8 @@ const LIST_MODELS: ViewModel[] = [
   // The same model of another provider (#191): its own entry.
   { ...SONNET, providerID: 'openrouter', provider: 'OpenRouter' },
 ];
+/** A provider that is not set up. */
+const OPENAI: ViewProviderLogin = { providerID: 'openai', name: 'OpenAI' };
 /** `count` models of `providers` providers, in groups as the host sends them. */
 const manyModels = (count: number, providers: number): ViewModel[] =>
   Array.from({ length: count }, (_, index) => {
@@ -3366,20 +3374,59 @@ const manyModels = (count: number, providers: number): ViewModel[] =>
       provider: at === 0 ? 'P'.repeat(200) : `Provider ${String(at)}`,
     };
   }).sort((a, b) => a.providerID.localeCompare(b.providerID, 'en', { numeric: true }));
-/** The host's answer to the `seq`-th opening of the list (counted from 0 in a new page). */
+/**
+ * The host's answer to a query of the list (#218): the first `MAX_SHOWN_MODELS` models of `catalog`
+ * that match `filter`, how many match, and the providers that are not set up that match; the
+ * words are those of the host (`modelFilter.ts`).
+ */
 const modelsAnswer = (
   seq: number,
-  models: ViewModel[],
-  notSetUp: ViewProviderLogin[] = [],
-): HostMessage => ({
-  type: 'models',
-  protocol: PROTOCOL,
-  seq,
-  models,
-  notSetUp,
-  current: { providerID: SONNET.providerID, id: SONNET.id },
-  moreModels: 0,
-});
+  catalog: ViewModel[],
+  logins: ViewProviderLogin[] = [],
+  filter = '',
+): HostMessage => {
+  const words = filterWords(filter);
+  const hits = catalog.filter((model) => matchesWords(words, model.name, model.provider, model.id));
+  return {
+    type: 'models',
+    protocol: PROTOCOL,
+    seq,
+    models: hits.slice(0, MAX_SHOWN_MODELS),
+    notSetUp: logins.filter((login) => matchesWords(words, login.name, login.providerID)),
+    matched: hits.length,
+    current: { providerID: SONNET.providerID, id: SONNET.id },
+    moreModels: 0,
+  };
+};
+
+/** The newest `modelsQuery` the page posted. */
+const newestModelsQuery = (page: Page) =>
+  page.evaluate(() => {
+    const posted = (
+      window as unknown as { __ocPosted: { type?: string; seq?: number; filter?: string }[] }
+    ).__ocPosted;
+    return posted.filter((message) => message.type === 'modelsQuery').at(-1);
+  });
+
+/**
+ * The host answers the newest query of the page, as the real one does (the page asks the host for
+ * what a filter matches, #218): waits for the query of `filter` (none: the one that opens the list),
+ * then sends the answer with its `seq`. No real host runs here, so this stands in for it.
+ */
+const hostAnswers =
+  (catalog: ViewModel[], logins: ViewProviderLogin[] = [], filter?: string) =>
+  async (page: Page): Promise<void> => {
+    await expect
+      .poll(async () => (await newestModelsQuery(page))?.filter, {
+        message: `the page asks for the filter ${JSON.stringify(filter)}`,
+      })
+      .toBe(filter);
+    const query = await newestModelsQuery(page);
+    const message = modelsAnswer(query?.seq ?? -1, catalog, logins, filter);
+    await page.evaluate((data) => {
+      window.dispatchEvent(new MessageEvent('message', { data }));
+    }, message);
+  };
 
 /** Opens the model list with a click, and waits for its filter to have the focus. */
 export async function openModelList(page: Page): Promise<void> {
@@ -3441,10 +3488,11 @@ async function expectModelListFits(page: Page): Promise<void> {
 }
 
 /**
- * The model list of the toolbar (SPEC-CFG-07, #204): loading; the models in groups by provider,
- * the current one checked, the same model of two providers apart (#191), "Not set up" last; the
- * filter by model, by provider, and with no match; 0 models; 1,000 models of 30 providers, 500
- * shown, a provider of 200 characters.
+ * The model list of the toolbar (SPEC-CFG-07, #204, #218): loading; the models in groups by
+ * provider, each with its ID, the current one checked, the same model of two providers apart
+ * (#191), "Not set up" last; the filter by model, by provider, and with no match (each a query to
+ * the host, answered by `hostAnswers`); 0 models; a model ID of 256 characters; 1,000 models of 30
+ * providers, 500 shown, a provider of 200 characters.
  */
 const modelList: Fixture = {
   name: 'model-list',
@@ -3460,9 +3508,9 @@ const modelList: Fixture = {
     },
     {
       label: 'the models by provider, the current one checked, the providers not set up last',
-      message: modelsAnswer(0, LIST_MODELS, [{ providerID: 'openai', name: 'OpenAI' }]),
       // An act, so the grid checks it at every width and font size too (it runs no `shows`).
       act: async (page) => {
+        await hostAnswers(LIST_MODELS, [OPENAI])(page);
         await expect(page.getByRole('option')).toHaveCount(4);
         await expectModelListFits(page);
       },
@@ -3472,44 +3520,74 @@ const modelList: Fixture = {
         ).toHaveAttribute('aria-selected', 'true');
         await expect(page.getByRole('option')).toHaveCount(4);
         await expect(page.locator('[data-oc-id="chat.model-check-icon"]')).toHaveCount(1);
+        // Every model names its ID under its name (#218).
+        await expect(
+          page.locator('[data-oc-id="chat.model-option-description"]').first(),
+        ).toContainText('claude-sonnet-5-5');
       },
     },
     {
       label: 'filtered by "sonnet": the same model of two providers',
-      act: filterModels('sonnet'),
+      act: async (page) => {
+        await filterModels('sonnet')(page);
+        await hostAnswers(LIST_MODELS, [OPENAI], 'sonnet')(page);
+      },
       shows: async (page) => {
         await expect(page.getByRole('option')).toHaveCount(2);
       },
     },
     {
       label: 'filtered by provider: "openrouter"',
-      act: filterModels('openrouter'),
+      act: async (page) => {
+        await filterModels('openrouter')(page);
+        await hostAnswers(LIST_MODELS, [OPENAI], 'openrouter')(page);
+      },
       shows: async (page) => {
         await expect(page.getByRole('option')).toHaveCount(1);
       },
     },
     {
       label: 'a filter that matches nothing',
-      act: filterModels('nothing like it'),
+      act: async (page) => {
+        await filterModels('nothing like it')(page);
+        await hostAnswers(LIST_MODELS, [OPENAI], 'nothing like it')(page);
+      },
       shows: showsModelStatus('no-matches'),
     },
     {
       label: '0 models: the list says so',
-      message: modelsAnswer(1, []),
       act: async (page) => {
         await closeModelList(page);
         await openModelList(page);
+        await hostAnswers([])(page);
       },
       shows: showsModelStatus('no-models'),
     },
     {
-      label:
-        '1,000 models of 30 providers, a provider of 200 characters: 500 shown, the list scrolls',
-      message: modelsAnswer(2, manyModels(1000, 30), [{ providerID: 'openai', name: 'OpenAI' }]),
+      label: 'a model ID of 256 characters wraps whole: the list does not scroll sideways',
       act: async (page) => {
         await closeModelList(page);
         await openModelList(page);
-        await page.keyboard.press('End');
+        await hostAnswers([{ ...SONNET, id: 'x'.repeat(256), name: 'Long ID' }, ...LIST_MODELS])(
+          page,
+        );
+        await expectModelListFits(page);
+      },
+      shows: async (page) => {
+        await expect(
+          page.locator('[data-oc-id="chat.model-option-description"]').first(),
+        ).toContainText('x'.repeat(256));
+      },
+    },
+    {
+      label:
+        '1,000 models of 30 providers, a provider of 200 characters: 500 shown, the list scrolls',
+      act: async (page) => {
+        await closeModelList(page);
+        await openModelList(page);
+        await hostAnswers(manyModels(1000, 30), [OPENAI])(page);
+        // Page Down to the end of the 500 (Home and End move the caret of the filter).
+        for (let press = 0; press < 55; press++) await page.keyboard.press('PageDown');
         await showsModelStatus('more')(page);
         await expectModelListFits(page);
       },

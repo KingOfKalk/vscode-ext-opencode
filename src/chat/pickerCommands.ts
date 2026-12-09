@@ -30,9 +30,11 @@ import type { ModelRef } from '../store/model';
 import { notifyText } from '../ui/safeText';
 import type { ActionOutcome } from './actions';
 import { agentLabel } from './agentLabel';
+import { filterWords, matchesWords } from './modelFilter';
 import {
   MAX_AGENT_NAME_LENGTH,
   MAX_MODEL_ID_LENGTH,
+  MAX_SHOWN_MODELS,
   type ModelKey,
   type ModelsMessage,
   type ViewModel,
@@ -216,16 +218,25 @@ export function leftOut(picks: PickModels, language = 'en'): string | undefined 
 }
 
 /**
- * The entries of the model list in the page (SPEC-CFG-07, #204), the same as the Quick Pick's: the
- * usable models in the catalog's order (by provider name, then model name), each with its provider
- * and what OpenCode says of it, and the providers that are not set up. The page groups them.
+ * The entries of the model list in the page (SPEC-CFG-07, #204, #218), the same as the Quick Pick's
+ * but only those that match `filter` (all for none): the first `MAX_SHOWN_MODELS` usable models in
+ * the catalog's order (by provider name, then model name), each with its provider and what OpenCode
+ * says of it, `matched` (how many models match in all), and the providers that are not set up that
+ * match. The page groups them. Only the models it sends are built.
  */
 export function viewModels(
   picks: PickModels,
   current: ModelRef | undefined,
   language: string,
-): Omit<ModelsMessage, 'type' | 'protocol' | 'seq'> {
-  const models = picks.models.map((model): ViewModel => {
+  filter = '',
+): Omit<ModelsMessage, 'type' | 'protocol' | 'seq'> & { matched: number } {
+  const words = filterWords(filter);
+  const models: ViewModel[] = [];
+  let matched = 0;
+  for (const model of picks.models) {
+    if (!matchesWords(words, model.name, model.providerName, model.id)) continue;
+    matched++;
+    if (models.length >= MAX_SHOWN_MODELS) continue;
     const entry: ViewModel = {
       providerID: model.providerID,
       id: model.id,
@@ -234,11 +245,14 @@ export function viewModels(
     };
     const facts = modelFacts(model, language);
     if (facts !== '') entry.detail = facts;
-    return entry;
-  });
-  const answer: Omit<ModelsMessage, 'type' | 'protocol' | 'seq'> = {
+    models.push(entry);
+  }
+  const answer: Omit<ModelsMessage, 'type' | 'protocol' | 'seq'> & { matched: number } = {
     models,
-    notSetUp: picks.notSetUp.map(({ providerID, name }) => ({ providerID, name })),
+    notSetUp: picks.notSetUp
+      .filter((provider) => matchesWords(words, provider.name, provider.providerID))
+      .map(({ providerID, name }) => ({ providerID, name })),
+    matched,
     moreModels: picks.moreModels,
   };
   if (picks.moreProviders > 0) answer.moreProviders = picks.moreProviders;

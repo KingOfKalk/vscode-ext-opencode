@@ -965,6 +965,12 @@ export class ChatState {
         // SPEC-CFG-07 (issue 204): the entries that are entries (models.ts).
         const answer = modelsAnswerOf(message);
         if (!answer) return false;
+        // Never back to an older query's answer (issue 218): the host answers the newest query only,
+        // and a message that comes late is dropped here too. The same seq again is the lists changing.
+        // An answer to a query this page never sent is none of its.
+        const previous = this.modelsAnswer.peek();
+        if (answer.seq >= this.modelsSeq) return true;
+        if (previous !== undefined && answer.seq < previous.seq) return true;
         this.modelsAnswer.value = answer;
         return true;
       }

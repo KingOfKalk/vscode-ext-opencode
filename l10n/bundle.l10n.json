@@ -586,6 +586,8 @@
   "Loading models...": "Loading models...",
   "No models. Log in to a provider, or try again in a moment.": "No models. Log in to a provider, or try again in a moment.",
   "No model matches the filter.": "No model matches the filter.",
+  "{0} models": "{0} models",
+  "{0} model": "{0} model",
   "{0} more models match. Type to narrow the list.": "{0} more models match. Type to narrow the list.",
   "{0} more model matches. Type to narrow the list.": "{0} more model matches. Type to narrow the list.",
   "\"{0}\" is not a model that can be selected.": "\"{0}\" is not a model that can be selected.",

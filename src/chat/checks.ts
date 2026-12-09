@@ -16,7 +16,8 @@
 //    agent (SPEC-CFG-07) a name of at most `MAX_AGENT_NAME_LENGTH` characters, only with the agent
 //    picker's action, and a model a provider ID and a model ID of at most `MAX_MODEL_ID_LENGTH`
 //    characters each, only with the model list's action (the host checks both against the lists the
-//    pickers offer; a `modelsQuery` is for the chat editor's session, with a number); a
+//    pickers offer; a `modelsQuery` is for the chat editor's session, with a number and, if it has
+//    one, a `filter` string of at most `MAX_MODEL_FILTER_LENGTH` characters); a
 //    form to answer or dismiss (SPEC-PERM-05) must be pending in the session tree, an answer is a
 //    record of at most `MAX_FORM_FIELDS` keys with strings, finite numbers, booleans or lists of
 //    strings, at most `MAX_ANSWER_LENGTH` characters in all (the form broker checks the keys and
@@ -74,6 +75,7 @@ import {
   MAX_GROUP_PAGE,
   MAX_MENTION_KEY_LENGTH,
   MAX_MENTION_QUERY_LENGTH,
+  MAX_MODEL_FILTER_LENGTH,
   MAX_MODEL_ID_LENGTH,
   MAX_PROMPT_LENGTH,
   MAX_QUERY_GROUPS,
@@ -483,8 +485,14 @@ export function parseWebviewMessage(raw: unknown): WebviewMessage | undefined {
         : undefined;
     // SPEC-CFG-07 (#204): the model list opened.
     case 'modelsQuery':
-      return isSessionID(raw.sessionID) && isMentionSeq(raw.seq)
-        ? { type: 'modelsQuery', sessionID: raw.sessionID, seq: raw.seq }
+      if (!isSessionID(raw.sessionID) || !isMentionSeq(raw.seq)) return undefined;
+      if (raw.filter === undefined) {
+        return { type: 'modelsQuery', sessionID: raw.sessionID, seq: raw.seq };
+      }
+      // #218: a filter is a string of at most MAX_MODEL_FILTER_LENGTH characters; a query with any
+      // other is dropped, never cut (the page limits its field).
+      return typeof raw.filter === 'string' && raw.filter.length <= MAX_MODEL_FILTER_LENGTH
+        ? { type: 'modelsQuery', sessionID: raw.sessionID, seq: raw.seq, filter: raw.filter }
         : undefined;
     // SPEC-CHG-02 per session (#254): the panel's state; its turns are only looked up by the host.
     case 'changesQuery': {

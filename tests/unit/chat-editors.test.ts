@@ -4128,10 +4128,14 @@ describe('ChatEditors', () => {
       name: `Model ${id}`,
       providerName: providerID === 'acme' ? 'Acme' : providerID,
     });
-    const lists = (models: ReturnType<typeof pickModel>[], moreProviders = 0): PickerState => ({
+    const lists = (
+      models: ReturnType<typeof pickModel>[],
+      moreProviders = 0,
+      notSetUp: { providerID: string; name: string }[] = [],
+    ): PickerState => ({
       agents: [{ name: 'build' }],
       moreAgents: 0,
-      models: { models, notSetUp: [], moreModels: 0, moreProviders },
+      models: { models, notSetUp, moreModels: 0, moreProviders },
       loaded: true,
     });
     let state: PickerState;
@@ -4165,6 +4169,11 @@ describe('ChatEditors', () => {
       target.receive({ type: 'modelsQuery', sessionID, seq });
       await settle();
     };
+    /** A query of the open list (#218): it has a filter, also an empty one. */
+    const ask = async (seq: number, filter: unknown) => {
+      panel().receive({ type: 'modelsQuery', sessionID: 'ses_a', seq, filter });
+      await settle();
+    };
     /** A change of the lists or of the session: the next throttled patch is due. */
     const later = () => vi.advanceTimersByTimeAsync(PATCH_INTERVAL_MS * 2);
 
@@ -4196,6 +4205,7 @@ describe('ChatEditors', () => {
             { providerID: 'acme', id: 'b', name: 'Model b', provider: 'Acme' },
           ],
           notSetUp: [],
+          matched: 2,
           moreModels: 0,
           current: { providerID: 'acme', id: 'a' },
         },
@@ -4293,6 +4303,239 @@ describe('ChatEditors', () => {
       changed?.();
       await later();
       expect(answers(panel())).toHaveLength(1);
+    });
+
+    describe('the host filters (#218)', () => {
+      /** `count` models of `providers` providers: provider `p<n>`, ID `m<i>`. */
+      const catalog = (count: number, providers = 1) =>
+        Array.from({ length: count }, (_, index) =>
+          pickModel(`m${String(index)}`, `p${String(index % providers)}`),
+        );
+      const ids = (message: ModelsMessage | undefined) => message?.models.map((model) => model.id);
+
+      it('reads the catalog again only for the query that opens the list, not for a filter', async () => {
+        await query(0);
+        expect(refresh).toHaveBeenCalledTimes(1);
+        await ask(1, 'a');
+        await ask(2, '');
+        await ask(3, 'zzz');
+        expect(refresh).toHaveBeenCalledTimes(1);
+        expect(answers(panel()).map((message) => message.seq)).toEqual([0, 1, 2, 3]);
+        await query(4);
+        expect(refresh).toHaveBeenCalledTimes(2);
+      });
+
+      it('answers the models that match by name, provider and ID, any case, with how many match', async () => {
+        state = lists(
+          [pickModel('a'), pickModel('b'), pickModel('z1', 'zeta'), pickModel('big-1', 'zeta')],
+          0,
+          [
+            { providerID: 'later', name: 'Later' },
+            { providerID: 'mistral', name: 'Mistral' },
+          ],
+        );
+        await query(0);
+        expect(ids(answers(panel()).at(-1))).toEqual(['a', 'b', 'z1', 'big-1']);
+        expect(
+          answers(panel())
+            .at(-1)
+            ?.notSetUp.map((each) => each.providerID),
+        ).toEqual(['later', 'mistral']);
+        const answerTo = async (seq: number, filter: string) => {
+          await ask(seq, filter);
+          return answers(panel()).at(-1);
+        };
+        // By provider, by name and ID in any case, and every word of several.
+        expect(ids(await answerTo(1, 'ACME'))).toEqual(['a', 'b']);
+        expect(ids(await answerTo(2, 'MODEL Z1'))).toEqual(['z1']);
+        expect(ids(await answerTo(3, 'z1'))).toEqual(['z1']);
+        expect(ids(await answerTo(4, '  zeta   big '))).toEqual(['big-1']);
+        const some = await answerTo(5, 'zeta');
+        expect(some?.matched).toBe(2);
+        // The providers that are not set up: by name or ID, and none when only models match.
+        const login = await answerTo(6, 'MISTRAL');
+        expect(login?.models).toEqual([]);
+        expect(login?.matched).toBe(0);
+        expect(login?.notSetUp).toEqual([{ providerID: 'mistral', name: 'Mistral' }]);
+        expect((await answerTo(7, 'acme'))?.notSetUp).toEqual([]);
+        // Nothing matches: no models, no logins, matched 0.
+        const none = await answerTo(8, 'nothing like it');
+        expect([none?.models, none?.notSetUp, none?.matched]).toEqual([[], [], 0]);
+        // An empty or blank filter is no filter.
+        expect((await answerTo(9, ''))?.matched).toBe(4);
+        expect((await answerTo(10, '   '))?.matched).toBe(4);
+        expect(refresh).toHaveBeenCalledTimes(1);
+      });
+
+      it('keeps the newest filter of the chat editor: a change of the lists answers with it, to the same query', async () => {
+        await query(0);
+        await ask(1, 'b');
+        expect(ids(answers(panel()).at(-1))).toEqual(['b']);
+        state = lists([pickModel('a'), pickModel('b'), pickModel('bc'), pickModel('x')]);
+        changed?.();
+        await later();
+        const again = answers(panel());
+        expect(again.map((message) => message.seq)).toEqual([0, 1, 1]);
+        expect(ids(again.at(-1))).toEqual(['b', 'bc']);
+        expect(again.at(-1)?.matched).toBe(2);
+        // A switch of the model elsewhere: the same filter again.
+        store.applyEvent(
+          ev('session.model.selected', {
+            sessionID: 'ses_a',
+            model: { providerID: 'acme', id: 'bc' },
+          }),
+        );
+        await later();
+        expect(ids(answers(panel()).at(-1))).toEqual(['b', 'bc']);
+        expect(answers(panel()).at(-1)?.current).toEqual({ providerID: 'acme', id: 'bc' });
+        // The page that opens the list again starts with no filter.
+        await query(2);
+        expect(answers(panel()).at(-1)?.matched).toBe(4);
+        state = lists([
+          pickModel('a'),
+          pickModel('b'),
+          pickModel('bc'),
+          pickModel('x'),
+          pickModel('y'),
+        ]);
+        changed?.();
+        await later();
+        expect(answers(panel()).at(-1)?.matched).toBe(5);
+      });
+
+      it('a key while the opening still reads: its answer is made of the catalog after the read, and the opening gets none', async () => {
+        let read: () => void = () => undefined;
+        refresh.mockImplementationOnce(
+          () =>
+            new Promise<void>((resolve) => {
+              read = resolve;
+            }),
+        );
+        panel().receive({ type: 'modelsQuery', sessionID: 'ses_a', seq: 0 });
+        await settle();
+        panel().receive({ type: 'modelsQuery', sessionID: 'ses_a', seq: 1, filter: 'n' });
+        await settle();
+        // The catalog changes while it is read: no answer yet, not from the old nor from the new lists.
+        state = lists([pickModel('new1'), pickModel('new2'), pickModel('other')]);
+        changed?.();
+        await later();
+        expect(answers(panel())).toEqual([]);
+        read();
+        await settle();
+        const all = answers(panel());
+        expect(all.map((message) => message.seq)).toEqual([1]);
+        expect(ids(all[0])).toEqual(['new1', 'new2']);
+        expect(all[0]?.matched).toBe(2);
+        // A second wait for nothing: the patches after it send no second answer.
+        await later();
+        expect(answers(panel())).toHaveLength(1);
+      });
+
+      it('a key while the opening reads, then the read fails or the keys come again: the newest answer only', async () => {
+        let read: () => void = () => undefined;
+        refresh.mockImplementationOnce(
+          () =>
+            new Promise<void>((resolve) => {
+              read = resolve;
+            }),
+        );
+        panel().receive({ type: 'modelsQuery', sessionID: 'ses_a', seq: 0 });
+        panel().receive({ type: 'modelsQuery', sessionID: 'ses_a', seq: 1, filter: 'a' });
+        panel().receive({ type: 'modelsQuery', sessionID: 'ses_a', seq: 2, filter: 'b' });
+        await settle();
+        read();
+        await settle();
+        expect(answers(panel()).map((message) => message.seq)).toEqual([2]);
+        expect(ids(answers(panel())[0])).toEqual(['b']);
+        // A catalog read that fails: the answer is made of what the catalog has.
+        refresh.mockImplementationOnce(() => Promise.reject(new Error('read failed')));
+        await query(3);
+        expect(answers(panel()).at(-1)?.seq).toBe(3);
+      });
+
+      it('a burst of queries answers the newest only, with its filter', async () => {
+        for (let seq = 1; seq <= 5; seq++) {
+          panel().receive({
+            type: 'modelsQuery',
+            sessionID: 'ses_a',
+            seq,
+            filter: seq === 5 ? 'b' : `x${String(seq)}`,
+          });
+        }
+        await settle();
+        const all = answers(panel());
+        expect(all.map((message) => message.seq)).toEqual([5]);
+        expect(ids(all[0])).toEqual(['b']);
+        expect(refresh).not.toHaveBeenCalled();
+      });
+
+      it('drops a filter that is no string or has more than 200 characters: no answer, the newest query stays', async () => {
+        await query(0);
+        const before = answers(panel()).length;
+        for (const filter of ['x'.repeat(201), 'x'.repeat(100_000), 7, null, ['a'], { a: 1 }]) {
+          await ask(1, filter);
+        }
+        expect(answers(panel())).toHaveLength(before);
+        // 200 is the limit; the dropped ones left the newest query as it was.
+        await ask(2, 'a'.repeat(200));
+        expect(answers(panel()).at(-1)).toMatchObject({ seq: 2, matched: 0 });
+        state = lists([pickModel('a'), pickModel('b'), pickModel('c')]);
+        changed?.();
+        await later();
+        expect(answers(panel()).at(-1)).toMatchObject({ seq: 2, matched: 0 });
+      });
+
+      it('answers at most 500 models: 0, 1, 100, 500 and 501 models, with how many there are', async () => {
+        for (const count of [0, 1, 100, 500, 501]) {
+          state = lists(catalog(count));
+          changed?.();
+          await query(count);
+          const last = answers(panel()).at(-1);
+          expect(last?.seq, String(count)).toBe(count);
+          expect(last?.models, String(count)).toHaveLength(Math.min(count, 500));
+          expect(last?.matched, String(count)).toBe(count);
+        }
+      });
+
+      it('20,000 models: a filter that matches 0, 1, 500 and 501 models, a short message, in a short time', async () => {
+        const group = (count: number, prefix: string, providerID: string) =>
+          Array.from({ length: count }, (_, index) =>
+            pickModel(`${prefix}${String(index)}`, providerID),
+          );
+        // 501 + 500 + 18,999 = 20,000.
+        state = lists([
+          ...group(501, 'b', 'big'),
+          ...group(500, 'f', 'five'),
+          ...group(18_999, 'm', 'other'),
+        ]);
+        changed?.();
+        await query(0);
+        const everything = answers(panel()).at(-1);
+        expect(everything?.models).toHaveLength(500);
+        expect(everything?.matched).toBe(20_000);
+        // At most 500 entries, each short: the message of a catalog of 20,000 models is no more than
+        // that of 500 (it was several MB).
+        expect(JSON.stringify(everything).length).toBeLessThan(150_000);
+        let seq = 1;
+        for (const [filter, shown, matched] of [
+          ['zzz', 0, 0],
+          ['b500', 1, 1],
+          ['five', 500, 500],
+          ['big', 500, 501],
+          ['model', 500, 20_000],
+        ] as const) {
+          const started = performance.now();
+          await ask(seq++, filter);
+          const elapsed = performance.now() - started;
+          const last = answers(panel()).at(-1);
+          expect([last?.models.length, last?.matched], filter).toEqual([shown, matched]);
+          expect(last?.seq).toBe(seq - 1);
+          // A filter over 20,000 models takes milliseconds, far below this.
+          expect(elapsed, filter).toBeLessThan(2000);
+        }
+        // The first 500 in the catalog's order, not an arbitrary 500.
+        expect(ids(answers(panel()).at(-1))?.slice(0, 2)).toEqual(['b0', 'b1']);
+      });
     });
   });
 

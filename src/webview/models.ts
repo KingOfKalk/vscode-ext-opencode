@@ -1,6 +1,8 @@
-// The entries of the model list in the page (SPEC-CFG-07, issue 204): the host's answer (`models`),
-// checked like every message of the host, and what the filter leaves of it, in groups by provider.
-// No DOM here: the unit tests call it with plain objects.
+// The entries of the model list in the page (SPEC-CFG-07, issues 204, 218): the host's answer
+// (`models`), checked like every message of the host, and its entries in groups by provider. The
+// host filters (an answer has `matched`); the page filters the answer of an older host itself. No
+// DOM here: the unit tests call it with plain objects.
+import { filterWords, matchesWords } from '../chat/modelFilter';
 import {
   MAX_MODEL_ID_LENGTH,
   MAX_SHOWN_MODELS,
@@ -10,8 +12,13 @@ import {
   type ViewProviderLogin,
 } from '../chat/protocol';
 
-/** The host sends at most this many models (`MAX_MODELS` of api/pickers.ts); more are dropped. */
-export const MAX_ANSWER_MODELS = 20_000;
+/** A host that filters sends at most this many models (`MAX_SHOWN_MODELS`); more are dropped. */
+export const MAX_ANSWER_MODELS = MAX_SHOWN_MODELS;
+/**
+ * An older host sends all models (`MAX_MODELS` of api/pickers.ts), unfiltered, and no `matched`;
+ * the page filters them. More are dropped.
+ */
+export const MAX_LEGACY_ANSWER_MODELS = 20_000;
 /** And at most this many providers that are not set up (`MAX_PROVIDERS`). */
 export const MAX_ANSWER_PROVIDERS = 50;
 /** A name or a detail longer than this is none of the host's (it cuts them to 200 characters). */
@@ -23,6 +30,11 @@ export interface ModelsAnswer {
   models: readonly ViewModel[];
   notSetUp: readonly ViewProviderLogin[];
   current?: ModelKey;
+  /**
+   * How many models match the query's filter (at least `models.length`). Absent: the host is an
+   * older one that does not filter, and `models` are all of them.
+   */
+  matched?: number;
   moreModels: number;
   /** Providers that are not set up the host left out (0 when it sends none). */
   moreProviders: number;
@@ -59,9 +71,11 @@ function providerOf(value: unknown): ViewProviderLogin | undefined {
  * model or provider that is none is dropped, and so is a second one of the same IDs.
  */
 export function modelsAnswerOf(message: Record<string, unknown>): ModelsAnswer | undefined {
-  const { seq, models, notSetUp, current, moreModels, moreProviders } = message;
+  const { seq, models, notSetUp, current, moreModels, moreProviders, matched } = message;
   if (typeof seq !== 'number' || !Number.isSafeInteger(seq) || seq < 0) return undefined;
   if (!Array.isArray(models) || !Array.isArray(notSetUp)) return undefined;
+  // A host that filters says how many match; its list is the first `MAX_ANSWER_MODELS`.
+  const filtered = typeof matched === 'number' && Number.isSafeInteger(matched) && matched >= 0;
   const seen = new Set<string>();
   const unique = <T extends { providerID: string }>(entry: T | undefined, key: string) => {
     if (entry === undefined || seen.has(key)) return false;
@@ -71,7 +85,7 @@ export function modelsAnswerOf(message: Record<string, unknown>): ModelsAnswer |
   const answer: ModelsAnswer = {
     seq,
     models: (models as unknown[])
-      .slice(0, MAX_ANSWER_MODELS)
+      .slice(0, filtered ? MAX_ANSWER_MODELS : MAX_LEGACY_ANSWER_MODELS)
       .map(modelOf)
       .filter((model): model is ViewModel => unique(model, model ? modelKey(model) : '')),
     notSetUp: (notSetUp as unknown[])
@@ -92,6 +106,8 @@ export function modelsAnswerOf(message: Record<string, unknown>): ModelsAnswer |
   if (isRecord(current) && isModelID(current.providerID) && isModelID(current.id)) {
     answer.current = { providerID: current.providerID, id: current.id };
   }
+  // At least the models it sent, whatever the host says.
+  if (filtered) answer.matched = Math.max(matched, answer.models.length);
   return answer;
 }
 
@@ -121,26 +137,11 @@ export interface FilteredModels {
 }
 
 /**
- * The words of the filter, lower case; empty for none. Every word must be in the model's name, its
- * provider or its ID ("anthropic sonnet"), or in the name of a provider that is not set up.
- */
-export function filterWords(filter: string): string[] {
-  return filter
-    .toLocaleLowerCase()
-    .split(/\s+/u)
-    .filter((word) => word !== '');
-}
-
-const matches = (words: readonly string[], ...texts: string[]): boolean => {
-  if (words.length === 0) return true;
-  const text = texts.join('\n').toLocaleLowerCase();
-  return words.every((word) => text.includes(word));
-};
-
-/**
  * The entries the list shows for `filter`: the models in the host's order, in a group per provider
  * (in the order the providers come), at most `max` of them, then the providers that are not set up
  * ("Not set up", last). `index` is an entry's place in the host's answer, which names its option.
+ * A host that filters (`matched`) has done it: the page asks for no filter then (the words are in
+ * `modelFilter.ts`, shared with the host); an older host's answer is filtered here.
  */
 export function filterModels(
   answer: Pick<ModelsAnswer, 'models' | 'notSetUp'>,
@@ -154,7 +155,7 @@ export function filterModels(
   let shown = 0;
   let more = 0;
   answer.models.forEach((model, index) => {
-    if (!matches(words, model.name, model.provider, model.id)) return;
+    if (!matchesWords(words, model.name, model.provider, model.id)) return;
     if (shown >= max) {
       more++;
       return;
@@ -170,7 +171,7 @@ export function filterModels(
   });
   const logins: ModelEntry[] = [];
   answer.notSetUp.forEach((provider, index) => {
-    if (matches(words, provider.name, provider.providerID)) {
+    if (matchesWords(words, provider.name, provider.providerID)) {
       logins.push({ kind: 'login', provider, index });
     }
   });

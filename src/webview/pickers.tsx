@@ -14,12 +14,18 @@
 // - The model picker is a button that opens a list of the models above the toolbar the same way (the
 //   rule for dialogs, issue 204: the three toolbar pickers are lists in the page), with a filter on top:
 //   the focus goes to the filter, which is the combobox of the list (`aria-activedescendant`, as the
-//   input box and its popup); typing filters by model and provider, Up, Down, Home, End, Page Up and
-//   Page Down move, Enter chooses, Escape and Shift+Tab close it, Tab moves on. The list is the
-//   host's answer to `modelsQuery` (it reads the catalog again first), grouped by provider, every
-//   entry naming its provider, the current model with a check mark, the providers that are not set
-//   up last (choosing one opens the login); it shows at most `MAX_SHOWN_MODELS` matches and says how
-//   many more match. Choosing runs `opencode.session.selectModel` with the model. It opens from the
+//   input box and its popup); typing filters by model, provider and ID, Up, Down, Page Up and Page
+//   Down move (Home and End move the caret, as the ARIA editable combobox pattern has it, issue 218),
+//   Enter chooses, Escape and Shift+Tab close it, Tab moves on. The list is the host's answer to
+//   `modelsQuery` (the query that opens it makes the host read the catalog again), grouped by
+//   provider, every entry naming its provider and its ID, the current model with a check mark, the
+//   providers that are not set up last (choosing one opens the login); the host sends at most
+//   `MAX_SHOWN_MODELS` matches, so the page says how many more match. The host filters (issue 218):
+//   a change of the filter is a new query after `FILTER_DEBOUNCE_MS`, and until its answer comes the
+//   list keeps the previous answer (no "Loading models..." in between), Enter waits for it, and
+//   only the answer to the newest query is said ("12 models"). The answer of an older host (no
+//   `matched`) has all models: the page filters it and sends no further query. Choosing runs
+//   `opencode.session.selectModel` with the model. It opens from the
 //   header's model too (`ChatState.modelPickerRequest`). A host without the list's strings gets
 //   `selectModel` without a model from the button: its Quick Pick, as before. The button's text is
 //   the model as it reads (`modelLabel`: the catalog's name, the variant unless `default`).
@@ -33,12 +39,15 @@ import { useEffect, useLayoutEffect, useMemo, useRef, useState } from 'preact/ho
 import { agentLabel } from '../chat/agentLabel';
 import {
   type ChatStrings,
+  MAX_MODEL_FILTER_LENGTH,
   type ModelListStrings,
   modelKey,
   type ViewAgent,
+  type ViewModel,
   type ViewSession,
   WEBVIEW_ACTIONS,
 } from '../chat/protocol';
+import { filterWords } from '../chat/modelFilter';
 import { Codicon } from './codicon';
 import { elementProps } from './elements';
 import { type ListMove, moved } from './input/keys';
@@ -60,12 +69,19 @@ const LIST_MOVES: Record<string, ListMove> = {
   End: 'last',
 };
 
-/** The model list is long: the pages move too. */
+/**
+ * The keys of the model list's filter that move in the list: the arrows and the pages (long list).
+ * Home and End are not here: in the filter they move the caret (the ARIA editable combobox).
+ */
 const MODEL_MOVES: Record<string, ListMove> = {
-  ...LIST_MOVES,
+  ArrowDown: 'next',
+  ArrowUp: 'previous',
   PageDown: 'next-page',
   PageUp: 'previous-page',
 };
+
+/** A change of the filter is sent to the host after this long without another one. */
+export const FILTER_DEBOUNCE_MS = 150;
 
 /** The DOM `id` of an option: the agent names are no `id`s, so the position stands for one. */
 const optionId = (agent: ViewAgent, agents: readonly ViewAgent[]) =>
@@ -295,6 +311,16 @@ export function AgentPicker({ state, session, strings, api }: PickerProps) {
 const modelOptionId = (entry: ModelEntry) =>
   `oc-model-${entry.kind === 'model' ? 'option' : 'login'}-${String(entry.index)}`;
 
+/**
+ * What an option of the model list says under its name (issue 218): "Provider · model-id · 200K
+ * context ...", the ID left out where the name is the ID. It wraps, a long ID whole (no cut, no
+ * tooltip); screen readers get it as the option's description.
+ */
+const modelDescription = (model: ViewModel): string =>
+  [model.provider, model.name === model.id ? undefined : model.id, model.detail]
+    .filter((part) => part !== undefined)
+    .join(' · ');
+
 /** The status line of the model list, with its state (docs/ui-elements.md). */
 interface ModelStatus {
   state: 'searching' | 'no-models' | 'no-matches' | 'more';
@@ -309,7 +335,9 @@ export function ModelPicker({ state, session, strings, api }: PickerProps) {
   const [open, setOpen] = useState(false);
   const [filter, setFilter] = useState('');
   const [active, setActive] = useState(0);
-  /** The query whose answer the open list shows. */
+  /** The query that opened the list: an answer to an older one is none of this list's. */
+  const [first, setFirst] = useState(-1);
+  /** The newest query of the open list: its answer is the one the list waits for. */
   const [seq, setSeq] = useState(-1);
   const button = useRef<HTMLButtonElement>(null);
   const field = useRef<HTMLInputElement>(null);
@@ -317,37 +345,58 @@ export function ModelPicker({ state, session, strings, api }: PickerProps) {
   // What had the focus when the list opened (the header's model or the toolbar button): the focus
   // goes back there.
   const opener = useRef<HTMLElement | null>(null);
-  /** The answer whose current model the active entry was put on. */
-  const placed = useRef(-1);
+  /** The current model was put on the active entry (once per opening, for its first answer). */
+  const placed = useRef(false);
+  /** The filter of the newest query; the filter of each query not answered yet, by its `seq`. */
+  const queried = useRef('');
+  const filters = useRef(new Map<number, string>());
   const lastSaid = useRef<string | undefined>(undefined);
   const strs = strings.pickers;
   const texts: ModelListStrings | undefined = strs?.models;
   const request = state.modelPickerRequest.value;
   const seen = useRef(request);
   const latest = state.modelsAnswer.value;
-  const answer = open && latest?.seq === seq ? latest : undefined;
+  // Every answer from the opening's on, up to the newest query's: the newest one shown, so that the
+  // list keeps the previous answer while the newest query is out (no "Loading" between two keys).
+  const answer =
+    open && latest !== undefined && latest.seq >= first && latest.seq <= seq ? latest : undefined;
+  // An answer without `matched` is an older host's: all models, which the page filters itself.
+  const legacy = answer !== undefined && answer.matched === undefined;
+  const localFilter = legacy ? filter : '';
+  // The previous answer while the answer to the newest query is out: it fits no filter but an older.
+  const stale = answer !== undefined && !legacy && answer.seq !== seq;
+  const answered = answer === undefined ? '' : (filters.current.get(answer.seq) ?? '');
   const shown = useMemo(
     () =>
       answer !== undefined && texts !== undefined
-        ? filterModels(answer, filter, texts.notSetUp)
+        ? filterModels(answer, localFilter, texts.notSetUp)
         : undefined,
-    [answer, filter, texts],
+    [answer, localFilter, texts],
   );
   const count = shown?.flat.length ?? 0;
   // The list shrank while open (a newer answer, the filter): the active entry stays in it.
   const at = Math.min(active, Math.max(0, count - 1));
   const language = state.language.value;
+  // How many models match (the host says; else what the page's own filter left), and how many of
+  // them the list does not show.
+  const matched =
+    answer?.matched ??
+    (shown?.flat.reduce((sum, entry) => sum + (entry.kind === 'model' ? 1 : 0), 0) ?? 0) +
+      (shown?.more ?? 0);
+  const moreMatch =
+    answer?.matched === undefined ? (shown?.more ?? 0) : matched - answer.models.length;
   const status = ((): ModelStatus | undefined => {
     if (!open || texts === undefined) return undefined;
     if (answer === undefined || shown === undefined)
       return { state: 'searching', text: texts.loading };
-    if (answer.models.length === 0) return { state: 'no-models', text: texts.none };
+    // No models at all: the answer to no filter, or an older host's, has none.
+    if (answer.models.length === 0 && (legacy || filterWords(answered).length === 0)) {
+      return { state: 'no-models', text: texts.none };
+    }
     if (count === 0) return { state: 'no-matches', text: texts.noMatch };
     const parts: string[] = [];
-    if (shown.more > 0) {
-      parts.push(
-        counted(texts.moreMatch, shown.more, language, shown.more.toLocaleString(language)),
-      );
+    if (moreMatch > 0) {
+      parts.push(counted(texts.moreMatch, moreMatch, language, moreMatch.toLocaleString(language)));
     }
     if (answer.moreModels > 0) {
       parts.push(
@@ -388,6 +437,12 @@ export function ModelPicker({ state, session, strings, api }: PickerProps) {
     }
     opener.current = from;
     const next = state.modelsSeq++;
+    // The query that opens the list has no filter: the host reads the catalog again for it only.
+    queried.current = '';
+    filters.current.clear();
+    filters.current.set(next, '');
+    placed.current = false;
+    setFirst(next);
     setSeq(next);
     setFilter('');
     setActive(0);
@@ -424,16 +479,37 @@ export function ModelPicker({ state, session, strings, api }: PickerProps) {
   useLayoutEffect(() => {
     if (open) field.current?.focus();
   }, [open]);
-  // The answer came: the current model is the active entry (the first one if it is not listed).
+  // The first answer came: the current model is the active entry (the first one if it is not
+  // listed), once. Not if a filter is typed or the answer is for one, and never for a later answer
+  // (the answer to a cleared filter must not move the entry the user is on).
   useLayoutEffect(() => {
-    if (answer === undefined || shown === undefined || placed.current === answer.seq) return;
-    placed.current = answer.seq;
-    if (filter !== '') return;
+    if (answer === undefined || shown === undefined || placed.current) return;
+    placed.current = true;
+    if (filter !== '' || answered !== '') return;
     const current = shown.flat.findIndex(
       (entry) => entry.kind === 'model' && isCurrent(entry.model, answer.current),
     );
     setActive(Math.max(0, current));
   }, [answer, shown, filter]);
+  // A change of the filter is a query to the host, after a pause in the typing; the list keeps the
+  // answer it has until the answer to the newest query comes. None for an older host (its answer
+  // has all models, filtered here), and none while the filter is the one of the newest query.
+  useEffect(() => {
+    if (!open || legacy || filter === queried.current) return;
+    const timer = setTimeout(() => {
+      const next = state.modelsSeq++;
+      queried.current = filter;
+      filters.current.set(next, filter);
+      setSeq(next);
+      api.postMessage({ type: 'modelsQuery', sessionID: session.id, seq: next, filter });
+    }, FILTER_DEBOUNCE_MS);
+    return () => clearTimeout(timer);
+  }, [open, legacy, filter]);
+  // The queries that an answer has passed are forgotten.
+  useEffect(() => {
+    if (answer === undefined) return;
+    for (const key of filters.current.keys()) if (key < answer.seq) filters.current.delete(key);
+  }, [answer?.seq]);
   // A click outside the picker closes the list.
   useEffect(() => {
     if (!open) return;
@@ -455,18 +531,30 @@ export function ModelPicker({ state, session, strings, api }: PickerProps) {
     show(from instanceof HTMLElement && from !== document.body ? from : button.current);
     // `show` is new on every render; the request is what counts.
   }, [request]);
-  // What the status line says, through the polite announcer of the input box (it is no live
-  // region): no matches, how many more; not "Loading", which passes at once.
+  // What the list says through the polite announcer of the input box (it is no live region), once
+  // per answer that changes it: "12 models", with how many more are cut when some are ("500 models
+  // 19,500 more ..."), or "No model matches the filter." (issue 218). Not "Loading", which passes at
+  // once, and not the answer a newer query is out for. Without the count's text (an older host)
+  // only what the status line says.
+  const saying = ((): string | undefined => {
+    if (!open || texts === undefined || answer === undefined || stale) return undefined;
+    if (status?.state === 'no-models' || status?.state === 'no-matches') return status.text;
+    const total =
+      texts.count === undefined
+        ? undefined
+        : counted(texts.count, matched, language, matched.toLocaleString(language));
+    const text = [total, status?.text].filter((part) => part !== undefined).join(' ');
+    return text === '' ? undefined : text;
+  })();
   useEffect(() => {
     if (!open) {
       lastSaid.current = undefined;
       return;
     }
-    const said = status?.state === 'searching' ? undefined : status?.text;
-    if (said === undefined || said === lastSaid.current) return;
-    lastSaid.current = said;
-    state.inputSaid.value = { text: said, count: state.inputSaid.peek().count + 1 };
-  }, [state, open, status?.state, status?.text]);
+    if (saying === undefined || saying === lastSaid.current) return;
+    lastSaid.current = saying;
+    state.inputSaid.value = { text: saying, count: state.inputSaid.peek().count + 1 };
+  }, [state, open, saying]);
 
   if (!usable) return null;
   const label = session.modelLabel ?? session.model ?? strs.noModel;
@@ -532,6 +620,8 @@ export function ModelPicker({ state, session, strings, api }: PickerProps) {
             aria-label={texts.filter}
             placeholder={texts.filter}
             value={filter}
+            // The host drops a longer filter: a paste is cut here, not left "Loading".
+            maxLength={MAX_MODEL_FILTER_LENGTH}
             onInput={(event) => {
               setFilter(event.currentTarget.value);
               setActive(0);
@@ -542,7 +632,8 @@ export function ModelPicker({ state, session, strings, api }: PickerProps) {
               const move = MODEL_MOVES[event.key];
               if (move !== undefined) setActive(moved(move, at, count));
               else if (event.key === 'Enter') {
-                if (activeEntry !== undefined) choose(activeEntry);
+                // The entry of the previous answer is none the filter has now: wait for the answer.
+                if (activeEntry !== undefined && !stale) choose(activeEntry);
               } else if (event.key === 'Escape' || (event.key === 'Tab' && event.shiftKey)) {
                 close();
               } else return;
@@ -625,11 +716,7 @@ export function ModelPicker({ state, session, strings, api }: PickerProps) {
                       aria-hidden="true"
                       class="oc-picker-description"
                     >
-                      {entry.kind === 'login'
-                        ? texts.login
-                        : entry.model.detail === undefined
-                          ? entry.model.provider
-                          : `${entry.model.provider} · ${entry.model.detail}`}
+                      {entry.kind === 'login' ? texts.login : modelDescription(entry.model)}
                     </span>
                   </span>
                 </>
