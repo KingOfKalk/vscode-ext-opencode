@@ -69,12 +69,20 @@
 .oc-change-line {
   display: flex;
   gap: var(--oc-control-gap);
-  align-items: center;
+
+  /* The buttons stay on the row's first line when its meta wraps below the path (#281). */
+  align-items: flex-start;
 
   & > .oc-disclosure {
     flex: 1;
+    align-items: flex-start;
     width: auto;
     margin-right: 0;
+
+    /* The chevron is centred in the first line (the row's border inside its height). */
+    & > :first-child {
+      margin-block: calc((var(--oc-row-height) - 2 * var(--oc-line) - var(--oc-icon-size)) / 2);
+    }
   }
 }
 
@@ -92,20 +100,32 @@
   min-height: var(--oc-row-height);
 }
 
+/*
+ * What a row shows besides its chevron: the path, then the meta at its right. When the path would
+ * get narrower than --oc-change-path-min (a number of characters, so it holds at every width and
+ * font size) the meta wraps below it, where the path starts; nothing is hidden (#281).
+ */
 .oc-change-shown {
   display: flex;
   flex: 1;
-  gap: var(--oc-control-gap);
+  flex-wrap: wrap;
   align-items: center;
   min-width: 0;
+  column-gap: var(--oc-control-gap);
+}
+
+/* A row without a diff: room where the chevron would be. */
+.oc-change-static > .oc-change-shown {
   margin-left: calc(var(--oc-icon-size) + var(--oc-control-gap));
 }
 
 /* The path: the folder is cut first (an ellipsis at its end, the middle of the path), then the name. */
 .oc-change-path {
   display: flex;
-  flex: 1;
+  flex: 1 1 var(--oc-change-path-min);
+  align-items: center;
   min-width: 0;
+  min-height: calc(var(--oc-row-height) - 2 * var(--oc-line));
   color: var(--vscode-foreground);
   font-family: var(--oc-font-mono);
   font-size: var(--oc-font-size-mono-small);
@@ -129,19 +149,30 @@
 
 .oc-change-meta {
   display: inline-flex;
-  flex: none;
-  gap: var(--oc-control-gap);
+  flex: 0 1 auto;
+  flex-wrap: wrap;
+  gap: 0 var(--oc-control-gap);
   align-items: center;
-  margin-left: auto;
+  min-width: 0;
   color: var(--vscode-descriptionForeground);
   font-size: var(--oc-font-size-small);
-  white-space: nowrap;
+
+  /* On a line of its own (below the path) a line of the meta is one line of text high, on the grid. */
+  line-height: calc(2 * var(--oc-grid));
   font-variant-numeric: tabular-nums;
 }
 
-/* The "·" between two pieces, as at the end of a tool row (metrics.css). */
-.oc-change-meta > * + *::before {
-  margin-right: var(--oc-control-gap);
+/* A piece does not break; a long meta wraps between its pieces. */
+.oc-change-meta > * {
+  white-space: nowrap;
+}
+
+/*
+ * The "·" after a piece but the last, as at the end of a tool row (metrics.css): where the meta
+ * wraps it ends a line and never starts one.
+ */
+.oc-change-meta > :not(:last-child)::after {
+  margin-left: var(--oc-control-gap);
   content: '·' / '';
 }
 

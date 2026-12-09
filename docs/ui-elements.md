@@ -308,11 +308,11 @@ The files a turn changed, under the last message of its answer, below its status
 | `chat.change-toggle` | Changed file button | changed file with a text diff | the row; opens or closes its diff: runs `opencode.chat.toggleBlock`. Its name is `chat.change-spoken`, the row in words: "src/a.ts, modified, 3 lines added, 1 removed, Not reviewed" | `expanded` |
 | `chat.change-row` | Changed file row | changed file without a diff (binary, deleted, too large) | the same row as text, with room where the chevron would be | – |
 | `chat.change-spoken` | Changed file for screen readers | changed file button or row | the row in words: "img/logo.png, added, binary, 2.0 MB, Not reviewed"; visually hidden. The path and the end of the row are hidden from screen readers | – |
-| `chat.change-shown` | Changed file as shown | changed file row | what the row shows, hidden from screen readers (they read `chat.change-spoken`) | – |
+| `chat.change-shown` | Changed file as shown | changed file button or row | what the row shows besides its chevron: the path and the end of the row. It wraps (#281): the end of the row goes below the path where the path would get narrower than about 12 characters. Hidden from screen readers (they read `chat.change-spoken`) | – |
 | `chat.change-path` | Path | changed file button or row | the path relative to the Git root; the whole path is its hover text | – |
 | `chat.change-folder` | Folder | path | the folder with its last slash; cut with an ellipsis first | – |
 | `chat.change-name` | File name | path | the file's name | – |
-| `chat.change-meta` | End of the row | changed file button or row | kind, binary or too large, size, line counts and state, right-aligned, a "·" between them | – |
+| `chat.change-meta` | End of the row | changed file button or row | kind, binary or too large, size, line counts and state, right-aligned, a "·" between them; below the path, where it starts, in a narrow window (#281) | – |
 | `chat.change-kind` | Kind | end of the row | "added", "modified" or "deleted" | `added`, `modified`, `deleted` |
 | `chat.change-note` | Why no diff | end of the row | "binary" or "too large for a diff" (FR-CHG-18) | – |
 | `chat.change-size` | Size | end of the row | the size of a file without a diff: "2.0 MB" (`workspace.fs.stat` for a binary file in a workspace folder; the old side for a deleted one) | – |
