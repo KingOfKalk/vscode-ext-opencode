@@ -12,6 +12,7 @@ import {
   modelDescription,
   modelItems,
   ModelAgentCommands,
+  viewModels,
 } from '../../src/chat/pickerCommands';
 import { MAX_AGENT_NAME_LENGTH, MAX_MODEL_ID_LENGTH } from '../../src/chat/protocol';
 import { COMMANDS } from '../../src/ids';
@@ -768,5 +769,97 @@ describe('the model and agent commands (SPEC-CFG-07)', () => {
       expect(lines.join('\n')).toContain('ses_1');
       expect(lines.join('\n')).not.toContain('plan');
     });
+  });
+});
+
+describe('viewModels (SPEC-CFG-07, #218): the entries of the list in the page, filtered by the host', () => {
+  const empty: PickModels = { models: [], notSetUp: [], moreModels: 0, moreProviders: 0 };
+  const many = (count: number): PickModel[] =>
+    Array.from({ length: count }, (_, index) => pickModel(`m${String(index)}`));
+
+  it('0 models: nothing, matched 0, with no filter and with one', () => {
+    for (const filter of [undefined, '', 'x']) {
+      expect(viewModels(empty, undefined, 'en', filter)).toEqual({
+        models: [],
+        notSetUp: [],
+        matched: 0,
+        moreModels: 0,
+      });
+    }
+  });
+
+  it('1 model: its provider, name, ID and the facts; `matched` is always there, also for no filter', () => {
+    const one = { ...empty, models: [pickModel('a', { context: 128_000 })] };
+    expect(viewModels(one, { providerID: 'acme', id: 'a' }, 'en')).toEqual({
+      models: [
+        {
+          providerID: 'acme',
+          id: 'a',
+          name: 'Model a',
+          provider: 'Acme',
+          detail: '128K context',
+        },
+      ],
+      notSetUp: [],
+      matched: 1,
+      moreModels: 0,
+      current: { providerID: 'acme', id: 'a' },
+    });
+    expect(viewModels(one, undefined, 'en', 'acme').matched).toBe(1);
+    expect(viewModels(one, undefined, 'en', 'nothing').matched).toBe(0);
+  });
+
+  it('filters by name, provider and ID: every word, any case; the logins by name and ID', () => {
+    const picks: PickModels = {
+      ...empty,
+      models: [
+        pickModel('a'),
+        pickModel('claude-x', { providerID: 'zeta', providerName: 'Zeta', name: 'Claude X' }),
+      ],
+      notSetUp: [
+        { providerID: 'mistral', name: 'Mistral AI' },
+        { providerID: 'later', name: 'Later' },
+      ],
+    };
+    const ids = (filter: string) =>
+      viewModels(picks, undefined, 'en', filter).models.map((model) => model.id);
+    expect(ids('ZETA')).toEqual(['claude-x']);
+    expect(ids('claude zeta')).toEqual(['claude-x']);
+    expect(ids('claude acme')).toEqual([]);
+    expect(ids('model')).toEqual(['a']);
+    const login = (filter: string) =>
+      viewModels(picks, undefined, 'en', filter).notSetUp.map((each) => each.providerID);
+    expect(login('')).toEqual(['mistral', 'later']);
+    expect(login('mistral ai')).toEqual(['mistral']);
+    expect(login('LATER')).toEqual(['later']);
+    expect(login('zeta')).toEqual([]);
+  });
+
+  it('500 models: all; 501 and 20,000: the first 500, in the catalog order, with how many match', () => {
+    for (const [count, sent] of [
+      [100, 100],
+      [500, 500],
+      [501, 500],
+      [20_000, 500],
+    ] as const) {
+      const answer = viewModels({ ...empty, models: many(count) }, undefined, 'en');
+      expect(answer.models, String(count)).toHaveLength(sent);
+      expect(answer.matched, String(count)).toBe(count);
+      expect(answer.models[0]?.id).toBe('m0');
+      expect(answer.models.at(-1)?.id).toBe(`m${String(sent - 1)}`);
+    }
+    // A filter that matches only the last of 20,000 finds it past the first 500.
+    const last = viewModels({ ...empty, models: many(20_000) }, undefined, 'en', 'm19999');
+    expect(last.models.map((model) => model.id)).toEqual(['m19999']);
+    expect(last.matched).toBe(1);
+  });
+
+  it('passes what the host left out of the catalog on, and the current model only with an ID', () => {
+    const picks = { ...empty, models: [pickModel('a')], moreModels: 9, moreProviders: 3 };
+    const answer = viewModels(picks, { providerID: 'acme', id: '' }, 'en');
+    expect(answer.moreModels).toBe(9);
+    expect(answer.moreProviders).toBe(3);
+    expect(answer).not.toHaveProperty('current');
+    expect(viewModels(empty, undefined, 'en')).not.toHaveProperty('moreProviders');
   });
 });

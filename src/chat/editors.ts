@@ -587,6 +587,16 @@ class ChatPanel {
   /** The newest query of the model list (SPEC-CFG-07, #204): only it is answered. */
   modelsSeq = -1;
   /**
+   * The filter of the newest query ('' for none, #218): what every answer to it, also one that a
+   * change of the lists sends later, is filtered by. It goes with `modelsSeq`, never alone.
+   */
+  modelsFilter = '';
+  /**
+   * The read of the catalog that the newest query that opened the list started, while it runs (#218):
+   * a query of the open list waits for it, so its answer is never made of the catalog before it.
+   */
+  modelsReading: Promise<void> | undefined;
+  /**
    * What the newest answer was made of: its query, the lists (`PickerCatalog.state`) and the
    * current model. The answer is sent again when the lists or the current model change.
    */
@@ -3029,14 +3039,17 @@ export class ChatEditors implements vscode.Disposable {
   }
 
   /**
-   * The answer to the chat editor's newest model list query (SPEC-CFG-07, #204): the lists as they
-   * are now and the current model. Sent again only when one of them changed since the last answer
-   * to that query; the webview takes it only while that query's list is open. None for a subagent's
-   * chat (no pickers) or before the first query.
+   * The answer to the chat editor's newest model list query (SPEC-CFG-07, #204, #218): the models
+   * that match that query's filter (the chat editor's `modelsFilter`, also when a change of the
+   * lists sends it again), the providers that are not set up, and the current model. Sent again
+   * only when the lists or the current model changed since the last answer to that query; the
+   * webview takes it only while its list is open. None for a subagent's chat (no pickers), before
+   * the first query, and while the read of the catalog that the opening started runs (the answer
+   * comes when it ends, from the catalog after it).
    */
   private postModels(chat: ChatPanel): void {
     const pickers = this.deps.pickers;
-    if (!pickers || !chat.ready || chat.modelsSeq < 0) return;
+    if (!pickers || !chat.ready || chat.modelsSeq < 0 || chat.modelsReading) return;
     if (this.deps.store.session(chat.sessionID)?.parentID !== undefined) return;
     const model = sessionChoice(this.deps.store, chat.sessionID).model;
     const lists = pickers.state;
@@ -3048,7 +3061,7 @@ export class ChatEditors implements vscode.Disposable {
       type: 'models',
       protocol: PROTOCOL,
       seq: chat.modelsSeq,
-      ...viewModels(lists.models, model, vscode.env.language),
+      ...viewModels(lists.models, model, vscode.env.language, chat.modelsFilter),
     });
   }
 
@@ -3377,13 +3390,25 @@ export class ChatEditors implements vscode.Disposable {
         return;
       }
       case 'modelsQuery': {
-        // SPEC-CFG-07 (#204): the lists as they are now (a login or a new model since the last event
-        // counts, #210), for the newest query of the chat editor only. A subagent's session has no
-        // pickers (its chat editor gets no lists), so it gets no answer either.
+        // SPEC-CFG-07 (#204, #218): the lists as they are now (a login or a new model since the last
+        // event counts, #210), for the newest query of the chat editor only. A subagent's session has
+        // no pickers (its chat editor gets no lists), so it gets no answer either.
         const pickers = this.deps.pickers;
         if (!pickers || this.deps.store.session(chat.sessionID)?.parentID !== undefined) return;
+        // The query and its filter are the newest from here on: an older one that ends later finds
+        // them changed and answers nothing. The filter is remembered per chat editor, so that an
+        // answer a change of the lists sends later is filtered the same way.
         chat.modelsSeq = message.seq;
-        await pickers.refresh();
+        chat.modelsFilter = message.filter ?? '';
+        // Only the query that opens the list (no filter) reads the catalog again; a query of the open
+        // list waits for that read, if one runs, so its answer is never made of the catalog before it.
+        let reading = chat.modelsReading;
+        if (message.filter === undefined) {
+          reading = pickers.refresh().catch(() => undefined);
+          chat.modelsReading = reading;
+        }
+        await reading;
+        if (chat.modelsReading === reading) chat.modelsReading = undefined;
         if (chat.modelsSeq !== message.seq) return;
         this.postModels(chat);
         return;
@@ -3417,6 +3442,8 @@ export class ChatEditors implements vscode.Disposable {
     // those of its model list (#204).
     chat.mentions.reset();
     chat.modelsSeq = -1;
+    chat.modelsFilter = '';
+    chat.modelsReading = undefined;
     chat.modelsSent = undefined;
     // The queries of the page before wait no more (#249): its rows are gone.
     chat.diffsWaiting.clear();

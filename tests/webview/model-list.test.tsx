@@ -3,7 +3,9 @@
 // the toolbar, as the agent and approval mode pickers, with a filter on top: the models in groups by
 // provider, every entry naming its provider, the current one checked, the providers that are not set
 // up last. The keys of the filter, the host's answer (checked, the newest only), and the lists tried
-// with 0, 1, n and very large: models, providers and texts.
+// with 0, 1, n and very large: models, providers and texts. Issue 218: the host filters (an answer
+// has `matched`; a query per pause in the typing, the previous answer stays until the newest comes);
+// an answer without `matched` is an older host's: all models, filtered here.
 import { act, fireEvent, screen, within } from '@testing-library/preact';
 import { afterEach, beforeEach, describe, expect, it } from 'vitest';
 import type {
@@ -16,16 +18,18 @@ import type {
   ViewSession,
 } from '../../src/chat/protocol';
 import { MAX_SHOWN_MODELS, modelKey, PROTOCOL, WEBVIEW_ACTIONS } from '../../src/chat/protocol';
+import { filterWords, matchesWords } from '../../src/chat/modelFilter';
 import { chatStrings } from '../../src/chat/strings';
 import { start } from '../../src/webview/app';
 import {
   filterModels,
-  filterWords,
   isCurrent,
   MAX_ANSWER_MODELS,
+  MAX_LEGACY_ANSWER_MODELS,
   modelsAnswerOf,
 } from '../../src/webview/models';
 import { keepsKeys } from '../../src/webview/page-keys';
+import { FILTER_DEBOUNCE_MS } from '../../src/webview/pickers';
 
 const identity = (key: string, ...args: unknown[]) =>
   key.replace(/\{(\d+)\}/g, (_, index: string) => String(args[Number(index)]));
@@ -122,6 +126,7 @@ describe('the model list (SPEC-CFG-07, issue 204)', () => {
   const queries = () =>
     posted.filter((message) => (message as { type?: string }).type === 'modelsQuery') as {
       seq: number;
+      filter?: string;
     }[];
   const commands = () =>
     posted.filter((message) => (message as { type?: string }).type === 'command');
@@ -133,6 +138,8 @@ describe('the model list (SPEC-CFG-07, issue 204)', () => {
       current?: ViewModel;
       moreModels?: number;
       moreProviders?: number;
+      /** The models that match: a host that filters (issue 218); none: an older host's answer. */
+      matched?: number;
     } = {},
     seq = queries().at(-1)?.seq ?? 0,
   ) =>
@@ -142,6 +149,7 @@ describe('the model list (SPEC-CFG-07, issue 204)', () => {
       seq,
       models,
       notSetUp: extra.notSetUp ?? [],
+      ...(extra.matched === undefined ? {} : { matched: extra.matched }),
       ...(extra.current
         ? { current: { providerID: extra.current.providerID, id: extra.current.id } }
         : {}),
@@ -173,6 +181,9 @@ describe('the model list (SPEC-CFG-07, issue 204)', () => {
     await act(() => undefined);
   };
   const status = () => byId('chat.model-status')[0];
+  /** The pause after the last key: the page sends its query. */
+  const pause = () =>
+    act(() => new Promise((resolve) => setTimeout(resolve, FILTER_DEBOUNCE_MS + 60)));
 
   beforeEach(() => {
     posted = [];
@@ -226,12 +237,12 @@ describe('the model list (SPEC-CFG-07, issue 204)', () => {
       // Exactly one check mark: the current model's.
       expect(byId('chat.model-check-icon')).toHaveLength(1);
       expect(options()[1]?.contains(byId('chat.model-check-icon')[0] ?? null)).toBe(true);
-      // Each entry says its provider, and what OpenCode says of the model; its description.
+      // Each entry says its provider, its ID (#218) and what OpenCode says of the model; its description.
       const descriptions = byId('chat.model-option-description').map((each) => each.textContent);
       expect(descriptions).toEqual([
-        'Anthropic',
-        'Anthropic · 200K context · $3 in, $15 out per 1M tokens',
-        'OpenAI',
+        'Anthropic · claude-opus-5-5',
+        'Anthropic · claude-sonnet-5-5 · 200K context · $3 in, $15 out per 1M tokens',
+        'OpenAI · gpt-6',
         'Log in to use its models',
       ]);
       for (const option of options()) {
@@ -444,7 +455,7 @@ describe('the model list (SPEC-CFG-07, issue 204)', () => {
       expect(names()).toEqual(['Claude Sonnet 5.5, Anthropic', 'Mistral']);
     });
 
-    it('modelsAnswerOf: no answer without a sequence number or lists; at most 20,000 models', () => {
+    it('modelsAnswerOf: no answer without a sequence number or lists; at most 500 models of a host that filters, 20,000 of an older one', () => {
       expect(modelsAnswerOf({ models: [], notSetUp: [] })).toBeUndefined();
       expect(modelsAnswerOf({ seq: -1, models: [], notSetUp: [] })).toBeUndefined();
       expect(modelsAnswerOf({ seq: 0, models: {}, notSetUp: [] })).toBeUndefined();
@@ -455,15 +466,41 @@ describe('the model list (SPEC-CFG-07, issue 204)', () => {
         moreModels: 0,
         moreProviders: 0,
       });
-      const huge = modelsAnswerOf({ seq: 1, models: many(MAX_ANSWER_MODELS + 5), notSetUp: [] });
-      expect(huge?.models).toHaveLength(MAX_ANSWER_MODELS);
+      // An older host: no `matched`, all models.
+      const huge = modelsAnswerOf({
+        seq: 1,
+        models: many(MAX_LEGACY_ANSWER_MODELS + 5),
+        notSetUp: [],
+      });
+      expect(huge?.models).toHaveLength(MAX_LEGACY_ANSWER_MODELS);
+      expect(huge?.matched).toBeUndefined();
+      // A host that filters: at most 500 models, and `matched` is at least what it sent.
+      expect(MAX_ANSWER_MODELS).toBe(MAX_SHOWN_MODELS);
+      const cut = modelsAnswerOf({
+        seq: 1,
+        models: many(MAX_ANSWER_MODELS + 5),
+        notSetUp: [],
+        matched: 20_000,
+      });
+      expect(cut?.models).toHaveLength(MAX_ANSWER_MODELS);
+      expect(cut?.matched).toBe(20_000);
+      // A count that is none is no host that filters; one below what it sent is what it sent.
+      for (const matched of [-1, 1.5, '3', null, Number.NaN]) {
+        expect(
+          modelsAnswerOf({ seq: 0, models: [SONNET], notSetUp: [], matched }),
+        ).not.toHaveProperty('matched');
+      }
+      expect(
+        modelsAnswerOf({ seq: 0, models: [SONNET, GPT], notSetUp: [], matched: 1 })?.matched,
+      ).toBe(2);
+      expect(modelsAnswerOf({ seq: 0, models: [], notSetUp: [], matched: 0 })?.matched).toBe(0);
       expect(
         modelsAnswerOf({ seq: 0, models: [], notSetUp: [], current: { providerID: 'p' } })?.current,
       ).toBeUndefined();
     });
   });
 
-  describe('the keys: Up, Down, Home, End, PageUp, PageDown, and typing', () => {
+  describe('the keys: Up, Down, PageUp, PageDown, Home and End, and typing', () => {
     it('moves over the entries of all groups, the logins included, and stops at the ends', async () => {
       await open();
       await show([OPUS, SONNET, GPT], { notSetUp: [LATER] });
@@ -473,14 +510,12 @@ describe('the model list (SPEC-CFG-07, issue 204)', () => {
       expect(active()).toBe(options()[0]);
       await keys('ArrowDown', 'ArrowDown');
       expect(active()).toBe(options()[2]);
-      await keys('End');
+      await keys('PageDown');
       expect(active()).toBe(options()[3]);
       await keys('ArrowDown');
       expect(active()).toBe(options()[3]);
-      await keys('Home');
-      expect(active()).toBe(options()[0]);
-      await keys('PageDown');
-      expect(active()).toBe(options()[3]);
+      await keys('ArrowUp');
+      expect(active()).toBe(options()[2]);
       await keys('PageUp');
       expect(active()).toBe(options()[0]);
       // Only the active entry is selected (the combobox pattern, as the completion popup).
@@ -492,6 +527,40 @@ describe('the model list (SPEC-CFG-07, issue 204)', () => {
       ]);
       // The keys move nothing in the text box of the filter.
       expect(filter().value).toBe('');
+    });
+
+    it('Home and End move the caret of the filter (issue 218): not prevented, the active entry stays, with 0, 1 and 500 entries', async () => {
+      // `fireEvent` returns false when the page called preventDefault.
+      const homeEnd = () => ['Home', 'End'].map((key) => fireEvent.keyDown(filter(), { key }));
+      for (const [models, matched] of [
+        [[], 0],
+        [[SONNET], 1],
+        [many(500), 500],
+      ] as const) {
+        stop?.();
+        root.replaceChildren();
+        posted = [];
+        await open();
+        await show([...models], { matched });
+        const before = filter().getAttribute('aria-activedescendant');
+        expect(homeEnd()).toEqual([true, true]);
+        await act(() => undefined);
+        expect(filter().getAttribute('aria-activedescendant')).toBe(before);
+        // Arrows are still the list's: prevented.
+        if (models.length > 0)
+          expect(fireEvent.keyDown(filter(), { key: 'ArrowDown' })).toBe(false);
+      }
+    });
+
+    it('Home and End leave the active entry where it is', async () => {
+      await open();
+      await show([OPUS, SONNET, GPT], { matched: 3 });
+      await keys('ArrowDown', 'ArrowDown');
+      expect(active()).toBe(options()[2]);
+      await keys('Home');
+      expect(active()).toBe(options()[2]);
+      await keys('End');
+      expect(active()).toBe(options()[2]);
     });
 
     it('typing filters by model name, ID and provider; every word must match; the first match is active', async () => {
@@ -583,7 +652,7 @@ describe('the model list (SPEC-CFG-07, issue 204)', () => {
       // p7 matches the provider P7 (4 models: m7, m37, m67, m97) and the IDs that contain "p7": none.
       expect(byId('chat.model-group')).toHaveLength(1);
       expect(options()).toHaveLength(4);
-      await keys('End');
+      await keys('PageDown');
       expect(active()).toBe(options()[3]);
     });
 
@@ -598,7 +667,7 @@ describe('the model list (SPEC-CFG-07, issue 204)', () => {
       expect(status()).toBeUndefined();
       await type('m99');
       expect(options()).toHaveLength(11);
-      await keys('End', 'Enter');
+      await keys('PageDown', 'Enter');
       expect(commands().at(-1)).toMatchObject({ model: { providerID: 'p0', id: 'm999' } });
     });
 
@@ -644,7 +713,7 @@ describe('the model list (SPEC-CFG-07, issue 204)', () => {
       });
       expect(byId('chat.model-group-label')[0]?.textContent).toBe(long);
       expect(names()[0]).toBe(`Model a, ${long}`);
-      expect(byId('chat.model-option-description')[0]?.textContent).toBe(long);
+      expect(byId('chat.model-option-description')[0]?.textContent).toBe(`${long} · a`);
       expect(names()[1]).toBe(long);
     });
 
@@ -657,8 +726,534 @@ describe('the model list (SPEC-CFG-07, issue 204)', () => {
       expect(new Set(options().map((option) => option.id)).size).toBe(2);
       expect(byId('chat.model-check-icon')).toHaveLength(1);
       expect(active()).toBe(options()[1]);
-      await keys('Home', 'Enter');
+      await keys('ArrowUp', 'Enter');
       expect(commands().at(-1)).toMatchObject({ model: { providerID: 'acme', id: 'shared' } });
+    });
+  });
+
+  describe('the host filters (issue 218)', () => {
+    const ALL = [OPUS, SONNET, GPT];
+    /** What the host answers to `filter`: the first 500 that match, the logins that match, `matched`. */
+    const hostAnswer = (
+      catalog: ViewModel[],
+      logins: ViewProviderLogin[] = [],
+      filter = '',
+    ): [ViewModel[], { matched: number; notSetUp: ViewProviderLogin[] }] => {
+      const words = filterWords(filter);
+      const hits = catalog.filter((each) => matchesWords(words, each.name, each.provider, each.id));
+      return [
+        hits.slice(0, MAX_SHOWN_MODELS),
+        {
+          matched: hits.length,
+          notSetUp: logins.filter((each) => matchesWords(words, each.name, each.providerID)),
+        },
+      ];
+    };
+    /** The host answers the newest query of the page, as it does (the answer to that `seq`). */
+    const ask = async (catalog: ViewModel[], logins: ViewProviderLogin[] = []) => {
+      const query = queries().at(-1);
+      const [models, extra] = hostAnswer(catalog, logins, query?.filter);
+      await answer(models, extra, query?.seq);
+    };
+    /** Longer than the pause of the announcer. */
+    const rest = () => act(() => new Promise((resolve) => setTimeout(resolve, 300)));
+    const announced = () => byId('chat.announcement').map((each) => each.textContent);
+    const withoutCount = (strings: ChatStrings): ChatStrings => {
+      const models = strings.pickers?.models;
+      if (!strings.pickers || !models) return strings;
+      const trimmed = { ...models };
+      delete trimmed.count;
+      return { ...strings, pickers: { ...strings.pickers, models: trimmed } };
+    };
+
+    it('the query that opens the list has no filter; a change of the filter is a query with one, after a pause', async () => {
+      await open();
+      fireEvent.click(picker());
+      await act(() => undefined);
+      expect(queries()).toHaveLength(1);
+      expect(queries()[0]).not.toHaveProperty('filter');
+      await ask(ALL);
+      await type('son');
+      // Not before the pause, and the list is still the one of the answer.
+      expect(queries()).toHaveLength(1);
+      expect(options()).toHaveLength(3);
+      await pause();
+      expect(queries()).toEqual([
+        { type: 'modelsQuery', sessionID: 'ses_a', seq: 0 },
+        { type: 'modelsQuery', sessionID: 'ses_a', seq: 1, filter: 'son' },
+      ]);
+      await ask(ALL);
+      expect(names()).toEqual(['Claude Sonnet 5.5, Anthropic']);
+    });
+
+    it('a burst of keys is one query, with what was typed last; a filter typed and taken back is none', async () => {
+      await open();
+      await show(ALL, { matched: 3 });
+      for (const text of ['c', 'cl', 'cla', 'clau'])
+        fireEvent.input(filter(), { target: { value: text } });
+      await act(() => undefined);
+      await pause();
+      expect(queries().map((query) => query.filter)).toEqual([undefined, 'clau']);
+      // Typed and taken back within the pause: it is the filter of the newest query again.
+      await type('clau');
+      await type('clauX');
+      await type('clau');
+      await pause();
+      expect(queries()).toHaveLength(2);
+      // Cleared: a query with an empty filter (not the one that opens the list).
+      await type('');
+      await pause();
+      expect(queries()).toHaveLength(3);
+      expect(queries()[2]).toMatchObject({ seq: 2, filter: '' });
+    });
+
+    it('keeps the previous answer until the newest one comes: no "Loading", Enter waits, the keys move', async () => {
+      await open();
+      await show(ALL, { matched: 3 });
+      await type('gpt');
+      await pause();
+      // The query is out: the list is the previous answer, the status does not say it loads.
+      expect(options()).toHaveLength(3);
+      expect(status()).toBeUndefined();
+      await keys('ArrowDown', 'Enter');
+      expect(commands()).toEqual([]);
+      expect(byId('chat.model-popup')).toHaveLength(1);
+      await ask(ALL);
+      expect(names()).toEqual(['GPT-6, OpenAI']);
+      await keys('Enter');
+      expect(commands().at(-1)).toMatchObject({ model: { providerID: 'openai', id: 'gpt-6' } });
+    });
+
+    it('a keystroke burst: an answer to an older query is the previous answer, a late one after the newest is dropped', async () => {
+      await open();
+      await show(ALL, { matched: 3 });
+      await type('o');
+      await pause();
+      await type('op');
+      await pause();
+      expect(queries().map((query) => query.seq)).toEqual([0, 1, 2]);
+      // The answer to the query before the newest: shown (nothing flashes) but not acted on.
+      await answer([OPUS, GPT], { matched: 2 }, 1);
+      expect(options()).toHaveLength(2);
+      posted = [];
+      await keys('Enter');
+      expect(commands()).toEqual([]);
+      await answer([OPUS], { matched: 1 }, 2);
+      expect(names()).toEqual(['Claude Opus 5.5, Anthropic']);
+      await answer([GPT], { matched: 1 }, 1);
+      expect(names()).toEqual(['Claude Opus 5.5, Anthropic']);
+      // An answer to a query the page never sent is none of its.
+      await answer([GPT], { matched: 1 }, 9);
+      expect(names()).toEqual(['Claude Opus 5.5, Anthropic']);
+    });
+
+    it('a key while the opening query is out: only the answer to the newest one counts, the current model does not move the entry', async () => {
+      await open();
+      fireEvent.click(picker());
+      await act(() => undefined);
+      await type('claude');
+      await pause();
+      expect(queries().map((query) => query.filter)).toEqual([undefined, 'claude']);
+      expect(status()?.getAttribute('data-oc-state')).toBe('searching');
+      // The host drops the answer to the opening and answers the newest: SONNET is current.
+      await ask(ALL);
+      expect(names()).toEqual(['Claude Opus 5.5, Anthropic', 'Claude Sonnet 5.5, Anthropic']);
+      await answer(hostAnswer(ALL, [], 'claude')[0], { matched: 2, current: SONNET });
+      expect(active()).toBe(options()[0]);
+    });
+
+    it('the answer to a cleared filter does not move the active entry', async () => {
+      await open();
+      await show(ALL, { matched: 3, current: GPT });
+      // The current model is the active entry of the first answer.
+      expect(active()).toBe(options()[2]);
+      await type('claude');
+      await pause();
+      await ask(ALL);
+      await keys('ArrowDown');
+      expect(active()).toBe(options()[1]);
+      await type('');
+      await pause();
+      await answer(ALL, { matched: 3, current: GPT });
+      expect(options()).toHaveLength(3);
+      // Not on the current model again: the typing put it on the first entry.
+      expect(active()).toBe(options()[0]);
+    });
+
+    it('opening again: a query without a filter, an answer of the list before is none of this one', async () => {
+      await open();
+      await show(ALL, { matched: 3 });
+      await type('gpt');
+      await pause();
+      await keys('Escape');
+      fireEvent.click(picker());
+      await act(() => undefined);
+      expect(queries().map((query) => query.filter)).toEqual([undefined, 'gpt', undefined]);
+      await answer([GPT], { matched: 1 }, 1);
+      expect(status()?.getAttribute('data-oc-state')).toBe('searching');
+      await answer(ALL, { matched: 3 }, 2);
+      expect(options()).toHaveLength(3);
+      // The filter is empty again: the same text is a query again.
+      await type('gpt');
+      await pause();
+      expect(queries().at(-1)).toMatchObject({ seq: 3, filter: 'gpt' });
+    });
+
+    it('Enter before the pause chooses nothing: it sends the query at once, the next Enter chooses from the answer', async () => {
+      await open();
+      await show(ALL, { matched: 3 });
+      // Typed, Enter at once: the list is still the unfiltered one, its first entry is Opus.
+      await type('gpt');
+      expect(queries()).toHaveLength(1);
+      await keys('Enter');
+      expect(commands()).toEqual([]);
+      expect(byId('chat.model-popup')).toHaveLength(1);
+      expect(queries().map((query) => query.filter)).toEqual([undefined, 'gpt']);
+      // The query is out: Enter does nothing, and sends no second query.
+      await keys('Enter');
+      expect(commands()).toEqual([]);
+      expect(queries()).toHaveLength(2);
+      await ask(ALL);
+      expect(names()).toEqual(['GPT-6, OpenAI']);
+      await keys('Enter');
+      expect(commands().at(-1)).toMatchObject({ model: { providerID: 'openai', id: 'gpt-6' } });
+      // The pause does not send it a second time.
+      await pause();
+      expect(queries()).toHaveLength(2);
+    });
+
+    it('Enter after a later key: the list of the earlier filter is no list of the new one', async () => {
+      const gpt4 = model('openai', 'gpt-4', { name: 'GPT-4', provider: 'OpenAI' });
+      await open();
+      await show([GPT, gpt4], { matched: 2 });
+      await type('gpt');
+      await pause();
+      await ask([GPT, gpt4]);
+      expect(options()).toHaveLength(2);
+      await type('gpt-4');
+      await keys('Enter');
+      expect(commands()).toEqual([]);
+      expect(queries().at(-1)).toMatchObject({ filter: 'gpt-4' });
+      await ask([GPT, gpt4]);
+      expect(names()).toEqual(['GPT-4, OpenAI']);
+      await keys('Enter');
+      expect(commands().at(-1)).toMatchObject({ model: { providerID: 'openai', id: 'gpt-4' } });
+    });
+
+    it('the list keys are ignored while the list is the answer to an older filter: the entry on is the first of the answer', async () => {
+      await open();
+      await show(ALL, { matched: 3, current: GPT });
+      expect(active()).toBe(options()[2]);
+      await type('c');
+      // In the pause, and while the query is out.
+      await keys('ArrowDown', 'PageDown', 'ArrowUp');
+      expect(active()).toBe(options()[0]);
+      await pause();
+      await keys('ArrowDown', 'ArrowDown', 'PageDown');
+      expect(active()).toBe(options()[0]);
+      await ask(ALL);
+      expect(names()).toHaveLength(2);
+      expect(active()).toBe(options()[0]);
+      // The answer is there: the keys move again.
+      await keys('ArrowDown');
+      expect(active()).toBe(options()[1]);
+    });
+
+    it('does not announce while the list is the answer to an older filter', async () => {
+      await open();
+      await show(many(12), { matched: 12 });
+      await rest();
+      expect(announced()).toEqual(['12 models']);
+      await type('m3');
+      await rest();
+      expect(announced()).toEqual(['12 models']);
+    });
+
+    it('a trailing or double space is no new query; the query has the words with one space', async () => {
+      await open();
+      await show(ALL, { matched: 3 });
+      await type('claude');
+      await pause();
+      await type('claude ');
+      await pause();
+      await type(' claude');
+      await pause();
+      expect(queries().map((query) => query.filter)).toEqual([undefined, 'claude']);
+      await type('claude   opus ');
+      await pause();
+      expect(queries().map((query) => query.filter)).toEqual([undefined, 'claude', 'claude opus']);
+      // Blank is the same as none: back to '' is one query, more blanks are none.
+      await type('   ');
+      await pause();
+      expect(queries().at(-1)).toMatchObject({ filter: '' });
+      const count = queries().length;
+      await type('     ');
+      await pause();
+      expect(queries()).toHaveLength(count);
+    });
+
+    it('an IME composing sends no query until it ends; a filter of more than 200 characters is cut for the host', async () => {
+      await open();
+      await show(ALL, { matched: 3 });
+      fireEvent.compositionStart(filter());
+      await type('にほ');
+      await pause();
+      expect(queries()).toHaveLength(1);
+      fireEvent.compositionEnd(filter(), { data: 'にほ' });
+      await act(() => undefined);
+      await pause();
+      expect(queries().map((query) => query.filter)).toEqual([undefined, 'にほ']);
+      // A composition that left more than the field takes (jsdom does not cut it).
+      fireEvent.compositionStart(filter());
+      await type('x'.repeat(250));
+      fireEvent.compositionEnd(filter());
+      await act(() => undefined);
+      await pause();
+      expect(queries().at(-1)?.filter).toBe('x'.repeat(200));
+    });
+
+    it('the filter field takes 200 characters at most (the host drops more)', async () => {
+      await open();
+      await show(ALL, { matched: 3 });
+      expect(filter().maxLength).toBe(200);
+    });
+
+    it('an older host (an answer without `matched`): the page filters, and sends no further query', async () => {
+      await open();
+      fireEvent.click(picker());
+      await act(() => undefined);
+      await type('gpt');
+      await answer(ALL);
+      // Typed before the answer: its query is not sent any more, the list is filtered here.
+      await pause();
+      expect(queries()).toHaveLength(1);
+      expect(names()).toEqual(['GPT-6, OpenAI']);
+      await type('opus');
+      await pause();
+      expect(queries()).toHaveLength(1);
+      expect(names()).toEqual(['Claude Opus 5.5, Anthropic']);
+      // Enter is not held up: the answer fits any filter.
+      posted = [];
+      await keys('Enter');
+      expect(commands().at(-1)).toMatchObject({
+        model: { providerID: 'anthropic', id: 'claude-opus-5-5' },
+      });
+    });
+
+    it('with the count text, an older host says it as well; without it, only the status', async () => {
+      await open();
+      await show(ALL);
+      await type('c');
+      await rest();
+      expect(announced()).toEqual(['2 models']);
+      stop?.();
+      root.replaceChildren();
+      await open({}, withoutCount(chatStrings(identity)));
+      await show(ALL);
+      await type('zzz');
+      await rest();
+      expect(announced()).toEqual(['No model matches the filter.']);
+      await type('c');
+      await rest();
+      // No count text and nothing cut: nothing to say.
+      expect(announced()).toEqual(['No model matches the filter.']);
+    });
+
+    it('says how many models match, once per answer that changes it', async () => {
+      await open();
+      await show(many(12), { matched: 12 });
+      await rest();
+      expect(announced()).toEqual(['12 models']);
+      const first = byId('chat.announcement')[0];
+      // The lists changed, the same count: not said again.
+      await answer(many(12), { matched: 12 });
+      await rest();
+      expect(byId('chat.announcement')[0]).toBe(first);
+      // One match: the singular.
+      await type('m3');
+      await pause();
+      await answer(
+        many(12).filter((each) => each.id === 'm3'),
+        { matched: 1 },
+      );
+      await rest();
+      expect(announced()).toEqual(['1 model']);
+      // Not while the newest query is out.
+      await type('m');
+      await pause();
+      await rest();
+      expect(announced()).toEqual(['1 model']);
+      await answer(many(12), { matched: 12 });
+      await rest();
+      expect(announced()).toEqual(['12 models']);
+    });
+
+    it('says 0 and the hint when nothing matches, and the models only (not the logins) when only a login matches', async () => {
+      await open();
+      await show(ALL, { matched: 3, notSetUp: [LATER] });
+      await type('nothing like it');
+      await pause();
+      await answer([], { matched: 0 });
+      await rest();
+      expect(status()?.getAttribute('data-oc-state')).toBe('no-matches');
+      expect(announced()).toEqual(['No model matches the filter.']);
+      await type('mistral');
+      await pause();
+      await answer([], { matched: 0, notSetUp: [LATER] });
+      await rest();
+      expect(names()).toEqual(['Mistral']);
+      expect(status()).toBeUndefined();
+      expect(announced()).toEqual(['0 models']);
+    });
+
+    it('an empty catalog is "No models" for no filter, "No model matches" for a filter', async () => {
+      await open();
+      await show([], { matched: 0 });
+      expect(status()?.getAttribute('data-oc-state')).toBe('no-models');
+      await type('x');
+      await pause();
+      await answer([], { matched: 0 });
+      expect(status()?.getAttribute('data-oc-state')).toBe('no-matches');
+      await type('');
+      await pause();
+      await answer([], { matched: 0 });
+      expect(status()?.getAttribute('data-oc-state')).toBe('no-models');
+    });
+
+    it('German: "1 Modell", "20.000 Modelle", and the plural of the models that are cut', async () => {
+      const strings = chatStrings(identity);
+      const models = strings.pickers?.models;
+      if (!strings.pickers || !models) throw new Error('no strings');
+      const de: ChatStrings = {
+        ...strings,
+        pickers: {
+          ...strings.pickers,
+          models: { ...models, count: { one: '{0} Modell', other: '{0} Modelle' } },
+        },
+      };
+      stop = start(api, root);
+      await host({ ...init({}, de), language: 'de' });
+      await show([SONNET], { matched: 1 });
+      await rest();
+      expect(announced()).toEqual(['1 Modell']);
+      await answer(many(MAX_SHOWN_MODELS), { matched: 20_000 });
+      await rest();
+      expect(announced()[0]).toMatch(/^20\.000 Modelle 19\.500 /u);
+    });
+
+    it('0, 1, 100, 500, 501 and 20,000 models: what the status says and how many entries show', async () => {
+      const cases: [number, number, string | undefined][] = [
+        [0, 0, undefined],
+        [1, 1, undefined],
+        [100, 100, undefined],
+        [500, 500, undefined],
+        [501, 501, '1 more model matches. Type to narrow the list.'],
+        [20_000, 20_000, '19,500 more models match. Type to narrow the list.'],
+      ];
+      for (const [matched, total, more] of cases) {
+        stop?.();
+        root.replaceChildren();
+        posted = [];
+        await open();
+        await show(many(Math.min(matched, MAX_SHOWN_MODELS)), { matched: total });
+        await rest();
+        expect(screen.queryAllByRole('option').length, `${String(matched)} models`).toBe(
+          Math.min(matched, MAX_SHOWN_MODELS),
+        );
+        expect(status()?.textContent, `${String(matched)} models`).toBe(
+          matched === 0 ? 'No models. Log in to a provider, or try again in a moment.' : more,
+        );
+      }
+    });
+
+    it('a catalog of 20,000 models: a filter that matches 0, 1, 500 and 501 models, asked of the host', async () => {
+      const catalog = many(20_000, 40);
+      const small = many(501);
+      for (const [from, text, matched, shown] of [
+        [catalog, 'zzz', 0, 0],
+        [catalog, 'm19999', 1, 1],
+        [catalog, 'p7', 500, 500],
+        [small, 'p0', 501, 500],
+        [catalog, 'p', 20_000, 500],
+      ] as const) {
+        stop?.();
+        root.replaceChildren();
+        posted = [];
+        await open();
+        await show(...hostAnswer([...from]));
+        await type(text);
+        await pause();
+        await ask([...from]);
+        expect(screen.queryAllByRole('option').length, text).toBe(shown);
+        expect(status()?.textContent, text).toBe(
+          matched === 0
+            ? 'No model matches the filter.'
+            : matched > MAX_SHOWN_MODELS
+              ? `${(matched - MAX_SHOWN_MODELS).toLocaleString('en')} more ${matched - MAX_SHOWN_MODELS === 1 ? 'model matches' : 'models match'}. Type to narrow the list.`
+              : undefined,
+        );
+      }
+    });
+  });
+
+  describe('the model ID in the list (issue 218)', () => {
+    const description = (index = 0) => byId('chat.model-option-description')[index]?.textContent;
+
+    it('shows "Provider · ID · detail", and the option is described by it', async () => {
+      await open();
+      await show([OPUS, SONNET], { matched: 2 });
+      expect(description(0)).toBe('Anthropic · claude-opus-5-5');
+      expect(description(1)).toBe(
+        'Anthropic · claude-sonnet-5-5 · 200K context · $3 in, $15 out per 1M tokens',
+      );
+      const option = options()[1] as HTMLElement;
+      expect(
+        document.getElementById(option.getAttribute('aria-describedby') ?? 'none')?.textContent,
+      ).toBe(description(1));
+    });
+
+    it('leaves the ID out where the name is the ID, and shows it where it equals the provider or the name has it', async () => {
+      await open();
+      await show(
+        [
+          model('acme', 'same', { name: 'same', provider: 'Acme' }),
+          model('acme', 'Acme', { name: 'Model', provider: 'Acme' }),
+          model('acme', 'gpt', { name: 'GPT gpt 6', provider: 'Acme' }),
+        ],
+        { matched: 3 },
+      );
+      expect(byId('chat.model-option-description').map((each) => each.textContent)).toEqual([
+        'Acme',
+        'Acme · Acme',
+        'Acme · gpt',
+      ]);
+    });
+
+    it('an ID of 256 characters is whole in the description (the style sheet wraps it)', async () => {
+      const long = 'x'.repeat(256);
+      await open();
+      await show([model('acme', long, { name: 'Long' })], { matched: 1 });
+      expect(description()).toBe(`Acme · ${long}`);
+      // The option's name for screen readers has no ID: it is no longer for it.
+      expect(names()).toEqual(['Long, Acme']);
+    });
+
+    it('100 models and the 500 of 20,000 show their ID; the page of an older host shows it too', async () => {
+      await open();
+      await show(many(100), { matched: 100 });
+      expect(byId('chat.model-option-description')).toHaveLength(100);
+      expect(
+        byId('chat.model-option-description').every((each, index) =>
+          each.textContent?.endsWith(` · m${String(index)}`),
+        ),
+      ).toBe(true);
+      stop?.();
+      root.replaceChildren();
+      posted = [];
+      await open();
+      await show(many(20_000));
+      expect(byId('chat.model-option-description')).toHaveLength(MAX_SHOWN_MODELS);
+      expect(description(499)).toBe('P0 · m499');
     });
   });
 
@@ -672,6 +1267,14 @@ describe('the model list (SPEC-CFG-07, issue 204)', () => {
       expect(filterWords('')).toEqual([]);
       expect(filterWords('   ')).toEqual([]);
       expect(filterWords(' Claude  SONNET ')).toEqual(['claude', 'sonnet']);
+    });
+
+    it('matchesWords: no words match everything, every word must be in one of the texts, any case', () => {
+      expect(matchesWords([], 'x')).toBe(true);
+      expect(matchesWords([], '')).toBe(true);
+      expect(matchesWords(['son', 'anth'], 'Claude Sonnet', 'Anthropic', 'id')).toBe(true);
+      expect(matchesWords(['son', 'zzz'], 'Claude Sonnet', 'Anthropic', 'id')).toBe(false);
+      expect(matchesWords(['id'], 'Claude', 'Anthropic', 'ID-1')).toBe(true);
     });
 
     it('filterModels with 0, 1, 100 and 1,000 models, with and without a filter', () => {

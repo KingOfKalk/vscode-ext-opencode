@@ -1347,7 +1347,8 @@ export const PICKERS: Step[] = [
 /**
  * The model list of the toolbar (SPEC-CFG-07, #204): open above the toolbar, the filter on top,
  * the models in groups by provider with the current one checked, the same model of a second
- * provider, the providers that are not set up last, and the status line of a list the host cut.
+ * provider, each with its ID under its name (#218), the providers that are not set up last, and the
+ * status line of a list the host cut.
  */
 export const MODEL_LIST: Step[] = [
   send(
@@ -1399,6 +1400,7 @@ export const MODEL_LIST: Step[] = [
       },
     ],
     notSetUp: [{ providerID: 'openai', name: 'OpenAI' }],
+    matched: 3,
     current: { providerID: 'anthropic', id: 'claude-sonnet-5-5' },
     moreModels: 120,
   }),

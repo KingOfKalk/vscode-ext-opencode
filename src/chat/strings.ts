@@ -504,6 +504,10 @@ export function chatStrings(t: Translate): ChatStrings {
         loading: t('Loading models...'),
         none: t('No models. Log in to a provider, or try again in a moment.'),
         noMatch: t('No model matches the filter.'),
+        count: {
+          one: t('{0} model', '{0}'),
+          other: t('{0} models', '{0}'),
+        },
         moreMatch: {
           one: t('{0} more model matches. Type to narrow the list.', '{0}'),
           other: t('{0} more models match. Type to narrow the list.', '{0}'),

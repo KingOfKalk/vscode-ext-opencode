@@ -954,6 +954,32 @@ describe('untrusted sender (overview §3.4)', () => {
     ).toEqual({ ok: false, reason: 'unknown-session' });
   });
 
+  it('modelsQuery filter (SPEC-CFG-07, #218): none opens the list; a string of at most 200 characters, also empty; any other drops the query', () => {
+    const query = (filter: unknown) =>
+      check({ type: 'modelsQuery', sessionID: 'ses_a', seq: 3, filter });
+    // No filter: the query that opens the list; the message has no `filter` key at all.
+    const opening = check({ type: 'modelsQuery', sessionID: 'ses_a', seq: 3 });
+    expect(opening).toEqual({
+      ok: true,
+      message: { type: 'modelsQuery', sessionID: 'ses_a', seq: 3 },
+    });
+    expect(opening.ok && 'filter' in opening.message).toBe(false);
+    // 0, 1, many and the limit: all pass, whole.
+    for (const filter of ['', 'a', 'claude sonnet', '€'.repeat(200), ' '.repeat(200)]) {
+      expect(query(filter), String(filter.length)).toEqual({
+        ok: true,
+        message: { type: 'modelsQuery', sessionID: 'ses_a', seq: 3, filter },
+      });
+    }
+    // One more is dropped, never cut; so is anything that is no string.
+    for (const filter of ['x'.repeat(201), 'x'.repeat(10_000), 7, null, true, ['a'], { a: 1 }]) {
+      expect(query(filter), JSON.stringify(filter).slice(0, 20)).toEqual({
+        ok: false,
+        reason: 'shape',
+      });
+    }
+  });
+
   it("changesQuery (SPEC-CHG-02 per session, #254): its own session, in the store, the groups' turns as IDs and their pages in range", () => {
     const query = (extra: Record<string, unknown> = {}) =>
       check({ type: 'changesQuery', sessionID: 'ses_a', seq: 0, open: true, groups: [], ...extra });

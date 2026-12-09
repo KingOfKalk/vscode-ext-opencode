@@ -586,6 +586,8 @@
   "Loading models...": "Modelle werden geladen...",
   "No models. Log in to a provider, or try again in a moment.": "Keine Modelle. Melden Sie sich bei einem Anbieter an, oder versuchen Sie es gleich noch einmal.",
   "No model matches the filter.": "Kein Modell passt zum Filter.",
+  "{0} models": "{0} Modelle",
+  "{0} model": "{0} Modell",
   "{0} more models match. Type to narrow the list.": "{0} weitere Modelle passen. Tippen Sie, um die Liste einzugrenzen.",
   "{0} more model matches. Type to narrow the list.": "{0} weiteres Modell passt. Tippen Sie, um die Liste einzugrenzen.",
   "\"{0}\" is not a model that can be selected.": "„{0}“ ist kein Modell, das ausgewählt werden kann.",

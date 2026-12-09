@@ -219,6 +219,18 @@ export type ViewConnectionState = ConnectionState | 'restricted';
  * `changedAgainNote` and `discardTaskOnly` of `TaskResultStrings`. All optional: a webview marks
  * the rows only where its host sent the field and the strings, and an older webview ignores them;
  * the modal of Accept and what Accept all skips are the host's. Saved state is unchanged.
+ * Still 4 with the model list filtered by the host (`ModelsQueryMessage.filter`,
+ * `ModelsMessage.matched`, `ModelListStrings.count`, `MAX_MODEL_FILTER_LENGTH`; SPEC-CFG-07, #218,
+ * unreleased 4): all optional. A `modelsQuery` without `filter` is the opening of the list and the
+ * host reads the catalog again; one with a `filter` (also an empty one) does not. The host answers
+ * with the first `MAX_SHOWN_MODELS` models that match, the providers that are not set up that
+ * match, and `matched`, the number of models that match. A webview that gets an answer without
+ * `matched` (an older host: all models, no filter applied) filters the answer itself and sends no
+ * further query. An older webview sends no `filter` and ignores `matched`: it gets the first
+ * `MAX_SHOWN_MODELS` models and filters those (a host and its page ship in one `.vsix`, so only a
+ * page that was open while the extension updated is that). A host drops a `modelsQuery` whose
+ * `filter` is no string or has more than `MAX_MODEL_FILTER_LENGTH` characters. Saved state is
+ * unchanged.
  */
 export const PROTOCOL = 4;
 
@@ -473,6 +485,11 @@ export interface ModelListStrings {
   noMatch: string;
   /** "{0} more model matches. Type to narrow the list.": the list shows `MAX_SHOWN_MODELS`. */
   moreMatch: Plural;
+  /**
+   * "{0} model" and "{0} models": the announcement of the models that match the filter (#218),
+   * said with each answer. Absent from an older host: no count is said.
+   */
+  count?: Plural;
   /** "{0} more model is not listed.": the host cut its list (`moreModels`). */
   moreModels: Plural;
   /**
@@ -1258,9 +1275,13 @@ export interface ViewProviderLogin {
 
 /**
  * The model list shows at most this many models that match the filter, then says how many more
- * match: typing narrows it. The host sends all it offers (at most 20,000).
+ * match: typing narrows it. The host answers with at most this many (#218); `matched` says how
+ * many match in all.
  */
 export const MAX_SHOWN_MODELS = 500;
+
+/** The filter of the model list is at most this long: the host drops a query with a longer one. */
+export const MAX_MODEL_FILTER_LENGTH = 200;
 
 /** The session as the header shows it (SPEC-CHAT-02). */
 export interface ViewSession {
@@ -2362,10 +2383,11 @@ export const MAX_MENTION_KEY_LENGTH = 16;
 export const MAX_MENTION_DESCRIPTION_LENGTH = 300;
 
 /**
- * The answer to the `modelsQuery` with the same `seq` (SPEC-CFG-07, #204): the models the picker
- * offers, by provider name, then model name, and the providers that are not set up. The host reads
- * the catalog again first (`PickerCatalog.refresh`); the webview applies only the answer to its
- * newest query.
+ * The answer to the `modelsQuery` with the same `seq` (SPEC-CFG-07, #204, #218): the models the
+ * picker offers that match the query's filter (the first `MAX_SHOWN_MODELS`, by provider name, then
+ * model name), and the providers that are not set up and match. The host reads the catalog again
+ * first for the query that opens the list (`PickerCatalog.refresh`) and answers only the newest
+ * query; the webview applies only an answer to a query of its open list.
  */
 export interface ModelsMessage {
   type: 'models';
@@ -2373,6 +2395,11 @@ export interface ModelsMessage {
   seq: number;
   models: ViewModel[];
   notSetUp: ViewProviderLogin[];
+  /**
+   * How many models match the query's filter (`models.length` or more: the list is cut at
+   * `MAX_SHOWN_MODELS`). Absent from an older host, whose `models` are all models, unfiltered.
+   */
+  matched?: number;
   /** The model of the session, if it has one: it has the check mark. */
   current?: ModelKey;
   /** Models the host left out (more than 20,000). */
@@ -2694,13 +2721,16 @@ export interface MentionPickMessage {
 }
 
 /**
- * The model list opened (SPEC-CFG-07, #204): the host answers with `models` of the same `seq`
- * (rising), after it read the catalog again.
+ * The model list opened or its filter changed (SPEC-CFG-07, #204, #218): the host answers with
+ * `models` of the same `seq` (rising). Without `filter` the list opened, and the host reads the
+ * catalog again first; with a `filter` (also `''`) the list is open and it does not. A `filter` is
+ * at most `MAX_MODEL_FILTER_LENGTH` characters: the host drops a query with a longer one.
  */
 export interface ModelsQueryMessage {
   type: 'modelsQuery';
   sessionID: string;
   seq: number;
+  filter?: string;
 }
 
 /**
