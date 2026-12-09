@@ -5,7 +5,8 @@
 // with Open diff, Accept and Discard. Files a root turn started by a subagent's result changed and
 // no diff lists get a row of their own: Open file and Accept only, Discard disabled with a note
 // (Revert does it). A task a staged revert took back is dimmed and offers no review. A task that
-// changed no file says so.
+// changed no file says so. A row whose path changed again after the task (issue 286) is marked,
+// its Discard says it takes out only the task's changes, and a note counts them.
 import {
   type TaskResultStrings,
   rangeKey,
@@ -293,6 +294,21 @@ export function TaskResultBlock({
           {strings.unlisted}
         </p>
       )}
+      {task.changedAgain !== undefined &&
+        task.changedAgain > 0 &&
+        strings.changedAgainNote !== undefined &&
+        !reverted && (
+          // Issue 286: files that changed again after the task; Accept asks first, Accept all
+          // skips them, Discard takes out only the task's changes.
+          <p {...elementProps('chat.task-note', 'again')} class="oc-note">
+            {fmt.counted(
+              strings.changedAgainNote,
+              task.changedAgain,
+              language,
+              fmt.exact(task.changedAgain, language),
+            )}
+          </p>
+        )}
       {task.moreChanges !== undefined && task.moreChanges > 0 && (
         <p {...elementProps('chat.task-note', 'more')} class="oc-note">
           {fmt.counted(

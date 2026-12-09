@@ -208,7 +208,13 @@ afterEach(() => {
 });
 
 function setup(
-  options: { mode?: ReviewMode; metadata?: Json; confirm?: boolean; busy?: boolean } = {},
+  options: {
+    mode?: ReviewMode;
+    metadata?: Json;
+    confirm?: boolean;
+    busy?: boolean;
+    choice?: string;
+  } = {},
 ) {
   const store = new FakeStore();
   store.add('ses_a', { metadata: options.metadata ?? {} });
@@ -220,6 +226,7 @@ function setup(
   const discarded: { changes: { turn: string; path: string }[]; skipped: readonly string[] }[] = [];
   const asked: { message: string; detail: string; action: string }[] = [];
   const infos: string[] = [];
+  const chosen: { message: string; detail: string; actions: string[] }[] = [];
   let now = 1_000_000;
   const summary = new TaskResults({
     store,
@@ -245,6 +252,10 @@ function setup(
       asked.push({ message, detail, action });
       return Promise.resolve(options.confirm ?? true);
     },
+    choose: (message, detail, actions) => {
+      chosen.push({ message, detail, actions: [...actions] });
+      return Promise.resolve(options.choice);
+    },
     treeBusy: () => options.busy ?? false,
     info: (message) => infos.push(message),
     log: { debug: vi.fn(), warn: vi.fn() },
@@ -265,6 +276,8 @@ function setup(
     discarded,
     asked,
     infos,
+    chosen,
+    states,
     setMode: (next: ReviewMode) => {
       mode = next;
       summary.refreshAll();
@@ -1073,5 +1086,217 @@ describe('where a task result shows', () => {
     const all = summary.view('ses_a', placement, size, { again: true, all: true });
     expect(asked).toHaveLength(60);
     expect(all.files[59]?.size).toBe(7);
+  });
+});
+
+describe('a listed path that changed again after the task (#286, probes-review P13)', () => {
+  /**
+   * A finished task of one user turn that lists `listed`; each entry of `later` is a root turn a
+   * subagent's result started after it, with the paths it changed.
+   */
+  async function task(
+    listed: string[],
+    later: string[][],
+    options: Parameters<typeof setup>[0] = {},
+    extra: Partial<IndexedTurn> = {},
+  ) {
+    const env = setup(options);
+    env.store.turns.set('ses_a', [
+      indexed('msg_u1', 100, listed),
+      ...later.map((one, i) =>
+        indexed(`msg_s${String(i + 1)}`, 110 + i, one, { synthetic: true, ...extra }),
+      ),
+    ]);
+    env.review.set(
+      'ses_a',
+      'msg_u1',
+      listed.map((path) => change(path)),
+    );
+    env.summary.ended('ses_a', 100);
+    await settle();
+    return env;
+  }
+  const placement = { task: { from: 'msg_u1', at: 1 }, key: 'msg_u1' };
+  const marked = (files: ViewChange[]) =>
+    files.filter((file) => file.changedAgain === true).map((file) => file.path);
+  /** The row Accept as the chat editors run it: the modal first, then Accept of the row. */
+  async function rowAccept(env: Awaited<ReturnType<typeof task>>, turn: string, path: string) {
+    const answer = await env.summary.askAccept('ses_a', turn, path);
+    if (answer === 'accept') {
+      await env.states.set('ses_a', turn, 1, new Map([[path, 'accepted' as const]]));
+      await settle();
+    }
+    return answer;
+  }
+
+  it('a listed path only: no mark, no note count, the row Accept asks nothing, Accept all accepts it', async () => {
+    const env = await task(['a.ts'], [[]]);
+    const view = env.summary.view('ses_a', placement);
+    expect(marked(view.files)).toEqual([]);
+    expect(view.changedAgain).toBeUndefined();
+    expect(await env.summary.askAccept('ses_a', 'msg_u1', 'a.ts')).toBe('accept');
+    expect(env.chosen).toEqual([]);
+    await env.summary.acceptAll('ses_a', 'msg_u1');
+    await settle();
+    expect(env.accepted).toEqual([[{ turn: 'msg_u1', path: 'a.ts' }]]);
+    expect(env.infos).toEqual([]);
+    expect(flagged(env.store)).toBe(false);
+  });
+
+  it('changed later once: the row is marked, Accept all never accepts it and says so, the row Accept resolves the task', async () => {
+    // b.ts only listed; new.ts only later (a row of its own, #284: Accept all still takes it).
+    const env = await task(['a.ts', 'b.ts'], [['a.ts', 'new.ts']]);
+    const view = env.summary.view('ses_a', placement);
+    expect(marked(view.files)).toEqual(['a.ts']);
+    expect(view.changedAgain).toBe(1);
+    expect(view.unlisted?.map((row) => row.path)).toEqual(['new.ts']);
+    expect(view.unresolved).toBe(3);
+
+    await env.summary.acceptAll('ses_a', 'msg_u1');
+    await settle();
+    expect(env.accepted).toEqual([
+      [
+        { turn: 'msg_u1', path: 'b.ts' },
+        { turn: 'msg_u1', path: 'new.ts' },
+      ],
+    ]);
+    expect(env.infos).toEqual([
+      'Accept all skipped 1 file that changed again after this task. Accept it on its row.',
+    ]);
+    expect(env.summary.view('ses_a', placement).unresolved).toBe(1);
+    // The task waits for review until the row is accepted on its own.
+    expect(flagged(env.store)).toBe(true);
+    expect(tasks(env.store).msg_u1?.done).toBeUndefined();
+    // Accept all again: nothing to accept, it says so again, the row stays unreviewed.
+    await env.summary.acceptAll('ses_a', 'msg_u1');
+    await settle();
+    expect(env.accepted).toHaveLength(1);
+    expect(env.infos).toHaveLength(2);
+
+    expect(await rowAccept(env, 'msg_u1', 'a.ts')).toBe('cancel');
+    expect(env.chosen.map(({ message, actions }) => ({ message, actions }))).toEqual([
+      { message: 'a.ts changed again after this task.', actions: ['Open Diff', 'Accept Anyway'] },
+    ]);
+    expect(env.chosen[0]?.detail).toContain('Accept Anyway accepts it too.');
+    expect(env.summary.view('ses_a', placement).files[0]?.state).toBe('unreviewed');
+  });
+
+  it.each([
+    [undefined, 'cancel', 'unreviewed'],
+    ['Open Diff', 'openDiff', 'unreviewed'],
+    ['Accept Anyway', 'accept', 'accepted'],
+  ] as const)(
+    'the modal of the row Accept: %s is %s, the row %s',
+    async (choice, answer, state) => {
+      const env = await task(['a.ts'], [['a.ts']], { choice });
+      expect(await rowAccept(env, 'msg_u1', 'a.ts')).toBe(answer);
+      expect(env.chosen).toHaveLength(1);
+      expect(env.summary.view('ses_a', placement).files[0]?.state).toBe(state);
+      // Only Accept Anyway resolves the task.
+      expect(flagged(env.store)).toBe(state === 'unreviewed');
+      // Accepted, it asks no more.
+      if (state === 'accepted') {
+        expect(await env.summary.askAccept('ses_a', 'msg_u1', 'a.ts')).toBe('accept');
+        expect(env.chosen).toHaveLength(1);
+      }
+    },
+  );
+
+  it('changed later many times: by 3 subagent results, 3 of 4 rows marked, Accept all skips the 3', async () => {
+    const env = await task(
+      ['a.ts', 'b.ts', 'c.ts', 'd.ts'],
+      [['a.ts', 'b.ts'], ['a.ts'], ['c.ts']],
+    );
+    const view = env.summary.view('ses_a', placement);
+    expect(marked(view.files)).toEqual(['a.ts', 'b.ts', 'c.ts']);
+    expect(view.changedAgain).toBe(3);
+    expect(view.unlisted).toBeUndefined();
+    await env.summary.acceptAll('ses_a', 'msg_u1');
+    await settle();
+    expect(env.accepted).toEqual([[{ turn: 'msg_u1', path: 'd.ts' }]]);
+    expect(env.infos).toEqual([
+      'Accept all skipped 3 files that changed again after this task. Accept each on its row.',
+    ]);
+    for (const path of ['a.ts', 'b.ts', 'c.ts']) {
+      expect(await env.summary.askAccept('ses_a', 'msg_u1', path)).toBe('cancel');
+    }
+    expect(await env.summary.askAccept('ses_a', 'msg_u1', 'd.ts')).toBe('accept');
+    expect(env.chosen).toHaveLength(3);
+  });
+
+  it.each([0, 1, 1000])(
+    '1,000 listed paths, %i of them changed later: Accept all is one burst of the others and never accepts one that changed again',
+    async (count) => {
+      const listed = paths(1000);
+      const env = await task(listed, [listed.slice(0, count)]);
+      const view = env.summary.view('ses_a', placement);
+      expect(marked(view.files)).toEqual(listed.slice(0, count));
+      expect(view.changedAgain).toBe(count === 0 ? undefined : count);
+      await env.summary.acceptAll('ses_a', 'msg_u1');
+      await settle();
+      const accepted = env.accepted.flat().map((one) => one.path);
+      expect(accepted).toEqual(listed.slice(count));
+      expect(env.accepted.length).toBe(count === 1000 ? 0 : 1);
+      expect(accepted.some((path) => listed.slice(0, count).includes(path))).toBe(false);
+      expect(env.infos).toEqual(
+        count === 0
+          ? []
+          : [
+              count === 1
+                ? 'Accept all skipped 1 file that changed again after this task. Accept it on its row.'
+                : `Accept all skipped ${String(count)} files that changed again after this task. Accept each on its row.`,
+            ],
+      );
+      expect(flagged(env.store)).toBe(count > 0);
+    },
+  );
+
+  it('a result turn that changed more paths than the index keeps: every listed path counts as changed again', async () => {
+    const env = await task(['a.ts', 'b.ts'], [['x.ts']], {}, { more: 1 });
+    expect(marked(env.summary.view('ses_a', placement).files)).toEqual(['a.ts', 'b.ts']);
+    await env.summary.acceptAll('ses_a', 'msg_u1');
+    await settle();
+    expect(env.accepted).toEqual([[{ turn: 'msg_u1', path: 'x.ts' }]]);
+  });
+
+  it('a task of several user turns: its key and each of its user turns ask; a turn before it or another session does not', async () => {
+    const env = setup();
+    const before = indexed('msg_u0', 50, ['a.ts']);
+    // msg_u0's task ended before: a task of its own.
+    env.store.turns.set('ses_a', [before]);
+    env.summary.ended('ses_a', 50);
+    env.store.turns.set('ses_a', [
+      before,
+      indexed('msg_u1', 100, ['a.ts']),
+      indexed('msg_s1', 110, ['b.ts'], { synthetic: true }),
+      indexed('msg_u2', 120, ['a.ts']),
+      indexed('msg_s2', 130, ['a.ts'], { synthetic: true }),
+    ]);
+    const key = `msg_u1${RANGE}msg_u2`;
+    for (const turn of ['msg_u0', 'msg_u1', 'msg_u2', key]) {
+      env.review.set('ses_a', turn, [change('a.ts'), change('b.ts')]);
+    }
+    env.summary.ended('ses_a', 100);
+    await settle();
+    expect(env.summary.has('ses_a', 'msg_u1', 'msg_u2')).toBe(true);
+    const view = env.summary.view('ses_a', { task: { from: 'msg_u1', to: 'msg_u2', at: 1 }, key });
+    // b.ts changed between the user turns: in the range's diff, not marked.
+    expect(marked(view.files)).toEqual(['a.ts']);
+    for (const turn of [key, 'msg_u1', 'msg_u2']) {
+      expect(await env.summary.askAccept('ses_a', turn, 'a.ts')).toBe('cancel');
+      expect(await env.summary.askAccept('ses_a', turn, 'b.ts')).toBe('accept');
+    }
+    expect(await env.summary.askAccept('ses_a', 'msg_u0', 'a.ts')).toBe('accept');
+    expect(await env.summary.askAccept('ses_x', key, 'a.ts')).toBe('accept');
+    expect(env.chosen).toHaveLength(3);
+  });
+
+  it('after a reload (no task seen ending here): no mark, the row Accept asks nothing (known limit)', async () => {
+    const metadata = { [REVIEW_KEY]: { tasks: { msg_u1: { at: 5 } } } };
+    const env = setup({ metadata });
+    env.review.set('ses_a', 'msg_u1', [change('a.ts')]);
+    await settle();
+    expect(marked(env.summary.view('ses_a', placement).files)).toEqual([]);
+    expect(await env.summary.askAccept('ses_a', 'msg_u1', 'a.ts')).toBe('accept');
   });
 });

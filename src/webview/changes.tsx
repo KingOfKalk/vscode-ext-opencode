@@ -157,6 +157,12 @@ export function ReviewButtons({
         : blocked === 'busy'
           ? (strings.stopToDiscard ?? strings.discard)
           : strings.discard;
+  // A task's row that changed again after the task (issue 286): Discard takes out only the task's
+  // changes, the later change stays; its tooltip says so.
+  const taskOnly =
+    blocked === undefined && change.changedAgain === true
+      ? strings.task?.discardTaskOnly
+      : undefined;
   const ref = changeRef(turn, change.path);
   return (
     <>
@@ -176,11 +182,14 @@ export function ReviewButtons({
         </button>
       )}
       <button
-        {...elementProps('chat.change-discard', blocked)}
+        {...elementProps(
+          'chat.change-discard',
+          blocked ?? (taskOnly !== undefined ? 'task-only' : undefined),
+        )}
         class="oc-icon-button oc-change-action"
         type="button"
         aria-label={strings.discard}
-        title={discardTip}
+        title={taskOnly ?? discardTip}
         aria-disabled={blocked === undefined ? undefined : 'true'}
         onClick={() => {
           if (blocked === undefined) context.command(WEBVIEW_ACTIONS.discard, { change: ref });
@@ -225,6 +234,8 @@ function rowPieces(change: ViewChange, strings: ChangesStrings, language: string
           : undefined,
     size,
     counts,
+    // A task's row whose path changed again after the task (issue 286).
+    again: change.changedAgain === true ? strings.task?.changedAgain : undefined,
     state: strings.states[change.state],
   };
 }
@@ -270,6 +281,7 @@ export function ChangeRow({
     pieces.note,
     pieces.size,
     counts,
+    pieces.again,
     pieces.state,
   ]
     .filter((piece) => piece !== undefined)
@@ -319,6 +331,11 @@ export function ChangeRow({
             <span {...elementProps('chat.change-removed')}>
               {format(strings.removed, fmt.exact(pieces.counts.removed, language))}
             </span>
+          </span>
+        )}
+        {pieces.again !== undefined && (
+          <span {...elementProps('chat.change-again')} class="oc-change-note">
+            {pieces.again}
           </span>
         )}
         <span {...elementProps('chat.change-state', change.state)} class="oc-change-state">

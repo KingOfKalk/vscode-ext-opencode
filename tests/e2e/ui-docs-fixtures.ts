@@ -1917,15 +1917,20 @@ export const FEW_PANEL_ROWS =
 /**
  * The result of a task of two user turns (SPEC-CHG-10, #235): its heading, Accept all, Discard all
  * and Open all, its rows, a file a subagent's result changed after it (Open file and Accept only)
- * and the note under the list.
+ * and the note under the list; a listed file that changed again after the task (#286): its mark,
+ * its Discard of the task's changes only, and the note.
  */
 export const TASK_RESULT: Step[] = [
   send(
-    'a task of two user turns, its files and one a subagent changed after it',
+    'a task of two user turns, its files, one that changed again and one a subagent changed after it',
     init({
       messages: taskTurns({
+        files: CHANGED_FILES.map((file, index) =>
+          index === 0 ? { ...file, changedAgain: true as const } : file,
+        ),
         unlisted: [{ path: 'generated/api-client/index.ts', state: 'unreviewed' }],
         unresolved: 4,
+        changedAgain: 1,
       }),
     }),
   ),

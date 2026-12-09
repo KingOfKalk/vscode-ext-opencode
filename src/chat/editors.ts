@@ -92,7 +92,7 @@ import { toolFile } from './tools';
 import { type ClientCommand, slashCall, viewCommands } from './slash';
 import type { CommandRun, Confirmation } from './slashCommands';
 import type { RevertControl } from '../review/revertCommands';
-import type { TaskPlacement } from '../review/summary';
+import type { AcceptAnswer, TaskPlacement } from '../review/summary';
 import { chatStrings } from './strings';
 import icons from './tab-icons.json';
 import {
@@ -407,6 +407,11 @@ export interface TaskResultSource {
   has(sessionID: string, from: string, to: string): boolean;
   acceptAll(sessionID: string, from: string, to?: string): Promise<void>;
   discardAll(sessionID: string, from: string, to?: string): Promise<void>;
+  /**
+   * The row Accept of a change (#286): `accept` at once, unless its path changed again after its
+   * task, which a modal asks about first (Open Diff, Accept Anyway, Cancel).
+   */
+  askAccept?(sessionID: string, turn: string, path: string): Promise<AcceptAnswer>;
   onDidChange(listener: (sessionID: string, key?: string) => void): { dispose(): void };
   /** A chat editor of the session closed: what its task results showed may go (review 2). */
   forget?(sessionID: string): void;
@@ -1953,8 +1958,18 @@ export class ChatEditors implements vscode.Disposable {
       this.run(action, sessionID, undefined);
       return;
     }
-    const { reviewActions } = this.deps;
+    const { reviewActions, tasks } = this.deps;
     if (!reviewActions || !change) return;
+    // #286: a path that changed again after its task: a modal names the later change first, with
+    // Open Diff (the file before the task against the file now) and Accept Anyway.
+    if (action === 'accept' && tasks?.askAccept) {
+      const answer = await tasks.askAccept(change.sessionID, change.turn, change.path);
+      if (answer === 'openDiff') {
+        await this.openDiff(sessionID, args);
+        return;
+      }
+      if (answer === 'cancel') return;
+    }
     await reviewActions[action](change.sessionID, [{ turn: change.turn, path: change.path }]);
   }
 

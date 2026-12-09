@@ -429,6 +429,19 @@ export function chatStrings(t: Translate): ChatStrings {
           'Changed after a subagent’s result: Discard is not offered here. Use Revert to before this message.',
         ),
         openFile: t('Open file'),
+        // A row whose path changed again after the task (#286).
+        changedAgain: t('Changed again after this task'),
+        changedAgainNote: {
+          one: t(
+            '{0} file changed again after this task: its diff here leaves the later change out. Accept asks first, Accept all skips it, and Discard takes out only this task’s changes.',
+            '{0}',
+          ),
+          other: t(
+            '{0} files changed again after this task: their diffs here leave the later changes out. Accept asks first, Accept all skips them, and Discard takes out only this task’s changes.',
+            '{0}',
+          ),
+        },
+        discardTaskOnly: t('Discard only this task’s changes; the later change stays'),
       },
       // The session's changes panel (SPEC-CHG-02 per session, #254).
       panel: {

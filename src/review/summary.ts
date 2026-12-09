@@ -10,7 +10,9 @@
 // - The combined set: one user turn is that turn's changes (the manager's entry, no read of its
 //   own); several are one range read `from`..`to` (the manager's range entry). Paths that root turns
 //   started by a subagent's result changed after `to` and that no diff lists are rows of their own
-//   (`unlisted`: Accept and Open file only).
+//   (`unlisted`: Accept and Open file only). A listed path such a turn changed again (#286, P13: no
+//   range can end there) is marked `changedAgain`: Accept all never accepts it and says how many it
+//   skipped; the row Accept asks first in a modal (`askAccept`: Open Diff, Accept Anyway, Cancel).
 // - Kept across reloads and windows (states.ts): `vscodeExt.review.tasks = {[from]: {to?, at,
 //   done?}}`, written at task end in both review modes, `done` with the write that resolves the
 //   last file (`finish`). At most `MAX_REVIEW_TASKS` per session.
@@ -126,6 +128,15 @@ export interface SummaryDeps {
   actions?: SummaryActions;
   /** The modal of Discard all: true if the action was chosen. */
   confirm?: (message: string, detail: string, action: string) => Promise<boolean>;
+  /**
+   * A modal with several actions (the row Accept of a file that changed again after its task,
+   * #286): the action chosen, undefined for Cancel.
+   */
+  choose?: (
+    message: string,
+    detail: string,
+    actions: readonly string[],
+  ) => Promise<string | undefined>;
   /** Whether the session or a subagent of it works (Discard all waits for idle). */
   treeBusy?(sessionID: string): boolean;
   info?(message: string): void;
@@ -144,9 +155,19 @@ interface LiveTask {
   at: number;
   /** Paths of root turns a subagent's result started after `to`: the task's `unlisted`. */
   unlisted: ReadonlySet<string>;
+  /**
+   * All paths of those turns, as far as the index names them (#286): a listed path among them
+   * changed again after the task, which no diff of the task shows (P13).
+   */
+  later?: ReadonlySet<string>;
+  /** One of those turns changed more paths than the index keeps: any listed path may have. */
+  laterUnknown?: true;
   /** Its turns named no path: nothing to review (review 1, B1). */
   done?: true;
 }
+
+/** What the row Accept of a path that changed again after its task does (#286). */
+export type AcceptAnswer = 'accept' | 'openDiff' | 'cancel';
 
 /** A task as the summary knows it: its record, or one this window wrote and not yet read back. */
 export interface TaskRecord {
@@ -372,17 +393,24 @@ export class TaskResults implements TaskLookup {
     const to = last.id === first.id ? undefined : last.id;
     // Root turns a subagent's result started after the last user turn: no diff of the task names
     // them (P4), so their paths are rows of their own.
+    // A path the range lists among them changed again after the task (#286, P13): no range can end
+    // at such a turn, so the row is marked and Accept asks first.
     const unlisted = new Set<string>();
+    const later = new Set<string>();
+    let laterUnknown = false;
     for (const turn of turns.slice(turns.indexOf(last) + 1)) {
       if (turn.synthetic !== true) continue;
+      if (turn.more > 0) laterUnknown = true;
       for (const path of turn.paths) {
-        if (unlisted.size >= MAX_VIEW_CHANGES) break;
-        unlisted.add(path);
+        later.add(path);
+        if (unlisted.size < MAX_VIEW_CHANGES) unlisted.add(path);
       }
     }
     const at = this.now();
     const named = turns.some((turn) => turn.paths.size > 0 || turn.more > 0);
     const task: LiveTask = { from: first.id, at, unlisted };
+    if (later.size > 0) task.later = later;
+    if (laterUnknown) task.laterUnknown = true;
     if (to !== undefined) task.to = to;
     // A task whose turns named no path is done at once, also before its record is read back: no
     // flag, not even for a moment, and the notifier says "finished" (review 1, B1).
@@ -475,6 +503,60 @@ export class TaskResults implements TaskLookup {
   }
 
   /**
+   * Whether a path the task's diff lists changed again after the task (#286): a root turn a
+   * subagent's result started after its last user turn named it, or named more paths than the index
+   * keeps. Only for tasks this window saw end (like `unlisted`).
+   */
+  changedAgain(sessionID: string, key: string): (path: string) => boolean {
+    const { turn, to } = splitRange(key);
+    const task = this.live.get(sessionID)?.get(turn);
+    return laterOf(task && task.to === to ? task : undefined);
+  }
+
+  /**
+   * The row Accept of `path` under `turn` (a task's key, or a user turn of a task; #286): when the
+   * path changed again after that task, a modal names the later change first, with Open Diff and
+   * Accept Anyway; closing it is Cancel. `accept` at once for any other change.
+   */
+  async askAccept(sessionID: string, turn: string, path: string): Promise<AcceptAnswer> {
+    const { choose, t } = this.deps;
+    if (!choose || !(await this.changedAgainFor(sessionID, turn, path))) return 'accept';
+    const name = path.slice(path.lastIndexOf('/') + 1);
+    const openDiff = t('Open Diff');
+    const anyway = t('Accept Anyway');
+    this.deps.log.debug(
+      `Accept of a file that changed again after its task in session ${sessionID}`,
+    );
+    const answer = await choose(
+      t('{0} changed again after this task.', name),
+      t(
+        'A later change to it is not in this row’s diff. Accept Anyway accepts it too. Open Diff shows the file before the task against the file now, the later change included.',
+      ),
+      [openDiff, anyway],
+    );
+    return answer === anyway ? 'accept' : answer === openDiff ? 'openDiff' : 'cancel';
+  }
+
+  /**
+   * Whether the row Accept of `path` under `turn` would accept a later change unseen: `turn` is the
+   * key of a task this window saw end, or a user turn inside one; the path changed again after it,
+   * the turn's list has it, and it is not reviewed yet.
+   */
+  private async changedAgainFor(sessionID: string, turn: string, path: string): Promise<boolean> {
+    const { turn: first, to } = splitRange(turn);
+    const tasks = [...(this.live.get(sessionID)?.values() ?? [])].filter((task) => {
+      if (!laterOf(task)(path)) return false;
+      if (to !== undefined) return task.from === first && task.to === to;
+      // A user turn of the task: its own row's state resolves the task's path too.
+      return !isBefore(first, task.from) && !isBefore(task.to ?? task.from, first);
+    });
+    if (tasks.length === 0) return false;
+    if (this.deps.review.statesOf(sessionID, turn)(path) !== 'unreviewed') return false;
+    const list = await this.deps.review.listed(sessionID, turn);
+    return list?.some((change) => change.path === path) === true;
+  }
+
+  /**
    * Where the tasks of a root show in its history (`starts`: the index's turn starts): the message
    * each result goes under, by message ID. Reads nothing.
    */
@@ -535,12 +617,18 @@ export class TaskResults implements TaskLookup {
     }
     const showAll = options.all === true;
     const stateNow = review.statesOf(sessionID, key);
+    // A listed path that changed again after the task (#286): marked, Accept asks first.
+    const again = this.changedAgain(sessionID, key);
     const result: ViewTaskResult = {
       from: task.from,
       state: view?.state ?? 'loading',
       files: (view?.files ?? []).map((file, index) => {
         const now = stateNow(file.path);
-        const row = file.state === now ? file : { ...file, state: now };
+        const marked = again(file.path);
+        const row =
+          file.state === now && !marked
+            ? file
+            : { ...file, state: now, ...(marked ? { changedAgain: true as const } : {}) };
         if (!row.binary || row.size !== undefined || row.kind === 'deleted') return row;
         if (!showAll && index >= SHOWN_CHANGES) return row;
         const bytes = size(row.path);
@@ -563,9 +651,14 @@ export class TaskResults implements TaskLookup {
     if (unlisted.length > 0) result.unlisted = unlisted;
     if (more > 0) result.moreChanges = (result.moreChanges ?? 0) + more;
     let unresolved = more;
-    for (const change of all ?? result.files) if (state(change.path) === 'unreviewed') unresolved++;
+    let changedAgain = 0;
+    for (const change of all ?? result.files) {
+      if (state(change.path) === 'unreviewed') unresolved++;
+      if (again(change.path)) changedAgain++;
+    }
     for (const row of unlisted) if (row.state === 'unreviewed') unresolved++;
     result.unresolved = unresolved;
+    if (changedAgain > 0) result.changedAgain = changedAgain;
     if (this.reverted(sessionID, task.from)) result.reverted = true;
     return result;
   }
@@ -580,18 +673,47 @@ export class TaskResults implements TaskLookup {
     const list = await this.deps.review.listed(sessionID, key);
     if (!list) return;
     const state = this.deps.review.statesOf(sessionID, key);
+    // A listed path that changed again after the task is never accepted here (#286): no diff of
+    // the task shows its later change; its row's Accept asks first.
+    const again = this.changedAgain(sessionID, key);
+    const listedPaths = new Set(list.map((change) => change.path));
+    const open = list.map((change) => change.path).filter((path) => state(path) === 'unreviewed');
+    const skipped = open.filter((path) => again(path));
     const paths = [
-      ...list.map((change) => change.path),
+      ...open.filter((path) => !again(path)),
       ...[...this.unlisted(sessionID, key)].filter(
-        (path) => !list.some((change) => change.path === path),
+        (path) => !listedPaths.has(path) && state(path) === 'unreviewed',
       ),
-    ].filter((path) => state(path) === 'unreviewed');
-    if (paths.length === 0) return;
-    this.deps.log.debug(`Accept all in session ${sessionID}: ${String(paths.length)} files`);
-    await actions.accept(
-      sessionID,
-      paths.map((path) => ({ turn: key, path })),
+    ];
+    if (paths.length === 0 && skipped.length === 0) return;
+    this.deps.log.debug(
+      `Accept all in session ${sessionID}: ${String(paths.length)} files, ${String(skipped.length)} changed again`,
     );
+    if (paths.length > 0) {
+      await actions.accept(
+        sessionID,
+        paths.map((path) => ({ turn: key, path })),
+      );
+    }
+    if (skipped.length > 0) {
+      const { t } = this.deps;
+      this.deps.info?.(
+        plural(
+          skipped.length,
+          {
+            one: t(
+              'Accept all skipped {0} file that changed again after this task. Accept it on its row.',
+              skipped.length,
+            ),
+            other: t(
+              'Accept all skipped {0} files that changed again after this task. Accept each on its row.',
+              skipped.length,
+            ),
+          },
+          this.deps.language ?? 'en',
+        ),
+      );
+    }
   }
 
   /**
@@ -975,3 +1097,9 @@ const patchOf = (task: TaskRecord): Exclude<TaskPatch, null> => {
   if (task.to !== undefined) patch.to = task.to;
   return patch;
 };
+
+/** Whether a path changed again after the task (#286): never for no task. */
+const laterOf =
+  (task: LiveTask | undefined) =>
+  (path: string): boolean =>
+    task !== undefined && (task.laterUnknown === true || task.later?.has(path) === true);

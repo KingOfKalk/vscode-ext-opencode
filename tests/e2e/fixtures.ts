@@ -3875,6 +3875,26 @@ const taskResult: Fixture = {
       },
     },
     {
+      label: 'files that changed again after the task: marked, Discard of the task only, the note',
+      message: init({
+        messages: taskTurns({
+          files: CHANGED_FILES.map((file, index) =>
+            index < 2 ? { ...file, changedAgain: true as const } : file,
+          ),
+          changedAgain: 2,
+        }),
+      }),
+      shows: async (page) => {
+        await expect(page.locator('[data-oc-id="chat.change-again"]')).toHaveCount(2);
+        await expect(
+          page.locator('[data-oc-id="chat.change-discard"][data-oc-state="task-only"]'),
+        ).toHaveCount(2);
+        await expect(
+          page.locator('[data-oc-id="chat.task-note"][data-oc-state="again"]'),
+        ).toBeVisible();
+      },
+    },
+    {
       label: '1,000 files and more: 50 rows, Show all, the note of the files past them',
       message: init({
         messages: taskTurns({
