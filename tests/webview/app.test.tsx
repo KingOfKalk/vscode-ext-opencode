@@ -296,12 +296,16 @@ describe('chat editor webview', () => {
       const arg = action && 'arg' in action ? action.arg : undefined;
       // Edit and Remove of a queued message name it (SPEC-CHAT-05).
       expect(typeof item, element).toBe(arg === 'item' ? 'string' : 'undefined');
-      // Open diff names its change, Open all its turn (SPEC-CHG-04, issue 232).
-      expect(typeof change, element).toBe(arg === 'change' ? 'object' : 'undefined');
+      // Open diff names its change, Open all its turn (SPEC-CHG-04, issue 232); Open file of a
+      // task result's row no diff lists names its change, not a path (issue 235, review 1).
+      const byChange = arg === 'change' || element === 'chat.task-open-file';
+      expect(typeof change, element).toBe(byChange ? 'object' : 'undefined');
       expect(typeof turnID, element).toBe(arg === 'turn' ? 'string' : 'undefined');
-      // A task result names its last user turn too (issue 235); a file no diff lists its path.
+      // A task result names its last user turn too (issue 235).
       expect(to === undefined || arg === 'turn', element).toBe(true);
-      expect(typeof path, element).toBe(arg === 'path' ? 'string' : 'undefined');
+      expect(typeof path, element).toBe(
+        arg === 'path' && element !== 'chat.task-open-file' ? 'string' : 'undefined',
+      );
       // An option of the model list names its model: provider and ID (issue 204).
       expect(typeof model, element).toBe(arg === 'model' ? 'object' : 'undefined');
       expect(typeof form, element).toBe(

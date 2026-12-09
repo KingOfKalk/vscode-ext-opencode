@@ -63,7 +63,7 @@ export class SignalDetector {
    * approval like any other. `granted`: whether a session grant answers the request by itself
    * (#86), so it needs no approval. `ended`: a task of the root ended (SPEC-CHG-10, #235), with the
    * execution start it began with; called in `due` for every task that ended, also one that was
-   * stopped or failed, before its review check, so that the task result's `review` flag counts.
+   * stopped or failed, before its review check; true if that task waits for review (`due`).
    * `reviewNews`: whether a `review` flag that appeared is news (a task end in this window set it).
    * Without it, every one is.
    */
@@ -71,7 +71,7 @@ export class SignalDetector {
     private readonly options: {
       refused?: (requestID: string) => boolean;
       granted?: (requestID: string) => boolean;
-      ended?: (rootID: string, taskStart: number) => void;
+      ended?: (rootID: string, taskStart: number) => boolean;
       reviewNews?: (sessionID: string) => boolean;
     } = {},
   ) {}
@@ -192,15 +192,18 @@ export class SignalDetector {
    * The tasks that ended by `now` (SPEC-SUB-04) and ended well: the root ran in the task (its last
    * idle is not older than the task's start: not after the instance ended mid-task, nor when a
    * message went straight to a subagent) and its last turn succeeded. A task whose last turn failed
-   * has told so already, one that was stopped needs no word (the user is there), and one that waits
-   * for review, anywhere in its tree, says so instead. `ended` hears of every task first (#235): the
-   * task result sets the `review` flag there, so such a task says "waits for review" and never also
-   * "finished".
+   * has told so already, and one that was stopped needs no word (the user is there). `ended` hears
+   * of every task first (#235) and says whether this task waits for review: then it says "waits
+   * for review" instead of "finished", also when an earlier task set the root's flag already
+   * (review 1, I3; a flag the task end sets now tells through `update`). Without `ended`, a task
+   * that waits for review anywhere in its tree says so instead.
    */
   due(source: SignalSource, now: number): Signal[] {
-    return this.tasks.poll(now).flatMap((rootID) => {
+    return this.tasks.poll(now).flatMap((rootID): Signal[] => {
+      const flagged = source.hasFlag(rootID, 'review');
+      let waits: boolean | undefined;
       try {
-        this.options.ended?.(rootID, this.tasks.startOf(rootID));
+        waits = this.options.ended?.(rootID, this.tasks.startOf(rootID));
       } catch {
         // The task result's failure must not cost the notification.
       }
@@ -213,8 +216,14 @@ export class SignalDetector {
       ) {
         return [];
       }
-      const tree = [rootID, ...source.descendants(rootID).map((descendant) => descendant.id)];
-      if (tree.some((id) => source.hasFlag(id, 'review'))) return [];
+      if (waits === true) {
+        // A flag this task end set told already; one an earlier task set tells nothing new.
+        return flagged ? [{ kind: 'review' as const, sessionID: rootID, rootID }] : [];
+      }
+      if (waits === undefined) {
+        const tree = [rootID, ...source.descendants(rootID).map((descendant) => descendant.id)];
+        if (tree.some((id) => source.hasFlag(id, 'review'))) return [];
+      }
       return [{ kind: 'finished' as const, sessionID: rootID, rootID }];
     });
   }

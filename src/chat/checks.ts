@@ -610,11 +610,12 @@ export function checkWebviewMessage(raw: unknown, sender: SenderContext): Checke
         const item = message.item !== undefined;
         // A path goes with the file link's command only (SPEC-CHAT-12).
         const path = message.path !== undefined;
-        // A change goes with Open diff only, a turn with Open all only (SPEC-CHG-04).
+        // A change goes with Open diff, Accept and Discard, and with Open file of a task result's row
+        // of a file no diff lists (#235, review 1); a turn with Open all only (SPEC-CHG-04).
         const change = message.change !== undefined;
         const turn = message.turn !== undefined;
         if (
-          (change && action.arg !== 'change') ||
+          (change && action.arg !== 'change' && action !== WEBVIEW_ACTIONS.openFile) ||
           (turn && action.arg !== 'turn') ||
           (item && action.arg !== 'item') ||
           (path && action.arg !== 'path') ||

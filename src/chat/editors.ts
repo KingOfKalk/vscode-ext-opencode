@@ -68,6 +68,7 @@ import {
   type HeldChoice,
   type HostMessage,
   PROTOCOL,
+  RANGE_SEPARATOR,
   rangeKey,
   type ResultAction,
   type ResultMessage,
@@ -401,11 +402,12 @@ export interface TaskResultSource {
     sessionID: string,
     placement: TaskPlacement,
     size?: (path: string) => number | undefined,
+    options?: { again?: boolean; all?: boolean },
   ): ViewTaskResult;
   has(sessionID: string, from: string, to: string): boolean;
   acceptAll(sessionID: string, from: string, to?: string): Promise<void>;
   discardAll(sessionID: string, from: string, to?: string): Promise<void>;
-  onDidChange(listener: (sessionID: string) => void): { dispose(): void };
+  onDidChange(listener: (sessionID: string, key?: string) => void): { dispose(): void };
 }
 
 /** What the chat editors need for Accept and Discard (`ReviewActions` has both; #233). */
@@ -583,10 +585,14 @@ class ChatPanel {
   turnEndIDs: ReadonlySet<string> = new Set();
   /**
    * Where the tasks' results show (SPEC-CHG-10, #235): the placement by the ID of the answer it goes
-   * under, made at every patch; and how often the session's tasks changed (a record, the flag).
+   * under, made at every patch; how often the session's tasks changed (a record, the flag); how
+   * often each task's rows changed (by rows' key; review 1, I2); and the results shown once (by
+   * message and key): those are sent again without a read.
    */
   placements: ReadonlyMap<string, TaskPlacement> = new Map();
   tasksRevision = 0;
+  readonly taskRevision = new Map<string, number>();
+  readonly tasksShown = new Set<string>();
   /** Diff queries waiting, the newest per row (`MAX_DIFF_QUERIES_WAITING`), and the rows running. */
   readonly diffsWaiting = new Map<string, DiffQueryMessage>();
   readonly diffsRunning = new Set<string>();
@@ -725,7 +731,9 @@ export class ChatEditors implements vscode.Disposable {
       );
     }
     if (deps.tasks) {
-      this.disposables.push(deps.tasks.onDidChange((sessionID) => this.tasksChanged(sessionID)));
+      this.disposables.push(
+        deps.tasks.onDidChange((sessionID, key) => this.tasksChanged(sessionID, key)),
+      );
     }
     this.disposables.push(
       this.activeEmitter,
@@ -1444,11 +1452,15 @@ export class ChatEditors implements vscode.Disposable {
     if (chat.ready) chat.throttle.trigger();
   }
 
-  /** A session's tasks changed (a record, the flag, a mode; #235): its task results show anew. */
-  private tasksChanged(sessionID: string): void {
+  /**
+   * A session's tasks changed (a record, the flag, a revert; #235): its task results show anew; or
+   * (`key`) one task's rows did (a read, a state): only that result shows anew (review 1, I2).
+   */
+  private tasksChanged(sessionID: string, key?: string): void {
     const chat = this.panels.get(sessionID);
     if (!chat) return;
-    chat.tasksRevision++;
+    if (key === undefined) chat.tasksRevision++;
+    else chat.taskRevision.set(key, (chat.taskRevision.get(key) ?? 0) + 1);
     if (chat.ready) chat.throttle.trigger();
   }
 
@@ -1466,7 +1478,7 @@ export class ChatEditors implements vscode.Disposable {
     const end = this.deps.review ? ends.get(id) : undefined;
     const placement = chat.placements.get(id);
     const task = placement
-      ? `:task:${placement.key}:${String(chat.changesRevision.get(placement.key) ?? 0)}:${String(chat.tasksRevision)}`
+      ? `:task:${placement.key}:${String(chat.changesRevision.get(placement.key) ?? 0)}:${String(chat.taskRevision.get(placement.key) ?? 0)}:${String(chat.tasksRevision)}:${chat.changesAll.has(id) ? 1 : 0}`
       : '';
     if (!end) return task === '' ? version : `${String(version)}${task}`;
     const all = chat.changesAll.has(id) ? 1 : 0;
@@ -1589,9 +1601,16 @@ export class ChatEditors implements vscode.Disposable {
     // The task result (SPEC-CHG-10, #235) takes the place of the answer's own list.
     const placement = chat.placements.get(message.id);
     if (placement && this.deps.tasks) {
-      view.taskResult = this.deps.tasks.view(sessionID, placement, (path) =>
-        this.sizes.get(sessionID, placement.key, path),
+      // Only its first view may read the task's set; sent again, it shows what the cache has
+      // (review 1, I2). Sizes for the first `SHOWN_CHANGES` rows until Show all (#249).
+      const shown = `${message.id}\u0000${placement.key}`;
+      view.taskResult = this.deps.tasks.view(
+        sessionID,
+        placement,
+        (path) => this.sizes.get(sessionID, placement.key, path),
+        { again: chat.tasksShown.has(shown), all: chat.changesAll.has(message.id) },
       );
+      chat.tasksShown.add(shown);
       return view;
     }
     if (!end) return view;
@@ -1633,7 +1652,9 @@ export class ChatEditors implements vscode.Disposable {
    * wrote it, after checking it again (files.ts): only a file in a workspace folder opens, at the
    * line and column the link names. It opens beside the chat editor, or in the group of the text
    * editor that was active last if that is another group. Without a path, the chat editor sends
-   * the file link that has the focus.
+   * the file link that has the focus. `{turn, to?, path}` (a task result's row of a file no diff
+   * lists, #235): a change the review manager lists, its path relative to the Git root (review 1,
+   * I4), opened at its start.
    */
   private async openFile(sessionID: unknown, args: unknown): Promise<void> {
     const given = isRecord(args) ? args.path : undefined;
@@ -1643,6 +1664,10 @@ export class ChatEditors implements vscode.Disposable {
     }
     const chat = this.target(sessionID);
     if (!chat) return;
+    if (isRecord(args) && args.turn !== undefined) {
+      await this.openChangedFile(chat, args);
+      return;
+    }
     // A path that is no string or too long opens nothing; it is never the focused link instead.
     const path = typeof given === 'string' && given.length <= MAX_PATH_LENGTH ? given : '';
     const file =
@@ -1678,6 +1703,69 @@ export class ChatEditors implements vscode.Disposable {
       return;
     }
     this.postResult(chat, 'openFile', { ok: true });
+  }
+
+  /**
+   * Open file of a task result's row of a file no diff lists (#235): only a change the review
+   * manager lists for a task the summary recorded. OpenCode's path is relative to the Git root of
+   * the session's folder (`probes-review` P1, P5), not a link: it is resolved there (review 1, I4),
+   * without a line or column, and opens only if the file resolver finds it in a workspace folder.
+   */
+  private async openChangedFile(chat: ChatPanel, args: Record<string, unknown>): Promise<void> {
+    const change = this.changeOf(chat.sessionID, args);
+    const notOpened = (why: string) => {
+      this.deps.logger.debug(`A changed file was not opened: ${why}.`);
+      this.postResult(chat, 'openFile', {
+        ok: false,
+        error: t('This file is not in a workspace folder, or it no longer exists.'),
+      });
+    };
+    if (
+      change === undefined ||
+      change === 'focused' ||
+      this.deps.review?.hasChange(change.sessionID, change.turn, change.path) !== true
+    ) {
+      notOpened('no change of a task result');
+      return;
+    }
+    const file = await this.changedFile(chat.sessionID, change.path);
+    if (file === undefined) {
+      notOpened('no file in a workspace folder');
+      return;
+    }
+    try {
+      await vscode.commands.executeCommand('vscode.open', vscode.Uri.file(file), {
+        viewColumn: this.fileColumn(chat),
+        preview: true,
+      });
+    } catch {
+      notOpened('VS Code could not open it');
+      return;
+    }
+    this.postResult(chat, 'openFile', { ok: true });
+  }
+
+  /**
+   * The file a changed path leads to (FR-CHG-18, #228, #235): OpenCode's paths are relative to the
+   * Git root of the session's folder; without one, the session's folder and the workspace folders
+   * are tried. Only a file the file resolver finds in a workspace folder (SPEC-CHAT-12 rules 1 to
+   * 4); undefined for none.
+   */
+  private async changedFile(sessionID: string, path: string): Promise<string | undefined> {
+    const roots = this.fileRoots(sessionID);
+    const resolver = new FileResolver(roots);
+    const root = roots.session !== undefined ? await this.gitRootOf(roots.session) : undefined;
+    const bases = root !== undefined ? [root] : [roots.session, ...roots.folders];
+    const candidates = nodePath.isAbsolute(path)
+      ? [path]
+      : bases
+          .filter((base): base is string => base !== undefined && nodePath.isAbsolute(base))
+          .map((base) => nodePath.resolve(base, path));
+    for (const candidate of new Set(candidates)) {
+      const file = await resolver.check(candidate, 'file').catch(() => undefined);
+      if (file !== undefined) return file;
+    }
+    return undefined;
   }
 
   /**
@@ -1813,9 +1901,12 @@ export class ChatEditors implements vscode.Disposable {
    * only an ID, and only a task the summary recorded.
    */
   private taskKey(sessionID: string, turn: unknown, to: unknown): string | undefined {
-    if (!isId(turn)) return undefined;
+    // The separator of a rows' key is in no ID: a caller never names a key itself (review 1).
+    if (!isId(turn) || turn.includes(RANGE_SEPARATOR)) return undefined;
     if (to === undefined) return turn;
-    return isId(to) && this.deps.tasks?.has(sessionID, turn, to) === true
+    return isId(to) &&
+      !to.includes(RANGE_SEPARATOR) &&
+      this.deps.tasks?.has(sessionID, turn, to) === true
       ? rangeKey(turn, to)
       : undefined;
   }
@@ -1896,8 +1987,10 @@ export class ChatEditors implements vscode.Disposable {
     }
     const { tasks } = this.deps;
     const to = isRecord(args) ? args.to : undefined;
-    if (!tasks || typeof sessionID !== 'string' || !isId(turn)) return;
-    if (to !== undefined && !isId(to)) return;
+    if (!tasks || typeof sessionID !== 'string' || !isId(turn) || turn.includes(RANGE_SEPARATOR)) {
+      return;
+    }
+    if (to !== undefined && (!isId(to) || to.includes(RANGE_SEPARATOR))) return;
     await tasks[action](sessionID, turn, to);
   }
 
@@ -1913,7 +2006,11 @@ export class ChatEditors implements vscode.Disposable {
     // read from now on, not only those of the first `SHOWN_CHANGES` (#249).
     const all =
       block?.endsWith(CHANGES_BLOCK) === true ? block.slice(0, -CHANGES_BLOCK.length) : '';
-    if (action === 'showAll' && chat.turnEndIDs.has(all) && !chat.changesAll.has(all)) {
+    if (
+      action === 'showAll' &&
+      (chat.turnEndIDs.has(all) || chat.placements.has(all)) &&
+      !chat.changesAll.has(all)
+    ) {
       chat.changesAll.add(all);
       chat.throttle.trigger();
     }
@@ -2818,6 +2915,10 @@ export class ChatEditors implements vscode.Disposable {
       tasks && this.deps.review
         ? tasks.placements(chat.sessionID, messages, this.turnStarts(chat))
         : new Map<string, TaskPlacement>();
+    for (const shown of chat.tasksShown) {
+      const [id = '', key] = shown.split('\u0000');
+      if (chat.placements.get(id)?.key !== key) chat.tasksShown.delete(shown);
+    }
   }
 
   /** The patch: the head anew, and of the messages only those that changed (SPEC-API-10). */
@@ -3216,6 +3317,8 @@ export class ChatEditors implements vscode.Disposable {
       : new Map<string, TurnEnd>();
     this.setTurns(chat, ends);
     this.setPlacements(chat, this.deps.store.messages(chat.sessionID));
+    // A page that (re)loaded shows each task result anew: its first view may read (review 1, I2).
+    chat.tasksShown.clear();
     // A page that (re)loaded has its panel closed (#254); the count is made anew.
     chat.panelQuery = undefined;
     chat.panelKey = '';

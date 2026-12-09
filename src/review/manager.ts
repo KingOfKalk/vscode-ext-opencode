@@ -47,10 +47,10 @@
 //   first to its last user turn, keyed by `rangeKey(from, to)` and read as one diff
 //   (`GET …/diff?from&to`), compact and then whole, in the same cache. Only a range the task
 //   summary recorded (`tasks.has`) is known. A task row's state is set in every turn of the range
-//   that lists the path (the index, a cached list) and under `from`, in one write; it counts as
-//   resolved when its entry under `from` is set, or every such turn has one (`stateOf`). Paths no
-//   diff lists (`tasks.unlisted`: root turns a subagent's result started after the last user
-//   turn) take states under the task's key too.
+//   that lists the path (index, cached list), under `from` only if no such turn is known, in one
+//   write; it counts as resolved when its entry under `from` is set, or every such turn has one
+//   (`stateOf`). Paths no diff lists (`tasks.unlisted`: root turns a subagent's result started after
+//   the last user turn) take states under `from`.
 // Logs name session IDs and counts, never a path or a patch. No VS Code API here: the unit tests
 // drive it with a real store and a fake client.
 import type { DiffQuery } from '../api/client';
@@ -758,8 +758,8 @@ export class ReviewManager {
    * burst. Reads the turn first if its list is not in the cache (not read yet, evicted); paths it
    * does not list are left out. Resolves once written; rejects if the turn could not be read or
    * the write failed. A task's key (#235): a path its range lists goes to every turn of the range
-   * that lists it and to `from`, a path no diff lists (`tasks.unlisted`) to `from`; all in the same
-   * write.
+   * that lists it; a path no turn of it lists, or no diff lists (`tasks.unlisted`), to `from`; all
+   * in the same write.
    */
   async setStates(
     sessionID: string,
@@ -792,13 +792,18 @@ export class ReviewManager {
     };
     const turns = this.rangeTurns(sessionID, from, to);
     for (const [path, state] of listed) {
-      put(from, undefined, path, state);
-      if (unlisted.has(path)) continue;
-      for (const one of turns) {
-        if (one.id !== from && (one.paths?.has(path) || one.listed?.has(path) === true)) {
-          put(one.id, one.at, path, state);
+      // Every turn of the range that lists the path; `from` only for a path no turn lists (review
+      // 1, M4: one entry per path and turn, so that 1,000 files do not fill the entries twice).
+      let listedBy = false;
+      if (!unlisted.has(path)) {
+        for (const one of turns) {
+          if (one.paths?.has(path) || one.listed?.has(path) === true) {
+            put(one.id, one.id === from ? undefined : one.at, path, state);
+            listedBy = true;
+          }
         }
       }
+      if (!listedBy) put(from, undefined, path, state);
     }
     // Set in one go: the writer takes them all into one write.
     await Promise.all([...byTurn].map(([id, one]) => states.set(sessionID, id, one.at, one.files)));

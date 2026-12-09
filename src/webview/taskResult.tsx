@@ -88,7 +88,7 @@ function UnlistedRow({
           type="button"
           aria-label={strings.openFile}
           title={strings.openFile}
-          onClick={() => context.command(WEBVIEW_ACTIONS.openFile, { path: row.path })}
+          onClick={() => context.command(WEBVIEW_ACTIONS.openFile, { change })}
         >
           <Codicon id="chat.task-open-file-icon" name="go-to-file" />
         </button>
@@ -184,7 +184,10 @@ export function TaskResultBlock({
         <h3 {...elementProps('chat.task-heading')} class="oc-changes-heading" id={heading}>
           {reverted
             ? format(strings.headingReverted, files)
-            : format(strings.heading, files, fmt.exact(task.unresolved, language))}
+            : task.state === 'loading' && total === 0
+              ? // Nothing read yet: no count to give (review 1).
+                strings.title
+              : format(strings.heading, files, fmt.exact(task.unresolved, language))}
         </h3>
         {reviews && (
           <>
@@ -246,7 +249,7 @@ export function TaskResultBlock({
           {changes.failed}
         </p>
       )}
-      {(shown.length > 0 || unlisted.length > 0) && (
+      {shown.length > 0 && (
         <ul {...elementProps('chat.task-list')} class="oc-changes-list">
           {shown.map((change) => (
             <ChangeRow
@@ -258,6 +261,22 @@ export function TaskResultBlock({
               context={context}
             />
           ))}
+        </ul>
+      )}
+      {shown.length < task.files.length && (
+        // Right below the rows it reveals, before the files no diff lists (review 1).
+        <button
+          {...elementProps('chat.changes-show-all')}
+          class="oc-link-button"
+          type="button"
+          data-block={block}
+          onClick={() => context.command(WEBVIEW_ACTIONS.showAll, { block })}
+        >
+          {format(changes.showAll, fmt.exact(task.files.length, language))}
+        </button>
+      )}
+      {unlisted.length > 0 && (
+        <ul {...elementProps('chat.task-list')} class="oc-changes-list">
           {unlisted.map((row) => (
             <UnlistedRow
               key={`unlisted:${row.path}`}
@@ -273,17 +292,6 @@ export function TaskResultBlock({
         <p {...elementProps('chat.task-note', 'unlisted')} class="oc-note">
           {strings.unlisted}
         </p>
-      )}
-      {shown.length < task.files.length && (
-        <button
-          {...elementProps('chat.changes-show-all')}
-          class="oc-link-button"
-          type="button"
-          data-block={block}
-          onClick={() => context.command(WEBVIEW_ACTIONS.showAll, { block })}
-        >
-          {format(changes.showAll, fmt.exact(task.files.length, language))}
-        </button>
       )}
       {task.moreChanges !== undefined && task.moreChanges > 0 && (
         <p {...elementProps('chat.task-note', 'more')} class="oc-note">

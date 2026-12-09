@@ -769,7 +769,6 @@
   "Open file": "Datei öffnen",
   "Discard the changes to {0} file of this task?": "Die Änderungen an {0} Datei dieser Aufgabe verwerfen?",
   "Discard the changes to {0} files of this task?": "Die Änderungen an {0} Dateien dieser Aufgabe verwerfen?",
-  "Each file goes back to its content before the task. Files that changed since, have unsaved changes or need Revert to before this message are skipped.": "Jede Datei erhält wieder ihren Inhalt vor der Aufgabe. Dateien, die sich seitdem geändert haben, ungespeicherte Änderungen haben oder „Auf den Stand vor dieser Nachricht zurücksetzen“ brauchen, werden übersprungen.",
   "Discard All": "Alle verwerfen",
   "{0} file discarded.": "{0} Datei verworfen.",
   "{0} files discarded.": "{0} Dateien verworfen.",
@@ -780,5 +779,10 @@
   "{0} It stays in this chat editor.": "{0} Es bleibt in diesem Chat-Editor.",
   "{0} items stay in this chat editor. The first: {1}": "{0} Elemente bleiben in diesem Chat-Editor. Das erste: {1}",
   "{0} was not added in this chat editor and does not go along. It stays here.": "{0} wurde nicht in diesem Chat-Editor hinzugefügt und wird nicht mitgenommen. Es bleibt hier.",
-  "{0} items were not added in this chat editor and do not go along. They stay here. The first: {1}": "{0} Elemente wurden nicht in diesem Chat-Editor hinzugefügt und werden nicht mitgenommen. Sie bleiben hier. Das erste: {1}"
+  "{0} items were not added in this chat editor and do not go along. They stay here. The first: {1}": "{0} Elemente wurden nicht in diesem Chat-Editor hinzugefügt und werden nicht mitgenommen. Sie bleiben hier. Das erste: {1}",
+  "Task result": "Ergebnis der Aufgabe",
+  "Each file goes back to its content before the task. Files that changed since or have unsaved changes are skipped.": "Jede Datei erhält wieder ihren Inhalt vor der Aufgabe. Dateien, die sich seitdem geändert haben oder ungespeicherte Änderungen haben, werden übersprungen.",
+  "{0} more file needs Revert to before this message and is not discarded.": "{0} weitere Datei braucht „Auf den Stand vor dieser Nachricht zurücksetzen“ und wird nicht verworfen.",
+  "{0} more files need Revert to before this message and are not discarded.": "{0} weitere Dateien brauchen „Auf den Stand vor dieser Nachricht zurücksetzen“ und werden nicht verworfen.",
+  "No file of this task can be discarded on its own. Use Revert to before this message.": "Keine Datei dieser Aufgabe kann für sich verworfen werden. Verwenden Sie „Auf den Stand vor dieser Nachricht zurücksetzen“."
 }

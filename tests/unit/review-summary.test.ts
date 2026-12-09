@@ -135,9 +135,27 @@ function fakeReview(store: FakeStore) {
     (sessionID: string, key: string, review: StoredReview = reviewOf(store.metadata(sessionID))) =>
     (path: string): ReviewState =>
       review.turns[fromOf(key)]?.files[path] ?? 'unreviewed';
+  /** The views that may read (`viewChanges`): a view sent again must not (review 1, I2). */
+  const viewReads: string[] = [];
+  const viewOf = (sessionID: string, key: string) => {
+    const entry = cached.get(key);
+    if (!entry) return undefined;
+    const state = statesOf(sessionID, key);
+    const files: ViewChange[] = entry.changes.slice(0, MAX_VIEW_CHANGES).map((one) => ({
+      path: one.path,
+      kind: one.kind,
+      added: one.added,
+      removed: one.removed,
+      state: state(one.path),
+      ...(one.binary ? { binary: true as const } : {}),
+    }));
+    const more = entry.changes.length - files.length;
+    return { state: entry.state, files, ...(more > 0 ? { moreChanges: more } : {}) };
+  };
   return {
     cached,
     reads,
+    viewReads,
     set(sessionID: string, key: string, changes: Change[], state: TurnChanges['state'] = 'ready') {
       cached.set(key, { sessionID, turn: key, state, changes, final: true, reading: false });
     },
@@ -148,18 +166,12 @@ function fakeReview(store: FakeStore) {
     cachedChanges: (_sessionID: string, key: string) => cached.get(key),
     statesOf,
     viewChanges: (sessionID: string, key: string) => {
-      const entry = cached.get(key);
-      if (!entry) return undefined;
-      const state = statesOf(sessionID, key);
-      const files: ViewChange[] = entry.changes.slice(0, MAX_VIEW_CHANGES).map((one) => ({
-        path: one.path,
-        kind: one.kind,
-        added: one.added,
-        removed: one.removed,
-        state: state(one.path),
-      }));
-      const more = entry.changes.length - files.length;
-      return { state: entry.state, files, ...(more > 0 ? { moreChanges: more } : {}) };
+      viewReads.push(key);
+      return viewOf(sessionID, key);
+    },
+    peekChanges: (sessionID: string, key: string) => viewOf(sessionID, key),
+    emit(sessionID: string, key: string) {
+      for (const listener of [...listeners]) listener(sessionID, key);
     },
     wholeChanges: (_sessionID: string, key: string) => Promise.resolve(cached.get(key)?.changes),
     listed: (_sessionID: string, key: string) => Promise.resolve(cached.get(key)?.changes),
@@ -335,10 +347,37 @@ describe('the task of a task end (SPEC-CHG-10)', () => {
   it('turns that named no path: the record is done at once, no flag', async () => {
     const { store, summary } = setup();
     store.turns.set('ses_a', [indexed('msg_u1', 100)]);
-    summary.ended('ses_a', 100);
+    // Not "waits for review" to the detector (review 1, B1).
+    expect(summary.ended('ses_a', 100)).toBe(false);
     await settle();
     expect(tasks(store)).toEqual({ msg_u1: { at: 1_000_000, done: true } });
     expect(flagged(store)).toBe(false);
+    // Not even for a moment, before the record with `done` is read back (B1).
+    expect(store.flagSets.filter((set) => set.on)).toEqual([]);
+  });
+
+  it('a task with files says it waits for review; in "None" it does not', () => {
+    const { store, summary } = setup();
+    store.turns.set('ses_a', [indexed('msg_u1', 100, ['a.ts'])]);
+    expect(summary.ended('ses_a', 100)).toBe(true);
+    const none = setup({ mode: 'none' });
+    none.store.turns.set('ses_a', [indexed('msg_u1', 100, ['a.ts'])]);
+    expect(none.summary.ended('ses_a', 100)).toBe(false);
+  });
+
+  it('M2: turns still unnamed after a naming that waits: recorded once they have names', async () => {
+    const { store, review, summary } = setup();
+    store.turns.set('ses_a', [indexed(UNKNOWN_TURN, 100, ['a.ts'])]);
+    summary.ended('ses_a', 100);
+    await settle();
+    // The naming waited (a failure a moment ago): no record yet, the task is not lost.
+    expect(review.nameNow).toHaveBeenCalled();
+    expect(tasks(store)).toEqual({});
+    store.turns.set('ses_a', [indexed('msg_u1', 100, ['a.ts'])]);
+    store.emit(['ses_a']);
+    await settle();
+    expect(tasks(store)).toEqual({ msg_u1: { at: 1_000_000 } });
+    expect(flagged(store)).toBe(true);
   });
 
   it('"None": the record and the block, no flag', async () => {
@@ -517,6 +556,47 @@ describe('waiting for review (SPEC-CHG-06)', () => {
     expect(flagged(store)).toBe(false);
   });
 
+  it('I1: a commit inside a range keeps the turns before it: `to` moves back, or goes', async () => {
+    const env = setup();
+    const { store, review, summary } = env;
+    store.turns.set('ses_a', [
+      indexed('msg_u1', 100, ['a.ts']),
+      indexed('msg_u2', 110, ['b.ts']),
+      indexed('msg_u3', 120, ['c.ts']),
+    ]);
+    summary.ended('ses_a', 100);
+    await settle();
+    expect(tasks(store).msg_u1?.to).toBe('msg_u3');
+    // Revert to before msg_u3, committed: msg_u1..msg_u2 is the task now.
+    store.turns.set('ses_a', [indexed('msg_u1', 100, ['a.ts']), indexed('msg_u2', 110, ['b.ts'])]);
+    store.emit(['ses_a'], [{ sessionID: 'ses_a', to: 'msg_u3' }]);
+    await settle();
+    expect(tasks(store)).toEqual({ msg_u1: { at: 1_000_000, to: 'msg_u2' } });
+    expect(summary.has('ses_a', 'msg_u1', 'msg_u2')).toBe(true);
+    expect(summary.has('ses_a', 'msg_u1', 'msg_u3')).toBe(false);
+    // Its set is known again: resolved, the flag goes.
+    review.set('ses_a', `msg_u1${RANGE}msg_u2`, [change('a.ts'), change('b.ts')]);
+    await summary.acceptAll('ses_a', 'msg_u1', 'msg_u2');
+    await settle();
+    expect(flagged(store)).toBe(false);
+    // Revert to before msg_u2: one user turn left, no `to`.
+    store.turns.set('ses_a', [indexed('msg_u1', 100, ['a.ts'])]);
+    store.emit(['ses_a'], [{ sessionID: 'ses_a', to: 'msg_u2' }]);
+    await settle();
+    expect(tasks(store)).toEqual({ msg_u1: { at: 1_000_000, done: true } });
+  });
+
+  it('Accept all and Discard all of a task a staged revert took back do nothing', async () => {
+    const { store, summary, accepted, asked } = await finished(2);
+    const record = store.session('ses_a');
+    if (!record) throw new Error('no session');
+    store.records.set('ses_a', { ...record, revert: { messageID: 'msg_u1' } } as SessionRecord);
+    await summary.acceptAll('ses_a', 'msg_u1');
+    await summary.discardAll('ses_a', 'msg_u1');
+    expect(accepted).toEqual([]);
+    expect(asked).toEqual([]);
+  });
+
   it('a commit after the task keeps its record', async () => {
     const { store } = await finished(2);
     store.emit(['ses_a'], [{ sessionID: 'ses_a', to: 'msg_u9' }]);
@@ -553,11 +633,14 @@ describe('Discard all (FR-CHG-11)', () => {
       change('latin1.txt', { noBefore: true }),
     ]);
     await summary.discardAll('ses_a', 'msg_u1', 'msg_u2');
+    // M3: the count is of the files it tries; those that need Revert are named apart.
     expect(asked).toEqual([
-      expect.objectContaining({
-        message: 'Discard the changes to 3 files of this task?',
+      {
+        message: 'Discard the changes to 1 file of this task?',
+        detail:
+          'Each file goes back to its content before the task. Files that changed since or have unsaved changes are skipped. 2 more files need Revert to before this message and are not discarded.',
         action: 'Discard All',
-      }),
+      },
     ]);
     expect(discarded).toEqual([
       {
@@ -572,6 +655,25 @@ describe('Discard all (FR-CHG-11)', () => {
     await summary.discardAll('ses_a', 'msg_u1', 'msg_u2');
     expect(asked[0]?.message).toBe('Discard the changes to 1 file of this task?');
     expect(discarded).toEqual([]);
+  });
+
+  it('M3: an accepted file counts, a discarded one does not; only files that need Revert: a message, no modal', async () => {
+    const env = await finished([change('a.ts'), change('b.ts'), change('c.ts')]);
+    await env.summary.acceptAll('ses_a', 'msg_u1', 'msg_u2');
+    await settle();
+    await env.summary.discardAll('ses_a', 'msg_u1', 'msg_u2');
+    expect(env.asked[0]?.message).toBe('Discard the changes to 3 files of this task?');
+    expect(env.asked[0]?.detail).not.toContain('more file');
+    const binary = await finished([
+      change('img.png', { binary: true }),
+      change('latin1.txt', { noBefore: true }),
+    ]);
+    await binary.summary.discardAll('ses_a', 'msg_u1', 'msg_u2');
+    expect(binary.asked).toEqual([]);
+    expect(binary.discarded).toEqual([]);
+    expect(binary.infos).toEqual([
+      'No file of this task can be discarded on its own. Use Revert to before this message.',
+    ]);
   });
 
   it('1,000 files in one burst', async () => {
@@ -693,5 +795,96 @@ describe('where a task result shows', () => {
     expect(thirty.unresolved).toBe(30);
     const unread = summary.view('ses_a', { task: { from: 'msg_x', at: 1 }, key: 'msg_x' });
     expect(unread.state).toBe('loading');
+  });
+
+  it('I2: a view sent again reads nothing; if the cache let the set go, the rows last seen stay', async () => {
+    const { store, review, summary, writer } = setup();
+    store.turns.set('ses_a', [indexed('msg_u1', 1, ['a.ts'])]);
+    review.set(
+      'ses_a',
+      'msg_u1',
+      paths(30).map((path) => change(path)),
+    );
+    summary.ended('ses_a', 1);
+    await settle();
+    const placement = { task: { from: 'msg_u1', at: 1 }, key: 'msg_u1' };
+    expect(summary.view('ses_a', placement).files).toHaveLength(30);
+    expect(review.viewReads).toEqual(['msg_u1']);
+    review.cached.delete('msg_u1');
+    // A state set meanwhile shows on the rows kept.
+    await writer.update('ses_a', (metadata) => ({
+      ...(metadata as Record<string, Json>),
+      [REVIEW_KEY]: { turns: { msg_u1: { at: 1, files: { 'f0.ts': 'accepted' } } } },
+    }));
+    const again = summary.view('ses_a', placement, undefined, { again: true });
+    expect(review.viewReads).toEqual(['msg_u1']);
+    expect(again.files).toHaveLength(30);
+    expect(again.files[0]?.state).toBe('accepted');
+    expect(again.unresolved).toBe(29);
+  });
+
+  it('I2: two task results larger than the cache do not evict each other without end (bounded reads)', async () => {
+    const { store, review, summary } = setup();
+    store.turns.set('ses_a', [indexed('msg_u1', 1, ['a.ts'])]);
+    summary.ended('ses_a', 1);
+    store.turns.set('ses_a', [indexed('msg_u1', 1, ['a.ts']), indexed('msg_u3', 3, ['b.ts'])]);
+    summary.ended('ses_a', 3);
+    await settle();
+    // The cache holds one of the two sets: reading one lets the other go, and tells of the read.
+    const lists: Record<string, Change[]> = {
+      msg_u1: paths(10, 'a').map((path) => change(path)),
+      msg_u3: paths(10, 'b').map((path) => change(path)),
+    };
+    const view = review.viewChanges;
+    review.viewChanges = (sessionID: string, key: string) => {
+      if (!review.cached.has(key)) {
+        review.cached.clear();
+        review.set(sessionID, key, lists[key] ?? []);
+        queueMicrotask(() => review.emit(sessionID, key));
+      }
+      return view(sessionID, key);
+    };
+    // The chat editor: every change shows the results anew, only the first view of each may read.
+    const shown = new Set<string>();
+    let renders = 0;
+    const render = () => {
+      renders++;
+      for (const from of ['msg_u1', 'msg_u3']) {
+        const placement = { task: { from, at: 1 }, key: from };
+        summary.view('ses_a', placement, undefined, { again: shown.has(from) });
+        shown.add(from);
+      }
+    };
+    summary.onDidChange(() => {
+      if (renders < 1_000) render();
+    });
+    render();
+    for (let i = 0; i < 50; i++) await settle();
+    expect(review.viewReads).toEqual(['msg_u1', 'msg_u3']);
+    expect(renders).toBeLessThan(10);
+  });
+
+  it('sizes of binary rows: the first 50 only, all after Show all (#249)', async () => {
+    const { store, review, summary } = setup();
+    store.turns.set('ses_a', [indexed('msg_u1', 1, ['a.ts'])]);
+    review.set(
+      'ses_a',
+      'msg_u1',
+      paths(60, 'img').map((path) => change(path, { binary: true })),
+    );
+    summary.ended('ses_a', 1);
+    await settle();
+    const placement = { task: { from: 'msg_u1', at: 1 }, key: 'msg_u1' };
+    const asked: string[] = [];
+    const size = (path: string) => {
+      asked.push(path);
+      return 7;
+    };
+    expect(summary.view('ses_a', placement, size).files[49]?.size).toBe(7);
+    expect(asked).toHaveLength(50);
+    asked.length = 0;
+    const all = summary.view('ses_a', placement, size, { again: true, all: true });
+    expect(asked).toHaveLength(60);
+    expect(all.files[59]?.size).toBe(7);
   });
 });

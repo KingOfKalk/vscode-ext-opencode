@@ -6412,18 +6412,18 @@ describe('ChatEditors', () => {
 
     describe('the task result (SPEC-CHG-10, #235)', () => {
       const KEY = 'msg_1\u0001msg_5';
-      let tasksChanged: ((sessionID: string) => void) | undefined;
+      let tasksChanged: ((sessionID: string, key?: string) => void) | undefined;
       let view: ViewTaskResult;
       const tasks = {
         placements: vi.fn(
           () => new Map([['msg_6', { task: { from: 'msg_1', to: 'msg_5', at: 1 }, key: KEY }]]),
         ),
-        view: vi.fn(() => view),
+        view: vi.fn<(...args: unknown[]) => ViewTaskResult>(() => view),
         has: (sessionID: string, from: string, to: string) =>
           sessionID === 'ses_a' && from === 'msg_1' && to === 'msg_5',
         acceptAll: vi.fn<(...args: unknown[]) => Promise<void>>(() => Promise.resolve()),
         discardAll: vi.fn<(...args: unknown[]) => Promise<void>>(() => Promise.resolve()),
-        onDidChange: (listener: (sessionID: string) => void) => {
+        onDidChange: (listener: (sessionID: string, key?: string) => void) => {
           tasksChanged = listener;
           return { dispose: () => (tasksChanged = undefined) };
         },
@@ -6572,6 +6572,122 @@ describe('ChatEditors', () => {
           { seq: 2, turn: 'msg_1', to: 'msg_3', reason: 'gone' },
           { seq: 1, turn: 'msg_1', to: 'msg_5', reason: undefined },
         ]);
+      });
+
+      it("I2: a change of the task's rows sends its answer again without a read; another task's change sends nothing", () => {
+        // The first view (init) may read.
+        expect(tasks.view.mock.calls.at(-1)?.[3]).toEqual({ again: false, all: false });
+        let before = patches(chat).length;
+        view = { ...view, unresolved: 0, files: [row('src/a.ts', { state: 'accepted' })] };
+        tasksChanged?.('ses_a', KEY);
+        vi.advanceTimersByTime(PATCH_INTERVAL_MS);
+        const sent = patches(chat)
+          .slice(before)
+          .flatMap((patch) => patch.messages ?? []);
+        expect(sent.map((message) => message.id)).toEqual(['msg_6']);
+        // Sent again: no read.
+        expect(tasks.view.mock.calls.at(-1)?.[3]).toEqual({ again: true, all: false });
+        before = patches(chat).length;
+        const calls = tasks.view.mock.calls.length;
+        view = { ...view, unresolved: 1, files: [row('src/a.ts')] };
+        tasksChanged?.('ses_a', 'msg_9');
+        vi.advanceTimersByTime(PATCH_INTERVAL_MS);
+        expect(
+          patches(chat)
+            .slice(before)
+            .flatMap((patch) => patch.messages ?? []),
+        ).toEqual([]);
+        expect(tasks.view.mock.calls.length).toBe(calls);
+      });
+
+      it("a turn or `to` with the separator of a rows' key runs nothing (review 1)", async () => {
+        await mock.commands.get(COMMANDS.reviewAcceptAll)?.('ses_a', { turn: KEY });
+        await mock.commands.get(COMMANDS.reviewAcceptAll)?.('ses_a', {
+          turn: 'msg_1',
+          to: `msg_5\u0001msg_5`,
+        });
+        await mock.commands.get(COMMANDS.reviewAccept)?.('ses_a', { turn: KEY, path: 'src/a.ts' });
+        expect(tasks.acceptAll).not.toHaveBeenCalled();
+        expect(actions.accept).not.toHaveBeenCalled();
+      });
+
+      describe('I4: Open file of a file no diff lists resolves it against the Git root', () => {
+        let root: string;
+        let work: string;
+        const opened = () => mock.executed.filter((call) => call[0] === 'vscode.open');
+
+        beforeEach(() => {
+          vi.useRealTimers();
+          root = realpathSync(mkdtempSync(join(tmpdir(), 'oc-task-')));
+          work = join(root, 'work');
+          // The repository is `work`; the session runs in `work/pkg`, which has a decoy.
+          mkdirSync(join(work, '.git'), { recursive: true });
+          mkdirSync(join(work, 'gen'), { recursive: true });
+          mkdirSync(join(work, 'pkg', 'gen'), { recursive: true });
+          writeFileSync(join(work, 'gen', 'out.ts:3'), 'x');
+          writeFileSync(join(work, 'gen', 'api.ts'), 'x');
+          writeFileSync(join(work, 'pkg', 'gen', 'api.ts'), 'decoy');
+          mock.folders = [{ uri: { scheme: 'file', fsPath: work } }];
+          store.applyEvent(
+            ev('session.moved', {
+              sessionID: 'ses_a',
+              location: { directory: join(work, 'pkg') },
+            }),
+          );
+          lists.set(
+            `ses_a ${KEY}`,
+            turnOf([row('src/a.ts'), row('gen/api.ts'), row('gen/out.ts:3')], { turn: KEY }),
+          );
+        });
+
+        afterEach(() => {
+          rmSync(root, { recursive: true, force: true });
+        });
+
+        it('opens the file under the Git root, not under the session folder, and reads no line from the path', async () => {
+          // The row's button: Open file with the change (the webview sends no path of its own).
+          command({
+            command: COMMANDS.chatOpenFile,
+            change: { turn: 'msg_1', to: 'msg_5', path: 'gen/api.ts' },
+          });
+          await new Promise((resolve) => setTimeout(resolve, 20));
+          const sent = mock.executed.filter((call) => call[0] === COMMANDS.chatOpenFile);
+          expect(sent).toEqual([
+            [COMMANDS.chatOpenFile, 'ses_a', { turn: 'msg_1', path: 'gen/api.ts', to: 'msg_5' }],
+          ]);
+          for (const [id, ...args] of sent) await mock.commands.get(id as string)?.(...args);
+          await mock.commands.get(COMMANDS.chatOpenFile)?.('ses_a', {
+            turn: 'msg_1',
+            to: 'msg_5',
+            path: 'gen/out.ts:3',
+          });
+          expect(opened()).toEqual([
+            [
+              'vscode.open',
+              Uri.file(join(work, 'gen', 'api.ts')),
+              { viewColumn: ViewColumn.Beside, preview: true },
+            ],
+            [
+              'vscode.open',
+              Uri.file(join(work, 'gen', 'out.ts:3')),
+              { viewColumn: ViewColumn.Beside, preview: true },
+            ],
+          ]);
+        });
+
+        it('a change the manager does not list, or of an unrecorded task, opens nothing', async () => {
+          await mock.commands.get(COMMANDS.chatOpenFile)?.('ses_a', {
+            turn: 'msg_1',
+            to: 'msg_5',
+            path: 'gen/other.ts',
+          });
+          await mock.commands.get(COMMANDS.chatOpenFile)?.('ses_a', {
+            turn: 'msg_1',
+            to: 'msg_3',
+            path: 'gen/api.ts',
+          });
+          expect(opened()).toEqual([]);
+        });
       });
 
       it('without the task results: no task result and no task strings', async () => {

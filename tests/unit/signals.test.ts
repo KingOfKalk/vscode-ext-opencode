@@ -1,7 +1,7 @@
 // SPEC-PERM-07: which events deserve a Notification, whether to tell, and the texts in English and
 // German, with the real store.
 import { readFileSync } from 'node:fs';
-import { beforeEach, describe, expect, it, vi } from 'vitest';
+import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import {
   latestPerRoot,
   needsInput,
@@ -12,6 +12,8 @@ import {
   signalText,
   shouldNotify,
 } from '../../src/notify/signals';
+import { TaskResults } from '../../src/review/summary';
+import type { Flag, IndexedTurn, StoreChange } from '../../src/store/state';
 import { SessionStore } from '../../src/store/store';
 import { format } from './l10n-format';
 import {
@@ -407,6 +409,7 @@ describe('the task result hears of every task end (SPEC-CHG-10, #235)', () => {
       ended: (rootID, start) => {
         ends.push([rootID, start]);
         store.setFlag(rootID, 'review', true);
+        return true;
       },
     });
     detector.update(store, now, { quiet: true });
@@ -465,6 +468,149 @@ describe('the task result hears of every task end (SPEC-CHG-10, #235)', () => {
     news = true;
     store.setFlag('R', 'review', true);
     expect(detector.update(store, now)).toEqual([{ kind: 'review', sessionID: 'R', rootID: 'R' }]);
+  });
+});
+
+describe('the task result and the detector together (SPEC-CHG-06, #235, review 1)', () => {
+  let store: SessionStore;
+  let now: number;
+  let results: TaskResults | undefined;
+  let turns: IndexedTurn[];
+
+  beforeEach(() => {
+    vi.useFakeTimers();
+    now = 100_000;
+    vi.setSystemTime(now);
+    store = newStore();
+    fill(store, [{ id: 'R', title: 'Fix the build' }]);
+    turns = [];
+  });
+  afterEach(() => {
+    results?.dispose();
+    results = undefined;
+  });
+
+  const advance = (ms: number) => {
+    now += ms;
+    vi.setSystemTime(now);
+  };
+  const turn = (id: string, paths: string[]): IndexedTurn => ({
+    id,
+    at: now,
+    open: false,
+    paths: new Set(paths),
+    more: 0,
+    steps: new Set(),
+  });
+
+  /**
+   * The notifier's wiring: the detector looks at every store change (so a flag a task end sets is
+   * seen while it is news) and at the task-end hold; `told` is everything it would show.
+   */
+  function wire() {
+    const flagsOn: string[] = [];
+    const summaryStore = {
+      session: (id: string) => store.session(id),
+      sessions: () => store.sessions(),
+      messages: (id: string) => store.messages(id),
+      reviewTurns: () => turns,
+      hasFlag: (id: string, flag: Flag) => store.hasFlag(id, flag),
+      setFlag: (id: string, flag: Flag, on: boolean) => {
+        if (on) flagsOn.push(id);
+        store.setFlag(id, flag, on);
+      },
+      onDidChange: (listener: (change: StoreChange) => void) => store.onDidChange(listener),
+    };
+    const summary = new TaskResults({
+      store: summaryStore,
+      review: {
+        changes: () => undefined,
+        cachedChanges: () => undefined,
+        statesOf: () => () => 'unreviewed',
+        viewChanges: () => undefined,
+        peekChanges: () => undefined,
+        wholeChanges: () => Promise.resolve(undefined),
+        listed: () => Promise.resolve(undefined),
+        nameNow: () => Promise.resolve(),
+        onDidChange: () => ({ dispose: () => undefined }),
+      },
+      states: { setTasks: () => Promise.resolve() },
+      mode: () => 'perTask',
+      log: { debug: () => undefined, warn: () => undefined },
+      t: (message) => message,
+      now: () => now,
+      defer: (run) => run(),
+    });
+    results = summary;
+    const told: Signal[] = [];
+    const detector = new SignalDetector({
+      ended: (rootID, start) => summary.ended(rootID, start),
+      reviewNews: (id) => summary.reviewNews(id),
+    });
+    detector.update(store, now, { quiet: true });
+    store.onDidChange(() => told.push(...detector.update(store, now)));
+    const due = () => told.push(...detector.due(store, now));
+    return { told, due, flagsOn };
+  }
+
+  it('B1: a task whose turns named no file says "finished" and never sets the flag', () => {
+    const { told, due, flagsOn } = wire();
+    started(store, 'R');
+    turns.push(turn('msg_u1', []));
+    advance(2_000);
+    succeeded(store, 'R');
+    advance(1_000);
+    due();
+    expect(told).toEqual([{ kind: 'finished', sessionID: 'R', rootID: 'R' }]);
+    expect(flagsOn).toEqual([]);
+    expect(store.hasFlag('R', 'review')).toBe(false);
+  });
+
+  it('AC-2 of SPEC-CHG-10: sent while unreviewed, the flag stays through the run, and the next task end tells again', () => {
+    const { told, due } = wire();
+    started(store, 'R');
+    turns.push(turn('msg_u1', ['a.ts']));
+    advance(2_000);
+    succeeded(store, 'R');
+    advance(1_000);
+    due();
+    expect(told).toEqual([{ kind: 'review', sessionID: 'R', rootID: 'R' }]);
+    expect(store.hasFlag('R', 'review')).toBe(true);
+
+    // The user sends while a.ts waits for review: nothing holds the send, the flag stays.
+    told.length = 0;
+    advance(10);
+    started(store, 'R');
+    turns.push(turn('msg_u2', ['b.ts']));
+    expect(store.hasFlag('R', 'review')).toBe(true);
+    advance(2_000);
+    succeeded(store, 'R');
+    expect(store.hasFlag('R', 'review')).toBe(true);
+    advance(1_000);
+    due();
+    // I3: the second task end says "waits for review" again, not nothing and not "finished".
+    expect(told).toEqual([{ kind: 'review', sessionID: 'R', rootID: 'R' }]);
+    expect(store.hasFlag('R', 'review')).toBe(true);
+  });
+
+  it('a task with no files while an earlier one waits: "finished", the flag stays', () => {
+    const { told, due } = wire();
+    started(store, 'R');
+    turns.push(turn('msg_u1', ['a.ts']));
+    advance(2_000);
+    succeeded(store, 'R');
+    advance(1_000);
+    due();
+    told.length = 0;
+    advance(10);
+    started(store, 'R');
+    turns.push(turn('msg_u2', []));
+    advance(2_000);
+    succeeded(store, 'R');
+    advance(1_000);
+    due();
+    expect(told).toEqual([{ kind: 'finished', sessionID: 'R', rootID: 'R' }]);
+    expect(store.hasFlag('R', 'review')).toBe(true);
   });
 });
 

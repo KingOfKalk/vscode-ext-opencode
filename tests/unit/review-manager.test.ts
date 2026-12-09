@@ -2379,11 +2379,11 @@ describe('laterTurns (review 2 of #279): the turns after one that changed the sa
 
 describe('a task of several user turns: the range read (SPEC-CHG-10, #235)', () => {
   const KEY = 'msg_u1\u0001msg_u3';
-  /** Three turns: msg_u1 (a.ts), msg_u2 (b.ts, a.ts), msg_u3 (c.ts). */
+  /** Three turns: msg_u1 (a.ts), msg_u2 (b.ts, a.ts), msg_u3 (c.ts); the range also lists d.ts. */
   async function threeTurns(recorded = true, unlisted: string[] = []) {
     const { client, calls } = fakeClient((_id, query) =>
       query.to !== undefined
-        ? [diff('a.ts'), diff('b.ts'), diff('c.ts')]
+        ? [diff('a.ts'), diff('b.ts'), diff('c.ts'), diff('d.ts')]
         : query.from === 'msg_u2'
           ? [diff('b.ts'), diff('a.ts')]
           : query.from === 'msg_u3'
@@ -2422,6 +2422,7 @@ describe('a task of several user turns: the range read (SPEC-CHG-10, #235)', () 
       'a.ts',
       'b.ts',
       'c.ts',
+      'd.ts',
     ]);
     expect(review.hasChange('ses_a', KEY, 'b.ts')).toBe(true);
     expect(review.hasChange('ses_a', KEY, 'z.ts')).toBe(false);
@@ -2435,7 +2436,7 @@ describe('a task of several user turns: the range read (SPEC-CHG-10, #235)', () 
     expect(review.hasChange('ses_a', KEY, 'a.ts')).toBe(false);
   });
 
-  it('a state of a row goes under the first turn and every turn of the task that lists the file, in one burst', async () => {
+  it('M4: a state of a row goes to every turn of the task that lists the file; to the first turn only a file no turn lists; in one burst', async () => {
     const { review, set } = await threeTurns(true, ['gen/x.ts']);
     review.changes('ses_a', KEY);
     await vi.advanceTimersByTimeAsync(COALESCE_MS);
@@ -2445,6 +2446,7 @@ describe('a task of several user turns: the range read (SPEC-CHG-10, #235)', () 
       new Map([
         ['a.ts', 'accepted'],
         ['c.ts', 'accepted'],
+        ['d.ts', 'accepted'],
         ['gen/x.ts', 'accepted'],
         ['z.ts', 'accepted'],
       ]),
@@ -2452,9 +2454,11 @@ describe('a task of several user turns: the range read (SPEC-CHG-10, #235)', () 
     const written = new Map(
       set.mock.calls.map(([, turn, , files]) => [turn, [...files.keys()].sort()]),
     );
-    expect(written.get('msg_u1')).toEqual(['a.ts', 'c.ts', 'gen/x.ts']);
+    expect(written.get('msg_u1')).toEqual(['a.ts', 'd.ts', 'gen/x.ts']);
     expect(written.get('msg_u2')).toEqual(['a.ts']);
     expect(written.get('msg_u3')).toEqual(['c.ts']);
+    // One entry per path and turn that lists it: c.ts not again under msg_u1.
+    expect([...written.values()].flat()).toHaveLength(5);
     // A path the task does not list, or no diff lists and the summary did not name: never written.
     expect([...written.values()].flat()).not.toContain('z.ts');
   });

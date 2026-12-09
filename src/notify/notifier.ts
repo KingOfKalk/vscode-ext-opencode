@@ -70,7 +70,7 @@ export interface NotifierDeps {
    * A task of a root ended (SPEC-CHG-10, #235: the task result), before the notifier decides
    * "finished"; the one source of task ends.
    */
-  taskEnded?: (rootID: string, taskStart: number) => void;
+  taskEnded?: (rootID: string, taskStart: number) => boolean;
   /**
    * Whether a `review` flag that appeared is news: a task end in this window set it, not a reload,
    * another window or a mode switch (#235). Without it, every one is.

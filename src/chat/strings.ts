@@ -418,6 +418,7 @@ export function chatStrings(t: Translate): ChatStrings {
       stopToDiscard: t('Stop the agent first to discard.'),
       // The task result (SPEC-CHG-10, #235).
       task: {
+        title: t('Task result'),
         heading: t('Task result: {0}, {1} to review', '{0}', '{1}'),
         headingReverted: t('Task result: {0}, reverted', '{0}'),
         files: { one: t('{0} file changed', '{0}'), other: t('{0} files changed', '{0}') },

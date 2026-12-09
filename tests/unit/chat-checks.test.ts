@@ -1742,6 +1742,18 @@ describe('a task result (SPEC-CHG-10, #235): `to` names a task the summary recor
     });
   });
 
+  it('I4: Open file takes the change of a row no diff lists, only one the host lists; no other command takes a change', () => {
+    const change = { turn: 'msg_u1', path: 'src/a.ts', to: 'msg_u3' };
+    expect(command({ command: COMMANDS.chatOpenFile, change })).toEqual({
+      ok: true,
+      message: { type: 'command', sessionID: 'ses_a', command: COMMANDS.chatOpenFile, change },
+    });
+    expect(
+      command({ command: COMMANDS.chatOpenFile, change: { ...change, path: 'src/z.ts' } }),
+    ).toEqual({ ok: false, reason: 'unknown-change' });
+    expect(command({ command: COMMANDS.reviewOpenAll, change }).ok).toBe(false);
+  });
+
   it('refuses a malformed `to`, a `to` without a turn, and one with a tool call', () => {
     for (const to of ['', 'x'.repeat(257), 7, null, { id: 'msg_u3' }]) {
       expect(

@@ -228,13 +228,47 @@ describe('the task result (SPEC-CHG-10, #235)', () => {
     fireEvent.click(within(item).getByRole('button', { name: 'Open file' }));
     fireEvent.click(within(item).getByRole('button', { name: 'Accept' }));
     expect(commands()).toEqual([
-      expect.objectContaining({ command: WEBVIEW_ACTIONS.openFile.command, path: 'gen/out.ts' }),
+      // I4: the change, not a path the host would read as a link.
+      expect.objectContaining({
+        command: WEBVIEW_ACTIONS.openFile.command,
+        change: { turn: 'msg_1', to: 'msg_3', path: 'gen/out.ts' },
+      }),
       expect.objectContaining({
         command: WEBVIEW_ACTIONS.accept.command,
         change: { turn: 'msg_1', to: 'msg_3', path: 'gen/out.ts' },
       }),
     ]);
     expect(byID('chat.task-note').map((note) => note.dataset.ocState)).toEqual(['unlisted']);
+  });
+
+  it('while its files are read: "Task result", no count (review 1)', async () => {
+    await show(task({ state: 'loading', files: [], unresolved: 0 }));
+    expect(within(region()).getByRole('heading').textContent).toBe('Task result');
+    expect(region().dataset.ocState).toBe('reading');
+  });
+
+  it('Show all sits right below the rows it reveals, before the files no diff lists (review 1)', async () => {
+    await show(
+      task({
+        files: paths(60).map((path) => row(path)),
+        unlisted: [{ path: 'gen/out.ts', state: 'unreviewed' }],
+        unresolved: 61,
+      }),
+    );
+    const order = Array.from(
+      region().querySelectorAll<HTMLElement>(
+        '[data-oc-id="chat.changes-show-all"], [data-oc-id="chat.task-unlisted"], [data-oc-id="chat.task-note"]',
+      ),
+    ).map((element) => element.dataset.ocId);
+    expect(order).toEqual(['chat.changes-show-all', 'chat.task-unlisted', 'chat.task-note']);
+    await click(screen.getByRole('button', { name: 'Show all 60 files' }));
+    const rows = Array.from(
+      region().querySelectorAll<HTMLElement>(
+        '[data-oc-id="chat.change"], [data-oc-id="chat.task-unlisted"]',
+      ),
+    );
+    expect(rows).toHaveLength(61);
+    expect(rows.at(-1)?.dataset.ocId).toBe('chat.task-unlisted');
   });
 
   it('a staged revert took the task back: dimmed, its heading says so, no review', async () => {

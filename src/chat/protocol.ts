@@ -778,6 +778,8 @@ export interface ChangesStrings {
 
 /** The texts of the task result (SPEC-CHG-10, FR-CHG-10, -11; #235). */
 export interface TaskResultStrings {
+  /** "Task result": the heading while the task's files are read (no count yet). */
+  title: string;
   /** "Task result: {0}, {1} to review": the heading, {0} the files (`files`), {1} the unresolved. */
   heading: string;
   /** "Task result: {0}, reverted": the heading of a task a staged revert took back. */
@@ -3046,7 +3048,9 @@ export const WEBVIEW_ACTIONS = {
   },
   /**
    * A file link of an answer or a tool row (SPEC-CHAT-12): the host checks the path again and
-   * opens the file beside the chat editor. From the Command Palette: the focused file link.
+   * opens the file beside the chat editor. Open file of a task result's row no diff lists sends its
+   * `change` instead: the host opens that path under the Git root (#235). From the Command
+   * Palette: the focused file link.
    */
   openFile: {
     command: COMMANDS.chatOpenFile,

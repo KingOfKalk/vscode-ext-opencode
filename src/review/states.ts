@@ -258,7 +258,8 @@ function patchedTasks(
     }
     const task: StoredTask = { at: patch.at };
     if (patch.to !== undefined) task.to = patch.to;
-    if (patch.done) task.done = true;
+    // The same task recorded again (another window) stays done (review 1, M1).
+    if (patch.done || (was?.done === true && was.to === patch.to)) task.done = true;
     if (was?.rest) task.rest = was.rest;
     if (was && was.at === task.at && was.to === task.to && was.done === task.done) continue;
     next.set(from, task);

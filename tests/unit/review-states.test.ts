@@ -451,6 +451,14 @@ describe('task records (SPEC-CHG-10, #235)', () => {
     expect(withStates({}, new Map(), 10, new Map([['t1', null]]))).toBeUndefined();
   });
 
+  it('M1: the same task recorded again (another window) stays done; a new `to` does not', () => {
+    const done = withStates({}, new Map(), 10, new Map([['t1', { at: 5, to: 't3', done: true }]]));
+    const again = withStates(done ?? {}, new Map(), 10, new Map([['t1', { at: 7, to: 't3' }]]));
+    expect(tasksOf(again)).toEqual({ t1: { at: 7, to: 't3', done: true } });
+    const cut = withStates(done ?? {}, new Map(), 10, new Map([['t1', { at: 5, to: 't2' }]]));
+    expect(tasksOf(cut)).toEqual({ t1: { at: 5, to: 't2' } });
+  });
+
   it('keeps 100 records; the 101st drops the oldest, never one written now', () => {
     let metadata: Json = {};
     for (let i = 0; i < MAX_REVIEW_TASKS; i++) {
