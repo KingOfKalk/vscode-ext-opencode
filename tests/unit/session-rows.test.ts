@@ -9,6 +9,7 @@ import {
   sameFolder,
   type SessionRow,
   sessionRows,
+  shortTime,
   statusIcon,
   statusLabel,
 } from '../../src/ui/sessionRows';
@@ -22,6 +23,7 @@ const inGerman: typeof format = (message, ...args) => format(german[message] ?? 
 const NOW = Date.UTC(2026, 11, 2, 12, 0, 0);
 const MINUTE = 60_000;
 const HOUR = 60 * MINUTE;
+const DAY = 24 * HOUR;
 const ROOT = '/work/api';
 
 interface Raw {
@@ -160,16 +162,17 @@ describe('a row (SPEC-SES-01 AC-2)', () => {
     expect(row).toMatchObject({
       id: 'S',
       label: 'Fix the build',
-      description: '5 min. ago',
+      description: '· 5 min',
       status: 'idle',
       statusText: 'Idle',
       icon: 'circle-outline',
-      accessibleLabel: 'Fix the build, Idle, last activity 5 min. ago',
+      accessibleLabel: 'Fix the build, Idle, last activity 5 minutes ago',
     });
     expect(row?.tooltip.split('\n\n')).toEqual([
       '**Fix the build**',
       'Status: Idle',
-      expect.stringMatching(/^Last activity: .*2026.*\d/),
+      // The full words, then the exact date and time (Markdown-escaped parentheses).
+      expect.stringMatching(/^Last activity: 5 minutes ago \\\(December \d+, 2026 at .*\\\)$/),
       'Model: acme/big',
       'Agent: build',
       'Folder: /work/api',
@@ -180,26 +183,28 @@ describe('a row (SPEC-SES-01 AC-2)', () => {
     const [row] = rows(source, inGerman, 'de');
     expect(row).toMatchObject({
       label: 'Fix the build',
-      description: 'vor 5 Min.',
+      description: '· 5 Min.',
       statusText: 'Inaktiv',
-      accessibleLabel: 'Fix the build, Inaktiv, letzte Aktivität vor 5 Min.',
+      accessibleLabel: 'Fix the build, Inaktiv, letzte Aktivität vor 5 Minuten',
     });
     const lines = row?.tooltip.split('\n\n') ?? [];
     expect(lines).toContain('Status: Inaktiv');
     expect(lines).toContain('Modell: acme/big');
     expect(lines).toContain('Ordner: /work/api');
     // Markdown-escaped, and in the time zone of the machine.
-    expect(lines[2]).toMatch(/^Letzte Aktivität: \d\d\\\.\d\d\\\.2026, \d\d:\d\d$/);
+    expect(lines[2]).toMatch(
+      /^Letzte Aktivität: vor 5 Minuten \\\(\d+\\\. Dezember 2026 um \d\d:\d\d\\\)$/,
+    );
   });
 
   it('names a session without a title, and leaves out what it does not know', () => {
     const [row] = rows(store([{ id: 'N', updated: NOW }]));
-    expect(row).toMatchObject({ label: 'Untitled session', description: 'now' });
+    expect(row).toMatchObject({ label: 'Untitled session', description: '· now' });
     expect(row?.tooltip).not.toContain('Model:');
     expect(row?.tooltip).not.toContain('Agent:');
     expect(rows(store([{ id: 'N', updated: NOW }]), inGerman, 'de')[0]).toMatchObject({
       label: 'Unbenannte Sitzung',
-      description: 'jetzt',
+      description: '· jetzt',
     });
   });
   it('names a session whose title is empty or blank like one without a title', () => {
@@ -220,10 +225,17 @@ describe('a row (SPEC-SES-01 AC-2)', () => {
     expect(rows(unattended)[0]?.tooltip).toContain('Runs unattended');
     expect(rows(unattended, inGerman, 'de')[0]?.tooltip).toContain('Läuft unbeaufsichtigt');
     expect(rows(unattended)[0]).toMatchObject({
-      description: 'Unattended · now',
+      description: '· Unattended · now',
       accessibleLabel: 'Untitled session, Idle, runs unattended, last activity now',
     });
-    expect(rows(unattended, inGerman, 'de')[0]?.description).toMatch(/^Unbeaufsichtigt · /);
+    expect(rows(unattended, inGerman, 'de')[0]?.description).toBe('· Unbeaufsichtigt · jetzt');
+    // With a time of its own: "Title · Unattended · 4 days".
+    const old = store([{ id: 'O', updated: NOW - 4 * DAY }]);
+    old.setFlag('O', 'unattended', true);
+    expect(rows(old)[0]?.description).toBe('· Unattended · 4 days');
+    expect(rows(old)[0]?.accessibleLabel).toBe(
+      'Untitled session, Idle, runs unattended, last activity 4 days ago',
+    );
   });
 
   it('does not let a title or a path become Markdown', () => {
@@ -236,33 +248,121 @@ describe('a row (SPEC-SES-01 AC-2)', () => {
   });
 
   it('falls back to English for a language Intl does not know', () => {
-    expect(relativeTime(NOW - 5 * MINUTE, NOW, 'not a locale!')).toBe('5 min. ago');
+    expect(relativeTime(NOW - 5 * MINUTE, NOW, 'not a locale!')).toBe('5 minutes ago');
+    expect(shortTime(NOW - 5 * MINUTE, NOW, 'not a locale!')).toBe('5 min');
+  });
+});
+
+describe('the row time as "name · 4 days" (SPEC-SES-01, #285)', () => {
+  it('has 0, 1 and 500 sessions: a description with the dot and the time each', () => {
+    expect(rows(store([]))).toEqual([]);
+    const one = rows(store([{ id: 'one', title: 'Only', updated: NOW - 4 * DAY }]));
+    expect(one.map((row) => [row.label, row.description])).toEqual([['Only', '· 4 days']]);
+    const many = rows(
+      store(
+        Array.from({ length: 500 }, (_, i) => ({
+          id: `s${String(i).padStart(3, '0')}`,
+          title: `Session ${i}`,
+          updated: NOW - i * HOUR,
+        })),
+      ),
+    );
+    expect(many).toHaveLength(500);
+    for (const row of many) {
+      expect(row.description).toMatch(/^· (now|\d+ (min|hr|days?|wks?))$/);
+    }
+    // The newest first: "now", 1 hr, 2 hr, ...; the oldest, 499 hours (20 days), is 2 wks.
+    expect(many[0]?.description).toBe('· now');
+    expect(many[1]?.description).toBe('· 1 hr');
+    expect(many[499]?.description).toBe('· 2 wks');
+  });
+
+  it('keeps a very long name whole in the label, and the time in the description', () => {
+    const title = 'a very long running session '.repeat(300);
+    const [row] = rows(store([{ id: 'L', title, updated: NOW - 4 * DAY }]));
+    expect(row?.label).toBe(title);
+    expect(row?.description).toBe('· 4 days');
+    expect(row?.accessibleLabel).toBe(`${title}, Idle, last activity 4 days ago`);
   });
 });
 
 describe('relative time', () => {
-  const at = (ago: number, language = 'en') => relativeTime(NOW - ago, NOW, language);
+  const short = (ago: number, language = 'en') => shortTime(NOW - ago, NOW, language);
+  const long = (ago: number, language = 'en') => relativeTime(NOW - ago, NOW, language);
 
-  it('says now, minutes, hours and days, then a date', () => {
-    expect([at(0), at(59_000), at(MINUTE), at(59 * MINUTE), at(HOUR), at(23 * HOUR)]).toEqual([
+  /** Every step and its boundaries: name, age, English, German. */
+  const STEPS: [string, number, string, string][] = [
+    ['0 s', 0, 'now', 'jetzt'],
+    ['59 s', 59_000, 'now', 'jetzt'],
+    ['1 min', MINUTE, '1 min', '1 Min.'],
+    ['59 min', 59 * MINUTE, '59 min', '59 Min.'],
+    ['1 hr', HOUR, '1 hr', '1 Std.'],
+    ['16 hrs', 16 * HOUR, '16 hr', '16 Std.'],
+    ['23 hrs', 23 * HOUR, '23 hr', '23 Std.'],
+    ['1 day', DAY, '1 day', '1 Tg.'],
+    ['4 days', 4 * DAY, '4 days', '4 Tg.'],
+    ['6 days', 6 * DAY, '6 days', '6 Tg.'],
+    ['1 wk', 7 * DAY, '1 wk', '1 Wo.'],
+    ['2 wks', 14 * DAY, '2 wks', '2 Wo.'],
+    ['4 wks', 28 * DAY, '4 wks', '4 Wo.'],
+    ['29 days', 29 * DAY, '4 wks', '4 Wo.'],
+    ['1 mo', 30 * DAY, '1 mth', '1 Mon.'],
+    ['3 mos', 100 * DAY, '3 mths', '3 Mon.'],
+    ['11 mos', 340 * DAY, '11 mths', '11 Mon.'],
+    ['364 days', 364 * DAY, '11 mths', '11 Mon.'],
+    ['1 yr', 365 * DAY, '1 yr', '1 J'],
+    ['10 yrs', 3650 * DAY, '10 yrs', '10 J'],
+  ];
+
+  it.each(STEPS)('%s: short form, in English and German', (_name, ago, english, german) => {
+    expect(short(ago)).toBe(english);
+    expect(short(ago, 'de')).toBe(german);
+  });
+
+  it('has no "ago" and no leading or trailing space in the short form', () => {
+    for (const [, ago] of STEPS) {
+      for (const language of ['en', 'de', 'fr']) {
+        expect(short(ago, language), language).not.toMatch(/ago|vor |^\s|\s$/);
+      }
+    }
+  });
+
+  it('keeps the full words with "ago" for the tooltip and the accessible label', () => {
+    expect([long(0), long(59_000), long(MINUTE), long(59 * MINUTE), long(HOUR)]).toEqual([
       'now',
       'now',
-      '1 min. ago',
-      '59 min. ago',
-      '1 hr. ago',
-      '23 hr. ago',
+      '1 minute ago',
+      '59 minutes ago',
+      '1 hour ago',
     ]);
-    expect([at(24 * HOUR), at(3 * 24 * HOUR)]).toEqual(['yesterday', '3 days ago']);
-    expect(at(8 * 24 * HOUR)).toMatch(/^Nov 2[345], 2026$/);
+    expect([long(23 * HOUR), long(DAY), long(4 * DAY), long(6 * DAY)]).toEqual([
+      '23 hours ago',
+      'yesterday',
+      '4 days ago',
+      '6 days ago',
+    ]);
+    expect([7, 14, 30, 100, 365].map((days) => long(days * DAY))).toEqual([
+      'last week',
+      '2 weeks ago',
+      'last month',
+      '3 months ago',
+      'last year',
+    ]);
+    expect(long(4 * DAY, 'de')).toBe('vor 4 Tagen');
+    expect(long(2 * HOUR, 'de-AT')).toBe('vor 2 Stunden');
   });
 
   it('is localized', () => {
-    expect([at(0, 'de'), at(5 * MINUTE, 'de'), at(2 * HOUR, 'de-AT'), at(24 * HOUR, 'de')]).toEqual(
-      ['jetzt', 'vor 5 Min.', 'vor 2 Std.', 'gestern'],
-    );
+    expect([short(0, 'de'), short(5 * MINUTE, 'de'), short(2 * HOUR, 'de-AT')]).toEqual([
+      'jetzt',
+      '5 Min.',
+      '2 Std.',
+    ]);
   });
 
   it('treats a time in the future (clock skew) as now', () => {
+    expect(shortTime(NOW + HOUR, NOW, 'en')).toBe('now');
+    expect(shortTime(NOW + 400 * DAY, NOW, 'de')).toBe('jetzt');
     expect(relativeTime(NOW + HOUR, NOW, 'en')).toBe('now');
   });
 });

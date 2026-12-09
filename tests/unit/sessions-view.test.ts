@@ -188,9 +188,9 @@ describe('SessionsView', () => {
       expect(item).toMatchObject({
         id: 'S',
         label: 'Fix the build',
-        description: '5 min. ago',
+        description: '· 5 min',
         contextValue: 'session',
-        accessibilityInformation: { label: 'Fix the build, Idle, last activity 5 min. ago' },
+        accessibilityInformation: { label: 'Fix the build, Idle, last activity 5 minutes ago' },
         command: { command: 'opencode.session.open', arguments: [{ id: 'S', click: true }] },
       });
       expect(item.iconPath).toMatchObject({ id: 'circle-outline' });
@@ -344,12 +344,12 @@ describe('SessionsView', () => {
       fill(session('S', NOW));
       treeView().setVisible(true);
       vi.advanceTimersByTime(300);
-      expect(rows()[0]?.description).toBe('now');
+      expect(rows()[0]?.description).toBe('· now');
       vi.advanceTimersByTime(60_000);
-      expect(rows()[0]?.description).toBe('1 min. ago');
+      expect(rows()[0]?.description).toBe('· 1 min');
       treeView().setVisible(false);
       vi.advanceTimersByTime(5 * 60_000);
-      expect(rows()[0]?.description).toBe('1 min. ago');
+      expect(rows()[0]?.description).toBe('· 1 min');
     });
   });
 
@@ -570,9 +570,9 @@ describe('SessionsView', () => {
       // The relative times move on while it is visible.
       fill(session('S', NOW));
       vi.advanceTimersByTime(300);
-      expect(rows()[0]?.description).toBe('now');
+      expect(rows()[0]?.description).toBe('· now');
       vi.advanceTimersByTime(60_000);
-      expect(rows()[0]?.description).toBe('1 min. ago');
+      expect(rows()[0]?.description).toBe('· 1 min');
     });
   });
 
