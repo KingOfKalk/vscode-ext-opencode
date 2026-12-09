@@ -43,6 +43,7 @@ import type { UserFile } from '../store/model';
 import { escapeHidden, notifyText } from '../ui/safeText';
 import { type CheckedPath, inGitFolder } from './files';
 import { type ContextItem, MAX_PROMPT_LENGTH, MAX_VIEW_CHIPS, type ViewChip } from './protocol';
+import { isSensitivePath } from './sensitive';
 
 /** A file sent as context is at most this large on disk, or as text (1 MiB). */
 export const MAX_CONTEXT_FILE_BYTES = 1024 * 1024;
@@ -199,12 +200,15 @@ const inGit = (item: { label: string }, t: Translate) =>
 
 /**
  * The checked path of an item's file or folder and the target its links lead to, or why there is
- * none (rules 1 and 2).
+ * none (rules 1 and 2). `sensitive`: the name of the path or of the target, relative to its
+ * workspace folder, says it may hold secrets (#196).
  */
 async function checkedPath(
   item: { kind: 'file' | 'folder' | 'selection'; uri: string; label: string },
   host: ContextHost,
-): Promise<{ ok: true; path: string; target: string } | { ok: false; error: string }> {
+): Promise<
+  { ok: true; path: string; target: string; sensitive: boolean } | { ok: false; error: string }
+> {
   const path = pathOfFileUri(item.uri);
   const checked =
     path === undefined
@@ -214,7 +218,12 @@ async function checkedPath(
   if (inGitFolder(checked.relative) || inGitFolder(checked.targetRelative)) {
     return { ok: false, error: inGit(item, host.t) };
   }
-  return { ok: true, path: checked.path, target: checked.target };
+  return {
+    ok: true,
+    path: checked.path,
+    target: checked.target,
+    sensitive: isSensitivePath(checked.relative) || isSensitivePath(checked.targetRelative),
+  };
 }
 
 /** Rule 3 for a file: its size, or why it is too large. */
@@ -330,6 +339,8 @@ export async function contextItemFor(
   if (!found.ok) return found;
   // The ignore check badges the chip by the target of a link too (contextCommands.ts).
   const linked = found.target === found.path ? {} : { target: found.target };
+  // The name-based badge, with or without Git (#196): by the path and by the target of a link.
+  const mark = found.sensitive ? { sensitive: true as const } : {};
   const label = host.relative(found.path);
   const uri = contextUri(found.path);
   if (kind === 'folder') {
@@ -337,7 +348,7 @@ export async function contextItemFor(
     if (!size.ok) return size;
     return {
       ok: true,
-      item: { kind, uri, label: label.endsWith('/') ? label : `${label}/` },
+      item: { kind, uri, label: label.endsWith('/') ? label : `${label}/`, ...mark },
       ...linked,
     };
   }
@@ -350,7 +361,7 @@ export async function contextItemFor(
       return { ok: false, error: tooLong(host.t) };
     }
     const badge = text.unsaved ? { unsaved: true as const } : {};
-    return { ok: true, item: { kind, uri, label, ...lines, ...badge }, ...linked };
+    return { ok: true, item: { kind, uri, label, ...lines, ...badge, ...mark }, ...linked };
   }
   const unsaved = host.unsaved(found.path);
   const size =
@@ -366,7 +377,13 @@ export async function contextItemFor(
   }
   return {
     ok: true,
-    item: { kind, uri, label, ...(unsaved === undefined ? {} : { unsaved: true as const }) },
+    item: {
+      kind,
+      uri,
+      label,
+      ...(unsaved === undefined ? {} : { unsaved: true as const }),
+      ...mark,
+    },
     ...linked,
   };
 }
@@ -558,7 +575,8 @@ function isLocalFileUri(uri: string): boolean {
  * other URI (a file of another client, a `file:` URI of another computer, also on Windows, where
  * it would become a UNC path) keeps OpenCode's name, else the URI without credentials, query and
  * fragment (`fallbackLabel`). No URI is a field of a chip; hidden characters show as escapes
- * (`chipLabel`).
+ * (`chipLabel`). A file whose name says it may hold secrets (`isSensitivePath` of its label, #196)
+ * has `sensitive`: the badge of the input row, without Git's answer and without a link's target.
  */
 export function historyChips(
   files: readonly UserFile[] | undefined,
@@ -587,6 +605,8 @@ export function historyChips(
       label += label.includes('\\') && !label.includes('/') ? '\\' : '/';
     }
     const chip: ViewChip = { kind: item.kind, label: chipLabel(label) };
+    // The badge of the input row, by the name as the chip says it (no link to follow here).
+    if (isSensitivePath(label)) chip.sensitive = true;
     if (item.kind === 'selection') {
       chip.start = item.start;
       chip.end = item.end;

@@ -309,9 +309,9 @@ describe('Send to OpenCode (SPEC-CHAT-09, SPEC-CHAT-19)', () => {
         Uri.file(file('src', 'a.ts')),
       ]);
       expect(added().map(([, items]) => items)).toEqual([
-        [{ kind: 'file', uri: uriOf(file('.env')), label: '.env' }],
+        [{ kind: 'file', uri: uriOf(file('.env')), label: '.env', sensitive: true }],
         [
-          { kind: 'file', uri: uriOf(file('.env')), label: '.env', ignored: true },
+          { kind: 'file', uri: uriOf(file('.env')), label: '.env', ignored: true, sensitive: true },
           { kind: 'file', uri: uriOf(file('src', 'a.ts')), label: 'src/a.ts' },
         ],
       ]);
@@ -327,7 +327,15 @@ describe('Send to OpenCode (SPEC-CHAT-09, SPEC-CHAT-19)', () => {
       expect(added()).toEqual([
         [
           'ses_a',
-          [{ kind: 'file', uri: uriOf(file('notes.txt')), label: 'notes.txt', ignored: true }],
+          [
+            {
+              kind: 'file',
+              uri: uriOf(file('notes.txt')),
+              label: 'notes.txt',
+              ignored: true,
+              sensitive: true,
+            },
+          ],
           undefined,
         ],
       ]);
@@ -354,7 +362,7 @@ describe('Send to OpenCode (SPEC-CHAT-09, SPEC-CHAT-19)', () => {
       ]);
       expect(added()[0]?.[1]).toEqual([
         { kind: 'file', uri: uriOf(file('lnk', 'a.ts')), label: 'lnk/a.ts', ignored: true },
-        { kind: 'file', uri: uriOf(file('.env')), label: '.env', ignored: true },
+        { kind: 'file', uri: uriOf(file('.env')), label: '.env', ignored: true, sensitive: true },
       ]);
       expect(mock.gitAsked.flat().filter((asked) => asked.startsWith(beyond))).toEqual([]);
       expect(mock.gitAsked).toHaveLength(1);
@@ -803,11 +811,13 @@ describe('Send to OpenCode (SPEC-CHAT-09, SPEC-CHAT-19)', () => {
       mock.gitIgnored = new Set([file('.env')]);
       const result = await recheckContext([fileItem(file('.env'), '.env')]);
       expect(result.moved.map((one) => one.item)).toEqual([
-        fileItem(file('.env'), '.env', { ignored: true }),
+        fileItem(file('.env'), '.env', { ignored: true, sensitive: true }),
       ]);
       mock.gitIgnored = new Set();
       const again = await recheckContext(result.moved.map((one) => one.item));
-      expect(again.moved.map((one) => one.item)).toEqual([fileItem(file('.env'), '.env')]);
+      expect(again.moved.map((one) => one.item)).toEqual([
+        fileItem(file('.env'), '.env', { sensitive: true }),
+      ]);
     });
 
     it('a link: badged by its target, refused past the workspace or into .git', async () => {
@@ -820,7 +830,7 @@ describe('Send to OpenCode (SPEC-CHAT-09, SPEC-CHAT-19)', () => {
       const cfg = fileItem(file('cfg', 'config'), 'cfg/config');
       const result = await recheckContext([fileItem(file('notes.txt'), 'notes.txt'), leak, cfg]);
       expect(result.moved.map((one) => one.item)).toEqual([
-        fileItem(file('notes.txt'), 'notes.txt', { ignored: true }),
+        fileItem(file('notes.txt'), 'notes.txt', { ignored: true, sensitive: true }),
       ]);
       expect(result.failed).toEqual([
         { item: leak, error: `leak.txt${NOT_IN_WORKSPACE}` },

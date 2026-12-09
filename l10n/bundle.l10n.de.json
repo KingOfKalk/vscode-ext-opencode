@@ -468,6 +468,8 @@
   "Ignored by the ignore rules of the repository; sent because you added it.": "Von den Ignorierregeln des Repositorys erfasst; wird gesendet, weil Sie es hinzugefügt haben.",
   "unsaved": "ungespeichert",
   "Has unsaved changes: the text of its editor is sent, not the file on disk.": "Hat ungespeicherte Änderungen: Der Text des Editors wird gesendet, nicht die Datei auf dem Datenträger.",
+  "sensitive": "sensibel",
+  "May hold secrets, by its name. Sent because you added it.": "Kann nach seinem Namen Geheimnisse enthalten. Wird gesendet, weil Sie es hinzugefügt haben.",
   "Context added: {0}": "Kontext hinzugefügt: {0}",
   "{0} context items added": "{0} Kontextelemente hinzugefügt",
   "{0} context": "{0} Kontext",
