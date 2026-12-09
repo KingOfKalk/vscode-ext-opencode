@@ -1,6 +1,7 @@
 // Probes for the open spec items about sessions (overview §7 OS-1, OS-2; SPEC-INST-07, SPEC-CHAT-07,
 // SPEC-CHAT-09, SPEC-SUB-05). Each pins the behaviour the specs now rely on and fails when a
 // version changes it.
+import { execFileSync } from 'node:child_process';
 import { mkdirSync, writeFileSync } from 'node:fs';
 import { join } from 'node:path';
 import { pathToFileURL } from 'node:url';
@@ -1046,6 +1047,40 @@ describe.each(TARGETS)('OpenCode $version', ({ binary }) => {
     expect(
       eventsOf(stream, session.id).filter((event) => event.type === 'session.execution.failed'),
     ).toEqual([]);
+  });
+
+  // The @-mentions offer a hidden folder only if Git ignores none of its entries (#242): the
+  // listing names them, ignored ones too.
+  it('SPEC-CHAT-09 (#242): a folder part sends the names of its entries, one level, ignored ones too, never their contents', async () => {
+    const { mock, sandbox } = await prepare();
+    execFileSync('git', ['init', '-q'], {
+      cwd: sandbox.work,
+      stdio: 'ignore',
+      env: { ...process.env, GIT_CONFIG_NOSYSTEM: '1', GIT_CONFIG_GLOBAL: '/dev/null' },
+    });
+    writeFileSync(join(sandbox.work, '.gitignore'), '.vscode/*\n!.vscode/settings.json\n');
+    const folder = join(sandbox.work, '.vscode');
+    mkdirSync(join(folder, 'deep'), { recursive: true });
+    writeFileSync(join(folder, 'settings.json'), 'SETTINGS_CONTENT_242\n');
+    writeFileSync(join(folder, 'ignored-secret.json'), 'SECRET_CONTENT_242\n');
+    writeFileSync(join(folder, 'deep', 'deeper-file.json'), 'DEEP_CONTENT_242\n');
+    const instance = await startOpencode({ binary, sandbox });
+    const stream = await instance.events();
+    const session = await createSession(instance, sandbox.work);
+
+    await runTurn(instance, stream, session.id, 'HIDDEN_FOLDER', {
+      files: [{ uri: `file://${folder}` }],
+    });
+    const turn = mock.turns().find(fromUser('HIDDEN_FOLDER'));
+    const text = JSON.stringify(turn?.body.messages?.at(-1)?.content);
+    expect(text).toContain(`Attached directory: ${folder}`);
+    // The names of the entries, the ignored file and the subfolder too.
+    expect(text).toContain('settings.json');
+    expect(text).toContain('ignored-secret.json');
+    expect(text).toContain('deep/');
+    // One level, and no contents.
+    expect(text).not.toContain('deeper-file.json');
+    expect(text).not.toMatch(/SETTINGS_CONTENT_242|SECRET_CONTENT_242|DEEP_CONTENT_242/);
   });
 
   it('SPEC-PERM: a rejected permission is a permission.replied event with reply reject; no permission.rejected', async () => {

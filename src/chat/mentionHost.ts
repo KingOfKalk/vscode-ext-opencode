@@ -2,12 +2,13 @@
 // `workspace.findFiles` and a file system watcher, the finder of OpenCode past the index's cap, the
 // ignore rules through the Git extension and the resolver of the clickable file paths. One per
 // window; every chat editor asks it. Logs name counts, never a path or a query.
+import { opendir } from 'node:fs/promises';
 import * as nodePath from 'node:path';
 import * as vscode from 'vscode';
 import type { ApiClient } from '../api/client';
 import { type Json, str } from '../api/json';
-import { contextHost, ignoreStatus } from './contextCommands';
-import { inGitFolder, isInside } from './files';
+import { ignoreStatus } from './contextCommands';
+import { FileResolver, inGitFolder, isInside } from './files';
 import {
   globMatcher,
   MAX_EXCLUDE_PATTERN_LENGTH,
@@ -26,15 +27,42 @@ export const HIDDEN_GLOBS = ['**/.*', '**/.*/**'];
 export const GIT_GLOBS = ['**/.git', '**/.git/**'];
 
 /**
- * Whether a change of this file may change the ignore rules: a `.gitignore`, or a repository's
- * `.git/info/exclude` (#220). Rules outside the workspace (`core.excludesFile`, a `.gitignore`
- * above the workspace folder) are not watched; a hidden path's answer expires instead.
+ * Whether a change of this file may change the ignore rules: a `.gitignore`; any `info/exclude`
+ * (#220), so a submodule's (`.git/modules/<name>/info/exclude`) and that of a Git directory under
+ * another name (`.bare/info/exclude`) too (#242); and a `config` in a `.git` folder, which can set
+ * `core.excludesFile` (security review 1 of #242, R6). Rules the watcher does not report (the file
+ * `core.excludesFile` names, a `.gitignore` above the workspace folder, a Git directory outside the
+ * workspace, what `files.watcherExclude` leaves out) are not seen; a "not ignored" expires instead
+ * (`NOT_IGNORED_ANSWER_TTL_MS`).
  */
 export function isIgnoreRulesFile(path: string): boolean {
   const parts = path.split(/[\\/]/);
   const name = parts.at(-1);
   if (name === '.gitignore') return true;
-  return name === 'exclude' && parts.at(-2) === 'info' && inGitFolder(parts.at(-3) ?? '');
+  if (name === 'exclude') return parts.at(-2) === 'info';
+  return name === 'config' && inGitFolder(parts.slice(0, -1).join('/'));
+}
+
+/**
+ * The names of a folder's entries, at most `max + 1` read (#242: a hidden folder's listing);
+ * undefined if it cannot be read.
+ */
+export async function folderEntries(folder: string, max: number): Promise<string[] | undefined> {
+  const names: string[] = [];
+  try {
+    const dir = await opendir(folder);
+    try {
+      for await (const entry of dir) {
+        names.push(entry.name);
+        if (names.length > max) break;
+      }
+    } finally {
+      await dir.close().catch(() => undefined);
+    }
+  } catch {
+    return undefined;
+  }
+  return names;
 }
 
 export interface MentionServiceDeps {
@@ -77,11 +105,17 @@ export class MentionService implements vscode.Disposable {
       listHidden: (max) => this.listHidden(max),
       excluded: (relative) => this.excluded(relative),
       ignored: (paths) => ignoreStatus(paths),
-      // One resolver per answer: its cache lasts the checks of that answer.
+      // One resolver per answer: its cache lasts the checks of that answer. A target in a Git
+      // directory under another name (`.bare`, `x.git`) is refused (#242).
       checker: () => {
-        const checks = contextHost();
-        return (path, kind) => checks.check(path, kind);
+        const resolver = new FileResolver({ folders: folders().map((folder) => folder.path) });
+        return async (path, kind) => {
+          const found = await resolver.locate(path, kind);
+          if (!found || (await resolver.inGitDirectory(found, kind))) return undefined;
+          return found;
+        };
       },
+      entries: (folder, max) => folderEntries(folder, max),
       find: (query, limit, signal) => this.find(query, limit, signal),
       subagents: () => deps.subagents(),
     };
@@ -108,6 +142,19 @@ export class MentionService implements vscode.Disposable {
   search(query: string, signal: AbortSignal): Promise<MentionTarget[]> {
     this.watch();
     return this.index.search(query, signal);
+  }
+
+  /**
+   * Whether a picked file or folder would still be offered (security review 1 of #242, R1): the
+   * checks of `@` again before the pick goes through those of the `+`.
+   */
+  stillOffered(candidate: {
+    kind: 'file' | 'folder' | 'selection';
+    path: string;
+  }): Promise<boolean> {
+    // `@` offers no selections.
+    if (candidate.kind === 'selection') return Promise.resolve(false);
+    return this.index.stillOffered(candidate.kind, candidate.path).catch(() => false);
   }
 
   dispose(): void {
