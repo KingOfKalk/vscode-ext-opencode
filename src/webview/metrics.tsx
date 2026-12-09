@@ -124,6 +124,23 @@ export function RowMeta({
   );
 }
 
+/**
+ * The models of an answer as the details read them: the IDs, comma separated. An ID that two or
+ * more of the models share (the same model of two providers, issue 191) reads `id (providerID)`, only
+ * those, so the usual answer of one provider reads as the ID alone.
+ */
+function modelNames(models: TurnMetrics['models']): string {
+  const counts = new Map<string, number>();
+  for (const model of models) counts.set(model.id, (counts.get(model.id) ?? 0) + 1);
+  return models
+    .map((model) =>
+      (counts.get(model.id) ?? 0) > 1 && model.provider
+        ? `${model.id} (${model.provider})`
+        : model.id,
+    )
+    .join(', ');
+}
+
 /** The text of the details' labels and values, from the same figures. */
 function detailRows(
   metrics: TurnMetrics,
@@ -137,7 +154,7 @@ function detailRows(
     rows.push({
       id: 'models',
       label: metrics.models.length === 1 ? text.model : text.models,
-      value: metrics.models.join(', '),
+      value: modelNames(metrics.models),
     });
   }
   if (metrics.tokens) {

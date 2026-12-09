@@ -746,7 +746,11 @@ function lastPartTime(message: AssistantMessage): number | undefined {
  */
 function viewStep(message: AssistantMessage): ViewStep | undefined {
   const step: ViewStep = {};
-  if (message.model?.id) step.model = message.model.id;
+  if (message.model?.id) {
+    step.model = message.model.id;
+    // The provider too (#191): the same model ID under two providers is two models.
+    if (message.model.providerID) step.provider = message.model.providerID;
+  }
   if (message.time.created > 0) step.created = message.time.created;
   if (message.complete) {
     if (message.time.firstToken !== undefined) step.firstToken = message.time.firstToken;
