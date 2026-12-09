@@ -26,7 +26,7 @@ import {
   viewSession,
   type ViewState,
 } from '../../src/chat/view';
-import type { AssistantMessage, Part } from '../../src/store/model';
+import type { AssistantMessage, Part, UserMessage } from '../../src/store/model';
 import { WAITING_STATUSES } from '../../src/store/status';
 import { SessionStore } from '../../src/store/store';
 import { format } from './l10n-format';
@@ -2190,5 +2190,80 @@ describe('the queue of a chat editor (SPEC-CHAT-05, -07)', () => {
     store.applyEvent(ev('session.inbox.delivered', { sessionID: 'ses_a', inboxID: 'msg_q1' }));
     store.applyEvent(ev('session.inbox.cancelled', { sessionID: 'ses_a', inboxID: 'msg_q2' }));
     expect(viewQueue(store, 'ses_a', false)).toEqual({});
+  });
+});
+
+describe('the chips of a sent user message (SPEC-CHAT-09, FR-CTX-05, #195)', () => {
+  const userMessage = (extra: Partial<UserMessage> = {}): UserMessage => ({
+    kind: 'user',
+    id: 'msg_u',
+    text: 'look at these',
+    time: { created: 5 },
+    ...extra,
+  });
+  const relative = (path: string) => path.replace('/work/app/', '');
+
+  it('0: a message without files and agents has no `context` at all, not an empty list', () => {
+    for (const message of [userMessage(), userMessage({ files: [], agents: [] })]) {
+      const view = viewMessage(message, format, undefined, undefined, relative);
+      expect(view).toEqual({ id: 'msg_u', role: 'user', text: 'look at these', at: 5 });
+      expect(view).not.toHaveProperty('context');
+    }
+  });
+
+  it('1: a message with a file gets one chip, labelled by the host', () => {
+    const view = viewMessage(
+      userMessage({ files: [{ uri: 'file:///work/app/src/a.ts', name: 'a.ts' }] }),
+      format,
+      undefined,
+      undefined,
+      relative,
+    );
+    expect(view?.context).toEqual([{ kind: 'file', label: 'src/a.ts' }]);
+  });
+
+  it('files first, then agents, as the store keeps them; no URI goes out', () => {
+    const view = viewMessage(
+      userMessage({
+        files: [
+          { uri: 'file:///work/app/a.ts?start=3&end=10', name: 'a.ts' },
+          { uri: 'file:///work/app/docs', name: 'docs', mime: 'application/x-directory' },
+        ],
+        agents: ['reviewer'],
+      }),
+      format,
+      undefined,
+      undefined,
+      relative,
+    );
+    expect(view?.context).toEqual([
+      { kind: 'selection', label: 'a.ts', start: 3, end: 10 },
+      { kind: 'folder', label: 'docs/' },
+      { kind: 'agent', label: 'reviewer' },
+    ]);
+    expect(JSON.stringify(view)).not.toContain('file:');
+  });
+
+  it('shows a path as it is when no label function is given', () => {
+    const view = viewMessage(userMessage({ files: [{ uri: 'file:///work/app/a.ts' }] }), format);
+    expect(view?.context).toEqual([{ kind: 'file', label: '/work/app/a.ts' }]);
+  });
+
+  it('viewMessages passes the label function on', () => {
+    const [view] = viewMessages(
+      [userMessage({ files: [{ uri: 'file:///work/app/a.ts' }] })],
+      format,
+      undefined,
+      undefined,
+      relative,
+    );
+    expect(view?.context).toEqual([{ kind: 'file', label: 'a.ts' }]);
+  });
+
+  it('an assistant message never has chips', () => {
+    const store = storeWith();
+    for (const view of viewMessages(store.messages('ses_a'), format, undefined, undefined)) {
+      if (view.role === 'assistant') expect(view).not.toHaveProperty('context');
+    }
   });
 });

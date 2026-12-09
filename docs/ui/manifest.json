@@ -1346,6 +1346,19 @@
         "chat.send-text"
       ]
     },
+    "sent-chips.png": {
+      "state": "a sent message with its chips below the text: a file, lines, a folder and a subagent",
+      "ids": [
+        "chat.history",
+        "chat.user-chip",
+        "chat.user-chip-icon",
+        "chat.user-chip-label",
+        "chat.user-chip-spoken",
+        "chat.user-chips",
+        "chat.user-message",
+        "chat.user-text"
+      ]
+    },
     "usage.png": {
       "state": "the usage of the session in the input toolbar",
       "ids": [

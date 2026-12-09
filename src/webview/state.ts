@@ -49,6 +49,7 @@ import {
   contextKey,
   isContextSeq,
   mergeContextItems,
+  viewChipsOf,
 } from '../chat/contextItems';
 import { NOT_RECALLING, type Recall } from './input/recall';
 import { type ModelsAnswer, modelsAnswerOf } from './models';
@@ -754,7 +755,7 @@ export class ChatState {
           this.session.value = typed.session;
           this.connection.value = typed.connection;
           this.history.value = typed.history ?? { older: false, loadingOlder: false };
-          this.messages.value = typed.messages;
+          this.messages.value = typed.messages.map(readMessage);
           // SPEC-CHAT-08: a host without slash commands sends none, and the list is gone.
           this.commands.value = slashCommandsOf(typed.commands);
           // issue 188: the agent list comes with `init` (absent: none), then in a patch when it changes.
@@ -783,7 +784,7 @@ export class ChatState {
               ...byId.keys(),
               ...(typed.messages ?? []).map((item) => item.id).filter((id) => !byId.has(id)),
             ];
-            for (const item of typed.messages ?? []) byId.set(item.id, item);
+            for (const item of typed.messages ?? []) byId.set(item.id, readMessage(item));
             this.messages.value = order
               .map((id) => byId.get(id))
               .filter((item): item is ViewMessage => item !== undefined);
@@ -1135,6 +1136,18 @@ export interface SendRequest {
 }
 
 /**
+ * A message of the host as the page keeps it (SPEC-CHAT-09, issue 195): the chips of a sent message are
+ * read like any other input (`viewChipsOf`: the ones that are chips, at most 200, in order), so a
+ * list without one is no `context` at all. A message without chips is the same object.
+ */
+export function readMessage(message: ViewMessage): ViewMessage {
+  if (message.context === undefined) return message;
+  const { context: raw, ...rest } = message;
+  const context = viewChipsOf(raw);
+  return context ? { ...rest, context } : rest;
+}
+
+/**
  * The slash commands of a host message (SPEC-CHAT-08): the entries that are commands, each name
  * once per source; undefined if it sent no list.
  */
@@ -1158,12 +1171,27 @@ export function slashCommandsOf(value: unknown): ViewSlashCommand[] | undefined 
 }
 
 /**
+ * What `chipText` and `chipSpoken` read of a chip: a `ContextItem` of the input row, or a `ViewChip`
+ * of a sent message (no URI, no badges).
+ */
+export interface ChipFacts {
+  kind: ContextItem['kind'];
+  label: string;
+  start?: number;
+  end?: number;
+  ignored?: true;
+  unsaved?: true;
+}
+
+/**
  * What a chip names, as the chip shows it: the label, a selection's lines after it (`src/a.ts:3-10`,
  * one line `src/a.ts:3`), an agent with `@` (SPEC-CHAT-09).
  */
-export function chipText(item: ContextItem): string {
+export function chipText(item: ChipFacts): string {
   if (item.kind === 'agent') return `@${item.label}`;
-  if (item.kind !== 'selection') return item.label;
+  if (item.kind !== 'selection' || item.start === undefined || item.end === undefined) {
+    return item.label;
+  }
   return item.start === item.end
     ? `${item.label}:${String(item.start)}`
     : `${item.label}:${String(item.start)}-${String(item.end)}`;
@@ -1174,11 +1202,11 @@ export function chipText(item: ContextItem): string {
  * announcement when it is added. A selection by its lines, an agent as a subagent, then its badges,
  * so a screen reader hears them too: ".env, ignored", "a.ts, lines 3 to 10, unsaved".
  */
-export function chipSpoken(item: ContextItem, strings: ContextStrings, language: string): string {
+export function chipSpoken(item: ChipFacts, strings: ContextStrings, language: string): string {
   if (item.kind === 'agent') return format(strings.agent, item.label);
   const number = (value: number) => value.toLocaleString(language);
   const named =
-    item.kind !== 'selection'
+    item.kind !== 'selection' || item.start === undefined || item.end === undefined
       ? item.label
       : item.start === item.end
         ? format(strings.line, item.label, number(item.start))

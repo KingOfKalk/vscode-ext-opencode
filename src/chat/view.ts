@@ -45,6 +45,7 @@ import type {
 } from './protocol';
 import { PENDING_LIST_LENGTH, PROTOCOL, QUEUE_LIST_LENGTH, QUEUE_TEXT_LENGTH } from './protocol';
 import { attachmentCount, cutText, queuedItems } from './queue';
+import { historyChips } from './context';
 import {
   asksAboutAll,
   type CommandPart,
@@ -764,16 +765,22 @@ function viewStep(message: AssistantMessage): ViewStep | undefined {
 
 /**
  * A message as the history shows it: user and assistant messages; undefined for other durable
- * records (the end of a turn, compaction, shell), which come with the next sub-issues.
+ * records (the end of a turn, compaction, shell), which come with the next sub-issues. `relative`
+ * labels the `file:` paths of a user message's chips (SPEC-CHAT-09, #195); without it a path is
+ * shown as it is.
  */
 export function viewMessage(
   message: Message,
   t: Translate,
   children?: SubagentSource,
   directory?: string,
+  relative: (path: string) => string = (path) => path,
 ): ViewMessage | undefined {
   if (message.kind === 'user') {
     const user: ViewMessage = { id: message.id, role: 'user', text: message.text };
+    // FR-CTX-05: the chips it went with, display only; none for a message without files and agents.
+    const context = historyChips(message.files, message.agents, relative);
+    if (context.length > 0) user.context = context;
     // FR-CHAT-23: when it was sent; 0 is unknown.
     if (message.time.created > 0) user.at = message.time.created;
     return user;
@@ -804,9 +811,10 @@ export function viewMessages(
   t: Translate,
   children?: SubagentSource,
   directory?: string,
+  relative?: (path: string) => string,
 ): ViewMessage[] {
   return messages
-    .map((message) => viewMessage(message, t, children, directory))
+    .map((message) => viewMessage(message, t, children, directory, relative))
     .filter((view): view is ViewMessage => view !== undefined);
 }
 

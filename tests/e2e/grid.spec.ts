@@ -80,6 +80,12 @@ const PLACES: Place[] = [
     left: { box: 'edge', content: 'text' },
     right: { box: 'edge', content: 'text' },
   },
+  // The chips of a sent message (#195): the lower part of the same box, its text column the same.
+  {
+    id: 'chat.user-chips',
+    left: { box: 'edge', content: 'text' },
+    right: { box: 'edge', content: 'text' },
+  },
   // An answer: the timeline and its dots on the edge column, the steps on the text column.
   {
     id: 'chat.assistant-message',
@@ -297,6 +303,8 @@ type Side = 'left' | 'top' | 'right' | 'bottom';
 const ALL_SIDES: Side[] = ['left', 'top', 'right', 'bottom'];
 const PADDINGS: { outer: string; inner?: string; sides: Side[] }[] = [
   { outer: 'chat.user-text', sides: ALL_SIDES },
+  // The chips below it close the box with one unit of padding on its other sides (#195).
+  { outer: 'chat.user-chips', sides: ['left', 'right', 'bottom'] },
   { outer: 'chat.md-blockquote', sides: ALL_SIDES },
   { outer: 'chat.error-block', sides: ALL_SIDES },
   { outer: 'chat.unknown-json', sides: ALL_SIDES },
@@ -749,6 +757,13 @@ const CASES: Case[] = [
     'chat.queue-list',
     'chat.queue-held-step',
     'chat.queue (stack)',
+  ]),
+  // The chips of a sent message (#195): 0, 1, n, 100 and a reverted message.
+  fixture('sent-chips', [
+    'chat.user-text',
+    'chat.user-chips',
+    'chat.user-message (stack)',
+    'chat.user-chips > itself (padding)',
   ]),
   fixture('context-chips', [
     'chat.input-row > chat.context-chips (padding)',

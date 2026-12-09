@@ -25,7 +25,8 @@
   gap: var(--oc-control-gap);
   align-items: center;
   min-width: 0;
-  max-width: 100%;
+  /* The chip is a content box: its padding on the left and its border come off the whole width. */
+  max-width: calc(100% - var(--oc-control-gap) - var(--oc-line));
   min-height: var(--oc-row-height);
   /* Its icon one gap in from its border; the remove button closes it on the right. */
   padding: 0 0 0 calc(var(--oc-control-gap) - var(--oc-line));
@@ -41,6 +42,8 @@
   overflow: hidden;
   white-space: nowrap;
   text-overflow: ellipsis;
+  /* A name with a right-to-left character does not reorder what stands next to it. */
+  unicode-bidi: isolate;
 }
 
 /* "ignored" and "unsaved": muted words after the label. */
@@ -69,4 +72,30 @@
  */
 .oc-input-slot > .oc-toolbar-icon-button:not(:first-child) {
   margin-left: 0;
+}
+
+/*
+ * The chips of a sent message (FR-CTX-05, issue 195): read-only, in the lower part of the user's
+ * box below its text. The text draws no bottom border and has square corners there (message.css),
+ * and the row closes the box with its own. The chips wrap onto as many rows as they need: a scroll
+ * region with no control to focus would not be reachable by keyboard, and at most 200 are sent.
+ */
+.oc-message-user > .oc-chips-sent {
+  max-height: none;
+  padding: 0 var(--oc-box-padding-in-border) var(--oc-box-padding-in-border);
+  overflow: visible;
+  border: 1px solid var(--vscode-input-border, var(--vscode-contrastBorder, transparent));
+  border-top: 0;
+  border-radius: 0 0 var(--oc-radius) var(--oc-radius);
+  background: var(--vscode-input-background);
+}
+
+/*
+ * A chip has no remove button, so its right side is as far in as its left. Its box is the content
+ * box (as the chips of the input row): the padding and the border of both sides come off the
+ * whole width, or a long label would end past the box.
+ */
+.oc-chip-sent {
+  max-width: calc(100% - 2 * var(--oc-control-gap));
+  padding-right: calc(var(--oc-control-gap) - var(--oc-line));
 }
