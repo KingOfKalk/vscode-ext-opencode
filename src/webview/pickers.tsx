@@ -22,8 +22,10 @@
 //   providers that are not set up last (choosing one opens the login); the host sends at most
 //   `MAX_SHOWN_MODELS` matches, so the page says how many more match. The host filters (issue 218):
 //   a change of the filter is a new query after `FILTER_DEBOUNCE_MS`, and until its answer comes the
-//   list keeps the previous answer (no "Loading models..." in between), Enter waits for it, and
-//   only the answer to the newest query is said ("12 models"). The answer of an older host (no
+//   list keeps the previous answer (no "Loading models..." in between); while a change of the filter
+//   is not answered (the pause, or the query is out) Enter sends the query at once and chooses nothing
+//   (press it again when the list shows the answer) and the list keys are ignored, so no entry of an
+//   outdated list is chosen or kept active; only the answer to the newest query is said ("12 models"). The answer of an older host (no
 //   `matched`) has all models: the page filters it and sends no further query. Choosing runs
 //   `opencode.session.selectModel` with the model. It opens from the
 //   header's model too (`ChatState.modelPickerRequest`). A host without the list's strings gets
@@ -351,6 +353,9 @@ export function ModelPicker({ state, session, strings, api }: PickerProps) {
   const queried = useRef('');
   const filters = useRef(new Map<number, string>());
   const lastSaid = useRef<string | undefined>(undefined);
+  /** The debounce timer of the filter's query, and whether an IME composes in the filter. */
+  const timer = useRef<ReturnType<typeof setTimeout> | undefined>(undefined);
+  const [composing, setComposing] = useState(false);
   const strs = strings.pickers;
   const texts: ModelListStrings | undefined = strs?.models;
   const request = state.modelPickerRequest.value;
@@ -365,6 +370,12 @@ export function ModelPicker({ state, session, strings, api }: PickerProps) {
   const localFilter = legacy ? filter : '';
   // The previous answer while the answer to the newest query is out: it fits no filter but an older.
   const stale = answer !== undefined && !legacy && answer.seq !== seq;
+  // The filter as the host gets it: its words, one space between (a trailing space is no change).
+  const words = filterWords(filter).join(' ');
+  // The filter is changed and its query not out yet: the list is the answer to an older filter.
+  const pending = !legacy && answer !== undefined && words !== queried.current;
+  // The list is the answer to an older filter: no entry of it is chosen, kept or announced.
+  const waiting = stale || pending;
   const answered = answer === undefined ? '' : (filters.current.get(answer.seq) ?? '');
   const shown = useMemo(
     () =>
@@ -451,6 +462,7 @@ export function ModelPicker({ state, session, strings, api }: PickerProps) {
   };
   const close = () => {
     setOpen(false);
+    filters.current.clear();
     const back = opener.current?.isConnected ? opener.current : button.current;
     opener.current = null;
     back?.focus();
@@ -494,17 +506,25 @@ export function ModelPicker({ state, session, strings, api }: PickerProps) {
   // A change of the filter is a query to the host, after a pause in the typing; the list keeps the
   // answer it has until the answer to the newest query comes. None for an older host (its answer
   // has all models, filtered here), and none while the filter is the one of the newest query.
+  // Not while an IME composes (it sends the text when it ends); at most the length the host takes.
+  const query = () => {
+    clearTimeout(timer.current);
+    timer.current = undefined;
+    const text = words.slice(0, MAX_MODEL_FILTER_LENGTH);
+    const next = state.modelsSeq++;
+    queried.current = words;
+    filters.current.set(next, text);
+    setSeq(next);
+    api.postMessage({ type: 'modelsQuery', sessionID: session.id, seq: next, filter: text });
+  };
   useEffect(() => {
-    if (!open || legacy || filter === queried.current) return;
-    const timer = setTimeout(() => {
-      const next = state.modelsSeq++;
-      queried.current = filter;
-      filters.current.set(next, filter);
-      setSeq(next);
-      api.postMessage({ type: 'modelsQuery', sessionID: session.id, seq: next, filter });
-    }, FILTER_DEBOUNCE_MS);
-    return () => clearTimeout(timer);
-  }, [open, legacy, filter]);
+    if (!open || legacy || composing || words === queried.current) return;
+    timer.current = setTimeout(query, FILTER_DEBOUNCE_MS);
+    return () => {
+      clearTimeout(timer.current);
+      timer.current = undefined;
+    };
+  }, [open, legacy, composing, words]);
   // The queries that an answer has passed are forgotten.
   useEffect(() => {
     if (answer === undefined) return;
@@ -537,7 +557,7 @@ export function ModelPicker({ state, session, strings, api }: PickerProps) {
   // once, and not the answer a newer query is out for. Without the count's text (an older host)
   // only what the status line says.
   const saying = ((): string | undefined => {
-    if (!open || texts === undefined || answer === undefined || stale) return undefined;
+    if (!open || texts === undefined || answer === undefined || waiting) return undefined;
     if (status?.state === 'no-models' || status?.state === 'no-matches') return status.text;
     const total =
       texts.count === undefined
@@ -626,14 +646,24 @@ export function ModelPicker({ state, session, strings, api }: PickerProps) {
               setFilter(event.currentTarget.value);
               setActive(0);
             }}
+            onCompositionStart={() => setComposing(true)}
+            onCompositionEnd={(event) => {
+              setFilter(event.currentTarget.value);
+              setComposing(false);
+            }}
             onKeyDown={(event) => {
               // An IME composes: its keys belong to it.
               if (event.isComposing || event.keyCode === 229) return;
               const move = MODEL_MOVES[event.key];
-              if (move !== undefined) setActive(moved(move, at, count));
-              else if (event.key === 'Enter') {
-                // The entry of the previous answer is none the filter has now: wait for the answer.
-                if (activeEntry !== undefined && !stale) choose(activeEntry);
+              if (move !== undefined) {
+                // The entries of the answer to an older filter are not the ones the filter has now.
+                if (!waiting) setActive(moved(move, at, count));
+              } else if (event.key === 'Enter') {
+                // The entry of the previous answer is none the filter has now: ask now, choose on the
+                // next Enter, when the answer is there.
+                if (waiting) {
+                  if (pending) query();
+                } else if (activeEntry !== undefined) choose(activeEntry);
               } else if (event.key === 'Escape' || (event.key === 'Tab' && event.shiftKey)) {
                 close();
               } else return;

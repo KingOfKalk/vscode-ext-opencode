@@ -899,6 +899,119 @@ describe('the model list (SPEC-CFG-07, issue 204)', () => {
       expect(queries().at(-1)).toMatchObject({ seq: 3, filter: 'gpt' });
     });
 
+    it('Enter before the pause chooses nothing: it sends the query at once, the next Enter chooses from the answer', async () => {
+      await open();
+      await show(ALL, { matched: 3 });
+      // Typed, Enter at once: the list is still the unfiltered one, its first entry is Opus.
+      await type('gpt');
+      expect(queries()).toHaveLength(1);
+      await keys('Enter');
+      expect(commands()).toEqual([]);
+      expect(byId('chat.model-popup')).toHaveLength(1);
+      expect(queries().map((query) => query.filter)).toEqual([undefined, 'gpt']);
+      // The query is out: Enter does nothing, and sends no second query.
+      await keys('Enter');
+      expect(commands()).toEqual([]);
+      expect(queries()).toHaveLength(2);
+      await ask(ALL);
+      expect(names()).toEqual(['GPT-6, OpenAI']);
+      await keys('Enter');
+      expect(commands().at(-1)).toMatchObject({ model: { providerID: 'openai', id: 'gpt-6' } });
+      // The pause does not send it a second time.
+      await pause();
+      expect(queries()).toHaveLength(2);
+    });
+
+    it('Enter after a later key: the list of the earlier filter is no list of the new one', async () => {
+      const gpt4 = model('openai', 'gpt-4', { name: 'GPT-4', provider: 'OpenAI' });
+      await open();
+      await show([GPT, gpt4], { matched: 2 });
+      await type('gpt');
+      await pause();
+      await ask([GPT, gpt4]);
+      expect(options()).toHaveLength(2);
+      await type('gpt-4');
+      await keys('Enter');
+      expect(commands()).toEqual([]);
+      expect(queries().at(-1)).toMatchObject({ filter: 'gpt-4' });
+      await ask([GPT, gpt4]);
+      expect(names()).toEqual(['GPT-4, OpenAI']);
+      await keys('Enter');
+      expect(commands().at(-1)).toMatchObject({ model: { providerID: 'openai', id: 'gpt-4' } });
+    });
+
+    it('the list keys are ignored while the list is the answer to an older filter: the entry on is the first of the answer', async () => {
+      await open();
+      await show(ALL, { matched: 3, current: GPT });
+      expect(active()).toBe(options()[2]);
+      await type('c');
+      // In the pause, and while the query is out.
+      await keys('ArrowDown', 'PageDown', 'ArrowUp');
+      expect(active()).toBe(options()[0]);
+      await pause();
+      await keys('ArrowDown', 'ArrowDown', 'PageDown');
+      expect(active()).toBe(options()[0]);
+      await ask(ALL);
+      expect(names()).toHaveLength(2);
+      expect(active()).toBe(options()[0]);
+      // The answer is there: the keys move again.
+      await keys('ArrowDown');
+      expect(active()).toBe(options()[1]);
+    });
+
+    it('does not announce while the list is the answer to an older filter', async () => {
+      await open();
+      await show(many(12), { matched: 12 });
+      await rest();
+      expect(announced()).toEqual(['12 models']);
+      await type('m3');
+      await rest();
+      expect(announced()).toEqual(['12 models']);
+    });
+
+    it('a trailing or double space is no new query; the query has the words with one space', async () => {
+      await open();
+      await show(ALL, { matched: 3 });
+      await type('claude');
+      await pause();
+      await type('claude ');
+      await pause();
+      await type(' claude');
+      await pause();
+      expect(queries().map((query) => query.filter)).toEqual([undefined, 'claude']);
+      await type('claude   opus ');
+      await pause();
+      expect(queries().map((query) => query.filter)).toEqual([undefined, 'claude', 'claude opus']);
+      // Blank is the same as none: back to '' is one query, more blanks are none.
+      await type('   ');
+      await pause();
+      expect(queries().at(-1)).toMatchObject({ filter: '' });
+      const count = queries().length;
+      await type('     ');
+      await pause();
+      expect(queries()).toHaveLength(count);
+    });
+
+    it('an IME composing sends no query until it ends; a filter of more than 200 characters is cut for the host', async () => {
+      await open();
+      await show(ALL, { matched: 3 });
+      fireEvent.compositionStart(filter());
+      await type('にほ');
+      await pause();
+      expect(queries()).toHaveLength(1);
+      fireEvent.compositionEnd(filter(), { data: 'にほ' });
+      await act(() => undefined);
+      await pause();
+      expect(queries().map((query) => query.filter)).toEqual([undefined, 'にほ']);
+      // A composition that left more than the field takes (jsdom does not cut it).
+      fireEvent.compositionStart(filter());
+      await type('x'.repeat(250));
+      fireEvent.compositionEnd(filter());
+      await act(() => undefined);
+      await pause();
+      expect(queries().at(-1)?.filter).toBe('x'.repeat(200));
+    });
+
     it('the filter field takes 200 characters at most (the host drops more)', async () => {
       await open();
       await show(ALL, { matched: 3 });
