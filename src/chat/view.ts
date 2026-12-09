@@ -44,6 +44,7 @@ import type {
   ViewUsage,
 } from './protocol';
 import { PENDING_LIST_LENGTH, PROTOCOL, QUEUE_LIST_LENGTH, QUEUE_TEXT_LENGTH } from './protocol';
+import { treeUsage } from './metrics';
 import { attachmentCount, cutText, queuedItems } from './queue';
 import { historyChips } from './context';
 import {
@@ -531,21 +532,19 @@ export const tokenTotal = (tokens: ViewTokens | Tokens): number =>
     : tokens.input + tokens.output + tokens.reasoning + tokens.cacheRead + tokens.cacheWrite;
 
 /**
- * What the session used (SPEC-CHAT-14): its own totals as OpenCode reports them, not re-summed
- * from its messages, not including its subagents (decision 1b.1 of #166), and the context fill:
- * the tokens of its latest answer step that has any, over the context window of that step's
- * model. A compaction newer than that step (#192) replaces it: the fill is the summary it left,
- * not the whole old context the step held, until the next answer says more; a summary of unknown
- * size (no tokens) shows no fill rather than the old one. Undefined while there is nothing to
- * show: no tokens, no cost.
+ * What the session and its subagents used (SPEC-CHAT-14, FR-CHAT-08): the totals as OpenCode
+ * reports them, not re-summed from messages, of the session plus every subagent session below it
+ * (`treeUsage`), with the split into the session's own part and the subagents' part where it has
+ * subagents; and the context fill, the session's own (decision 6 of #17): the tokens of its latest
+ * answer step that has any, over the context window of that step's model. A compaction newer than
+ * that step (#192) replaces it: the fill is the summary it left, not the whole old context the
+ * step held, until the next answer says more; a summary of unknown size (no tokens) shows no fill
+ * rather than the old one. Undefined while there is nothing to show: no tokens, no cost, no fill
+ * in the whole tree.
  */
-export function viewUsage(
-  source: ViewSource,
-  sessionID: string,
-  record: NonNullable<ReturnType<ViewSource['session']>>,
-): ViewUsage | undefined {
-  const tokens = record.tokens ? viewTokens(record.tokens) : undefined;
-  const cost = record.cost ?? 0;
+export function viewUsage(source: ViewSource, sessionID: string): ViewUsage | undefined {
+  const tree = treeUsage(source, sessionID);
+  const { tokens, cost } = tree.total;
   const messages = source.messages(sessionID);
   const last = messages.findLast(
     (message) =>
@@ -561,12 +560,10 @@ export function viewUsage(
   const compaction = live && (!history || live.at > history.at) ? live : history;
   const compacted = compaction !== undefined && (!step || compaction.at > step.time.created);
   const used = compacted ? compaction.used : step?.tokens ? tokenTotal(step.tokens) : 0;
-  if ((tokens === undefined || tokenTotal(tokens) === 0) && cost <= 0 && used === 0)
-    return undefined;
-  const usage: ViewUsage = {
-    tokens: tokens ?? { input: 0, output: 0, reasoning: 0, cacheRead: 0, cacheWrite: 0 },
-    cost,
-  };
+  if (tokenTotal(tokens) === 0 && cost <= 0 && used === 0) return undefined;
+  const usage: ViewUsage = { tokens, cost };
+  // The split only where there are subagents: with 0 the tooltip has no "Subagents" line.
+  if (tree.subagents.count > 0) usage.split = { own: tree.own, subagents: tree.subagents };
   if (used > 0) {
     const model = compacted ? compaction.model : step?.model;
     const limit = model ? source.modelLimit?.(model) : undefined;
@@ -659,7 +656,7 @@ export function viewSession(source: ViewSource, input: SessionInput): ViewSessio
     // SPEC-CHG-11: the review mode picker.
     if (input.review) view.review = input.review(sessionID);
     // SPEC-CHAT-14: the usage indicator of the input toolbar.
-    const usage = viewUsage(source, sessionID, record);
+    const usage = viewUsage(source, sessionID);
     if (usage) view.usage = usage;
     // SPEC-PERM-09 (#177): the grants of the session and of its subagents, as the list counts them.
     const grants = input.grants;

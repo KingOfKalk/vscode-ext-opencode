@@ -231,8 +231,16 @@ export type ViewConnectionState = ConnectionState | 'restricted';
  * page that was open while the extension updated is that). A host drops a `modelsQuery` whose
  * `filter` is no string or has more than `MAX_MODEL_FILTER_LENGTH` characters. Saved state is
  * unchanged.
+ * 5: the usage over the session tree (`ViewUsage.split`, `ViewUsagePart`, `MetricsStrings.subagents`;
+ * SPEC-CHAT-14, FR-CHAT-08, v0.6.0, #302): `ViewUsage.tokens` and `cost` are now the total of the
+ * session and all its subagents, where 4 sent the session's own. A webview of 4 would show that
+ * total under the heading "This session", and a host of 4 sends no total a webview of 5 could
+ * label as one. `split` (the session's own part and the subagents' part with their count) and the
+ * string are optional: a webview of 5 shows the split only where its host sent both. The context
+ * fill is still the session's own (decision 6 of #17). Saved state: a state of 4 restores the
+ * draft only (the usual cost of a new number).
  */
-export const PROTOCOL = 4;
+export const PROTOCOL = 5;
 
 /**
  * The key of a task's rows when it spans several user turns (#235): its first and last user turn.
@@ -972,8 +980,10 @@ export interface MetricsStrings {
   contextUnknown: string;
   /** "Session usage": the accessible name of the usage indicator. */
   usage: string;
-  /** "this session": the heading of its breakdown (the tree total comes with v0.6.0). */
+  /** "This session": its own part of the usage, in the split of the tree total (#302). */
   thisSession: string;
+  /** "Subagents ({0})": the subagents' part of the usage, {0} their count. Never set: no split is shown. */
+  subagents?: string;
   /** The labels of the token kinds and of the cost in a breakdown. */
   input: string;
   output: string;
@@ -1430,14 +1440,29 @@ export interface ViewTokens {
   cacheWrite: number;
 }
 
-/**
- * The usage of the session itself, as OpenCode reports it (`Session.tokens`, `Session.cost`),
- * without its subagents: the tree total comes with v0.6.0 (decision 1b.1 of #166).
- */
-export interface ViewUsage {
+/** Tokens by kind and the cost of one part of a session tree (`ViewUsage.split`). */
+export interface ViewUsagePart {
   tokens: ViewTokens;
   /** In US dollars. */
   cost: number;
+}
+
+/**
+ * What the session and its subagents used (SPEC-CHAT-14, FR-CHAT-08): the totals as OpenCode
+ * reports them (`Session.tokens`, `Session.cost`) of the session plus those of every subagent
+ * session below it, at any depth. A subagent's chat editor shows its own subtree.
+ */
+export interface ViewUsage {
+  /** The tree total by token kind. */
+  tokens: ViewTokens;
+  /** The tree total, in US dollars. */
+  cost: number;
+  /**
+   * The total split into the session's own part and its subagents' part (`count`: how many
+   * subagent sessions, at any depth). Never set means no subagents: the tooltip has no "Subagents"
+   * line.
+   */
+  split?: { own: ViewUsagePart; subagents: ViewUsagePart & { count: number } };
   /**
    * The context fill: the tokens of the session's latest answer step that has any, and the
    * context window of its model; `limit` unknown while the catalog does not list the model. Never
