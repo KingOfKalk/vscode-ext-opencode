@@ -14,7 +14,7 @@ import { mock } from './vscode-mock';
 const row = (id: string, label: string): SessionRow => ({
   id,
   label,
-  description: '5 min. ago',
+  description: '· 5 min',
   status: 'idle',
   statusText: 'Idle',
   icon: 'circle-outline',

@@ -19,7 +19,7 @@ import { mock } from './vscode-mock';
 const row = (id: string, label: string, statusText: string): SessionRow => ({
   id,
   label,
-  description: '5 min. ago',
+  description: '· 5 min',
   status: 'idle',
   statusText,
   icon: 'circle-outline',
@@ -285,8 +285,8 @@ describe('session commands', () => {
       await run('opencode.session.open');
       expect(mock.quickPicks).toHaveLength(1);
       expect(mock.quickPicks[0]?.items).toEqual([
-        { label: '$(circle-outline) Alpha', description: '5 min. ago', detail: 'Working', id: 'a' },
-        { label: '$(circle-outline) Beta', description: '5 min. ago', detail: 'Idle', id: 'b' },
+        { label: '$(circle-outline) Alpha', description: '· 5 min', detail: 'Working', id: 'a' },
+        { label: '$(circle-outline) Beta', description: '· 5 min', detail: 'Idle', id: 'b' },
       ]);
       expect(mock.quickPicks[0]?.options).toEqual({ placeHolder: 'Select a session to open' });
       expect(opened).toEqual(['b']);
@@ -312,7 +312,7 @@ describe('session commands', () => {
       expect(mock.quickPicks[0]?.items).toEqual([
         {
           label: '$(circle-outline) \\$(rocket) Deploy',
-          description: '5 min. ago',
+          description: '· 5 min',
           detail: 'Idle',
           id: 'a',
         },
@@ -465,7 +465,7 @@ describe('session commands', () => {
       id,
       icon: waiting ? 'shield' : 'circle-outline',
       label,
-      description: '5 min. ago',
+      description: '· 5 min',
       detail: waiting ? 'Waiting for permission' : 'Idle',
       waiting,
     });
@@ -477,14 +477,14 @@ describe('session commands', () => {
       expect(mock.quickPicks[0]?.items).toEqual([
         {
           label: '$(shield) Waits',
-          description: '5 min. ago',
+          description: '· 5 min',
           detail: 'Waiting for permission',
           id: 'w',
           waiting: true,
         },
         {
           label: '$(circle-outline) \\$(rocket) Idle',
-          description: '5 min. ago',
+          description: '· 5 min',
           detail: 'Idle',
           id: 'i',
           waiting: false,
@@ -495,11 +495,11 @@ describe('session commands', () => {
     });
 
     it('draws no icon for a codicon in the description either (the agent name comes from outside)', async () => {
-      entries = [{ ...entry('i', false), description: '$(rocket) explore, 5 min. ago' }];
+      entries = [{ ...entry('i', false), description: '$(rocket) explore · 5 min' }];
       mock.pick = (items) => items[0];
       await run('opencode.session.quickPick');
       expect(mock.quickPicks[0]?.items[0]).toMatchObject({
-        description: '\\$(rocket) explore, 5 min. ago',
+        description: '\\$(rocket) explore · 5 min',
       });
     });
 
