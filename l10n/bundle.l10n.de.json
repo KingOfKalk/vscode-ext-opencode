@@ -758,8 +758,9 @@
   "Open all: {0}": "Alle öffnen: {0}",
   "These changes did not fit beside the other open groups. Close some of them, then open this one again.": "Diese Änderungen passen nicht neben die anderen geöffneten Gruppen. Schließen Sie einige davon und öffnen Sie diese dann erneut.",
   "Too many files are open in this panel. Close some groups to see this one.": "In diesem Bereich sind zu viele Dateien geöffnet. Schließen Sie einige Gruppen, um diese zu sehen.",
-  "/new was not run: {0} was not added in this chat editor. Remove it and add it again.": "/new wurde nicht ausgeführt: {0} wurde nicht in diesem Chat-Editor hinzugefügt. Entfernen Sie es und fügen Sie es erneut hinzu.",
   "/new is still running. Wait for it to finish.": "/new läuft noch. Warten Sie, bis es fertig ist.",
   "{0} It stays in this chat editor.": "{0} Es bleibt in diesem Chat-Editor.",
-  "{0} items stay in this chat editor. The first: {1}": "{0} Elemente bleiben in diesem Chat-Editor. Das erste: {1}"
+  "{0} items stay in this chat editor. The first: {1}": "{0} Elemente bleiben in diesem Chat-Editor. Das erste: {1}",
+  "{0} was not added in this chat editor and does not go along. It stays here.": "{0} wurde nicht in diesem Chat-Editor hinzugefügt und wird nicht mitgenommen. Es bleibt hier.",
+  "{0} items were not added in this chat editor and do not go along. They stay here. The first: {1}": "{0} Elemente wurden nicht in diesem Chat-Editor hinzugefügt und werden nicht mitgenommen. Sie bleiben hier. Das erste: {1}"
 }

@@ -277,12 +277,24 @@ const notAddedError = (item: ContextItem) =>
     notifyText(item.label),
   );
 
-/** Why a `/new` with a chip the host did not add to the chat editor is refused (#206). */
-const newNotAddedError = (item: ContextItem) =>
-  t(
-    '/new was not run: {0} was not added in this chat editor. Remove it and add it again.',
-    notifyText(item.label),
-  );
+/**
+ * The warning of a `/new` for chips the host did not add to the chat editor (#206): they do not go
+ * along and stay in the row, named by their label (one, or the count and the first).
+ */
+const ungrantedWarning = (items: readonly ContextItem[]): string | undefined => {
+  const [first] = items;
+  if (first === undefined) return undefined;
+  return items.length === 1
+    ? t(
+        '{0} was not added in this chat editor and does not go along. It stays here.',
+        notifyText(first.label),
+      )
+    : t(
+        '{0} items were not added in this chat editor and do not go along. They stay here. The first: {1}',
+        items.length.toLocaleString(),
+        notifyText(first.label),
+      );
+};
 
 /** An answer of a permission card: a decision, or "Allow for this session" (`session`, #86). */
 type CardDecision = Decision | 'session';
@@ -1829,20 +1841,19 @@ export class ChatEditors implements vscode.Disposable {
     switch (name) {
       case 'new': {
         // SPEC-CHAT-09 (#206): the chips go along, but only those the host added to this chat
-        // editor, checked before anything is created, as for any send.
-        const granted = this.grants.check(sessionID, items);
-        if (!granted.ok) {
-          this.deps.logger.debug('Refused /new with a context item the host did not add');
-          done({ ok: false, error: newNotAddedError(granted.item) });
-          return;
-        }
+        // editor, as for any send; `/new` is never refused for a chip (owner decision): one the
+        // host did not add (a restored tab, a chip the webview made up) stays in this row, with a
+        // warning that names it, and the session is created all the same.
+        const granted = this.grants.held(sessionID, items);
+        const grantedKeys = new Set(granted.map(contextKey));
+        const ungranted = items.filter((item) => !grantedKeys.has(contextKey(item)));
         // One /new with chips at a time per chat editor: a second one would move the same grants
         // into a second session while the first is still checking them (handle() is not serial).
-        if (granted.items.length > 0 && chat.newRunning) {
+        if (granted.length > 0 && chat.newRunning) {
           done({ ok: false, error: t('/new is still running. Wait for it to finish.') });
           return;
         }
-        if (granted.items.length > 0) chat.newRunning = true;
+        if (granted.length > 0) chat.newRunning = true;
         try {
           const created: unknown = await vscode.commands.executeCommand(COMMANDS.sessionNew);
           if (typeof created !== 'string') {
@@ -1851,10 +1862,12 @@ export class ChatEditors implements vscode.Disposable {
           }
           const opened = this.panels.get(created);
           if (rest !== '' && opened) this.addDraft(opened, rest);
-          const moved = opened ? await this.moveContext(chat, created, granted.items) : [];
+          const warning = ungrantedWarning(ungranted);
+          if (warning !== undefined) void vscode.window.showWarningMessage(warning);
+          const moved = opened ? await this.moveContext(chat, created, granted) : [];
           done({ ok: true }, moved);
         } finally {
-          if (granted.items.length > 0) chat.newRunning = false;
+          if (granted.length > 0) chat.newRunning = false;
         }
         return;
       }

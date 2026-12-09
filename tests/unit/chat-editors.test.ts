@@ -4749,23 +4749,87 @@ describe('ChatEditors', () => {
         expect(await oldSends(file(0))).toBe(true);
       });
 
-      it('a chip the host did not add refuses /new: no session, nothing checked', async () => {
-        await ready();
-        editors.addContext('ses_a', [file(1)]);
-        await sendText('/new Next', { contextItems: [file(1), file(2)] });
-        expect(executed).toEqual([]);
-        expect(recheck).not.toHaveBeenCalled();
-        expect(lastResult()).toEqual({
-          type: 'result',
-          protocol: PROTOCOL,
-          action: 'send',
-          ok: false,
-          error:
-            '/new was not run: f2.ts was not added in this chat editor. Remove it and add it again.',
-          contextItems: [],
+      describe('a chip the host did not add never refuses /new (owner decision)', () => {
+        const WARN_ONE =
+          'f2.ts was not added in this chat editor and does not go along. It stays here.';
+
+        it('0 granted + 1 ungranted: the session is created, nothing moves, a warning names the chip', async () => {
+          await ready();
+          await sendText('/new Next', { contextItems: [file(2)] });
+          expect(executed).toContainEqual([COMMANDS.sessionNew]);
+          expect(recheck).not.toHaveBeenCalled();
+          expect(warnings()).toEqual([WARN_ONE]);
+          expect(lastResult()).toEqual({
+            type: 'result',
+            protocol: PROTOCOL,
+            action: 'send',
+            ok: true,
+            text: '/new Next',
+            contextItems: [],
+          });
+          panel(1).receive({ type: 'ready' });
+          await settle();
+          expect(adds(1)).toEqual([]);
+          expect(posted(panel(1))).toContainEqual({
+            type: 'addDraft',
+            protocol: PROTOCOL,
+            text: 'Next',
+          });
         });
-        // The granted one is untouched.
-        expect(await oldSends(file(1))).toBe(true);
+
+        it('1 granted + 1 ungranted: the granted one moves, the other stays with a warning', async () => {
+          await ready();
+          editors.addContext('ses_a', [file(1)]);
+          await sendText('/new Next', { contextItems: [file(1), file(2)] });
+          expect(recheck.mock.calls).toEqual([[[file(1)]]]);
+          panel(1).receive({ type: 'ready' });
+          await settle();
+          expect(adds(1)[0]?.items).toEqual([file(1)]);
+          expect(lastResult()?.contextItems).toEqual([file(1)]);
+          expect(warnings()).toEqual([WARN_ONE]);
+          // The ungranted one never got a grant: no editor sends it.
+          expect(await oldSends(file(2))).toBe(false);
+          expect(await oldSends(file(1))).toBe(false);
+        });
+
+        it('100 chips with 1 ungranted: 99 move in one add, the warning names the one', async () => {
+          const all = files(100);
+          await ready();
+          editors.addContext(
+            'ses_a',
+            all.filter((_, index) => index !== 2),
+          );
+          await sendText('/new', { contextItems: all });
+          panel(1).receive({ type: 'ready' });
+          await settle();
+          expect(adds(1)).toHaveLength(1);
+          expect(adds(1)[0]?.items).toEqual(all.filter((_, index) => index !== 2));
+          expect(lastResult()?.contextItems).toEqual(all.filter((_, index) => index !== 2));
+          expect(warnings()).toEqual([WARN_ONE]);
+        });
+
+        it('several ungranted: the count and the first; with a failed re-check both warnings', async () => {
+          recheck.mockResolvedValue({
+            moved: [],
+            failed: [{ item: file(1), error: 'a is gone.' }],
+          });
+          await ready();
+          editors.addContext('ses_a', [file(1)]);
+          await sendText('/new', { contextItems: [file(1), file(2), file(3)] });
+          expect(warnings()).toEqual([
+            '2 items were not added in this chat editor and do not go along. They stay here. The first: f2.ts',
+            'a is gone. It stays in this chat editor.',
+          ]);
+        });
+
+        it('no session created: no warning, the row is as it was', async () => {
+          spy?.mockRestore();
+          spy = vi.spyOn(vscodeCommands, 'executeCommand').mockResolvedValue(undefined);
+          await ready();
+          await sendText('/new', { contextItems: [file(2)] });
+          expect(warnings()).toEqual([]);
+          expect(lastResult()).toMatchObject({ ok: false, contextItems: [] });
+        });
       });
 
       it('no session created: the chips stay in the old row', async () => {

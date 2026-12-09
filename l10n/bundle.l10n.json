@@ -758,8 +758,9 @@
   "Open all: {0}": "Open all: {0}",
   "These changes did not fit beside the other open groups. Close some of them, then open this one again.": "These changes did not fit beside the other open groups. Close some of them, then open this one again.",
   "Too many files are open in this panel. Close some groups to see this one.": "Too many files are open in this panel. Close some groups to see this one.",
-  "/new was not run: {0} was not added in this chat editor. Remove it and add it again.": "/new was not run: {0} was not added in this chat editor. Remove it and add it again.",
   "/new is still running. Wait for it to finish.": "/new is still running. Wait for it to finish.",
   "{0} It stays in this chat editor.": "{0} It stays in this chat editor.",
-  "{0} items stay in this chat editor. The first: {1}": "{0} items stay in this chat editor. The first: {1}"
+  "{0} items stay in this chat editor. The first: {1}": "{0} items stay in this chat editor. The first: {1}",
+  "{0} was not added in this chat editor and does not go along. It stays here.": "{0} was not added in this chat editor and does not go along. It stays here.",
+  "{0} items were not added in this chat editor and do not go along. They stay here. The first: {1}": "{0} items were not added in this chat editor and do not go along. They stay here. The first: {1}"
 }
