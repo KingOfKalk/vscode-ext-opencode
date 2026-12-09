@@ -438,6 +438,36 @@ describe('which path is a file in a workspace folder (SPEC-CHAT-12)', () => {
       expect(await inGit(whole, path.join(bare, 'config'), 'file')).toBe(true);
     });
 
+    it("a linked work tree's administrative folder (HEAD and commondir, no objects): one (security review 1, R2a)", async () => {
+      const admin = path.join(work, '.wt', 'feature');
+      mkdirSync(admin, { recursive: true });
+      writeFileSync(path.join(admin, 'HEAD'), 'ref: refs/heads/feature\n');
+      writeFileSync(path.join(admin, 'commondir'), '../..\n');
+      writeFileSync(path.join(admin, 'gitdir'), '/elsewhere/.git\n');
+      const resolver = new FileResolver({ folders: [work] });
+      expect(await inGit(resolver, path.join(admin, 'gitdir'), 'file')).toBe(true);
+      // HEAD alone, or commondir alone: not one.
+      rmSync(path.join(admin, 'commondir'));
+      expect(
+        await inGit(new FileResolver({ folders: [work] }), path.join(admin, 'gitdir'), 'file'),
+      ).toBe(false);
+    });
+
+    it('nested workspace folders: the folders above the inner one are checked too (security review 1, R2b)', async () => {
+      const bare = gitDirectory('x.git');
+      const inner = path.join(bare, 'sub');
+      mkdirSync(inner);
+      writeFileSync(path.join(inner, 'a.txt'), '');
+      // The inner folder first: the resolver finds the file there.
+      for (const folders of [
+        [inner, work],
+        [work, inner],
+      ]) {
+        const resolver = new FileResolver({ folders });
+        expect(await inGit(resolver, path.join(inner, 'a.txt'), 'file')).toBe(true);
+      }
+    });
+
     it('an lstat that fails otherwise than "not there": counted as one; each folder looked at once, all in the workspace', async () => {
       const fs = counting();
       const failing: FileSystem = {

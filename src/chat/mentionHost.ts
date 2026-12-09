@@ -27,17 +27,20 @@ export const HIDDEN_GLOBS = ['**/.*', '**/.*/**'];
 export const GIT_GLOBS = ['**/.git', '**/.git/**'];
 
 /**
- * Whether a change of this file may change the ignore rules: a `.gitignore`, or the `info/exclude`
- * of a repository in a `.git` folder (#220), a submodule's too (`.git/modules/<name>/info/exclude`,
- * #242). Rules the watcher does not report (`core.excludesFile`, a `.gitignore` above the workspace
- * folder, a Git directory outside the workspace or under another name, what `files.watcherExclude`
- * leaves out) are not seen; a "not ignored" expires instead (`NOT_IGNORED_ANSWER_TTL_MS`).
+ * Whether a change of this file may change the ignore rules: a `.gitignore`; any `info/exclude`
+ * (#220), so a submodule's (`.git/modules/<name>/info/exclude`) and that of a Git directory under
+ * another name (`.bare/info/exclude`) too (#242); and a `config` in a `.git` folder, which can set
+ * `core.excludesFile` (security review 1 of #242, R6). Rules the watcher does not report (the file
+ * `core.excludesFile` names, a `.gitignore` above the workspace folder, a Git directory outside the
+ * workspace, what `files.watcherExclude` leaves out) are not seen; a "not ignored" expires instead
+ * (`NOT_IGNORED_ANSWER_TTL_MS`).
  */
 export function isIgnoreRulesFile(path: string): boolean {
   const parts = path.split(/[\\/]/);
   const name = parts.at(-1);
   if (name === '.gitignore') return true;
-  return name === 'exclude' && parts.at(-2) === 'info' && inGitFolder(parts.slice(0, -2).join('/'));
+  if (name === 'exclude') return parts.at(-2) === 'info';
+  return name === 'config' && inGitFolder(parts.slice(0, -1).join('/'));
 }
 
 /**
@@ -139,6 +142,19 @@ export class MentionService implements vscode.Disposable {
   search(query: string, signal: AbortSignal): Promise<MentionTarget[]> {
     this.watch();
     return this.index.search(query, signal);
+  }
+
+  /**
+   * Whether a picked file or folder would still be offered (security review 1 of #242, R1): the
+   * checks of `@` again before the pick goes through those of the `+`.
+   */
+  stillOffered(candidate: {
+    kind: 'file' | 'folder' | 'selection';
+    path: string;
+  }): Promise<boolean> {
+    // `@` offers no selections.
+    if (candidate.kind === 'selection') return Promise.resolve(false);
+    return this.index.stillOffered(candidate.kind, candidate.path).catch(() => false);
   }
 
   dispose(): void {

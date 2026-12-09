@@ -130,6 +130,17 @@ export const NOT_IGNORED_ANSWER_TTL_MS = 30_000;
 export const MAX_HIDDEN_FOLDER_ENTRIES = 100;
 
 /**
+ * One answer reads and asks Git about at most this many entries of hidden folders' listings in all
+ * (security review 1 of #242, R3); a hidden folder whose listing does not fit is not offered.
+ */
+export const MAX_LISTED_ENTRIES_PER_ANSWER = 1000;
+
+/** What one answer may still list of hidden folders' entries. */
+interface Budget {
+  left: number;
+}
+
+/**
  * At most this many hidden files the watcher saw come while the hidden listing was pending are
  * kept for it (#242); past it the hidden files stay incomplete (the finder fills in).
  */
@@ -892,6 +903,56 @@ interface KeptAnswer {
   until: number;
 }
 
+/**
+ * The hidden files the watcher saw come while the hidden listing was pending (#242), and the
+ * folders above them with how many of them each holds, so a delete event costs one lookup unless it
+ * names such a folder (security review 1, R5). `overflow`: more came than
+ * `MAX_CREATED_WHILE_LISTING`.
+ */
+interface PendingCreated {
+  paths: Set<string>;
+  folders: Map<string, number>;
+  overflow: boolean;
+}
+
+/** The folders above `path`, up to the file system root. */
+function foldersAbove(path: string): string[] {
+  const folders: string[] = [];
+  for (let dir = nodePath.dirname(path); ;) {
+    folders.push(dir);
+    const parent = nodePath.dirname(dir);
+    if (parent === dir) return folders;
+    dir = parent;
+  }
+}
+
+function addPending(pending: PendingCreated, path: string): void {
+  if (pending.paths.has(path)) return;
+  pending.paths.add(path);
+  for (const dir of foldersAbove(path))
+    pending.folders.set(dir, (pending.folders.get(dir) ?? 0) + 1);
+}
+
+function dropPending(pending: PendingCreated, path: string): void {
+  if (!pending.paths.delete(path)) return;
+  for (const dir of foldersAbove(path)) {
+    const left = (pending.folders.get(dir) ?? 0) - 1;
+    if (left > 0) pending.folders.set(dir, left);
+    else pending.folders.delete(dir);
+  }
+}
+
+/**
+ * A delete event while the hidden listing is pending: the path, or everything pending below it if
+ * it is a folder of them. One lookup unless it is such a folder.
+ */
+function deletePending(pending: PendingCreated, path: string): void {
+  dropPending(pending, path);
+  if (!pending.folders.has(path)) return;
+  const below = path.endsWith(nodePath.sep) ? path : `${path}${nodePath.sep}`;
+  for (const each of [...pending.paths]) if (each.startsWith(below)) dropPending(pending, each);
+}
+
 /** What a listing that took too long resolves to in `within`. */
 const LATE = Symbol('late');
 
@@ -970,7 +1031,7 @@ export class MentionIndex {
    * listing that started before them may lack (#242); they join it when it comes. `overflow`: more
    * than `MAX_CREATED_WHILE_LISTING` came, so the hidden files stay incomplete.
    */
-  private createdWhileListing: { paths: Set<string>; overflow: boolean } | undefined;
+  private createdWhileListing: PendingCreated | undefined;
   private building: Promise<void> | undefined;
   /** Raised on every reset, so a build that a reset overtook is dropped. */
   private generation = 0;
@@ -1167,7 +1228,7 @@ export class MentionIndex {
   private async listHidden(generation: number): Promise<void> {
     const room = this.max - this.listedVisible;
     if (room <= 0) return;
-    this.createdWhileListing = { paths: new Set(), overflow: false };
+    this.createdWhileListing = { paths: new Set(), folders: new Map(), overflow: false };
     const listing = this.host.listHidden(room + 1).catch(() => undefined);
     const take = (hidden: readonly string[] | undefined) => {
       if (generation !== this.generation) return;
@@ -1188,7 +1249,7 @@ export class MentionIndex {
   private fillHidden(
     hidden: readonly string[] | undefined,
     room: number,
-    created?: { paths: Set<string>; overflow: boolean },
+    created?: PendingCreated,
   ): void {
     let cut = hidden === undefined || hidden.length > room || created?.overflow === true;
     for (const path of [...(hidden ?? []), ...(created?.paths ?? [])]) {
@@ -1267,12 +1328,15 @@ export class MentionIndex {
     const allowed = this.allowed(path);
     if (!allowed) return;
     if (allowed.hidden && this.hiddenCapped && !this.createdWhileListing) return;
+    // Past the cap of the pending ones: no `stat` (security review 1 of #242, R4).
+    if (allowed.hidden && this.createdWhileListing && this.pendingFull(this.createdWhileListing)) {
+      return;
+    }
     if (!(await isFile().catch(() => false))) return;
     if (this.files.has(path)) return;
     if (allowed.hidden && this.createdWhileListing) {
       const pending = this.createdWhileListing;
-      if (pending.paths.size < MAX_CREATED_WHILE_LISTING) pending.paths.add(path);
-      else pending.overflow = true;
+      if (!this.pendingFull(pending)) addPending(pending, path);
       return;
     }
     if (allowed.hidden && this.hiddenCapped) return;
@@ -1283,6 +1347,16 @@ export class MentionIndex {
     if (allowed.hidden) this.hiddenFiles.add(path);
     this.count(path, 1);
     this.folderCache = undefined;
+  }
+
+  /**
+   * Whether `MAX_CREATED_WHILE_LISTING` hidden files are pending: then the next one only marks the
+   * overflow (the hidden files stay incomplete).
+   */
+  private pendingFull(pending: PendingCreated): boolean {
+    if (pending.paths.size < MAX_CREATED_WHILE_LISTING) return false;
+    pending.overflow = true;
+    return true;
   }
 
   /**
@@ -1317,13 +1391,7 @@ export class MentionIndex {
   deleted(path: string): void {
     if (!this.building) return;
     this.ignoreCache.delete(path);
-    const pending = this.createdWhileListing?.paths;
-    if (pending && pending.size > 0) {
-      const below = path.endsWith(nodePath.sep) ? path : `${path}${nodePath.sep}`;
-      for (const each of [...pending]) {
-        if (each === path || each.startsWith(below)) pending.delete(each);
-      }
-    }
+    if (this.createdWhileListing) deletePending(this.createdWhileListing, path);
     if (this.files.has(path)) {
       this.remove(path);
       return;
@@ -1452,15 +1520,20 @@ export class MentionIndex {
   /**
    * The paths of the entries of a hidden folder, each of which needs Git's "not ignored" for the
    * folder to be offered (#242: OpenCode sends their names); undefined (not offered) if the folder
-   * cannot be read, has more than `MAX_HIDDEN_FOLDER_ENTRIES` entries, or holds a `.git` (a nested
-   * repository, whose paths Git is not asked about).
+   * cannot be read, has more than `MAX_HIDDEN_FOLDER_ENTRIES` entries, holds a `.git` (a nested
+   * repository, whose paths Git is not asked about), or its entries do not fit in what `budget`
+   * (one answer's, `MAX_LISTED_ENTRIES_PER_ANSWER`) has left (security review 1 of #242, R3).
    */
-  private async listing(folder: string): Promise<string[] | undefined> {
+  private async listing(folder: string, budget: Budget): Promise<string[] | undefined> {
+    if (budget.left <= 0) return undefined;
     const names = await this.host.entries(folder, MAX_HIDDEN_FOLDER_ENTRIES).catch(() => undefined);
-    if (!names || names.length > MAX_HIDDEN_FOLDER_ENTRIES) return undefined;
+    if (!names || names.length > MAX_HIDDEN_FOLDER_ENTRIES || names.length > budget.left) {
+      return undefined;
+    }
     if (names.some((name) => name === '' || /[\\/]/.test(name) || inGitFolder(name))) {
       return undefined;
     }
+    budget.left -= names.length;
     return names.map((name) => nodePath.join(folder, name));
   }
 
@@ -1478,6 +1551,7 @@ export class MentionIndex {
     entries: readonly PathEntry[],
     max: number,
     signal: AbortSignal,
+    budget: Budget,
   ): Promise<PathEntry[]> {
     const kept: PathEntry[] = [];
     const check = this.host.checker();
@@ -1496,24 +1570,31 @@ export class MentionIndex {
         found === undefined || this.refusedTarget(found) ? undefined : found,
       );
       const hidden = shown.map((found) => found !== undefined && this.hiddenFound(found));
-      // A hidden folder: the entries of its listing, which OpenCode sends (#242).
-      const listings = await Promise.all(
-        slice.map((entry, index) => {
-          const found = shown[index];
-          return found !== undefined && hidden[index] === true && entry.kind === 'folder'
-            ? this.listing(found.target)
-            : Promise.resolve([]);
-        }),
+      const own = await this.ignoreAnswers(
+        shown.flatMap((found) => (found === undefined ? [] : ignoreCheckPaths(found))),
       );
       if (signal.aborted) return [];
-      const statusOf = await this.ignoreAnswers(
-        shown.flatMap((found, index) =>
-          found === undefined || listings[index] === undefined
-            ? []
-            : [...ignoreCheckPaths(found), ...(listings[index] ?? [])],
-        ),
-      );
+      // A hidden folder that passed itself: the entries of its listing, which OpenCode sends
+      // (#242), within the answer's budget; read and asked only then (security review 1, R3).
+      // One after the other, so the budget decides which are read.
+      const listings: (string[] | undefined)[] = [];
+      for (const [index, entry] of slice.entries()) {
+        const found = shown[index];
+        if (found === undefined || hidden[index] !== true || entry.kind !== 'folder') {
+          listings.push([]);
+        } else if (!passesIgnoreRules(found, true, own)) {
+          listings.push(undefined);
+        } else {
+          listings.push(await this.listing(found.target, budget));
+          if (signal.aborted) return [];
+        }
+      }
       if (signal.aborted) return [];
+      const listed = listings.flatMap((listing) => listing ?? []);
+      const ofListed = listed.length > 0 ? await this.ignoreAnswers(listed) : own;
+      if (signal.aborted) return [];
+      const inListing = new Set(listed);
+      const statusOf = (path: string) => (inListing.has(path) ? ofListed(path) : own(path));
       slice.forEach((entry, index) => {
         const found = shown[index];
         const listing = listings[index];
@@ -1544,6 +1625,7 @@ export class MentionIndex {
     found: readonly PathEntry[],
     wanted: number,
     signal: AbortSignal,
+    budget: Budget,
   ): Promise<PathEntry[]> {
     const pool = this.entries();
     if (found.length > 0) {
@@ -1556,7 +1638,7 @@ export class MentionIndex {
       }
     }
     let candidates = this.candidates(pool, query);
-    const files = await this.confined(candidates, wanted, signal);
+    const files = await this.confined(candidates, wanted, signal, budget);
     const tried = new Set(candidates.map((entry) => entry.path));
     let widened = false;
     for (let round = 1; round < MAX_HIDDEN_ROUNDS && files.length < wanted; round++) {
@@ -1571,7 +1653,7 @@ export class MentionIndex {
       );
       if (candidates.length === 0) break;
       for (const entry of candidates) tried.add(entry.path);
-      files.push(...(await this.confined(candidates, wanted - files.length, signal)));
+      files.push(...(await this.confined(candidates, wanted - files.length, signal, budget)));
       widened = true;
     }
     if (signal.aborted) return [];
@@ -1584,6 +1666,25 @@ export class MentionIndex {
           (entry) => entry.hidden,
         )
       : files;
+  }
+
+  /**
+   * Whether a file or folder an answer offered would be offered now (security review 1 of #242,
+   * R1): rules 1 to 5 again when it is picked, with a new resolver and a hidden folder's listing
+   * read again, so a change since the answer (an ignored entry put in the folder, a link turned to a
+   * Git directory) refuses the pick. Git's kept answers count as for a query.
+   */
+  async stillOffered(
+    kind: 'file' | 'folder',
+    path: string,
+    signal: AbortSignal = new AbortController().signal,
+  ): Promise<boolean> {
+    const allowed = this.allowed(path);
+    const label = this.labelOf(path);
+    if (!allowed || label === undefined || label === '') return false;
+    const entry: PathEntry = { kind, path, label, hidden: allowed.hidden };
+    const budget: Budget = { left: MAX_LISTED_ENTRIES_PER_ANSWER };
+    return (await this.confined([entry], 1, signal, budget)).length === 1;
   }
 
   /**
@@ -1602,13 +1703,15 @@ export class MentionIndex {
       MAX_MENTION_RESULTS,
     );
     const wanted = MAX_MENTION_RESULTS - Math.min(agents.length, MIN_GROUP_RESULTS);
+    // What the listings of hidden folders may cost this answer (security review 1 of #242, R3).
+    const budget: Budget = { left: MAX_LISTED_ENTRIES_PER_ANSWER };
     const askFinder = query !== '' && (this.capped || this.hiddenCapped);
     const fromFinder = askFinder ? await this.found(query, signal) : undefined;
     if (signal.aborted) return [];
     let files: PathEntry[];
     // Past the cap the finder alone answers, in its order (it gives no score).
-    if (this.capped && fromFinder) files = await this.confined(fromFinder, wanted, signal);
-    else files = await this.fromIndex(query, fromFinder ?? [], wanted, signal);
+    if (this.capped && fromFinder) files = await this.confined(fromFinder, wanted, signal, budget);
+    else files = await this.fromIndex(query, fromFinder ?? [], wanted, signal, budget);
     if (signal.aborted) return [];
     const taken = agents.slice(0, MAX_MENTION_RESULTS - files.length);
     return [

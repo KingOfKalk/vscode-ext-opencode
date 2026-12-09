@@ -26,6 +26,7 @@ import {
   MAX_HIDDEN_ROUNDS,
   MAX_INDEX_FILES,
   MAX_KEPT_ANSWERS,
+  MAX_LISTED_ENTRIES_PER_ANSWER,
   MAX_MENTION_CANDIDATES,
   MENTION_SEARCH_TIMEOUT_MS,
   type MentionAgent,
@@ -1382,6 +1383,87 @@ describe('MentionIndex (SPEC-CHAT-09, decision 4.1 a)', () => {
       await new Promise((resolve) => setTimeout(resolve, 0));
       expect(index.size).toBe(1 + MAX_CREATED_WHILE_LISTING);
       expect(index.hiddenIncomplete).toBe(true);
+    });
+
+    it(`hidden folders of 100 entries each, 0, 1, 10 and 11 of them: listings of ${String(MAX_LISTED_ENTRIES_PER_ANSWER)} entries per answer at most, the folder past it not offered (security review 1, R3)`, async () => {
+      const per = MAX_HIDDEN_FOLDER_ENTRIES;
+      const fits = MAX_LISTED_ENTRIES_PER_ANSWER / per;
+      for (const count of [0, 1, fits, fits + 1]) {
+        const names = Array.from({ length: per }, (_, n) => `e${String(n)}`);
+        const fake = fakeHost({
+          files: files(count, (n) => `.d${String(n).padStart(2, '0')}/a`),
+          entries: () => names,
+        });
+        const offered = labels(await search(new MentionIndex(fake.host), 'd'));
+        const folders = offered.filter((label) => label.endsWith('/'));
+        expect(folders).toHaveLength(Math.min(count, fits));
+        const listed = fake.ignoredAsked.flat().filter((path) => /\/e\d+$/.test(path));
+        expect(listed.length).toBeLessThanOrEqual(MAX_LISTED_ENTRIES_PER_ANSWER);
+        expect(fake.listedFolders.length).toBeLessThanOrEqual(fits);
+      }
+    });
+
+    it('an ignored hidden folder is not listed at all: Git is asked about the folder first (security review 1, R3)', async () => {
+      const fake = fakeHost({
+        files: ['.cache/a.bin', '.github/ci.yml'],
+        ignored: new Set([at('.cache'), at('.cache/a.bin')]),
+      });
+      expect(labels(await search(new MentionIndex(fake.host), ''))).toEqual([
+        '.github/',
+        '.github/ci.yml',
+      ]);
+      expect(fake.listedFolders).toEqual([at('.github')]);
+    });
+
+    it('50,000 hidden create events while the listing is pending: no stat past the cap (security review 1, R4)', async () => {
+      let deliver: (paths: string[]) => void = () => undefined;
+      const fake = fakeHost({
+        files: ['src/a.ts'],
+        listHidden: () =>
+          new Promise((resolve) => {
+            deliver = resolve;
+          }),
+      });
+      const index = new MentionIndex(fake.host, MAX_INDEX_FILES, INDEX_LIST_TIMEOUT_MS, {
+        hiddenListTimeoutMs: 20,
+      });
+      await search(index, '');
+      const isFile = vi.fn(() => Promise.resolve(true));
+      for (let n = 0; n < 50_000; n++) await index.created(at(`.c/f${String(n)}`), isFile);
+      expect(isFile).toHaveBeenCalledTimes(MAX_CREATED_WHILE_LISTING);
+      deliver([]);
+      await new Promise((resolve) => setTimeout(resolve, 0));
+      expect(index.size).toBe(1 + MAX_CREATED_WHILE_LISTING);
+      expect(index.hiddenIncomplete).toBe(true);
+    });
+
+    it(`500,000 delete events while ${String(MAX_CREATED_WHILE_LISTING)} hidden files are pending: one lookup each, a pending folder still drops what is below it (security review 1, R5)`, async () => {
+      let deliver: (paths: string[]) => void = () => undefined;
+      const fake = fakeHost({
+        files: ['src/a.ts'],
+        listHidden: () =>
+          new Promise((resolve) => {
+            deliver = resolve;
+          }),
+      });
+      const index = new MentionIndex(fake.host, MAX_INDEX_FILES, INDEX_LIST_TIMEOUT_MS, {
+        hiddenListTimeoutMs: 20,
+      });
+      await search(index, '');
+      const yes = () => Promise.resolve(true);
+      for (let n = 0; n < MAX_CREATED_WHILE_LISTING - 1; n++) {
+        await index.created(at(`.c/deep/er/f${String(n)}`), yes);
+      }
+      await index.created(at('.d/keep'), yes);
+      const started = performance.now();
+      for (let n = 0; n < 500_000; n++) index.deleted(at(`other/g${String(n)}`));
+      expect(performance.now() - started).toBeLessThan(2000);
+      // The folder of 999 pending files goes with them; the other one stays.
+      index.deleted(at('.c'));
+      deliver([]);
+      await new Promise((resolve) => setTimeout(resolve, 0));
+      expect(index.size).toBe(2);
+      expect(labels(await search(index, 'keep'))).toEqual(['.d/keep']);
     });
   });
 
