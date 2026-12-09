@@ -341,7 +341,9 @@ describe('the task result (SPEC-CHG-10, #235)', () => {
       ).toContain('Changed again after this task');
       const discard = within(item).getByRole('button', { name: 'Discard' });
       expect(discard.dataset.ocState).toBe('task-only');
-      expect(discard.title).toBe('Discard only this task’s changes; the later change stays');
+      expect(discard.title).toBe(
+        'Discard takes out only this task’s changes; if they no longer apply, it asks first',
+      );
       expect(discard.getAttribute('aria-disabled')).toBeNull();
       // The row's Accept posts as before: the host asks first.
       await click(within(item).getByRole('button', { name: 'Accept' }));
@@ -365,6 +367,27 @@ describe('the task result (SPEC-CHG-10, #235)', () => {
       expect(marks()).toHaveLength(50);
       expect(byID('chat.task-note').map((one) => one.dataset.ocState)).toEqual(['again', 'more']);
       expect(byID('chat.task-note')[0]?.textContent).toMatch(/^1,000 files changed again/);
+    });
+
+    it('review 1, M2: an accepted or discarded row shows no mark; the accepted one keeps its Discard tooltip', async () => {
+      await show(
+        task({
+          files: [
+            row('src/a.ts', { changedAgain: true, state: 'accepted' }),
+            row('src/b.ts', { changedAgain: true, state: 'discarded' }),
+            row('src/c.ts', { changedAgain: true }),
+          ],
+          unresolved: 1,
+          changedAgain: 1,
+        }),
+      );
+      expect(marks()).toEqual(['Changed again after this task']);
+      expect(byID('chat.change-discard').map((one) => one.dataset.ocState)).toEqual([
+        'task-only',
+        'discarded',
+        'task-only',
+      ]);
+      expect(byID('chat.task-note')[0]?.textContent).toMatch(/^1 file changed again/);
     });
 
     it('a discarded or busy row keeps its own Discard state; a reverted task shows no note', async () => {
@@ -396,7 +419,7 @@ describe('the task result (SPEC-CHG-10, #235)', () => {
       await show(task({ files: [row('src/a.ts', { changedAgain: true })], changedAgain: 2 }), 'de');
       expect(marks()).toEqual(['Nach dieser Aufgabe erneut geändert']);
       expect(byID('chat.change-discard')[0]?.title).toBe(
-        'Nur die Änderungen dieser Aufgabe verwerfen; die spätere Änderung bleibt',
+        'Verwerfen nimmt nur die Änderungen dieser Aufgabe heraus; passen sie nicht mehr, fragt es zuerst',
       );
       expect(byID('chat.task-note')[0]?.textContent).toMatch(
         /^2 Dateien wurden nach dieser Aufgabe/,

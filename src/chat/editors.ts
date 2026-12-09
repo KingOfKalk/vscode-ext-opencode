@@ -409,7 +409,7 @@ export interface TaskResultSource {
   discardAll(sessionID: string, from: string, to?: string): Promise<void>;
   /**
    * The row Accept of a change (#286): `accept` at once, unless its path changed again after its
-   * task, which a modal asks about first (Open Diff, Accept Anyway, Cancel).
+   * task, which a modal asks about first (Open diff, Accept anyway, Cancel); `cancel` without one.
    */
   askAccept?(sessionID: string, turn: string, path: string): Promise<AcceptAnswer>;
   onDidChange(listener: (sessionID: string, key?: string) => void): { dispose(): void };
@@ -1961,7 +1961,7 @@ export class ChatEditors implements vscode.Disposable {
     const { reviewActions, tasks } = this.deps;
     if (!reviewActions || !change) return;
     // #286: a path that changed again after its task: a modal names the later change first, with
-    // Open Diff (the file before the task against the file now) and Accept Anyway.
+    // Open diff (the file before this row's changes against the file now) and Accept anyway.
     if (action === 'accept' && tasks?.askAccept) {
       const answer = await tasks.askAccept(change.sessionID, change.turn, change.path);
       if (answer === 'openDiff') {

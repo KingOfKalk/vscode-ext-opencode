@@ -3875,17 +3875,20 @@ const taskResult: Fixture = {
       },
     },
     {
-      label: 'files that changed again after the task: marked, Discard of the task only, the note',
+      label:
+        'files that changed again after the task: marked while open, Discard of the task only, the note',
       message: init({
         messages: taskTurns({
           files: CHANGED_FILES.map((file, index) =>
             index < 2 ? { ...file, changedAgain: true as const } : file,
           ),
-          changedAgain: 2,
+          // The note counts the open one only (#286 review 1, M2): the second is accepted.
+          changedAgain: 1,
         }),
       }),
       shows: async (page) => {
-        await expect(page.locator('[data-oc-id="chat.change-again"]')).toHaveCount(2);
+        // The accepted one shows no mark; both keep the Discard of the task only.
+        await expect(page.locator('[data-oc-id="chat.change-again"]')).toHaveCount(1);
         await expect(
           page.locator('[data-oc-id="chat.change-discard"][data-oc-state="task-only"]'),
         ).toHaveCount(2);

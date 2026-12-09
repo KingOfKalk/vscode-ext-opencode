@@ -10,6 +10,7 @@ import { MAX_VIEW_CHANGES, type ViewChange } from '../../src/chat/protocol';
 import type { ReviewMode } from '../../src/permissions/modes';
 import type { Change, TurnChanges } from '../../src/review/manager';
 import {
+  MAX_AGAIN_PATHS,
   MAX_REVIEW_TASKS,
   REVIEW_KEY,
   ReviewStates,
@@ -26,7 +27,12 @@ import {
   TaskResults,
 } from '../../src/review/summary';
 import { type Message, type SessionRecord, turnsOf } from '../../src/store/model';
-import { type Flag, type IndexedTurn, type StoreChange } from '../../src/store/state';
+import {
+  type Flag,
+  type IndexedTurn,
+  MAX_INDEXED_PATHS,
+  type StoreChange,
+} from '../../src/store/state';
 import { UNKNOWN_TURN } from '../../src/store/store';
 
 const RANGE = '\u0001';
@@ -178,6 +184,7 @@ function fakeReview(store: FakeStore) {
     wholeChanges: (_sessionID: string, key: string) => Promise.resolve(cached.get(key)?.changes),
     listed: (_sessionID: string, key: string) => Promise.resolve(cached.get(key)?.changes),
     nameNow: vi.fn(() => Promise.resolve()),
+    running: vi.fn<(sessionID: string, turn: string) => boolean>(() => false),
     onDidChange(listener: (sessionID: string, turn: string) => void) {
       listeners.add(listener);
       return { dispose: () => listeners.delete(listener) };
@@ -214,6 +221,8 @@ function setup(
     confirm?: boolean;
     busy?: boolean;
     choice?: string;
+    /** No modal to ask with (`choose` left out). */
+    noChoose?: boolean;
   } = {},
 ) {
   const store = new FakeStore();
@@ -252,10 +261,14 @@ function setup(
       asked.push({ message, detail, action });
       return Promise.resolve(options.confirm ?? true);
     },
-    choose: (message, detail, actions) => {
-      chosen.push({ message, detail, actions: [...actions] });
-      return Promise.resolve(options.choice);
-    },
+    ...(options.noChoose === true
+      ? {}
+      : {
+          choose: (message: string, detail: string, actions: readonly string[]) => {
+            chosen.push({ message, detail, actions: [...actions] });
+            return Promise.resolve(options.choice);
+          },
+        }),
     treeBusy: () => options.busy ?? false,
     info: (message) => infos.push(message),
     log: { debug: vi.fn(), warn: vi.fn() },
@@ -1175,16 +1188,18 @@ describe('a listed path that changed again after the task (#286, probes-review P
 
     expect(await rowAccept(env, 'msg_u1', 'a.ts')).toBe('cancel');
     expect(env.chosen.map(({ message, actions }) => ({ message, actions }))).toEqual([
-      { message: 'a.ts changed again after this task.', actions: ['Open Diff', 'Accept Anyway'] },
+      { message: 'a.ts changed again after this task.', actions: ['Open diff', 'Accept anyway'] },
     ]);
-    expect(env.chosen[0]?.detail).toContain('Accept Anyway accepts it too.');
+    expect(env.chosen[0]?.detail).toBe(
+      'a.ts: a later change to it is not in this row’s diff. Accept anyway accepts it too. Open diff shows the file before this row’s changes against the file now, the later change included.',
+    );
     expect(env.summary.view('ses_a', placement).files[0]?.state).toBe('unreviewed');
   });
 
   it.each([
     [undefined, 'cancel', 'unreviewed'],
-    ['Open Diff', 'openDiff', 'unreviewed'],
-    ['Accept Anyway', 'accept', 'accepted'],
+    ['Open diff', 'openDiff', 'unreviewed'],
+    ['Accept anyway', 'accept', 'accepted'],
   ] as const)(
     'the modal of the row Accept: %s is %s, the row %s',
     async (choice, answer, state) => {
@@ -1192,12 +1207,20 @@ describe('a listed path that changed again after the task (#286, probes-review P
       expect(await rowAccept(env, 'msg_u1', 'a.ts')).toBe(answer);
       expect(env.chosen).toHaveLength(1);
       expect(env.summary.view('ses_a', placement).files[0]?.state).toBe(state);
-      // Only Accept Anyway resolves the task.
+      // Only Accept anyway resolves the task.
       expect(flagged(env.store)).toBe(state === 'unreviewed');
       // Accepted, it asks no more.
       if (state === 'accepted') {
         expect(await env.summary.askAccept('ses_a', 'msg_u1', 'a.ts')).toBe('accept');
         expect(env.chosen).toHaveLength(1);
+        // The note counts open rows only (review 1, M2); the row keeps its flag for Discard.
+        const view = env.summary.view('ses_a', placement);
+        expect(view.changedAgain).toBeUndefined();
+        expect(view.files[0]?.changedAgain).toBe(true);
+        // The write that resolves the task keeps what changed again (I1).
+        expect(tasks(env.store).msg_u1).toMatchObject({ done: true, again: ['a.ts'] });
+      } else {
+        expect(env.summary.view('ses_a', placement).changedAgain).toBe(1);
       }
     },
   );
@@ -1244,7 +1267,8 @@ describe('a listed path that changed again after the task (#286, probes-review P
           : [
               count === 1
                 ? 'Accept all skipped 1 file that changed again after this task. Accept it on its row.'
-                : `Accept all skipped ${String(count)} files that changed again after this task. Accept each on its row.`,
+                : // Formatted (review 1, nit), not a raw 1000.
+                  'Accept all skipped 1,000 files that changed again after this task. Accept each on its row.',
             ],
       );
       expect(flagged(env.store)).toBe(count > 0);
@@ -1291,12 +1315,146 @@ describe('a listed path that changed again after the task (#286, probes-review P
     expect(env.chosen).toHaveLength(3);
   });
 
-  it('after a reload (no task seen ending here): no mark, the row Accept asks nothing (known limit)', async () => {
-    const metadata = { [REVIEW_KEY]: { tasks: { msg_u1: { at: 5 } } } };
-    const env = setup({ metadata });
-    env.review.set('ses_a', 'msg_u1', [change('a.ts')]);
-    await settle();
+  it.each([
+    ['a list of paths', ['a.ts'], ['a.ts']],
+    ['`true` (more than kept)', true, ['a.ts', 'b.ts']],
+    ['nothing', undefined, []],
+  ] as const)(
+    'after a reload, the record says what changed again (review 1, I1): %s marks %j, Accept all skips them, the row Accept asks',
+    async (_name, again, expected) => {
+      const record: Json =
+        again === undefined ? { at: 5 } : { at: 5, again: again === true ? true : [...again] };
+      const env = setup({ metadata: { [REVIEW_KEY]: { tasks: { msg_u1: record } } } });
+      env.review.set('ses_a', 'msg_u1', [change('a.ts'), change('b.ts')]);
+      await settle();
+      const view = env.summary.view('ses_a', placement);
+      expect(marked(view.files)).toEqual(expected);
+      expect(view.changedAgain).toBe(expected.length === 0 ? undefined : expected.length);
+      await env.summary.acceptAll('ses_a', 'msg_u1');
+      await settle();
+      expect(env.accepted.flat().map((one) => one.path)).toEqual(
+        ['a.ts', 'b.ts'].filter((path) => !new Set<string>(expected).has(path)),
+      );
+      expect(env.infos).toHaveLength(expected.length === 0 ? 0 : 1);
+      for (const path of expected) {
+        expect(await env.summary.askAccept('ses_a', 'msg_u1', path)).toBe('cancel');
+      }
+      expect(env.chosen).toHaveLength(expected.length);
+    },
+  );
+
+  it('in a second window (a record another window wrote, no task seen ending here): every listed row marked, Accept all skips them, the row Accept asks', async () => {
+    const env = setup();
+    env.review.set('ses_a', 'msg_u1', [change('a.ts'), change('b.ts')]);
     expect(marked(env.summary.view('ses_a', placement).files)).toEqual([]);
+    env.store.setMetadata('ses_a', {
+      [REVIEW_KEY]: { tasks: { msg_u1: { at: 5, again: true } } },
+    });
+    await settle();
+    const view = env.summary.view('ses_a', placement);
+    expect(marked(view.files)).toEqual(['a.ts', 'b.ts']);
+    expect(view.changedAgain).toBe(2);
+    await env.summary.acceptAll('ses_a', 'msg_u1');
+    await settle();
+    expect(env.accepted).toEqual([]);
+    expect(env.infos).toEqual([
+      'Accept all skipped 2 files that changed again after this task. Accept each on its row.',
+    ]);
+    expect(await rowAccept(env, 'msg_u1', 'a.ts')).toBe('cancel');
+    expect(env.chosen).toHaveLength(1);
+    expect(flagged(env.store)).toBe(true);
+  });
+
+  it.each([
+    [0, undefined],
+    [1, 'list'],
+    [MAX_AGAIN_PATHS, 'list'],
+    [MAX_AGAIN_PATHS + 1, true],
+  ] as const)(
+    'the record keeps %i later paths as %s (cap MAX_AGAIN_PATHS), and a reload marks from it',
+    async (count, kept) => {
+      const later = paths(count, 'l');
+      const first = await task(['l0.ts', 'a.ts'], [later]);
+      const again = tasks(first.store).msg_u1?.again;
+      if (kept === 'list') expect(again).toEqual(later);
+      else expect(again).toBe(kept);
+      // A reload: a new window reads the record alone.
+      const metadata = first.store.metadata('ses_a');
+      first.summary.dispose();
+      const env = setup({ metadata });
+      env.review.set('ses_a', 'msg_u1', [change('l0.ts'), change('a.ts')]);
+      await settle();
+      expect(marked(env.summary.view('ses_a', placement).files)).toEqual(
+        kept === undefined ? [] : kept === true ? ['l0.ts', 'a.ts'] : ['l0.ts'],
+      );
+    },
+  );
+
+  it('a result turn with more paths than the index keeps is recorded as `true`', async () => {
+    const env = await task(['a.ts'], [['x.ts']], {}, { more: 1 });
+    expect(tasks(env.store).msg_u1?.again).toBe(true);
+  });
+
+  it('later paths past MAX_INDEXED_PATHS are not kept one by one (review 1, M1): every listed path counts as changed again', async () => {
+    const env = await task(
+      ['z.ts', 'p0.ts'],
+      [paths(MAX_INDEXED_PATHS, 'p'), paths(MAX_INDEXED_PATHS, 'q')],
+    );
+    // z.ts is in no later turn, but the later paths past the cap are unknown.
+    expect(marked(env.summary.view('ses_a', placement).files)).toEqual(['z.ts', 'p0.ts']);
+    expect(tasks(env.store).msg_u1?.again).toBe(true);
+  });
+
+  it('the note counts only rows still open (review 1, M2): a discarded row leaves it, the row keeps its Discard flag', async () => {
+    const env = await task(['a.ts', 'b.ts'], [['a.ts', 'b.ts']]);
+    expect(env.summary.view('ses_a', placement).changedAgain).toBe(2);
+    await env.states.set('ses_a', 'msg_u1', 1, new Map([['a.ts', 'discarded' as const]]));
+    await settle();
+    const view = env.summary.view('ses_a', placement);
+    expect(view.changedAgain).toBe(1);
+    expect(marked(view.files)).toEqual(['a.ts', 'b.ts']);
+  });
+
+  it.each([
+    ['binary', { binary: true }, false],
+    ['truncated', { truncated: true }, false],
+    ['without content before (the whole read)', undefined, true],
+  ] as const)(
+    'a %s row: the modal offers Accept anyway only (review 1, M3)',
+    async (_name, extra, wholeOnly) => {
+      const env = await task(['a.ts'], [['a.ts']], { choice: 'Open diff' });
+      if (extra) env.review.set('ses_a', 'msg_u1', [change('a.ts', extra)]);
+      if (wholeOnly) {
+        env.review.wholeChanges = () => Promise.resolve([change('a.ts', { noBefore: true })]);
+      }
+      // A stale "Open diff" answer is no Open diff here.
+      expect(await env.summary.askAccept('ses_a', 'msg_u1', 'a.ts')).toBe('cancel');
+      expect(env.chosen.map(({ actions }) => actions)).toEqual([['Accept anyway']]);
+      expect(env.chosen[0]?.detail).toBe(
+        'a.ts: a later change to it is not in this row’s diff. Accept anyway accepts it too.',
+      );
+    },
+  );
+
+  it('the modal names the file, its detail the whole path (review 1, nit)', async () => {
+    const env = await task(['src/deep/a.ts'], [['src/deep/a.ts']]);
+    expect(await env.summary.askAccept('ses_a', 'msg_u1', 'src/deep/a.ts')).toBe('cancel');
+    expect(env.chosen[0]?.message).toBe('a.ts changed again after this task.');
+    expect(env.chosen[0]?.detail.startsWith('src/deep/a.ts: a later change')).toBe(true);
+  });
+
+  it('without a modal to ask, the row Accept of a changed-again row accepts nothing (fail closed)', async () => {
+    const env = await task(['a.ts', 'b.ts'], [['a.ts']], { noChoose: true });
+    expect(await rowAccept(env, 'msg_u1', 'a.ts')).toBe('cancel');
+    expect(env.summary.view('ses_a', placement).files[0]?.state).toBe('unreviewed');
+    expect(await env.summary.askAccept('ses_a', 'msg_u1', 'b.ts')).toBe('accept');
+  });
+
+  it('a turn that still runs: no modal (Accept itself waits for its end)', async () => {
+    const env = await task(['a.ts'], [['a.ts']]);
+    env.review.running.mockReturnValue(true);
     expect(await env.summary.askAccept('ses_a', 'msg_u1', 'a.ts')).toBe('accept');
+    expect(env.chosen).toEqual([]);
+    expect(env.review.running).toHaveBeenCalledWith('ses_a', 'msg_u1');
   });
 });

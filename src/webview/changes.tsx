@@ -158,7 +158,7 @@ export function ReviewButtons({
           ? (strings.stopToDiscard ?? strings.discard)
           : strings.discard;
   // A task's row that changed again after the task (issue 286): Discard takes out only the task's
-  // changes, the later change stays; its tooltip says so.
+  // changes, and asks first where they no longer apply (review 1, M4); its tooltip says so.
   const taskOnly =
     blocked === undefined && change.changedAgain === true
       ? strings.task?.discardTaskOnly
@@ -234,8 +234,12 @@ function rowPieces(change: ViewChange, strings: ChangesStrings, language: string
           : undefined,
     size,
     counts,
-    // A task's row whose path changed again after the task (issue 286).
-    again: change.changedAgain === true ? strings.task?.changedAgain : undefined,
+    // A task's row whose path changed again after the task (issue 286), while it is open: Accept
+    // anyway or Discard resolves it (review 1, M2; Discard's tooltip still says what it takes out).
+    again:
+      change.changedAgain === true && change.state === 'unreviewed'
+        ? strings.task?.changedAgain
+        : undefined,
     state: strings.states[change.state],
   };
 }

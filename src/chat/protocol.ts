@@ -820,10 +820,14 @@ export interface TaskResultStrings {
   changedAgain?: string;
   /**
    * "{0} changed again after this task. ...": the note under the rows when any is marked, {0} the
-   * count: Accept asks first, Accept all skips them, Discard takes out only the task's changes.
+   * count of rows still open: Accept asks first, Accept all skips them, Discard takes out only the
+   * task's changes (#286, review 1 M2, M4).
    */
   changedAgainNote?: Plural;
-  /** "Discard: only this task's changes; the later change stays": Discard of a marked row (#286). */
+  /**
+   * "Discard takes out only this task's changes; if they no longer apply, it asks first": the
+   * tooltip of Discard on a marked row (#286, review 1 M4).
+   */
   discardTaskOnly?: string;
 }
 
@@ -1876,9 +1880,9 @@ export interface ViewTaskResult {
   /** How many files of the task are not reviewed yet, also those past the rows. */
   unresolved: number;
   /**
-   * How many listed files changed again after the task (#286), also those past the rows: a root
-   * turn started by a subagent's result after `to` changed them, which no diff of the task shows
-   * (`probes-review` P13). Never set for none.
+   * How many listed files not reviewed yet changed again after the task (#286; review 1, M2), also
+   * those past the rows: a root turn started by a subagent's result after `to` changed them, which
+   * no diff of the task shows (`probes-review` P13). Never set for none.
    */
   changedAgain?: number;
   /** A staged revert took the task's first turn back (SPEC-CHG-07): shown dimmed, no review. */
@@ -1913,8 +1917,9 @@ export interface ViewChange {
   /** Larger than `opencode.diff.maxTextSizeKB`: no text diff (FR-CHG-18). */
   tooLarge?: true;
   /**
-   * A row of a task result whose path changed again after the task (#286): marked; its Accept asks
-   * first (the host), Accept all skips it, its Discard takes out only the task's changes. Only in
+   * A row of a task result whose path changed again after the task (#286): marked while not reviewed
+   * (review 1, M2); its Accept asks first (the host), Accept all skips it, its Discard takes out
+   * only the task's changes. Set on reviewed rows too (the Discard tooltip). Only in
    * `ViewTaskResult.files`.
    */
   changedAgain?: true;

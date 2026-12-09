@@ -12,10 +12,11 @@
 //   started by a subagent's result changed after `to` and that no diff lists are rows of their own
 //   (`unlisted`: Accept and Open file only). A listed path such a turn changed again (#286, P13: no
 //   range can end there) is marked `changedAgain`: Accept all never accepts it and says how many it
-//   skipped; the row Accept asks first in a modal (`askAccept`: Open Diff, Accept Anyway, Cancel).
+//   skipped; the row Accept asks first in a modal (`askAccept`: Open diff, Accept anyway, Cancel).
 // - Kept across reloads and windows (states.ts): `vscodeExt.review.tasks = {[from]: {to?, at,
-//   done?}}`, written at task end in both review modes, `done` with the write that resolves the
-//   last file (`finish`). At most `MAX_REVIEW_TASKS` per session.
+//   again?, done?}}`, written at task end in both review modes (`again`: the paths that changed
+//   again, at most `MAX_AGAIN_PATHS`, else `true`; #286 review 1, I1), `done` with the write that
+//   resolves the last file (`finish`). At most `MAX_REVIEW_TASKS` per session.
 // - Waiting for review (SPEC-CHG-06): in "Per task" the root has the `review` flag while a task of
 //   it is not done: not every file resolved (a task's file is resolved when its state under `from`
 //   is set, or every turn of the task that lists it has one; states.ts and the manager), not at or
@@ -43,9 +44,17 @@ import {
 import { plural } from '../plural';
 import type { ReviewMode } from '../permissions/modes';
 import { type HistoryTurn, type Message, type SessionRecord, turnsOf } from '../store/model';
-import { type Flag, type IndexedTurn, isBefore, isUnnamed, type StoreChange } from '../store/state';
+import {
+  type Flag,
+  type IndexedTurn,
+  isBefore,
+  isUnnamed,
+  MAX_INDEXED_PATHS,
+  type StoreChange,
+} from '../store/state';
 import type { Change, TaskLookup, TurnChanges } from './manager';
 import {
+  MAX_AGAIN_PATHS,
   MAX_REVIEW_TASKS,
   type ReviewState,
   reviewOf,
@@ -107,6 +116,8 @@ export interface SummaryReview {
   listed(sessionID: string, turn: string): Promise<readonly Change[] | undefined>;
   nameNow(sessionID: string): Promise<void>;
   onDidChange(listener: (sessionID: string, turn: string) => void): { dispose(): void };
+  /** Whether the turn still runs (its Accept waits for the end; the manager has it). */
+  running?(sessionID: string, turn: string): boolean;
 }
 
 /** Accept and Discard of 1..n changes (`ReviewActions` of discard.ts). */
@@ -175,6 +186,8 @@ export interface TaskRecord {
   to?: string;
   at: number;
   done?: true;
+  /** What changed again after it (#286; `StoredTask.again`). */
+  again?: true | readonly string[];
 }
 
 /** Where a task's result shows: the last assistant message of its turns in the history. */
@@ -402,7 +415,9 @@ export class TaskResults implements TaskLookup {
       if (turn.synthetic !== true) continue;
       if (turn.more > 0) laterUnknown = true;
       for (const path of turn.paths) {
-        later.add(path);
+        // Bounded (review 1, M1): past the cap, every listed path counts as changed again.
+        if (later.size < MAX_INDEXED_PATHS) later.add(path);
+        else if (!later.has(path)) laterUnknown = true;
         if (unlisted.size < MAX_VIEW_CHANGES) unlisted.add(path);
       }
     }
@@ -416,10 +431,13 @@ export class TaskResults implements TaskLookup {
     // flag, not even for a moment, and the notifier says "finished" (review 1, B1).
     if (!named) task.done = true;
     this.keepLive(rootID, task);
-    // Written in both modes.
+    // Written in both modes. `again` (#286, review 1, I1): what changed again, so that a reload or
+    // another window still marks the rows and asks; past `MAX_AGAIN_PATHS` paths, `true`.
     const patch: TaskPatch = { at };
     if (to !== undefined) patch.to = to;
     if (!named) patch.done = true;
+    const again = againRecord(task);
+    if (again !== undefined) patch.again = again;
     void this.deps.states.setTasks(rootID, new Map([[first.id, patch]])).catch((error: unknown) => {
       this.deps.log.warn(
         `Could not save a task result of session ${rootID}: ${error instanceof Error ? error.message : String(error)}`,
@@ -485,6 +503,8 @@ export class TaskResults implements TaskLookup {
       const record: TaskRecord = { from: task.from, at: task.at };
       if (task.to !== undefined) record.to = task.to;
       if (task.done) record.done = true;
+      const again = againRecord(task);
+      if (again !== undefined) record.again = again;
       tasks.set(task.from, record);
     }
     return [...tasks.values()];
@@ -504,56 +524,98 @@ export class TaskResults implements TaskLookup {
 
   /**
    * Whether a path the task's diff lists changed again after the task (#286): a root turn a
-   * subagent's result started after its last user turn named it, or named more paths than the index
-   * keeps. Only for tasks this window saw end (like `unlisted`).
+   * subagent's result started after its last user turn named it, or named more paths than are kept.
+   * From the task this window saw end, else from its record (review 1, I1: after a reload, in
+   * another window; `again: true` there counts every listed path, which over-marks, never under).
    */
   changedAgain(sessionID: string, key: string): (path: string) => boolean {
     const { turn, to } = splitRange(key);
-    const task = this.live.get(sessionID)?.get(turn);
-    return laterOf(task && task.to === to ? task : undefined);
+    return this.againOf(sessionID, { from: turn, ...(to === undefined ? {} : { to }) });
+  }
+
+  /** What changed again after the task `{from, to}`: its live task, else its record. */
+  private againOf(
+    sessionID: string,
+    task: { from: string; to?: string },
+  ): (path: string) => boolean {
+    const live = this.live.get(sessionID)?.get(task.from);
+    if (live && live.to === task.to) return laterOf(live);
+    const stored = this.reviewOf(sessionID).tasks[task.from];
+    if (!stored || stored.to !== task.to || stored.again === undefined) return () => false;
+    const again = stored.again;
+    if (again === true) return () => true;
+    const paths = new Set(again);
+    return (path) => paths.has(path);
   }
 
   /**
    * The row Accept of `path` under `turn` (a task's key, or a user turn of a task; #286): when the
-   * path changed again after that task, a modal names the later change first, with Open Diff and
-   * Accept Anyway; closing it is Cancel. `accept` at once for any other change.
+   * path changed again after that task, a modal names the later change first, with Open diff (left
+   * out where the row has no diff to open: binary, no content before; review 1, M3) and Accept
+   * anyway; closing it is Cancel. Without a modal to ask, nothing is accepted (fail closed). A turn
+   * that still runs, and any other change, `accept` at once (Accept itself waits for the turn).
    */
   async askAccept(sessionID: string, turn: string, path: string): Promise<AcceptAnswer> {
     const { choose, t } = this.deps;
-    if (!choose || !(await this.changedAgainFor(sessionID, turn, path))) return 'accept';
+    if (this.deps.review.running?.(sessionID, turn) === true) return 'accept';
+    const change = await this.changedAgainFor(sessionID, turn, path);
+    if (!change) return 'accept';
+    if (!choose) return 'cancel';
     const name = path.slice(path.lastIndexOf('/') + 1);
-    const openDiff = t('Open Diff');
-    const anyway = t('Accept Anyway');
+    const openDiff = t('Open diff');
+    const anyway = t('Accept anyway');
+    // Open diff only where the diff editor has both sides (review 1, M3): the whole read knows
+    // `noBefore`; the compact list does not.
+    const whole = (await this.deps.review.wholeChanges(sessionID, turn))?.find(
+      (one) => one.path === path,
+    );
+    const diffs = [change, whole].every(
+      (one) => one === undefined || (!one.binary && one.noBefore !== true && !one.truncated),
+    );
     this.deps.log.debug(
       `Accept of a file that changed again after its task in session ${sessionID}`,
     );
     const answer = await choose(
       t('{0} changed again after this task.', name),
-      t(
-        'A later change to it is not in this row’s diff. Accept Anyway accepts it too. Open Diff shows the file before the task against the file now, the later change included.',
-      ),
-      [openDiff, anyway],
+      [
+        t(
+          '{0}: a later change to it is not in this row’s diff. Accept anyway accepts it too.',
+          path,
+        ),
+        ...(diffs
+          ? [
+              t(
+                'Open diff shows the file before this row’s changes against the file now, the later change included.',
+              ),
+            ]
+          : []),
+      ].join(' '),
+      diffs ? [openDiff, anyway] : [anyway],
     );
-    return answer === anyway ? 'accept' : answer === openDiff ? 'openDiff' : 'cancel';
+    return answer === anyway ? 'accept' : diffs && answer === openDiff ? 'openDiff' : 'cancel';
   }
 
   /**
-   * Whether the row Accept of `path` under `turn` would accept a later change unseen: `turn` is the
-   * key of a task this window saw end, or a user turn inside one; the path changed again after it,
-   * the turn's list has it, and it is not reviewed yet.
+   * The change the row Accept of `path` under `turn` would accept with a later change unseen:
+   * `turn` is the key of a task of the session (seen ending here, or recorded), or a user turn
+   * inside one; the path changed again after it, the turn's list has it, and it is not reviewed.
    */
-  private async changedAgainFor(sessionID: string, turn: string, path: string): Promise<boolean> {
+  private async changedAgainFor(
+    sessionID: string,
+    turn: string,
+    path: string,
+  ): Promise<Change | undefined> {
     const { turn: first, to } = splitRange(turn);
-    const tasks = [...(this.live.get(sessionID)?.values() ?? [])].filter((task) => {
-      if (!laterOf(task)(path)) return false;
+    const tasks = this.tasksOf(sessionID).filter((task) => {
+      if (!this.againOf(sessionID, task)(path)) return false;
       if (to !== undefined) return task.from === first && task.to === to;
       // A user turn of the task: its own row's state resolves the task's path too.
       return !isBefore(first, task.from) && !isBefore(task.to ?? task.from, first);
     });
-    if (tasks.length === 0) return false;
-    if (this.deps.review.statesOf(sessionID, turn)(path) !== 'unreviewed') return false;
+    if (tasks.length === 0) return undefined;
+    if (this.deps.review.statesOf(sessionID, turn)(path) !== 'unreviewed') return undefined;
     const list = await this.deps.review.listed(sessionID, turn);
-    return list?.some((change) => change.path === path) === true;
+    return list?.find((change) => change.path === path);
   }
 
   /**
@@ -654,7 +716,8 @@ export class TaskResults implements TaskLookup {
     let changedAgain = 0;
     for (const change of all ?? result.files) {
       if (state(change.path) === 'unreviewed') unresolved++;
-      if (again(change.path)) changedAgain++;
+      // Only rows still open (review 1, M2): Accept anyway or Discard resolves the mark.
+      if (state(change.path) === 'unreviewed' && again(change.path)) changedAgain++;
     }
     for (const row of unlisted) if (row.state === 'unreviewed') unresolved++;
     result.unresolved = unresolved;
@@ -697,20 +760,23 @@ export class TaskResults implements TaskLookup {
     }
     if (skipped.length > 0) {
       const { t } = this.deps;
+      const language = this.deps.language ?? 'en';
+      // Formatted like the note's count (review 1, nit): 1,000 in English, 1.000 in German.
+      const count = skipped.length.toLocaleString(language);
       this.deps.info?.(
         plural(
           skipped.length,
           {
             one: t(
               'Accept all skipped {0} file that changed again after this task. Accept it on its row.',
-              skipped.length,
+              count,
             ),
             other: t(
               'Accept all skipped {0} files that changed again after this task. Accept each on its row.',
-              skipped.length,
+              count,
             ),
           },
-          this.deps.language ?? 'en',
+          language,
         ),
       );
     }
@@ -1089,12 +1155,14 @@ const recordOf = (from: string, stored: StoredTask): TaskRecord => {
   const record: TaskRecord = { from, at: stored.at };
   if (stored.to !== undefined) record.to = stored.to;
   if (stored.done) record.done = true;
+  if (stored.again !== undefined) record.again = stored.again;
   return record;
 };
 
 const patchOf = (task: TaskRecord): Exclude<TaskPatch, null> => {
   const patch: Exclude<TaskPatch, null> = { at: task.at };
   if (task.to !== undefined) patch.to = task.to;
+  if (task.again !== undefined) patch.again = task.again;
   return patch;
 };
 
@@ -1103,3 +1171,12 @@ const laterOf =
   (task: LiveTask | undefined) =>
   (path: string): boolean =>
     task !== undefined && (task.laterUnknown === true || task.later?.has(path) === true);
+
+/**
+ * A task's `again` for its record (#286, review 1, I1): the paths that changed again after it, or
+ * `true` past `MAX_AGAIN_PATHS` or when not all are known.
+ */
+const againRecord = (task: LiveTask): true | readonly string[] | undefined => {
+  if (task.laterUnknown === true || (task.later?.size ?? 0) > MAX_AGAIN_PATHS) return true;
+  return task.later && task.later.size > 0 ? [...task.later] : undefined;
+};
