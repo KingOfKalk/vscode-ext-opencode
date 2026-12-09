@@ -1685,6 +1685,41 @@ describe('history rendering', () => {
       );
     });
 
+    it('a sensitive name shows its badge, hidden from screen readers, and says it in words (#196)', async () => {
+      await show([
+        sent([
+          { kind: 'file', label: '.env', sensitive: true },
+          { kind: 'selection', label: 'keys/a.pem', start: 3, end: 10, sensitive: true },
+          { kind: 'file', label: 'src/a.ts' },
+          // Only `true` counts; an agent has no badge.
+          { kind: 'file', label: 'b.ts', sensitive: 'yes' },
+          { kind: 'agent', label: 'build', sensitive: true },
+        ]),
+      ]);
+      const items = within(list() as HTMLElement).getAllByRole('listitem');
+      expect(
+        items.map((item) => item.querySelector('[data-oc-id="chat.user-chip-spoken"]')?.textContent),
+      ).toEqual([
+        '.env, sensitive',
+        'keys/a.pem, lines 3 to 10, sensitive',
+        'src/a.ts',
+        'b.ts',
+        'subagent build',
+      ]);
+      const badges = items.map((item) =>
+        item.querySelector('[data-oc-id="chat.user-chip-badge"]'),
+      );
+      expect(badges.map((badge) => badge?.textContent ?? null)).toEqual([
+        'sensitive',
+        'sensitive',
+        null,
+        null,
+        null,
+      ]);
+      expect(badges[0]?.getAttribute('data-oc-state')).toBe('sensitive');
+      expect(badges[0]?.getAttribute('aria-hidden')).toBe('true');
+    });
+
     it('0: no `context`, an empty one or one without a chip shows no list', async () => {
       await show([sent(undefined, 'msg_a'), sent([], 'msg_b'), sent([{ kind: 'nope' }], 'msg_c')]);
       expect(list()).toBeNull();

@@ -469,6 +469,8 @@
   "Ignored by the ignore rules of the repository; sent because you added it.": "Ignored by the ignore rules of the repository; sent because you added it.",
   "unsaved": "unsaved",
   "Has unsaved changes: the text of its editor is sent, not the file on disk.": "Has unsaved changes: the text of its editor is sent, not the file on disk.",
+  "sensitive": "sensitive",
+  "May hold secrets, by its name. Sent because you added it.": "May hold secrets, by its name. Sent because you added it.",
   "Context added: {0}": "Context added: {0}",
   "{0} context items added": "{0} context items added",
   "{0} context": "{0} context",

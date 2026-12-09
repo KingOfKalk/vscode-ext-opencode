@@ -2745,7 +2745,8 @@ export const CONTEXT_CHIPS: ContextItem[] = [
   chip('src/build.ts'),
   chip('src', { kind: 'folder', label: 'src/' }),
   { kind: 'selection', uri: fileUri('src/my file.ts'), label: 'src/my file.ts', start: 3, end: 10 },
-  chip('.env', { ignored: true }),
+  chip('.env', { ignored: true, sensitive: true }),
+  chip('keys/server.pem', { sensitive: true }),
   chip('docs/Übersicht.md', { unsaved: true }),
   { kind: 'agent', name: 'explore', label: 'explore' },
 ];
@@ -2818,6 +2819,7 @@ export const SENT_CHIPS: ViewChip[] = [
   { kind: 'selection', label: 'src/my file.ts', start: 3, end: 10 },
   { kind: 'selection', label: 'docs/Übersicht.md', start: 7, end: 7 },
   { kind: 'folder', label: 'src/' },
+  { kind: 'file', label: '.env', sensitive: true },
   { kind: 'file', label: `src/${'deep/'.repeat(119)}x.ts` },
   { kind: 'agent', label: 'explore' },
 ];

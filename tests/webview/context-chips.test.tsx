@@ -553,6 +553,73 @@ describe('context chips (SPEC-CHAT-09, #168)', () => {
       expect(root.querySelector('ul, li')).toBeNull();
     });
 
+    it('a sensitive badge by the name: in the chip, in the accessible name, its hint once, with ignored too (#196)', async () => {
+      const env = { kind: 'file', uri: 'file:///work/.env', label: '.env' };
+      await host(
+        addContext([
+          { ...env, sensitive: true },
+          { ...env, uri: 'file:///work/.env.local', label: '.env.local', ignored: true, sensitive: true },
+          file(1),
+        ]),
+      );
+      const badges = chips().map((chip) =>
+        [...chip.querySelectorAll('[data-oc-id="chat.context-chip-badge"]')].map(
+          (badge) => `${badge.getAttribute('data-oc-state') ?? ''}:${badge.textContent ?? ''}`,
+        ),
+      );
+      expect(badges).toEqual([['sensitive:sensitive'], ['ignored:ignored', 'sensitive:sensitive'], []]);
+      expect(removeButtons().map((button) => button.getAttribute('aria-label'))).toEqual([
+        'Remove .env, sensitive',
+        'Remove .env.local, ignored, sensitive',
+        'Remove f1.ts',
+      ]);
+      const hint = 'May hold secrets, by its name. Sent because you added it.';
+      const described = removeButtons().map((button) =>
+        (button.getAttribute('aria-describedby') ?? '')
+          .split(' ')
+          .filter((id) => id !== '')
+          .map((id) => document.getElementById(id)?.textContent),
+      );
+      expect(described[0]).toEqual([hint]);
+      expect(described[1]).toEqual([
+        'Ignored by the ignore rules of the repository; sent because you added it.',
+        hint,
+      ]);
+      expect(described[2]).toEqual([]);
+      expect(chips()[0]?.querySelector('[data-oc-state="sensitive"]')?.getAttribute('title')).toBe(
+        hint,
+      );
+      // Once for the row, however many chips have it.
+      const hints = () =>
+        root.querySelectorAll('[data-oc-id="chat.context-chip-hint"][data-oc-state="sensitive"]');
+      expect(hints()).toHaveLength(1);
+    });
+
+    it('the sensitive hint: none without a sensitive chip (0), one for 1, one for 100', async () => {
+      const hints = () =>
+        root.querySelectorAll('[data-oc-id="chat.context-chip-hint"][data-oc-state="sensitive"]');
+      await host(addContext(files(3)));
+      expect(hints()).toHaveLength(0);
+      await host(addContext([{ ...file(50), sensitive: true }]));
+      expect(hints()).toHaveLength(1);
+      await host(
+        addContext(
+          Array.from({ length: MAX_CONTEXT_ITEMS }, (_, index) => ({
+            ...file(100 + index),
+            sensitive: true,
+          })),
+        ),
+      );
+      expect(chips()).toHaveLength(MAX_CONTEXT_ITEMS);
+      expect(root.querySelectorAll('[data-oc-state="sensitive"][data-oc-id="chat.context-chip-badge"]').length).toBeGreaterThan(90);
+      expect(hints()).toHaveLength(1);
+    });
+
+    it('says the sensitive badge in the announcement', async () => {
+      await host(addContext([{ kind: 'file', uri: 'file:///work/.env', label: '.env', sensitive: true }]));
+      expect(await said()).toContain('Context added: .env, sensitive');
+    });
+
     it('without a badge there is no explanation; an older host without the keys string: no description', async () => {
       stop?.();
       root.remove();
