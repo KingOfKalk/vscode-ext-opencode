@@ -142,11 +142,11 @@ Route presence was checked in the released 2.4.2 binary; semantics come from the
 | --- | --- | --- | --- |
 | `GET /api/info` | Version check, health | INST | |
 | `GET /api/event` (SSE) | All live updates | API | No replay; resync after reconnect. Events are `{id, created, type, data}` (`data.sessionID`); `server.connected` comes first, the heartbeat is the SSE comment `: heartbeat` every 15 s (2.4.1–2.4.3, `store` "reduces a full turn to the expected store state, and logs no prompt text") |
-| `GET/POST /api/session`, `GET/PATCH/DELETE /api/session/{sessionID}` | List, create, rename, metadata, delete | SES, API | List pages with `limit` and `cursor` (`cursor.next`). List filters by `parentID` (`?parentID=null`: root sessions only) in 2.4.1–2.4.3 (`baseline` "runs subagents as child sessions and lists them by parentID"). `PATCH` takes metadata up to 10 MB and the event and `GET` carry it whole (2.4.1–2.4.3, `probes-review` "P12 …") |
+| `GET/POST /api/session`, `GET/PATCH/DELETE /api/session/{sessionID}` | List, create, rename, metadata, delete | SES, API | List pages with `limit` and `cursor` (`cursor.next`). List filters by `parentID` (`?parentID=null`: root sessions only) in 2.4.1–2.4.3 (`baseline` "runs subagents as child sessions and lists them by parentID"); `?parentID=<id>` lists the direct children only, with `cursor {previous, next}` like the unfiltered list (`probes-subagents` "P1"). `DELETE` of a session also interrupts and deletes its descendants (`probes-subagents-depth` "P6"). `PATCH` takes metadata up to 10 MB and the event and `GET` carry it whole (2.4.1–2.4.3, `probes-review` "P12 …") |
 | `GET /api/session/active` | Running sessions | API, SES | `{data: {<sessionID>: {type: "running"}}}`; only executions of this process (`probes-instance` "do not see, stop or resume each other's turns, and both can run the same session") |
 | `GET /api/session/{sessionID}/message` | History, paged | API, CHAT | |
 | `POST /api/session/{sessionID}/prompt` | Send, queue (`delivery`) | CHAT | |
-| `GET/PATCH/DELETE /api/session/{sessionID}/inbox[/{inboxID}]` | Queued messages | CHAT | `PATCH` takes only `{delivery}`; steering one held item of an idle session sends all of them (SPEC-CHAT-05, -07) |
+| `GET/PATCH/DELETE /api/session/{sessionID}/inbox[/{inboxID}]` | Queued messages | CHAT | `PATCH` takes only `{delivery}`; steering one held item of an idle session sends all of them (SPEC-CHAT-05, -07). A subagent result is a `synthetic` item (`steer`) with `payload.metadata {source: "subagent", childID, agent, state}`; a prompt to a child is accepted while it is idle or working (`probes-subagents-results` "P3", "P4") |
 | `POST /api/session/{sessionID}/interrupt` | Cancel | CHAT, SUB | Does not stop children |
 | `POST /api/session/{sessionID}/command` | Slash commands | CHAT | `{name, text, files?, agents?, skills?, delivery?}` (SPEC-CHAT-08) |
 | `GET /api/command` | Slash command list | CHAT | `{name, description?}` only (SPEC-CHAT-08) |
@@ -190,7 +190,7 @@ Not used in v1: per-session instruction entries (not inherited by subagents, spi
 
 | ID | Item | Where |
 | --- | --- | --- |
-| OS-1 | Exact `Session.metadata` inheritance by child sessions in 2.4.x: SETTLED 2026-12-01, copied at child creation, never updated afterwards (2.4.1–2.4.3, `probes-session` "OS-1: ...") | Contract test, SPEC-PERM, SPEC-CHG-11 |
+| OS-1 | Exact `Session.metadata` inheritance by child sessions in 2.4.x: SETTLED 2026-12-01, copied at child creation, never updated afterwards (2.4.1–2.4.3, `probes-session` "OS-1: ..."); at depth 2 a grandchild copies the metadata its own parent has at that moment (`probes-subagents-depth` "P5") | Contract test, SPEC-PERM, SPEC-CHG-11 |
 | OS-2 | Whether a new prompt on an interrupted session releases the old execution claim cleanly in its own DB: SETTLED 2026-12-01, yes; after stdin EOF and after SIGKILL nothing resumes the old turn, pending permissions are gone, and a new prompt runs exactly once (2.4.1–2.4.3, `probes-session` "OS-2: ...") | Contract test, SPEC-INST-07 |
 | OS-3 | Error type for a terminal context overflow: SETTLED 2026-12-01, no own type; OpenCode compacts first (`session.compaction.started`, `.failed`), then fails with `provider.invalid-request` (status 400) (2.4.1–2.4.3, `probes-errors` "OS-3: ...") | SPEC-CHAT-16 |
 | OS-4 | Upstream issue for stdio/service claim conflict: out of scope for these specs | - |
