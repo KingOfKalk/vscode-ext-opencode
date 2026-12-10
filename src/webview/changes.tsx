@@ -259,9 +259,22 @@ export const SHOWN_SOURCES = 5;
 /** A row opens at most this many sources' diffs; Open diff and the subagent's chat show the rest. */
 export const SHOWN_SOURCE_DIFFS = 5;
 
-/** The name of a source of a task row (issue 303): "main session", the agent, "explore (deleted)". */
-export function sourceName(source: ViewChangeSource, strings: ChangesStrings): string {
+/**
+ * The name of a source of a task row (issue 303): "main session", the agent, "explore (deleted)",
+ * "2 more subagents" (descendants that are no source of the task).
+ */
+export function sourceName(
+  source: ViewChangeSource,
+  strings: ChangesStrings,
+  language: string,
+): string {
   const task = strings.task;
+  if (source.more !== undefined) {
+    const count = fmt.exact(source.more, language);
+    return task?.moreSubagents === undefined
+      ? count
+      : fmt.counted(task.moreSubagents, source.more, language, count);
+  }
   if (source.child === undefined) return task?.mainSession ?? '';
   const name = visibleText(source.name ?? task?.subagent ?? source.child);
   return source.deleted === true && task?.subagentDeleted !== undefined
@@ -277,7 +290,9 @@ export function changedBy(
 ): string | undefined {
   const text = strings.task?.changedBy;
   if (sources === undefined || sources.length === 0 || text === undefined) return undefined;
-  const names = sources.slice(0, SHOWN_SOURCES).map((source) => sourceName(source, strings));
+  const names = sources
+    .slice(0, SHOWN_SOURCES)
+    .map((source) => sourceName(source, strings, language));
   const more = sources.length - SHOWN_SOURCES;
   return format(
     text,
@@ -400,7 +415,11 @@ export function ChangeRow({
     </>
   );
   const diffs = (change.sources ?? [])
-    .filter((source) => source.deleted !== true)
+    // Only sources with a diff of the file: not deleted, not "N more subagents", not one no diff of
+    // which lists the file (review 1 of issue 303, N3).
+    .filter(
+      (source) => source.deleted !== true && source.more === undefined && source.noDiff !== true,
+    )
     .slice(0, SHOWN_SOURCE_DIFFS);
   return (
     <li
@@ -465,7 +484,7 @@ export function ChangeRow({
             class="oc-change-source"
           >
             <p {...elementProps('chat.change-source-name')} class="oc-note">
-              {sourceName(source, strings)}
+              {sourceName(source, strings, language)}
             </p>
             <DiffPanel
               turn={sourceKey(turn, source.child)}

@@ -822,11 +822,15 @@
   "from subagent {0} (under {1})": "from subagent {0} (under {1})",
   "Open the chat of subagent {0}": "Open the chat of subagent {0}",
   "No subagent of this chat has this request pending.": "No subagent of this chat has this request pending.",
-  "{0} by a subagent": "{0} by a subagent",
-  "{0} by subagents": "{0} by subagents",
+  "{0} file by subagents": "{0} file by subagents",
+  "{0} files by subagents": "{0} files by subagents",
   "{0}: {1} file": "{0}: {1} file",
   "{0}: {1} files": "{0}: {1} files",
   "{0} (deleted)": "{0} (deleted)",
   "main session": "main session",
-  "Changed by {0}": "Changed by {0}"
+  "Changed by {0}": "Changed by {0}",
+  "{0} more subagent": "{0} more subagent",
+  "{0} more subagents": "{0} more subagents",
+  "{0} is not discarded: the changes of the main session and its subagents to it overlap.": "{0} is not discarded: the changes of the main session and its subagents to it overlap.",
+  "The changes of a subagent of this task could not be read. Try again.": "The changes of a subagent of this task could not be read. Try again."
 }

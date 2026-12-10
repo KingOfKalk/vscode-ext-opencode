@@ -34,7 +34,11 @@
 //   reload and another window show their rows too. Their review states live in each subagent's
 //   own metadata (decision 2 of #17). A list this version cannot read whole is written back as it
 //   came (`otherSubagents`) and read as far as its entries have the shape; task ends of several
-//   windows join their lists by session (`mergeAgain`).
+//   windows join their lists by session (`mergeAgain`: one session's two ranges join to the widest,
+//   with `again: true`), and a raw list stays, with the sources it does not name added.
+//   `moreSubagents` and `moreFiles` (review 1 of #303, M2): the descendants with changes that are no
+//   source (past the cap, no user turn in the task) and their files, counted where not all are
+//   known. While set the task stays open; Accept all writes them as 0, which removes them.
 // - Task-level states (#293): `ranges: {[from + \u0001 + to]: {at, files}}`, the shape of a turn, for a
 //   write on a task's row (Accept, Discard, Accept all): its paths, in the same write as the
 //   states of the turns that list them. A task-level state decides the task's row for the whole
@@ -153,6 +157,12 @@ export interface StoredTask {
   subagents?: readonly StoredSource[];
   /** A `subagents` this version cannot read whole (#303), written back as it came. */
   otherSubagents?: unknown;
+  /**
+   * Descendants with changes that are no source (review 1 of #303, M2: past `MAX_TASK_SUBAGENTS`,
+   * no user turn in the task), and their files: the task stays open while set (0 removes them).
+   */
+  moreSubagents?: number;
+  moreFiles?: number;
   /** The record's other keys (a later version's), written back as they came. */
   rest?: Json;
 }
@@ -283,10 +293,32 @@ function readTasks(raw: Json, review: StoredReview): void {
       if (sources.length > 0) stored.subagents = sources;
       if (!isSourceList(task.subagents, sources)) stored.otherSubagents = task.subagents;
     }
-    const rest = restOf(task, ['to', 'at', 'done', 'again', 'subagents']);
+    // Review 1 of #303, M2: a count this version cannot read still keeps the task open.
+    const moreSubagents = countOf(task.moreSubagents);
+    if (moreSubagents !== undefined) stored.moreSubagents = moreSubagents;
+    const moreFiles = countOf(task.moreFiles);
+    if (moreFiles !== undefined) stored.moreFiles = moreFiles;
+    const rest = restOf(task, [
+      'to',
+      'at',
+      'done',
+      'again',
+      'subagents',
+      'moreSubagents',
+      'moreFiles',
+    ]);
     if (rest) stored.rest = rest;
     review.tasks[from] = stored;
   }
+}
+
+/**
+ * A count of a task record (review 1 of #303, M2): a whole number above 0; 0 or none: undefined;
+ * anything else counts as 1 (over-mark, never under-mark).
+ */
+function countOf(raw: unknown): number | undefined {
+  if (raw === undefined || raw === 0) return undefined;
+  return typeof raw === 'number' && Number.isSafeInteger(raw) && raw > 0 ? raw : 1;
 }
 
 /**
@@ -349,7 +381,17 @@ export function joinSources(
       joined.set(source.session, one);
       continue;
     }
-    if (was.from !== source.from || was.to !== source.to) continue;
+    if (was.from !== source.from || was.to !== source.to) {
+      // Two windows saw different ranges of one session (review 1 of #303, M9): the widest, the
+      // earliest `from` to the latest last turn; what is not in both is marked (over-mark).
+      const from = source.from < was.from ? source.from : was.from;
+      const lastOf = (one: StoredSource) => one.to ?? one.from;
+      const last = lastOf(source) > lastOf(was) ? lastOf(source) : lastOf(was);
+      const wide: StoredSource = { session: source.session, from, again: true };
+      if (last !== from) wide.to = last;
+      joined.set(source.session, wide);
+      continue;
+    }
     const again = joinAgain(was.again, source.again);
     if (again !== undefined) joined.set(source.session, { ...was, again });
   }
@@ -442,6 +484,17 @@ function combinePatches(earlier: Patch, later: Patch): Patch {
         ? joinSources(earlier.subagents, subagents)
         : subagents;
   if (sources !== undefined) out.subagents = sources;
+  // Review 1 of #303, M2: the counts of the later write, else the earlier one's; a task end joins.
+  for (const key of ['moreSubagents', 'moreFiles'] as const) {
+    const value =
+      later[key] === undefined
+        ? earlier[key]
+        : mergeAgain === true
+          ? Math.max(later[key], earlier[key] ?? 0)
+          : later[key];
+    if (value === undefined) delete out[key];
+    else out[key] = value;
+  }
   if (again === undefined) {
     if (earlier.again !== undefined) out.again = earlier.again;
     if (earlier.mergeAgain === true) out.mergeAgain = true;
@@ -506,16 +559,32 @@ const taskJson = (task: StoredTask): Json => {
   // A value this version cannot read goes back as it came (#295).
   if (task.otherAgain !== undefined) json.again = task.otherAgain;
   else if (task.again !== undefined) json.again = task.again === true ? true : [...task.again];
-  // #303: a list this version could not read whole goes back as it came.
-  if (task.otherSubagents !== undefined) json.subagents = task.otherSubagents;
-  else if (task.subagents !== undefined && task.subagents.length > 0) {
-    json.subagents = task.subagents.map((source) => {
-      const one: Json = { session: source.session, from: source.from };
-      if (source.to !== undefined) one.to = source.to;
-      if (source.again !== undefined) one.again = source.again === true ? true : [...source.again];
-      return one;
-    });
+  // #303: a list this version could not read whole goes back as it came, with the sources a task
+  // end added that it does not name (review 1 of #303, N5).
+  const sources = (task.subagents ?? []).map((source) => {
+    const one: Json = { session: source.session, from: source.from };
+    if (source.to !== undefined) one.to = source.to;
+    if (source.again !== undefined) one.again = source.again === true ? true : [...source.again];
+    return one;
+  });
+  if (task.otherSubagents !== undefined) {
+    const raw = task.otherSubagents;
+    if (Array.isArray(raw)) {
+      const named = new Set(
+        (raw as unknown[]).flatMap((entry) =>
+          isRecord(entry) && typeof entry.session === 'string' ? [entry.session] : [],
+        ),
+      );
+      json.subagents = [
+        ...(raw as Json[]),
+        ...sources.filter((one) => typeof one.session === 'string' && !named.has(one.session)),
+      ];
+    } else json.subagents = raw;
+  } else if (sources.length > 0) json.subagents = sources;
+  if (task.moreSubagents !== undefined && task.moreSubagents > 0) {
+    json.moreSubagents = task.moreSubagents;
   }
+  if (task.moreFiles !== undefined && task.moreFiles > 0) json.moreFiles = task.moreFiles;
   return json;
 };
 
@@ -572,14 +641,26 @@ function patchedTasks(
     // #303: the subagent sources. A task end of another window joins its list with the record's;
     // a write that names none keeps the record's (also a raw list this version cannot read).
     if (patch.subagents !== undefined) {
-      const sources =
-        patch.mergeAgain === true && sameTask
-          ? joinSources(was.subagents, patch.subagents)
-          : joinSources(patch.subagents, undefined);
+      const merge = patch.mergeAgain === true && sameTask;
+      const sources = merge
+        ? joinSources(was.subagents, patch.subagents)
+        : joinSources(patch.subagents, undefined);
       if (sources !== undefined) task.subagents = sources;
+      // A task end keeps a raw list of a later version (review 1 of #303, N5); `taskJson` adds to
+      // it the sources it does not name.
+      if (merge && was.otherSubagents !== undefined) task.otherSubagents = was.otherSubagents;
     } else if (sameTask) {
       if (was.subagents !== undefined) task.subagents = was.subagents;
       if (was.otherSubagents !== undefined) task.otherSubagents = was.otherSubagents;
+    }
+    // Review 1 of #303, M2: a write that names a count sets it (a task end joins, 0 removes it); one
+    // that names none keeps the record's.
+    for (const key of ['moreSubagents', 'moreFiles'] as const) {
+      const named = patch[key];
+      const kept = sameTask ? was[key] : undefined;
+      const value =
+        named === undefined ? kept : patch.mergeAgain === true ? Math.max(named, kept ?? 0) : named;
+      if (value !== undefined && value > 0) task[key] = value;
     }
     if (was?.rest) task.rest = was.rest;
     if (
@@ -590,7 +671,9 @@ function patchedTasks(
       Object.is(was.otherAgain, task.otherAgain) &&
       sameAgain(was.again, task.again) &&
       Object.is(was.otherSubagents, task.otherSubagents) &&
-      sameSources(was.subagents, task.subagents)
+      sameSources(was.subagents, task.subagents) &&
+      was.moreSubagents === task.moreSubagents &&
+      was.moreFiles === task.moreFiles
     )
       continue;
     next.set(from, task);

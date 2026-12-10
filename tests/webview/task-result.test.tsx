@@ -426,4 +426,122 @@ describe('the task result (SPEC-CHG-10, #235)', () => {
       );
     });
   });
+
+  describe("the subagents' changes (#303)", () => {
+    const sources = (count: number) => [
+      {},
+      ...Array.from({ length: count - 1 }, (_, i) => ({
+        child: `ses_c${String(i)}`,
+        name: `agent${String(i)}`,
+      })),
+    ];
+    const by = () => byID('chat.change-sources').map((one) => one.textContent);
+
+    it('"Changed by" with 0, 1, 5, 6 and 50 sources: up to 5 names, then "+N"', async () => {
+      const cases: [number, string | undefined][] = [
+        [0, undefined],
+        [1, 'Changed by main session'],
+        [5, 'Changed by main session, agent0, agent1, agent2, agent3'],
+        [6, 'Changed by main session, agent0, agent1, agent2, agent3 +1'],
+        [50, 'Changed by main session, agent0, agent1, agent2, agent3 +45'],
+      ];
+      for (const [count, text] of cases) {
+        await show(
+          task({ files: [row('src/a.ts', count === 0 ? {} : { sources: sources(count) })] }),
+        );
+        expect(by()).toEqual(text === undefined ? [] : [text]);
+        stop?.();
+        stop = undefined;
+        root.replaceChildren();
+      }
+    });
+
+    it('5 and 6 sources: a row opens at most 5 diffs; deleted, "N more subagents" and no-diff sources open none', async () => {
+      for (const [count, shown] of [
+        [5, 5],
+        [6, 5],
+      ] as const) {
+        await show(task({ files: [row('src/a.ts', { sources: sources(count) })] }));
+        await click(screen.getByRole('button', { name: /^src\/a\.ts, modified/ }));
+        expect(byID('chat.change-source')).toHaveLength(shown);
+        stop?.();
+        stop = undefined;
+        root.replaceChildren();
+      }
+      await show(
+        task({
+          files: [
+            row('src/a.ts', {
+              sources: [
+                { noDiff: true },
+                { child: 'ses_d', name: 'gone', deleted: true },
+                { more: 2 },
+                { child: 'ses_c', name: 'explore' },
+              ],
+            }),
+          ],
+        }),
+      );
+      expect(by()).toEqual(['Changed by main session, gone (deleted), 2 more subagents, explore']);
+      await click(screen.getByRole('button', { name: /^src\/a\.ts, modified/ }));
+      expect(byID('chat.change-source').map((one) => one.dataset.ocState)).toEqual(['child']);
+    });
+
+    it('50 subagent lines; a 10,000-character name stays one line of text; a deleted subagent with 0 files has no Open', async () => {
+      const long = 'x'.repeat(10_000);
+      await show(
+        task({
+          files: [row('src/a.ts', { sources: [{}, { child: 'ses_c0', name: long }] })],
+          subagents: [
+            { id: 'ses_c0', name: long, files: 1 },
+            ...Array.from({ length: 48 }, (_, i) => ({
+              id: `ses_c${String(i + 1)}`,
+              name: `agent${String(i + 1)}`,
+              files: 2,
+            })),
+            { id: 'ses_gone', name: 'gone', files: 0, deleted: true },
+          ],
+          bySubagents: 1,
+        }),
+      );
+      const lines = byID('chat.task-subagent');
+      expect(lines).toHaveLength(50);
+      expect(lines[0]?.textContent).toContain(`${long}: 1 file`);
+      expect(lines.at(-1)?.dataset.ocState).toBe('deleted');
+      expect(lines.at(-1)?.textContent).toBe('gone (deleted): 0 files');
+      expect(byID('chat.task-subagent-open')).toHaveLength(49);
+      expect(within(region()).getByRole('heading').textContent).toBe(
+        'Task result: 1 file changed, 1 to review (1 file by subagents)',
+      );
+    });
+
+    it('German: "Changed by", the subagent lines, "N more subagents" and the count by subagents', async () => {
+      await show(
+        task({
+          files: [
+            row('src/a.ts', { sources: [{}, { child: 'ses_c', name: 'explore' }, { more: 2 }] }),
+            row('src/b.ts', { sources: [{ child: 'ses_c', name: 'explore' }] }),
+          ],
+          unresolved: 2,
+          subagents: [
+            { id: 'ses_c', name: 'explore', files: 2 },
+            { id: 'ses_d', name: 'review', files: 0, deleted: true },
+          ],
+          bySubagents: 2,
+        }),
+        'de',
+      );
+      expect(by()).toEqual([
+        'Geändert von Hauptsitzung, explore, 2 weitere Subagenten',
+        'Geändert von explore',
+      ]);
+      expect(byID('chat.task-subagent').map((one) => one.textContent)).toEqual([
+        'explore: 2 DateienÖffnen',
+        'review (gelöscht): 0 Dateien',
+      ]);
+      expect(screen.getByRole('heading', { name: /^Ergebnis der Aufgabe/ }).textContent).toBe(
+        'Ergebnis der Aufgabe: 2 Dateien geändert, 2 zu prüfen (2 Dateien durch Subagenten)',
+      );
+    });
+  });
 });

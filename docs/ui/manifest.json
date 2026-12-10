@@ -739,7 +739,7 @@
       ]
     },
     "task-result-subagents.png": {
-      "state": "the result of a task whose subagents changed files: \"(3 by subagents)\", a line per subagent (one deleted since, without Open), who changed each row, and a row of the main session and a subagent open on both diffs",
+      "state": "the result of a task whose subagents changed files: \"(3 files by subagents)\", a line per subagent (one deleted since, without Open), who changed each row, and a row of the main session and a subagent open on both diffs",
       "ids": [
         "chat.change-source",
         "chat.change-source-name",

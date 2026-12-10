@@ -4040,7 +4040,7 @@ const taskResult: Fixture = {
         await expect(page.locator('[data-oc-id="chat.task-subagent"]')).toHaveCount(2);
         await expect(page.locator('[data-oc-id="chat.task-subagent-open"]')).toHaveCount(1);
         await expect(page.locator('[data-oc-id="chat.task-heading"]')).toContainText(
-          '(2 by subagents)',
+          '(2 files by subagents)',
         );
         await expect(page.locator('[data-oc-id="chat.change-sources"]')).toHaveCount(
           CHANGED_FILES.length + 1,

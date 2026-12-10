@@ -303,7 +303,7 @@ The files a turn changed, under the last message of its answer, below its status
 
 ![The result of a task of two user turns: its heading, Accept all, Discard all and Open all, its files, and a file a subagent's result changed after it with Open file and Accept only](ui/task-result.png)
 
-![The result of a task whose subagents changed files: "(3 by subagents)" in its heading, a line per subagent with Open (one deleted since, without), who changed each row, and a row of the main session and a subagent open on both diffs](ui/task-result-subagents.png)
+![The result of a task whose subagents changed files: "(3 files by subagents)" in its heading, a line per subagent with Open (one deleted since, without), who changed each row, and a row of the main session and a subagent open on both diffs](ui/task-result-subagents.png)
 
 | ID | Name | Where | What for | States |
 | --- | --- | --- | --- | --- |

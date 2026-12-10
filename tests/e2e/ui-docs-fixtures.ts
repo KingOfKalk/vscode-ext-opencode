@@ -1942,7 +1942,7 @@ export const TASK_RESULT: Step[] = [
 ];
 
 /**
- * A task whose subagents changed files (SPEC-CHG-10, #303): "(3 by subagents)" in the heading, a
+ * A task whose subagents changed files (SPEC-CHG-10, #303): "(3 files by subagents)" in the heading, a
  * line per subagent (one deleted since, without Open), who changed each row, and a row of the main
  * session and a subagent open on both diffs.
  */

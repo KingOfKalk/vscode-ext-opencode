@@ -338,7 +338,7 @@ export const IMAGES: Shot[] = [
   {
     name: 'task-result-subagents',
     state:
-      'the result of a task whose subagents changed files: "(3 by subagents)", a line per subagent (one deleted since, without Open), who changed each row, and a row of the main session and a subagent open on both diffs',
+      'the result of a task whose subagents changed files: "(3 files by subagents)", a line per subagent (one deleted since, without Open), who changed each row, and a row of the main session and a subagent open on both diffs',
     steps: states.TASK_RESULT_SUBAGENTS,
     scope: 'chat.task-result',
     height: 1400,

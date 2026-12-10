@@ -263,7 +263,8 @@ export type ViewConnectionState = ConnectionState | 'restricted';
  * `DiffMessage.source`, the `task` of `CommandMessage` (Open all), `CommandMessage.subagent` with
  * the action `openTaskSubagent`, `SOURCE_SEPARATOR`, and the strings
  * `bySubagents`, `subagentFiles`, `subagentDeleted`, `subagent`, `mainSession`, `changedBy`,
- * `openSubagent`, `openSubagentLabel` of `TaskResultStrings`; SPEC-CHG-10, FR-CHG-11). All optional:
+ * `openSubagent`, `openSubagentLabel`, `moreSubagents` of `TaskResultStrings`, `ViewChangeSource.more`
+ * and `noDiff`; SPEC-CHG-10, FR-CHG-11). All optional:
  * a webview shows the sources and the subagents' lines only where its host sent them and the
  * strings; an older webview shows a task result's rows without who changed them, and its Accept,
  * Discard and Open diff of a row act on the root's change alone (no `task` sent). A `source` or a
@@ -946,7 +947,8 @@ export interface TaskResultStrings {
    */
   discardTaskOnly?: string;
   /**
-   * "{0} by subagents": after the heading's count, {0} the files a subagent changed (#303). Never
+   * "{0} files by subagents": after the heading's count, {0} the files a subagent changed (#303,
+   * review 1 N2: the files, not the subagents, are counted). Never
    * set (an older host): no subagent's line either.
    */
   bySubagents?: Plural;
@@ -964,6 +966,11 @@ export interface TaskResultStrings {
   openSubagent?: string;
   /** "Open the chat of subagent {0}": the accessible name of that button (#303). */
   openSubagentLabel?: string;
+  /**
+   * "{0} more subagent" and "{0} more subagents": the source of a row whose file descendants changed
+   * that are no source of the task (`ViewChangeSource.more`; review 1 of #303, M2).
+   */
+  moreSubagents?: Plural;
 }
 
 /** The texts of the session's changes panel (SPEC-CHG-02 per session, FR-CHG-01; #254). */
@@ -2120,6 +2127,13 @@ export interface ViewChangeSource {
   name?: string;
   /** The subagent's session was deleted: it has no diff to show. */
   deleted?: true;
+  /**
+   * Not a subagent but this many descendants of the main session that are no source of the task
+   * (review 1 of #303, M2: past the cap, no user turn in it): no diff, no actions of their own.
+   */
+  more?: number;
+  /** This source has no diff of the file (review 1 of #303, N3): a row no diff of it lists. */
+  noDiff?: true;
 }
 
 /** A file of a task that no diff lists (`ViewTaskResult.unlisted`). */

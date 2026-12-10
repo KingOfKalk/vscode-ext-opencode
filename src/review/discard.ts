@@ -180,6 +180,8 @@ export interface ReviewActionsDeps {
     messages(id: string): readonly { id: string }[];
     /** The session or a subagent of it works. */
     treeBusy(id: string): boolean;
+    /** The sessions from `id` up to its root, `id` first (#303: the tree a discard checks). */
+    ancestry?(id: string): readonly string[];
   };
   /** The client while connected: the note goes through it. */
   client():
@@ -511,8 +513,59 @@ interface Discarded {
    * out too (review 2 of #279): discarded with it, nothing of its own written or put back.
    */
   also?: true;
+  /**
+   * A change of a path more than one session changed (#303): taken out by the one write of the
+   * entry named here, and put back only with it.
+   */
+  with?: Discarded;
   /** The step that puts the file back as it was before the discard; none: nothing to put back. */
   undo?: Step;
+}
+
+/** The file a clean step leaves (#303: the next change of a shared path is planned on it). */
+function afterStep(step: Step): DiskFile {
+  return step.kind === 'delete'
+    ? { state: 'missing' }
+    : { state: 'text', text: step.text, dirty: false };
+}
+
+/**
+ * One step from `now` to `end` for the clean steps of a shared path (#303), in their order; no
+ * step: nothing to write. Permission bits: those the last step sets, and those the first one's Undo
+ * sets again.
+ */
+function joinSteps(now: DiskFile, end: DiskFile, steps: readonly Step[]): Plan {
+  const [first] = steps;
+  if (!first) return { kind: 'clean' };
+  if (steps.length === 1) return { kind: 'clean', step: first };
+  const mode = steps.findLast((step) => step.mode !== undefined)?.mode;
+  const modeOf = mode === undefined ? {} : { mode };
+  if (now.state === 'text' && end.state === 'text') {
+    if (now.text === end.text) return { kind: 'clean' };
+    const undoMode = first.kind === 'edit' ? first.undoMode : undefined;
+    return checked({
+      kind: 'clean',
+      step: {
+        kind: 'edit',
+        expected: now.text,
+        text: end.text,
+        ...modeOf,
+        ...(undoMode === undefined ? {} : { undoMode }),
+      },
+    });
+  }
+  if (now.state === 'missing' && end.state === 'text') {
+    return { kind: 'clean', step: { kind: 'create', text: end.text, ...modeOf } };
+  }
+  if (now.state === 'text' && end.state === 'missing') {
+    const was = steps.find((step) => step.kind === 'delete')?.mode;
+    return {
+      kind: 'clean',
+      step: { kind: 'delete', expected: now.text, ...(was === undefined ? {} : { mode: was }) },
+    };
+  }
+  if (now.state === 'missing' && end.state === 'missing') return { kind: 'clean' };
+  return { kind: 'refused', reason: 'useRevert' };
 }
 
 /** The step that undoes `step`, from what the file was before it. */
@@ -692,10 +745,15 @@ export class ReviewActions {
     }
   }
 
-  /** Busy or not connected: nothing is read or written. */
+  /** The root of the session's tree (#303): a subagent's discard is one state with its root's. */
+  private rootOf(sessionID: string): string {
+    return this.deps.store.ancestry?.(sessionID).at(-1) ?? sessionID;
+  }
+
+  /** Busy (any session of the root's tree, #303) or not connected: nothing is read or written. */
   private refusal(sessionID: string, undo = false): string | undefined {
     const t = this.deps.t;
-    if (this.deps.store.treeBusy(sessionID)) {
+    if (this.deps.store.treeBusy(this.rootOf(sessionID))) {
       return undo
         ? t('Stop the agent first to undo the discard.')
         : t('Stop the agent first to discard.');
@@ -779,35 +837,194 @@ export class ReviewActions {
       }
       return found;
     };
-    for (const [index, change] of changes.entries()) {
+    // A path changed by more than one session (#303: a task row's main session and subagents) goes
+    // as one unit, all or nothing (review 1 of #303, B1 and M1); every other change on its own.
+    const owners = new Map<string, Set<string>>();
+    for (const change of changes) {
+      const set = owners.get(change.path) ?? new Set<string>();
+      set.add(ownerOf(sessionID, change));
+      owners.set(change.path, set);
+    }
+    const units: { path: string; refs: ChangeRef[]; shared: boolean }[] = [];
+    for (const change of changes) {
+      const shared = (owners.get(change.path)?.size ?? 0) > 1;
+      const last = units.at(-1);
+      if (shared && last?.shared && last.path === change.path) last.refs.push(change);
+      else units.push({ path: change.path, refs: [change], shared });
+    }
+    for (const [index, unit] of units.entries()) {
       const stop = this.refusal(sessionID);
       if (stop !== undefined) {
         problems.push(stop);
-        left?.push(...changes.slice(index).map((each) => each.path));
+        left?.push(...units.slice(index).map((each) => each.path));
         break;
       }
       const before = { done: done.length, problems: problems.length };
       try {
-        const resolve = await lookupOf(ownerOf(sessionID, change));
-        await this.discardOne(sessionID, change, resolve, done, problems, left !== undefined);
+        const [change] = unit.refs;
+        if (unit.shared) await this.discardShared(sessionID, unit.refs, lookupOf, done, problems);
+        else if (change) {
+          const resolve = await lookupOf(ownerOf(sessionID, change));
+          await this.discardOne(sessionID, change, resolve, done, problems, left !== undefined);
+        }
       } catch (error) {
         log.warn(
           `Discard in session ${sessionID} failed: ${error instanceof Error ? error.name : 'error'}`,
         );
-        problems.push(t('Could not write {0}.', nameOf(change.path)));
+        problems.push(t('Could not write {0}.', nameOf(unit.path)));
       }
       const taken = done
         .slice(before.done)
-        .some((each) => each.also !== true && each.path === change.path);
+        .some((each) => each.also !== true && each.path === unit.path);
       if (left && !taken) {
         // Not discarded: named in the batch's message, not warned of one by one.
         problems.splice(before.problems);
-        left.push(change.path);
+        left.push(unit.path);
       }
     }
     log.debug(
       `Discard in session ${sessionID}: ${String(done.length)} of ${String(changes.length)} files`,
     );
+  }
+
+  /**
+   * A path that more than one session changed (#303: the main session's and its subagents' changes
+   * of a task row, whose patches may overlap, P8): planned in memory, each change's reverse apply
+   * on the text the one before left (burst order), and written in one step only if every one comes
+   * out cleanly. One that conflicts or is refused leaves the file and every state as they are: no
+   * restore is offered, and the problem names the file (review 1 of #303, B1 and M1).
+   */
+  private async discardShared(
+    sessionID: string,
+    refs: readonly ChangeRef[],
+    lookupOf: (owner: string) => Promise<Lookup>,
+    done: Discarded[],
+    problems: string[],
+  ): Promise<void> {
+    const { source, files } = this.deps;
+    const t = this.deps.t;
+    const path = refs[0]?.path ?? '';
+    const name = nameOf(path);
+    const planned: {
+      change: ChangeRef;
+      owner: string;
+      state: ReviewState;
+      patches: ChangePatches;
+      resolve: Lookup;
+    }[] = [];
+    let file: string | undefined;
+    for (const change of refs) {
+      const owner = ownerOf(sessionID, change);
+      if (source.running(owner, change.turn)) continue;
+      const state = source.stateOf(owner, change.turn, path);
+      if (state === 'discarded') continue;
+      const patches = await source.patches(owner, change.turn, path);
+      if (!patches) {
+        problems.push(t('{0}: this change is no longer available.', name));
+        return;
+      }
+      const resolve = await lookupOf(owner);
+      const found = resolve ? await resolve(path) : undefined;
+      if (!found || (file !== undefined && found.file !== file)) {
+        problems.push(t('{0} is not in a workspace folder, so it is not discarded.', name));
+        return;
+      }
+      file = found.file;
+      planned.push({ change, owner, state, patches, resolve });
+    }
+    if (file === undefined) return;
+    const target = file;
+    const plan = (now: DiskFile): Plan | 'overlap' => {
+      const steps: Step[] = [];
+      let text = now;
+      for (const each of planned) {
+        const one = planDiscard(each.patches, text);
+        if (one.kind === 'refused') return one;
+        if (one.kind === 'conflict') return 'overlap';
+        if (one.step) {
+          steps.push(one.step);
+          text = afterStep(one.step);
+        }
+      }
+      return joinSteps(now, text, steps);
+    };
+    const was = await files.read(target);
+    const first = plan(was);
+    if (first === 'overlap') {
+      problems.push(
+        t(
+          '{0} is not discarded: the changes of the main session and its subagents to it overlap.',
+          name,
+        ),
+      );
+      return;
+    }
+    if (first.kind !== 'clean') {
+      if (first.kind === 'refused') problems.push(this.refusalText(first.reason, name));
+      return;
+    }
+    // Checked again right before the write: still idle, the same file, still what was read.
+    const again = this.refusal(sessionID);
+    if (again !== undefined) {
+      problems.push(again);
+      return;
+    }
+    for (const each of planned) {
+      const recheck = each.resolve ? await each.resolve(path) : undefined;
+      if (recheck?.file !== target) {
+        problems.push(t('{0} is not in a workspace folder, so it is not discarded.', name));
+        return;
+      }
+    }
+    const now = await files.read(target);
+    const second = plan(now);
+    if (second === 'overlap' || !sameStep(first, second)) {
+      problems.push(t('{0} changed while it was discarded. Nothing was written.', name));
+      return;
+    }
+    const entries: Discarded[] = planned.map(({ change, owner, state }) => {
+      const entry: Discarded = { turn: change.turn, path, file: target, state };
+      if (owner !== sessionID) entry.session = owner;
+      const before = source.statesBefore?.(owner, change.turn, path);
+      if (before) entry.before = before;
+      return entry;
+    });
+    // The entry that holds the write goes last: Undo, newest first, writes it before the others.
+    const holder = entries.at(-1);
+    const { step } = first;
+    if (step && holder) {
+      const outcome = await this.write(target, step);
+      if (outcome !== 'done' && outcome !== 'altered' && outcome !== 'modeLost') {
+        problems.push(this.writeText(outcome, name));
+        return;
+      }
+      let undo = undoOf(step, now);
+      if (outcome === 'modeLost') {
+        problems.push(t('{0} was written, but its permission bits could not be set.', name));
+      }
+      if (outcome === 'altered') {
+        problems.push(
+          t(
+            '{0} was saved, but saving changed it again (format on save, for example). Check the file.',
+            name,
+          ),
+        );
+        if (step.kind === 'edit') {
+          const later = await files.read(target);
+          undo =
+            later.state === 'text' && !later.dirty && undo?.kind === 'edit'
+              ? { ...undo, expected: later.text }
+              : undefined;
+        }
+      }
+      for (const entry of entries) {
+        entry.step = step;
+        if (outcome === 'altered') entry.altered = true;
+        if (entry !== holder) entry.with = holder;
+      }
+      if (undo) holder.undo = undo;
+    }
+    done.push(...entries);
   }
 
   /** One change of a burst: refused, asked, checked again, written; recorded in `done`. */
@@ -1044,14 +1261,17 @@ export class ReviewActions {
     for (const [owner, entries] of bySession(sessionID, done)) {
       if (owner !== sessionID) notes.push([owner, noteFor(entries)]);
     }
+    // A burst of a subagent's own chat: its root hears of it too (#303, review 1 M7).
+    const root = this.rootOf(sessionID);
+    if (!notes.some(([owner]) => owner === root)) notes.push([root, noteFor(done)]);
     const told = await Promise.all(notes.map(([owner, note]) => this.tell(owner, note)));
     return told.every(Boolean);
   }
 
-  /** The signature of the burst's session and of each subagent's whose changes it took out. */
+  /** The signature of the burst's session, its root's and each subagent's whose changes it took out. */
   private signatureOf(sessionID: string, done: readonly { session?: string }[]): string {
     return JSON.stringify(
-      [...bySession(sessionID, done).keys(), sessionID]
+      [...bySession(sessionID, done).keys(), sessionID, this.rootOf(sessionID)]
         .filter((owner, index, all) => all.indexOf(owner) === index)
         .map((owner) => [owner, this.signature(owner)]),
     );
@@ -1230,6 +1450,7 @@ export class ReviewActions {
       const lookups = new Map<string, Lookup>();
       const back: StateEntry[] = [];
       const restored: Discarded[] = [];
+      const kept = new Set<Discarded>();
       for (const each of [...done].reverse()) {
         const name = nameOf(each.path);
         const stop = this.refusal(sessionID, true);
@@ -1239,6 +1460,8 @@ export class ReviewActions {
         }
         const owner = ownerOf(sessionID, each);
         const session = owner === sessionID ? {} : { session: owner };
+        // A change of a shared path (#303) goes back with the write that took it out, or not at all.
+        if (each.with && !kept.has(each.with)) continue;
         if (!(await source.patches(owner, each.turn, each.path))) {
           problems.push(
             t('{0}: this change is no longer available, so Undo did not put it back.', name),
@@ -1276,7 +1499,10 @@ export class ReviewActions {
             problems.push(t('{0} was written, but its permission bits could not be set.', name));
           }
           restored.push(each);
+        } else if (each.with && restored.includes(each.with)) {
+          restored.push(each);
         }
+        kept.add(each);
         // As they were before the discard, one by one (a task's turns and its own state).
         if (each.before) {
           for (const one of each.before)
