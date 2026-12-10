@@ -396,6 +396,26 @@ export function chatStrings(t: Translate): ChatStrings {
       endedUnnamed: t('Subagent: {0}', '{0}'),
       trimmed: t('Open the subagent’s chat for the whole result'),
     },
+    // The "N agents" pill and the list of the running subagents (issue 301).
+    agents: {
+      count: {
+        one: t('{0} agent', '{0}'),
+        other: t('{0} agents', '{0}'),
+      },
+      waiting: {
+        one: t('{0} is waiting for you', '{0}'),
+        other: t('{0} are waiting for you', '{0}'),
+      },
+      hint: t('Show the running subagents of this chat'),
+      list: t('Running subagents'),
+      none: t('No subagents are working'),
+      more: t('and {0} more', '{0}'),
+      working: t('Working...'),
+      waitingStatus: t('Waiting for you'),
+      open: t('Open the chat of subagent {0}', '{0}'),
+      level: t('Level {0}', '{0}'),
+      unnamed: t('Subagent'),
+    },
     // The changed files under an answer and their diffs (SPEC-CHG-02, -03; #228).
     changes: {
       heading: t('Changed files ({0})', '{0}'),

@@ -173,7 +173,7 @@ const SUBAGENT_ICONS: Record<ViewSubagentStatus, string> = {
  * A duration in the one format of the chat editor (issue 203): "0.32 s" up to a minute, "1 min 7 s" up to
  * an hour, "1 h 3 min" beyond. An older host without the metrics strings has "0.32 s" only.
  */
-function seconds(ms: number, context: PartsContext): string {
+export function seconds(ms: number, context: Pick<PartsContext, 'strings' | 'language'>): string {
   const metrics = context.strings.metrics;
   if (metrics) return fmt.duration(ms, context.strings.seconds, metrics, context.language);
   let number: string;

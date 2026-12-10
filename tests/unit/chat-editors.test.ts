@@ -3964,6 +3964,168 @@ describe('ChatEditors', () => {
       expect(mock.panels).toHaveLength(0);
     });
 
+    describe('the list of the running subagents (opencode.subagent.openChild, SPEC-SUB-04, issue 301)', () => {
+      const openChild = (id: unknown, args: unknown) =>
+        mock.commands.get(COMMANDS.subagentOpenChild)?.(id, args);
+      const opened = () => mock.executed.filter(([command]) => command === COMMANDS.subagentOpen);
+
+      beforeEach(async () => {
+        await openers.open('ses_a');
+        panel().receive({ type: 'ready' });
+        mock.executed.length = 0;
+        mock.notifications.length = 0;
+      });
+
+      it('the view lists the running subagents of the chat, at their depth, and counts them', () => {
+        store.applyEvent(ev('session.execution.started', { sessionID: 'ses_c' }));
+        store.applyEvent(ev('session.execution.started', { sessionID: 'ses_g' }));
+        store.applyEvent(ev('session.execution.started', { sessionID: 'ses_x' }));
+        vi.advanceTimersByTime(PATCH_INTERVAL_MS);
+        const session = patches(panel()).at(-1)?.session;
+        expect(session?.subagents).toBe(2);
+        expect(session?.runningAgents?.rows).toMatchObject([
+          { id: 'ses_c', agent: 'explore', task: 'Look around', level: 1, status: 'working' },
+          { id: 'ses_g', task: 'Deeper', level: 2, status: 'working' },
+        ]);
+        // A subagent that ends leaves the list.
+        store.applyEvent(
+          ev('session.execution.interrupted', { sessionID: 'ses_c', reason: 'user' }),
+        );
+        vi.advanceTimersByTime(PATCH_INTERVAL_MS);
+        expect(
+          patches(panel())
+            .at(-1)
+            ?.session?.runningAgents?.rows.map((row) => row.id),
+        ).toEqual(['ses_g']);
+      });
+
+      it('the webview names the child only: the host opens it for the session of the chat', async () => {
+        panel().receive({
+          type: 'command',
+          command: COMMANDS.subagentOpenChild,
+          sessionID: 'ses_a',
+          child: 'ses_g',
+        });
+        await settle();
+        expect(mock.executed).toContainEqual([
+          COMMANDS.subagentOpenChild,
+          'ses_a',
+          { child: 'ses_g' },
+        ]);
+        // The registered command, as the mock runs it: `opencode.subagent.open` for the chat's session.
+        expect(await openChild('ses_a', { child: 'ses_g' })).toBe(false);
+        expect(opened()).toEqual([
+          [COMMANDS.subagentOpen, { sessionID: 'ses_a', childID: 'ses_g' }],
+        ]);
+        // Any other key of the arguments is never read.
+        await openChild('ses_a', { child: 'ses_c', childID: 'ses_x', sessionID: 'ses_b' });
+        expect(opened()[1]).toEqual([
+          COMMANDS.subagentOpen,
+          { sessionID: 'ses_a', childID: 'ses_c' },
+        ]);
+      });
+
+      it('a forged, unknown or foreign ID is dropped: nothing opens', async () => {
+        const post = (extra: Record<string, unknown>) =>
+          panel().receive({
+            type: 'command',
+            command: COMMANDS.subagentOpenChild,
+            sessionID: 'ses_a',
+            ...extra,
+          });
+        // Another tree's subagent, a main session, the chat's own session, an unknown ID, a call or a
+        // card in place of a child, and what is no session ID.
+        post({ child: 'ses_x' });
+        post({ child: 'ses_b' });
+        post({ child: 'ses_a' });
+        post({ child: 'ses_unknown' });
+        post({ child: 'ses_c', call: { message: 'msg_p', part: 'call_s' } });
+        post({ child: 'ses_c', card: 'per_1' });
+        post({ child: 7 });
+        post({ child: '' });
+        post({ child: 'ses_c/../ses_x' });
+        post({});
+        // Another editor's subagent: a chat editor of ses_c names ses_a's subagent ses_g only for
+        // the session it shows.
+        panel().receive({
+          type: 'command',
+          command: COMMANDS.subagentOpenChild,
+          sessionID: 'ses_b',
+          child: 'ses_c',
+        });
+        await settle();
+        expect(mock.executed).toEqual([]);
+        // Through the command itself, whoever calls it: the open command refuses what it must.
+        for (const args of [undefined, null, 'ses_c', { child: 5 }, {}, []]) {
+          expect(await openChild('ses_a', args), JSON.stringify(args)).toBe(false);
+        }
+        expect(opened()).toEqual([]);
+      });
+
+      it('the command with a foreign, own or main ID, past the webview check: the open command refuses it', async () => {
+        const open = (args: unknown) => mock.commands.get(COMMANDS.subagentOpen)?.(args);
+        const before = mock.panels.length;
+        // Another tree's subagent, a main session, the chat's own session, an unknown ID.
+        for (const child of ['ses_x', 'ses_b', 'ses_a', 'ses_unknown']) {
+          mock.executed.length = 0;
+          expect(await openChild('ses_a', { child }), child).toBe(false);
+          // The command passes the chat's own session and the ID on, nothing else...
+          expect(opened(), child).toEqual([
+            [COMMANDS.subagentOpen, { sessionID: 'ses_a', childID: child }],
+          ]);
+          // ...and the open command (the mock does not run it) checks the tree itself.
+          expect(await open(opened()[0]?.[1]), child).toBe(false);
+        }
+        expect(mock.panels).toHaveLength(before);
+        // A chat editor that is not open names nothing.
+        mock.executed.length = 0;
+        expect(await openChild('ses_unknown', { child: 'ses_c' })).toBe(false);
+        expect(opened()).toEqual([]);
+      });
+
+      it('a subagent that is deleted before the click opens nothing', async () => {
+        store.applyEvent(ev('session.deleted', { sessionID: 'ses_g' }));
+        panel().receive({
+          type: 'command',
+          command: COMMANDS.subagentOpenChild,
+          sessionID: 'ses_a',
+          child: 'ses_g',
+        });
+        await settle();
+        expect(mock.executed).toEqual([]);
+      });
+
+      it('"and N more" runs the Status Bar Quick Pick, and takes no child', async () => {
+        panel().receive({
+          type: 'command',
+          command: COMMANDS.sessionQuickPick,
+          sessionID: 'ses_a',
+        });
+        await settle();
+        expect(mock.executed).toContainEqual([COMMANDS.sessionQuickPick]);
+      });
+
+      it('opencode.subagents.show: the Quick Pick of the chat editor named, or the active one', async () => {
+        const show = (id?: unknown) => mock.commands.get(COMMANDS.subagentsShow)?.(id);
+        // Nothing works: it says so.
+        expect(await show('ses_a')).toBe(false);
+        expect(mock.notifications.map((note) => note.message)).toContain(
+          'No subagents are working',
+        );
+        store.applyEvent(ev('session.execution.started', { sessionID: 'ses_g' }));
+        mock.pick = (items) => items[0];
+        await show('ses_a');
+        expect(mock.executed).toContainEqual([
+          COMMANDS.subagentOpen,
+          { sessionID: 'ses_a', childID: 'ses_g' },
+        ]);
+        // A session without a chat editor: nothing.
+        mock.executed.length = 0;
+        expect(await show('ses_unknown')).toBe(false);
+        expect(mock.executed).toEqual([]);
+      });
+    });
+
     it('is restored after a reload like any chat editor, with its header', async () => {
       const restored = await mock.restorePanel('opencode.chat', {
         protocol: PROTOCOL,

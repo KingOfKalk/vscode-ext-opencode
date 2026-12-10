@@ -948,6 +948,48 @@ const FIXTURES: (HostMessage | (() => void))[] = [
   () => document.querySelector<HTMLElement>('[data-oc-id="chat.approval-picker"]')?.click(),
   // The review mode (SPEC-CHG-11): its list open on a mode.
   () => document.querySelector<HTMLElement>('[data-oc-id="chat.review-picker"]')?.click(),
+  // The "N agents" pill and its list (SPEC-SUB-04, issue 301): a bell while one waits; the list open
+  // on three running subagents at three levels (one without an agent, a task or a time) and "and 3
+  // more", the last entry active, then none left (the note), then closed.
+  init({
+    messages: [],
+    session: session({
+      subagents: 6,
+      runningAgents: {
+        rows: [
+          {
+            id: 'ses_c1',
+            agent: 'explore',
+            task: 'Find the entry point',
+            status: 'working',
+            level: 1,
+            since: Date.now(),
+          },
+          {
+            id: 'ses_c2',
+            agent: 'general',
+            task: 'Read the docs',
+            status: 'waiting',
+            level: 2,
+            since: Date.now(),
+          },
+          { id: 'ses_c3', status: 'working', level: 3 },
+        ],
+        more: 3,
+        waiting: 1,
+      },
+    }),
+  }),
+  () => document.querySelector<HTMLElement>('[data-oc-id="chat.agents-button"]')?.click(),
+  () =>
+    document
+      .querySelector<HTMLElement>('[data-oc-id="chat.agents-list"]')
+      ?.dispatchEvent(new KeyboardEvent('keydown', { key: 'End', bubbles: true })),
+  { type: 'patch', protocol: PROTOCOL, session: session() },
+  () =>
+    document
+      .querySelector<HTMLElement>('[data-oc-id="chat.agents-list"]')
+      ?.dispatchEvent(new KeyboardEvent('keydown', { key: 'Escape', bubbles: true })),
   // The times, the footer of an answer expanded, and the usage of the session (SPEC-CHAT-14, -15).
   init({
     messages: METRICS,

@@ -401,6 +401,16 @@
         "command": "opencode.subagent.openCall",
         "title": "%command.subagent.openCall.title%",
         "category": "OpenCode"
+      },
+      {
+        "command": "opencode.subagent.openChild",
+        "title": "%command.subagent.openChild.title%",
+        "category": "OpenCode"
+      },
+      {
+        "command": "opencode.subagents.show",
+        "title": "%command.subagents.show.title%",
+        "category": "OpenCode"
       }
     ],
     "keybindings": [
@@ -801,6 +811,14 @@
         {
           "command": "opencode.subagent.openCall",
           "when": "false"
+        },
+        {
+          "command": "opencode.subagent.openChild",
+          "when": "false"
+        },
+        {
+          "command": "opencode.subagents.show",
+          "when": "activeWebviewPanelId == 'opencode.chat'"
         }
       ],
       "view/item/context": [

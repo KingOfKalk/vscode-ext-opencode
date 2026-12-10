@@ -249,6 +249,8 @@ describe('commands', () => {
       ['opencode.pending.openRequester', 'Open Chat of the Subagent that Asks', 'OpenCode'],
       ['opencode.review.openSubagent', 'Open Chat of a Subagent of the Task', 'OpenCode'],
       ['opencode.subagent.openCall', 'Open Chat of the Subagent of a Call', 'OpenCode'],
+      ['opencode.subagent.openChild', 'Open Chat of a Running Subagent', 'OpenCode'],
+      ['opencode.subagents.show', 'Show Running Subagents', 'OpenCode'],
     ]);
   });
 
@@ -315,6 +317,9 @@ describe('commands', () => {
       // A subagent's line of a task result (#303): it takes a task and a child ID, so no Palette entry.
       { command: COMMANDS.reviewOpenSubagent, when: 'false' },
       { command: COMMANDS.subagentOpenCall, when: 'false' },
+      // A row of the running subagents' list (issue 301) names its child; the Quick Pick of them is for a chat editor.
+      { command: COMMANDS.subagentOpenChild, when: 'false' },
+      { command: COMMANDS.subagentsShow, when: inChat },
     ]);
   });
 

@@ -70,6 +70,7 @@ import { ABORTED, viewError } from './errors';
 import { formText, isQuestion, viewFormFields } from './forms';
 import { limitSubagentText } from './subagents';
 import { displayJson, type SubagentSource, viewTool } from './tools';
+import { runningAgents } from './runningAgents';
 
 /** SPEC-CHAT-01: the tab title is cut at 40 characters. */
 export const TITLE_LENGTH = 40;
@@ -95,6 +96,8 @@ export interface ViewSource {
         parentID?: string;
         tokens?: Tokens;
         cost?: number;
+        /** When it was created and when its latest run began (the list of the running subagents). */
+        time?: { created?: number; busy?: number };
         /** The staged revert (SPEC-CHG-07). */
         revert?: { messageID: string };
       }
@@ -722,11 +725,17 @@ export function viewSession(source: ViewSource, input: SessionInput): ViewSessio
     // SPEC-CHAT-05, -07: Send waits for the session itself only; Stop is offered while anything
     // of the tree works.
     const busy = source.serverStatus(sessionID) !== 'idle';
-    const subagents = source
-      .descendants(sessionID)
-      .filter((descendant) => source.serverStatus(descendant.id) !== 'idle').length;
+    const below = source.descendants(sessionID);
+    const running = runningAgents(source, sessionID, below);
     if (busy) view.busy = true;
-    if (subagents > 0) view.subagents = subagents;
+    if (running.total > 0) {
+      // The count and the rows of the "N agents" pill and its list (issue 301).
+      view.subagents = running.total;
+      view.runningAgents = { rows: running.rows };
+      if (running.total > running.rows.length)
+        view.runningAgents.more = running.total - running.rows.length;
+      if (running.waiting > 0) view.runningAgents.waiting = running.waiting;
+    }
     // SPEC-INST-07: Continue for a main session only; its subagents go on from its new turn.
     if (status === 'interrupted' && record.parentID === undefined) view.continuable = true;
     // Passed on as it is, also while the tree is idle for a moment (a cancelled subagent's result
@@ -759,9 +768,10 @@ export function viewSession(source: ViewSource, input: SessionInput): ViewSessio
     // SPEC-PERM-09 (#177): the grants of the session and of its subagents, as the list counts them.
     const grants = input.grants;
     if (grants) {
-      const count = source
-        .descendants(sessionID)
-        .reduce((sum, descendant) => sum + grants(descendant.id), grants(sessionID));
+      const count = below.reduce(
+        (sum, descendant) => sum + grants(descendant.id),
+        grants(sessionID),
+      );
       if (count > 0) view.grants = count;
     }
   }

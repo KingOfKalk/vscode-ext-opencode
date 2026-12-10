@@ -290,6 +290,18 @@ export type ViewConnectionState = ConnectionState | 'restricted';
  * `opencode.subagent.open` for it. The text of a result is outside text: it reaches the page cut
  * (`MAX_SUBAGENT_LINES`, `MAX_SUBAGENT_LENGTH`) with the bidi controls shown as escapes, and is
  * drawn only through the Markdown renderer. Saved state is unchanged.
+ * 5 (v0.6.0, issue 301): the "N agents" pill and the list of the running subagents
+ * (`ViewSession.runningAgents`, `ViewRunningAgent`, `ViewRunningAgents`, `ChatStrings.agents`,
+ * `AgentsStrings`, `CommandMessage.child`, the actions `openAgent` and `showSessions`; SPEC-SUB-04,
+ * SPEC-CHAT-02, FR-SUB-01, -02, FR-UI-01): the pill replaces the "N subagents are working" line of
+ * the activity row. A webview of 4 would show that line as before and ignore `agents`; a host of 4
+ * sends no `agents` and no `ChatStrings.agents`, so a webview of 5 shows the line again. A row's Open
+ * names the child by its session ID (`child`): the host checks it is a descendant of the chat's
+ * session in its own store (`SenderContext.hasDescendant`, then `opencode.subagent.open`, which checks
+ * it again); a forged, unknown or foreign ID opens nothing. The agent and the task of a row are
+ * outside text: they reach the page cut (`AGENT_ROW_NAME_LENGTH`, `AGENT_ROW_TASK_LENGTH`) with the
+ * bidi controls shown as escapes, and are drawn as text nodes. The list holds `MAX_AGENT_ROWS` rows
+ * at most, the rest is counted (`more`). Saved state is unchanged.
  */
 export const PROTOCOL = 5;
 
@@ -316,6 +328,19 @@ export const SUBAGENT_TASK_LENGTH = 1000;
 
 /** The latest result of a block shows this many lines collapsed (SPEC-SUB-02). */
 export const SUBAGENT_PREVIEW_LINES = 10;
+
+/**
+ * The list of the running subagents (the "N agents" pill, issue 301) holds this many rows at most;
+ * the others are counted (`ViewRunningAgents.more`) and the list says "and N more".
+ */
+export const MAX_AGENT_ROWS = 200;
+
+/** The agent's name and the task of a row of that list are cut to these lengths (any text can be sent). */
+export const AGENT_ROW_NAME_LENGTH = 100;
+export const AGENT_ROW_TASK_LENGTH = 300;
+
+/** A row of that list is indented by its depth below the chat's session, three levels at most. */
+export const MAX_AGENT_LEVEL = 3;
 
 /**
  * The key of a task's rows when it spans several user turns (#235): its first and last user turn.
@@ -607,6 +632,35 @@ export interface SubagentBlockStrings {
 }
 
 /**
+ * The texts of the "N agents" pill and the list of the running subagents (issue 301). Optional: a
+ * host that sends none keeps the activity row's "N subagents are working" and has no pill.
+ */
+export interface AgentsStrings {
+  /** "{0} agent" and "{0} agents": the pill's text and accessible name; {0} is a number, or "999+" over 999. */
+  count: Plural;
+  /** "{0} is waiting for you" and "{0} are waiting for you": added to the pill's name and tooltip while subagents wait; {0} is a number. */
+  waiting: Plural;
+  /** What the pill does: its tooltip and accessible description. */
+  hint: string;
+  /** "Running subagents": the accessible name of the list. */
+  list: string;
+  /** "No subagents are working": the list when none are left. */
+  none: string;
+  /** "and {0} more": the last entry of a list that holds `MAX_AGENT_ROWS` rows; it opens the Quick Pick of the sessions. */
+  more: string;
+  /** "Working...": the status of a row that works. */
+  working: string;
+  /** "Waiting for you": the status of a row that waits. */
+  waitingStatus: string;
+  /** "Open the chat of subagent {0}": the tooltip of a row, {0} the agent. */
+  open: string;
+  /** "Level {0}": for screen readers, on a row below another subagent. */
+  level: string;
+  /** "Subagent": the name of a row without an agent. */
+  unnamed: string;
+}
+
+/**
  * The texts of the model and agent pickers (SPEC-CFG-07). Optional: a host that sends none has no
  * pickers, and the header stays read-only.
  */
@@ -866,6 +920,11 @@ export interface ChatStrings {
   subagent?: SubagentStrings;
   /** The subagent block of a `subagent` call (SPEC-SUB-02, issue 300); none: the generic row. */
   subagentBlock?: SubagentBlockStrings;
+  /**
+   * The "N agents" pill and the list of the running subagents (issue 301); none: the activity row
+   * says "N subagents are working", as before.
+   */
+  agents?: AgentsStrings;
   /** "Working: {0}": the activity row while a tool call runs, {0} its name and target. */
   workingOn: string;
   /** The screen reader labels of the model and the agent in the header. */
@@ -1493,6 +1552,41 @@ export const MAX_SHOWN_MODELS = 500;
 /** The filter of the model list is at most this long: the host drops a query with a longer one. */
 export const MAX_MODEL_FILTER_LENGTH = 200;
 
+/** One running subagent in the list of the "N agents" pill (issue 301). */
+export interface ViewRunningAgent {
+  /**
+   * The subagent's session ID: the row's Open sends it back. The host never takes it as it is: it
+   * must be a descendant of the chat's session in its own store (`opencode.subagent.open`).
+   */
+  id: string;
+  /**
+   * Its agent (the call's `agent`, else the session's own), cut to `AGENT_ROW_NAME_LENGTH` with the
+   * bidi controls shown as escapes: outside text, drawn as a text node. Never set means none known.
+   */
+  agent?: string;
+  /**
+   * Its task: the call's `description` where the parent's messages are loaded, else the session's
+   * title; cut to `AGENT_ROW_TASK_LENGTH`, escaped like `agent`. Never set means none known.
+   */
+  task?: string;
+  /** `waiting`: it waits for a permission, an answer or a review; else `working`. */
+  status: 'working' | 'waiting';
+  /** How deep it is below the chat's session, 1 to `MAX_AGENT_LEVEL` (a deeper one shows as the last). */
+  level: number;
+  /** When its run began (epoch ms): the page counts the running time up from it. Never set means unknown. */
+  since?: number;
+}
+
+/** The running subagents of a chat's session (issue 301). */
+export interface ViewRunningAgents {
+  /** At most `MAX_AGENT_ROWS`, in tree order. */
+  rows: ViewRunningAgent[];
+  /** How many more run than `rows` holds; never set means none. */
+  more?: number;
+  /** How many of all of them wait for the user (also those past `rows`); never set means none. */
+  waiting?: number;
+}
+
 /** The session as the header shows it (SPEC-CHAT-02). */
 export interface ViewSession {
   id: string;
@@ -1544,6 +1638,12 @@ export interface ViewSession {
    * toolbar as always (SPEC-CHAT-07, issue 219). Never set means 0.
    */
   subagents?: number;
+  /**
+   * The running subagents the pill's list shows (issue 301): the same ones `subagents` counts, in
+   * the order of the tree (a subagent, then those below it), at most `MAX_AGENT_ROWS` rows, the rest
+   * counted. Never set means none work.
+   */
+  runningAgents?: ViewRunningAgents;
   /**
    * The session is interrupted (SPEC-INST-07) and a main session: the notice offers Continue. A
    * subagent's notice has no Continue: its parent is continued. Never set means false.
@@ -2965,6 +3065,12 @@ export interface CommandMessage {
    */
   call?: { message: string; part: string };
   /**
+   * The running subagent whose chat to open, from a row of the pill's list (issue 301): its session
+   * ID. The host checks it is a descendant of the chat editor's session in its own store before it
+   * runs `opencode.subagent.open`; a forged, unknown or foreign ID opens nothing.
+   */
+  child?: string;
+  /**
    * Submit: the answer per field key, at most `MAX_FORM_FIELDS` keys and `MAX_ANSWER_LENGTH`
    * characters in all. User content: never logged (SPEC-PLAT-04).
    */
@@ -3269,7 +3375,8 @@ export interface WebviewAction {
     | 'turn'
     | 'card'
     | 'subagent'
-    | 'call';
+    | 'call'
+    | 'child';
   /**
    * The arguments the host runs the command with instead of the session ID, for commands that are
    * not about a chat editor (the user guide section, the login).
@@ -3650,6 +3757,27 @@ export const WEBVIEW_ACTIONS = {
     elements: ['chat.subagent-open', 'chat.subagent-agent'],
     needsSession: true,
     arg: 'call',
+  },
+  /**
+   * A row of the list of the "N agents" pill (SPEC-SUB-04, FR-SUB-02, issue 301): opens the chat
+   * editor of that running subagent. The message names the child by its session ID; the host checks
+   * it is a descendant of the chat's session in its own store before it opens anything.
+   */
+  openAgent: {
+    command: COMMANDS.subagentOpenChild,
+    elements: ['chat.agents-option'],
+    needsSession: true,
+    arg: 'child',
+  },
+  /**
+   * "and N more" at the end of that list (issue 301): the Status Bar's Quick Pick of the sessions
+   * (`opencode.session.quickPick`), where every session is, the subagents too.
+   */
+  showSessions: {
+    command: COMMANDS.sessionQuickPick,
+    elements: ['chat.agents-more'],
+    needsSession: false,
+    args: [],
   },
   /**
    * A file link of an answer or a tool row (SPEC-CHAT-12): the host checks the path again and

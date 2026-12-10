@@ -65,6 +65,7 @@ import {
   revealFocus,
 } from './permission';
 import { QueueCard, queueCount } from './queue';
+import { pillShows } from './agents';
 import { endedText, hasEnded, ParentLine } from './subagent';
 import { counted } from './format';
 import { ChatState, format, restoredState, type WebviewApi } from './state';
@@ -755,8 +756,9 @@ function runningTool(messages: readonly ViewMessage[]): ViewTool | undefined {
 
 /**
  * The activity row above the input box while the session or a subagent works: the running dot and
- * what happens, "Working: read src/a.ts", or "2 subagents are working" while only they work (Stop
- * is in the input toolbar, issue 219). No live region: the announcer says when an answer starts
+ * what happens, "Working: read src/a.ts", or "2 subagents are working" while only they work and the
+ * host sends no texts for the pill (otherwise the "N agents" pill of the input bar says it, issue 301;
+ * Stop is in the input toolbar, issue 219). No live region: the announcer says when an answer starts
  * and ends (SPEC-PLAT-03), the pending area what the session waits for.
  */
 function Activity({ state }: { state: ChatState }) {
@@ -769,6 +771,8 @@ function Activity({ state }: { state: ChatState }) {
   if (session.compacting && strings.compacting !== undefined) {
     text = strings.compacting;
   } else if (!session.busy) {
+    // The pill of the input bar says it (issue 301); a host without its texts keeps this line.
+    if (pillShows(session, strings)) return null;
     text = counted(strings.subagentsWorking, subagents, state.language.value);
   } else if (session.status === 'working') {
     const tool = runningTool(messages);

@@ -45,7 +45,10 @@ export type ListboxOptionId =
   | 'chat.completion-option'
   | 'chat.agent-option'
   | 'chat.model-option'
-  | 'chat.model-login-option';
+  | 'chat.model-login-option'
+  | 'chat.agents-option'
+  | 'chat.agents-empty'
+  | 'chat.agents-more';
 
 /** The IDs of the list's elements (docs/ui-elements.md); the option's has the state `active`. */
 export interface ListboxIds {
@@ -75,6 +78,8 @@ interface ListboxProps<T> {
   optionElement?: (option: T) => ListboxOptionId;
   /** The DOM `id` of what describes an option (an element it renders), if anything does. */
   optionDescribedBy?: (option: T) => string | undefined;
+  /** An option that is no choice ("No subagents are working"): `aria-disabled`, and a click on it does nothing. */
+  optionDisabled?: (option: T) => boolean;
   /** `aria-selected`: the current mode of a picker, the active entry of a popup. */
   selected: (option: T, index: number) => boolean;
   /** What an option shows. */
@@ -142,6 +147,7 @@ export function Listbox<T>(props: ListboxProps<T>) {
         role="option"
         aria-selected={props.selected(each, at) ? 'true' : 'false'}
         aria-describedby={props.optionDescribedBy?.(each)}
+        aria-disabled={props.optionDisabled?.(each) === true ? 'true' : undefined}
         onMouseMove={(event) => {
           // A move the browser makes up after a scroll or a layout change has no distance.
           if (event.movementX === 0 && event.movementY === 0) return;

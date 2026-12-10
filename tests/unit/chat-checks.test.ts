@@ -146,7 +146,7 @@ describe('untrusted sender (overview §3.4)', () => {
     for (const action of Object.values(WEBVIEW_ACTIONS)) {
       // The actions of one call or one card are no commands without it (the rule below).
       const arg = 'arg' in action ? action.arg : undefined;
-      const ok = arg !== 'call' && arg !== 'card';
+      const ok = arg !== 'call' && arg !== 'card' && arg !== 'child';
       const { command } = action;
       expect(check({ type: 'command', sessionID: 'ses_a', command }).ok, command).toBe(ok);
     }
@@ -784,6 +784,106 @@ describe('untrusted sender (overview §3.4)', () => {
         own,
       ),
     ).toEqual({ ok: false, reason: 'wrong-session' });
+  });
+
+  it("a row of the running subagents' list (SPEC-SUB-04, issue 301): the child's session ID only, a descendant of this chat's session in the host's store", () => {
+    const below = new Set(['ses_kid', 'ses_grandkid']);
+    const own = {
+      ...sender,
+      hasDescendant: (id: string, child: string) => id === 'ses_a' && below.has(child),
+    };
+    const open = (extra: Record<string, unknown>, context: SenderContext = own) =>
+      checkWebviewMessage(
+        { type: 'command', sessionID: 'ses_a', command: COMMANDS.subagentOpenChild, ...extra },
+        context,
+      );
+    expect(WEBVIEW_ACTIONS.openAgent.needsSession).toBe(true);
+    expect(WEBVIEW_ACTIONS.openAgent.arg).toBe('child');
+    // A child and a grandchild: any depth below the chat's session.
+    for (const child of below) {
+      expect(open({ child })).toEqual({
+        ok: true,
+        message: {
+          type: 'command',
+          sessionID: 'ses_a',
+          command: COMMANDS.subagentOpenChild,
+          child,
+        },
+      });
+    }
+    // Forged, unknown and foreign IDs open nothing: the chat's own session, a main session of
+    // another tree, one the store never saw, and a sender that cannot tell.
+    for (const child of ['ses_a', 'ses_b', 'ses_other', 'ses_unknown']) {
+      expect(open({ child }), child).toEqual({ ok: false, reason: 'unknown-session' });
+    }
+    expect(open({ child: 'ses_kid' }, sender)).toEqual({ ok: false, reason: 'unknown-session' });
+    // Without a child there is nothing to open; no other argument goes with it.
+    expect(open({})).toEqual({ ok: false, reason: 'argument-not-allowed' });
+    const call = { message: 'msg_1', part: 'call_1' };
+    for (const extra of [
+      { child: 'ses_kid', card: 'per_1' },
+      { child: 'ses_kid', call },
+      { child: 'ses_kid', block: 'msg_1/x' },
+      { child: 'ses_kid', text: 'x' },
+    ]) {
+      expect(open(extra), JSON.stringify(extra)).toEqual({
+        ok: false,
+        reason: 'argument-not-allowed',
+      });
+    }
+    // A child that is no session ID.
+    for (const bad of [
+      1,
+      null,
+      [],
+      {},
+      '',
+      'ses_kid/../x',
+      'ses kid',
+      'x'.repeat(1000),
+      '<img src=x>',
+    ]) {
+      expect(open({ child: bad }), JSON.stringify(bad).slice(0, 30)).toEqual({
+        ok: false,
+        reason: 'shape',
+      });
+    }
+    // Another action with a child, and another session's editor.
+    expect(
+      checkWebviewMessage(
+        { type: 'command', sessionID: 'ses_a', command: COMMANDS.pendingDeny, child: 'ses_kid' },
+        own,
+      ),
+    ).toEqual({ ok: false, reason: 'argument-not-allowed' });
+    expect(
+      checkWebviewMessage(
+        {
+          type: 'command',
+          sessionID: 'ses_b',
+          command: COMMANDS.subagentOpenChild,
+          child: 'ses_kid',
+        },
+        own,
+      ),
+    ).toEqual({ ok: false, reason: 'wrong-session' });
+    // "and N more" is the Status Bar's Quick Pick: no child with it.
+    expect(
+      checkWebviewMessage(
+        { type: 'command', sessionID: 'ses_a', command: COMMANDS.sessionQuickPick },
+        own,
+      ).ok,
+    ).toBe(true);
+    expect(
+      checkWebviewMessage(
+        {
+          type: 'command',
+          sessionID: 'ses_a',
+          command: COMMANDS.sessionQuickPick,
+          child: 'ses_kid',
+        },
+        own,
+      ),
+    ).toEqual({ ok: false, reason: 'argument-not-allowed' });
   });
 
   it('SPEC-SES-02: the `...` button of the header is a command of its session and takes no argument', () => {

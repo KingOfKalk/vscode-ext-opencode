@@ -22,7 +22,9 @@
 //    record of at most `MAX_FORM_FIELDS` keys with strings, finite numbers, booleans or lists of
 //    strings, at most `MAX_ANSWER_LENGTH` characters in all (the form broker checks the keys and
 //    types against the form, permissions/forms.ts); a message to edit or remove must be queued in
-//    the chat editor's session (SPEC-CHAT-05).
+//    the chat editor's session (SPEC-CHAT-05); the row of the running subagents' list (issue 301)
+//    names its subagent by session ID (`child`), which must be a descendant of the chat editor's
+//    session in the host's own store (`hasDescendant`), else nothing opens.
 // A message to send (SPEC-CHAT-05) is not empty and at most `MAX_PROMPT_LENGTH` long, its choice for
 // held messages `send` or `remove` (SPEC-CHAT-07); its text is passed to OpenCode as it is and never
 // logged; so are a form's answer and a dismiss reason. Its context items (SPEC-CHAT-09) are at most
@@ -168,6 +170,11 @@ export interface SenderContext {
    * (the Open of a subagent block, SPEC-SUB-02, issue 300).
    */
   hasSubagentCall?(sessionID: string, messageID: string, partID: string): boolean;
+  /**
+   * Whether the session is a descendant, at any depth, of the chat editor's session in the store
+   * (the row of the running subagents' list, issue 301).
+   */
+  hasDescendant?(sessionID: string, childID: string): boolean;
   /**
    * Whether the review manager lists this change: the path in the changes of the session's turn
    * (SPEC-CHG-02, the rule of #16 for every webview message).
@@ -421,6 +428,11 @@ export function parseWebviewMessage(raw: unknown): WebviewMessage | undefined {
       if (raw.card !== undefined) {
         if (!isId(raw.card)) return undefined;
         command.card = raw.card;
+      }
+      if (raw.child !== undefined) {
+        // Issue 301: a session ID, nothing else; the host looks the subagent up in its store.
+        if (!isSessionID(raw.child)) return undefined;
+        command.child = raw.child;
       }
       if (raw.call !== undefined) {
         // SPEC-SUB-02 (issue 300): the call's message and part ID, nothing else of it is passed on.
@@ -691,10 +703,14 @@ export function checkWebviewMessage(raw: unknown, sender: SenderContext): Checke
         const card = message.card !== undefined;
         // The call of a subagent block goes with its Open only (SPEC-SUB-02, issue 300).
         const call = message.call !== undefined;
+        // The subagent of a row of the running subagents' list goes with its Open only (issue 301).
+        const child = message.child !== undefined;
         if (
           // These two actions are of one call or one card: without it there is nothing to do.
           (action.arg === 'call' && !call) ||
           (action.arg === 'card' && !card) ||
+          (action.arg === 'child' && !child) ||
+          (child && action.arg !== 'child') ||
           (call && action.arg !== 'call') ||
           (change && action.arg !== 'change' && action !== WEBVIEW_ACTIONS.openFile) ||
           (turn && action.arg !== 'turn') ||
@@ -771,6 +787,15 @@ export function checkWebviewMessage(raw: unknown, sender: SenderContext): Checke
         )
       ) {
         return { ok: false, reason: 'unknown-message' };
+      }
+      // Issue 301: a subagent that is a descendant of the chat editor's session in the store; a forged,
+      // unknown or foreign ID is dropped, nothing opens.
+      if (
+        message.type === 'command' &&
+        message.child !== undefined &&
+        !(sender.hasDescendant?.(message.sessionID, message.child) ?? false)
+      ) {
+        return { ok: false, reason: 'unknown-session' };
       }
       if (
         message.type === 'command' &&
