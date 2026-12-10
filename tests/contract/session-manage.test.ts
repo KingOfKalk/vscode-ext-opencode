@@ -200,13 +200,8 @@ describe.each(TARGETS)('OpenCode $version: rename, delete and compact', ({ binar
     });
     expect(await actions.send(id, 'HELLO')).toEqual({ ok: true });
     await until('the answer is complete', idle(setup, id));
-    const record = () => {
-      const found = store.session(id);
-      if (!found) throw new Error('no session');
-      return found;
-    };
     // Before the compaction: the whole context of the answer (the limit may or may not be read yet).
-    expect(viewUsage(store, id, record())?.context).toMatchObject({ used: 5010 });
+    expect(viewUsage(store, id)?.context).toMatchObject({ used: 5010 });
 
     mock.script({
       kind: 'text',
@@ -217,7 +212,7 @@ describe.each(TARGETS)('OpenCode $version: rename, delete and compact', ({ binar
     expect(await actions.compact(id)).toEqual({ ok: true });
     // The live event: the summary (its output tokens), not the old context the step held.
     expect(store.compactedContext(id)).toMatchObject({ used: 40 });
-    expect(viewUsage(store, id, record())?.context).toMatchObject({ used: 40 });
+    expect(viewUsage(store, id)?.context).toMatchObject({ used: 40 });
 
     // The history record says the same: a window that opens later reads the same fill.
     const raw = (await connection.client?.messages(id)) ?? [];
@@ -225,7 +220,7 @@ describe.each(TARGETS)('OpenCode $version: rename, delete and compact', ({ binar
     expect(compaction).toMatchObject({ status: 'completed', tokens: { output: 40 } });
     store.applyHistory(id, raw, []);
     expect(store.messages(id).some((message) => compactedOf(message)?.used === 40)).toBe(true);
-    expect(viewUsage(store, id, record())?.context).toMatchObject({ used: 40 });
+    expect(viewUsage(store, id)?.context).toMatchObject({ used: 40 });
     actions.dispose();
   });
 

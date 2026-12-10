@@ -515,6 +515,7 @@
   "context n/a": "Kontext n. v.",
   "Session usage": "Nutzung der Sitzung",
   "This session": "Diese Sitzung",
+  "Subagents ({0})": "Subagenten ({0})",
   "Input tokens": "Eingabe-Tokens",
   "Output tokens": "Ausgabe-Tokens",
   "Reasoning tokens": "Reasoning-Tokens",

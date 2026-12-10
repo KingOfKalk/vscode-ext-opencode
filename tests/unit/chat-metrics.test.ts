@@ -3,7 +3,14 @@
 // list and count for 0, 1, n and very large.
 import { describe, expect, it } from 'vitest';
 import type { Json } from '../../src/api/json';
-import { FooterMemo, sameMetrics, turnFooters, turnMetrics } from '../../src/chat/metrics';
+import {
+  FooterMemo,
+  sameMetrics,
+  treeUsage,
+  turnFooters,
+  turnMetrics,
+  type UsageSource,
+} from '../../src/chat/metrics';
 import type { ViewMessage, ViewStep, ViewTokens } from '../../src/chat/protocol';
 import { viewMessages, viewSession, viewUsage } from '../../src/chat/view';
 import { modelKey, modelLimits } from '../../src/store/model';
@@ -97,7 +104,7 @@ describe('the usage indicator (SPEC-CHAT-14)', () => {
     expect(usage?.context).toEqual({ used: 1_000_000_035, limit: 1_000_000 });
   });
 
-  it('is its own session only: a child session is not added (decision 1b.1)', () => {
+  it('adds a child session: the tree total (#302; v0.4.0 showed the session only)', () => {
     const store = storeWith({ cost: 0.01, tokens: TOKENS }, [answer('msg_1', 10)]);
     store.applyEvent({
       type: 'session.created',
@@ -113,15 +120,17 @@ describe('the usage indicator (SPEC-CHAT-14)', () => {
       data: { sessionID: 'ses_c', cost: 5, tokens: { input: 5000, output: 5000 } },
       raw: {},
     });
-    expect(view(store).usage).toMatchObject({ cost: 0.01, tokens: { input: 100 } });
+    expect(view(store).usage).toMatchObject({ cost: 5.01, tokens: { input: 5100 } });
   });
 
   it('does not need the limit of the store (a source without it)', () => {
     const store = storeWith({ cost: 0.01, tokens: TOKENS }, [answer('msg_1', 10)]);
-    const record = store.session('ses_a');
-    if (!record) throw new Error('no session');
-    const source = { ...store, messages: (id: string) => store.messages(id) } as never;
-    expect(viewUsage(source, 'ses_a', record)?.context).toEqual({ used: 135 });
+    const source = {
+      session: (id: string) => store.session(id),
+      descendants: (id: string) => store.descendants(id),
+      messages: (id: string) => store.messages(id),
+    } as never;
+    expect(viewUsage(source, 'ses_a')?.context).toEqual({ used: 135 });
   });
 });
 
@@ -685,5 +694,297 @@ describe('the metrics of an answer (SPEC-CHAT-15)', () => {
     if (!one || !same || !other) throw new Error('no metrics');
     expect(sameMetrics(one, same)).toBe(true);
     expect(sameMetrics(one, other)).toBe(false);
+  });
+});
+
+describe('the usage over the session tree (SPEC-CHAT-14, FR-CHAT-08, #302)', () => {
+  const EMPTY = { input: 0, output: 0, reasoning: 0, cacheRead: 0, cacheWrite: 0 };
+  const kinds = (input: number, output = 0): ViewTokens => ({ ...EMPTY, input, output });
+  const own = (tokens: Json | undefined, cost: number | undefined) => ({
+    ...(tokens ? { tokens: tokens as never } : {}),
+    ...(cost === undefined ? {} : { cost }),
+  });
+
+  /** A source over a table: the sessions by ID and the descendants of the root, deepest first. */
+  const source = (
+    sessions: Record<string, ReturnType<typeof own>>,
+    below: string[],
+  ): UsageSource & { reads: string[] } => {
+    const reads: string[] = [];
+    return {
+      reads,
+      session: (id) => {
+        reads.push(id);
+        return sessions[id];
+      },
+      descendants: () => below.map((id) => ({ id })),
+    };
+  };
+  const flat = (count: number, each = { input: 10, output: 1 }) => {
+    const sessions: Record<string, ReturnType<typeof own>> = {
+      root: own({ input: 100, output: 20, reasoning: 5, cache: { read: 7, write: 3 } }, 0.5),
+    };
+    const ids: string[] = [];
+    for (let index = 0; index < count; index++) {
+      const id = `c${String(index)}`;
+      ids.push(id);
+      sessions[id] = own({ ...each, reasoning: 0, cache: { read: 1, write: 2 } }, 0.25);
+    }
+    return source(sessions, ids);
+  };
+
+  describe('treeUsage: the session plus every descendant, per token kind and cost', () => {
+    it('0 subagents: the total is the session itself, and no subagent is counted', () => {
+      const usage = treeUsage(flat(0), 'root');
+      expect(usage.subagents).toEqual({ tokens: EMPTY, cost: 0, count: 0 });
+      expect(usage.total).toEqual(usage.own);
+      expect(usage.own).toEqual({
+        tokens: { input: 100, output: 20, reasoning: 5, cacheRead: 7, cacheWrite: 3 },
+        cost: 0.5,
+      });
+    });
+
+    it.each([1, 5, 50, 1000])('%i subagents: each token kind and the cost add up', (count) => {
+      const usage = treeUsage(flat(count), 'root');
+      expect(usage.subagents.count).toBe(count);
+      expect(usage.subagents.tokens).toEqual({
+        input: 10 * count,
+        output: count,
+        reasoning: 0,
+        cacheRead: count,
+        cacheWrite: 2 * count,
+      });
+      expect(usage.subagents.cost).toBeCloseTo(0.25 * count, 9);
+      expect(usage.total.tokens).toEqual({
+        input: 100 + 10 * count,
+        output: 20 + count,
+        reasoning: 5,
+        cacheRead: 7 + count,
+        cacheWrite: 3 + 2 * count,
+      });
+      expect(usage.total.cost).toBeCloseTo(0.5 + 0.25 * count, 9);
+    });
+
+    it('reads every session once: linear in the size of the tree (1,000 subagents)', () => {
+      const tree = flat(1000);
+      treeUsage(tree, 'root');
+      expect(tree.reads).toHaveLength(1001);
+      expect(new Set(tree.reads).size).toBe(1001);
+    });
+
+    it('a chain of depth 10: every level counts once', () => {
+      const sessions: Record<string, ReturnType<typeof own>> = {};
+      const ids = Array.from({ length: 11 }, (_, level) => `l${String(level)}`);
+      for (const id of ids)
+        sessions[id] = own({ input: 1, output: 0, reasoning: 0, cache: { read: 0, write: 0 } }, 1);
+      const usage = treeUsage(source(sessions, ids.slice(1).reverse()), 'l0');
+      expect(usage.subagents.count).toBe(10);
+      expect(usage.total).toEqual({ tokens: kinds(11), cost: 11 });
+    });
+
+    it('10⁹ tokens in the tree add up exactly', () => {
+      const big = { input: 1_000_000_000, output: 0, reasoning: 0, cache: { read: 0, write: 0 } };
+      const usage = treeUsage(
+        source({ root: own(big, 1e6), a: own(big, 1e6), b: own(big, undefined) }, ['a', 'b']),
+        'root',
+      );
+      expect(usage.total.tokens.input).toBe(3_000_000_000);
+      expect(usage.total.cost).toBe(2e6);
+    });
+
+    it('a subagent with an unknown cost counts 0, and its tokens still count', () => {
+      const tokens = { input: 5, output: 0, reasoning: 0, cache: { read: 0, write: 0 } };
+      const usage = treeUsage(
+        source({ root: own(tokens, 1), a: own(tokens, undefined) }, ['a']),
+        'root',
+      );
+      expect(usage.subagents).toEqual({ tokens: kinds(5), cost: 0, count: 1 });
+      expect(usage.total.cost).toBe(1);
+    });
+
+    it('a figure that is not a finite number counts 0 and never poisons the sum', () => {
+      const broken = {
+        input: Number.NaN,
+        output: Number.POSITIVE_INFINITY,
+        reasoning: 2,
+        cache: { read: 0, write: 0 },
+      };
+      const usage = treeUsage(
+        source({ root: own(broken, Number.NaN), a: own(broken, Number.NaN) }, ['a']),
+        'root',
+      );
+      expect(usage.total).toEqual({ tokens: { ...EMPTY, reasoning: 4 }, cost: 0 });
+    });
+
+    it('a deleted subagent (listed, but gone) counts nothing and is not counted', () => {
+      const usage = treeUsage(source({ root: own(undefined, 1) }, ['gone']), 'root');
+      expect(usage.subagents.count).toBe(0);
+      expect(usage.total).toEqual(usage.own);
+    });
+
+    it('an unknown session has no usage at all', () => {
+      const usage = treeUsage(source({}, []), 'nope');
+      expect(usage.total).toEqual({ tokens: EMPTY, cost: 0 });
+    });
+  });
+
+  describe('the indicator of a session with subagents, from a real store', () => {
+    const created = (store: SessionStore, id: string, parentID: string, at: number) =>
+      store.applyEvent({
+        type: 'session.created',
+        id: `evt_${id}`,
+        created: at,
+        data: { sessionID: id, parentID, projectID: 'p', location: {}, slug: id },
+        raw: {},
+      });
+    const used = (store: SessionStore, id: string, cost: number, input: number, at = 50) =>
+      store.applyEvent({
+        type: 'session.usage.updated',
+        id: `evt_u_${id}_${String(at)}`,
+        created: at,
+        data: { sessionID: id, cost, tokens: { input, output: 0 } },
+        raw: {},
+      });
+    const viewOf = (store: SessionStore, id: string) =>
+      viewSession(store, { sessionID: id, deleted: false, folder: undefined, t: format });
+
+    it('1 subagent: the total and the split, the fill still the session’s own', () => {
+      const store = storeWith({ cost: 0.01, tokens: TOKENS }, [answer('msg_1', 10)]);
+      created(store, 'ses_c', 'ses_a', 5);
+      used(store, 'ses_c', 5, 5000);
+      const usage = viewOf(store, 'ses_a').usage;
+      expect(usage).toEqual({
+        tokens: { input: 5100, output: 20, reasoning: 5, cacheRead: 7, cacheWrite: 3 },
+        cost: 5.01,
+        split: {
+          own: {
+            tokens: { input: 100, output: 20, reasoning: 5, cacheRead: 7, cacheWrite: 3 },
+            cost: 0.01,
+          },
+          subagents: { count: 1, tokens: kinds(5000), cost: 5 },
+        },
+        // The latest answer of the session itself: the child's tokens are no part of it.
+        context: { used: 135 },
+      });
+    });
+
+    it("0 subagents: no split, the session's own as before", () => {
+      const store = storeWith({ cost: 0.01, tokens: TOKENS }, [answer('msg_1', 10)]);
+      const usage = viewOf(store, 'ses_a').usage;
+      expect(usage).not.toHaveProperty('split');
+      expect(usage?.cost).toBe(0.01);
+    });
+
+    it('a session without usage of its own shows its subagents’ (the slot is not empty)', () => {
+      const store = storeWith({});
+      created(store, 'ses_c', 'ses_a', 5);
+      expect(viewOf(store, 'ses_a').usage).toBeUndefined();
+      used(store, 'ses_c', 0.5, 300);
+      expect(viewOf(store, 'ses_a').usage).toEqual({
+        tokens: kinds(300),
+        cost: 0.5,
+        split: {
+          own: { tokens: EMPTY, cost: 0 },
+          subagents: { count: 1, tokens: kinds(300), cost: 0.5 },
+        },
+      });
+    });
+
+    it("a subagent's chat editor shows its own subtree, not its parent's", () => {
+      const store = storeWith({ cost: 1, tokens: TOKENS });
+      created(store, 'ses_c', 'ses_a', 5);
+      created(store, 'ses_d', 'ses_c', 6);
+      used(store, 'ses_c', 2, 200);
+      used(store, 'ses_d', 4, 400);
+      expect(viewOf(store, 'ses_c').usage).toMatchObject({
+        tokens: kinds(600),
+        cost: 6,
+        split: { own: { cost: 2 }, subagents: { count: 1, cost: 4 } },
+      });
+      // The deepest child has no subagents of its own.
+      const leaf = viewOf(store, 'ses_d').usage;
+      expect(leaf).toMatchObject({ tokens: kinds(400), cost: 4 });
+      expect(leaf).not.toHaveProperty('split');
+      // The root counts both levels.
+      expect(viewOf(store, 'ses_a').usage?.split?.subagents).toMatchObject({ count: 2, cost: 6 });
+    });
+
+    it('depth 10 and 50 subagents in the real store add up', () => {
+      const store = storeWith({ cost: 1, tokens: TOKENS });
+      let parent = 'ses_a';
+      for (let level = 1; level <= 10; level++) {
+        const id = `ses_l${String(level)}`;
+        created(store, id, parent, 10 + level);
+        used(store, id, 1, 10);
+        parent = id;
+      }
+      for (let index = 0; index < 50; index++) {
+        const id = `ses_f${String(index)}`;
+        created(store, id, 'ses_a', 100 + index);
+        used(store, id, 0.5, 1);
+      }
+      const usage = viewOf(store, 'ses_a').usage;
+      expect(usage?.split?.subagents.count).toBe(60);
+      expect(usage?.cost).toBeCloseTo(1 + 10 + 25, 9);
+      expect(usage?.tokens.input).toBe(100 + 100 + 50);
+    });
+
+    it('1,000 subagents: the total is right and the view is built in a blink', () => {
+      const store = storeWith({ cost: 0, tokens: TOKENS });
+      for (let index = 0; index < 1000; index++) {
+        const id = `ses_c${String(index)}`;
+        created(store, id, 'ses_a', 100 + index);
+        used(store, id, 0.001, 1);
+      }
+      const began = performance.now();
+      const usage = viewOf(store, 'ses_a').usage;
+      const took = performance.now() - began;
+      expect(usage?.split?.subagents.count).toBe(1000);
+      expect(usage?.tokens.input).toBe(1100);
+      // A repaint builds this at most every 50 ms; a generous bound that no quadratic walk of
+      // the store in a loop of 1,000 would keep on a slow machine either.
+      expect(took).toBeLessThan(1000);
+    });
+
+    it('a deleted subagent leaves the total', () => {
+      const store = storeWith({ cost: 1, tokens: TOKENS });
+      created(store, 'ses_c', 'ses_a', 5);
+      used(store, 'ses_c', 2, 200);
+      expect(viewOf(store, 'ses_a').usage?.cost).toBe(3);
+      store.applyEvent({
+        type: 'session.deleted',
+        id: 'evt_del',
+        created: 60,
+        data: { sessionID: 'ses_c' },
+        raw: {},
+      });
+      const usage = viewOf(store, 'ses_a').usage;
+      expect(usage?.cost).toBe(1);
+      expect(usage).not.toHaveProperty('split');
+    });
+
+    it('a subagent that reports no cost: its tokens count, its cost 0', () => {
+      const store = storeWith({ cost: 1, tokens: TOKENS });
+      created(store, 'ses_c', 'ses_a', 5);
+      store.applyEvent({
+        type: 'session.usage.updated',
+        id: 'evt_u',
+        created: 50,
+        data: { sessionID: 'ses_c', tokens: { input: 200, output: 0 } },
+        raw: {},
+      });
+      expect(viewOf(store, 'ses_a').usage).toMatchObject({
+        cost: 1,
+        tokens: { input: 300 },
+        split: { subagents: { count: 1, cost: 0 } },
+      });
+    });
+
+    it('10⁹ tokens in a subagent keep their numbers', () => {
+      const store = storeWith({ cost: 1, tokens: TOKENS });
+      created(store, 'ses_c', 'ses_a', 5);
+      used(store, 'ses_c', 1234.5, 1_000_000_000);
+      expect(viewOf(store, 'ses_a').usage?.tokens.input).toBe(1_000_000_100);
+    });
   });
 });
