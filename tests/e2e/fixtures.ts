@@ -4013,6 +4013,42 @@ const taskResult: Fixture = {
       },
     },
     {
+      label:
+        'its subagents changed files (#303): a line per subagent, one deleted without Open, who changed each row',
+      message: init({
+        messages: taskTurns({
+          files: CHANGED_FILES.map((file, index) =>
+            index === 0
+              ? { ...file, sources: [{}, { child: 'ses_explore', name: 'explore' }] }
+              : { ...file, sources: [{}] },
+          ),
+          unlisted: [
+            {
+              path: 'generated/schema.ts',
+              state: 'unreviewed',
+              sources: [{ child: 'ses_general', name: 'general', deleted: true }],
+            },
+          ],
+          subagents: [
+            { id: 'ses_explore', name: 'explore', files: 1 },
+            { id: 'ses_general', name: 'general', files: 1, deleted: true },
+          ],
+          bySubagents: 2,
+          unresolved: 5,
+        }),
+      }),
+      shows: async (page) => {
+        await expect(page.locator('[data-oc-id="chat.task-subagent"]')).toHaveCount(2);
+        await expect(page.locator('[data-oc-id="chat.task-subagent-open"]')).toHaveCount(1);
+        await expect(page.locator('[data-oc-id="chat.task-heading"]')).toContainText(
+          '(2 files by subagents)',
+        );
+        await expect(page.locator('[data-oc-id="chat.change-sources"]')).toHaveCount(
+          CHANGED_FILES.length + 1,
+        );
+      },
+    },
+    {
       label: '1,000 files and more: 50 rows, Show all, the note of the files past them',
       message: init({
         messages: taskTurns({

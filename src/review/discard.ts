@@ -48,6 +48,7 @@ import type { FilePatch } from './patch';
 import { plural } from '../plural';
 import type { WorkspaceFile } from './files';
 import { isBefore } from '../store/state';
+import { splitRange } from '../chat/protocol';
 import type { ChangePatches } from './manager';
 import { OPEN_DIFF_LIMITS } from './sides';
 import type { ReviewState } from './states';
@@ -179,6 +180,8 @@ export interface ReviewActionsDeps {
     messages(id: string): readonly { id: string }[];
     /** The session or a subagent of it works. */
     treeBusy(id: string): boolean;
+    /** The sessions from `id` up to its root, `id` first (#303: the tree a discard checks). */
+    ancestry?(id: string): readonly string[];
   };
   /** The client while connected: the note goes through it. */
   client():
@@ -192,10 +195,14 @@ export interface ReviewActionsDeps {
   language?: string;
 }
 
-/** A change by its turn and path. */
+/**
+ * A change by its turn and path; `session`: the session whose turn it is, when it is not the one a
+ * burst runs for (a subagent's change of a task row, #303).
+ */
 export interface ChangeRef {
   turn: string;
   path: string;
+  session?: string;
 }
 
 /**
@@ -488,6 +495,8 @@ export const MAX_BATCH_NAMED = 3;
 
 /** A change one discard took out, and what puts it back. */
 interface Discarded {
+  /** The session of its turn (#303), if not the burst's. */
+  session?: string;
   turn: string;
   path: string;
   file: string;
@@ -504,8 +513,80 @@ interface Discarded {
    * out too (review 2 of #279): discarded with it, nothing of its own written or put back.
    */
   also?: true;
+  /**
+   * A change of a path more than one session changed (#303): taken out by the one write of the
+   * entry named here, and put back only with it.
+   */
+  with?: Discarded;
   /** The step that puts the file back as it was before the discard; none: nothing to put back. */
   undo?: Step;
+}
+
+/**
+ * A change's "before" file from its whole-file patch (review 2 of #303): missing for an added
+ * file; undefined if it is not known.
+ */
+function beforeFile(patches: ChangePatches): DiskFile | undefined {
+  const { whole } = patches;
+  if (!whole) return undefined;
+  const parsed = parsePatch(whole.patch, DISCARD_LIMITS);
+  const file = parsed.ok && parsed.value.length === 1 ? parsed.value[0] : undefined;
+  if (!file || file.binary) return undefined;
+  if (file.isNew) return { state: 'missing' };
+  const text = beforeSide(file);
+  return text === undefined ? undefined : { state: 'text', text, dirty: false };
+}
+
+/** The same file: both missing, or both the same text. */
+function sameFile(a: DiskFile, b: DiskFile): boolean {
+  if (a.state === 'missing' || b.state === 'missing') return a.state === b.state;
+  return a.state === 'text' && b.state === 'text' && a.text === b.text;
+}
+
+/** The file a clean step leaves (#303: the next change of a shared path is planned on it). */
+function afterStep(step: Step): DiskFile {
+  return step.kind === 'delete'
+    ? { state: 'missing' }
+    : { state: 'text', text: step.text, dirty: false };
+}
+
+/**
+ * One step from `now` to `end` for the clean steps of a shared path (#303), in their order; no
+ * step: nothing to write. Permission bits: those the last step sets, and those the first one's Undo
+ * sets again.
+ */
+function joinSteps(now: DiskFile, end: DiskFile, steps: readonly Step[]): Plan {
+  const [first] = steps;
+  if (!first) return { kind: 'clean' };
+  if (steps.length === 1) return { kind: 'clean', step: first };
+  const mode = steps.findLast((step) => step.mode !== undefined)?.mode;
+  const modeOf = mode === undefined ? {} : { mode };
+  if (now.state === 'text' && end.state === 'text') {
+    if (now.text === end.text) return { kind: 'clean' };
+    const undoMode = first.kind === 'edit' ? first.undoMode : undefined;
+    return checked({
+      kind: 'clean',
+      step: {
+        kind: 'edit',
+        expected: now.text,
+        text: end.text,
+        ...modeOf,
+        ...(undoMode === undefined ? {} : { undoMode }),
+      },
+    });
+  }
+  if (now.state === 'missing' && end.state === 'text') {
+    return { kind: 'clean', step: { kind: 'create', text: end.text, ...modeOf } };
+  }
+  if (now.state === 'text' && end.state === 'missing') {
+    const was = steps.find((step) => step.kind === 'delete')?.mode;
+    return {
+      kind: 'clean',
+      step: { kind: 'delete', expected: now.text, ...(was === undefined ? {} : { mode: was }) },
+    };
+  }
+  if (now.state === 'missing' && end.state === 'missing') return { kind: 'clean' };
+  return { kind: 'refused', reason: 'useRevert' };
 }
 
 /** The step that undoes `step`, from what the file was before it. */
@@ -532,22 +613,63 @@ function undoOf(step: Step, was: DiskFile): Step | undefined {
 /**
  * The order of a burst (review 1 of #279): each change once; the changes of one file newest turn
  * first (OpenCode's message IDs ascend with time), so each reverse apply meets the text it made.
+ * A task's key counts by its last user turn, so the sets of a task's sources (#303: the root's and
+ * its subagents', each in its own session) go newest first too.
  */
 function burstOrder(changes: readonly ChangeRef[]): ChangeRef[] {
-  const byPath = new Map<string, Set<string>>();
-  for (const { turn, path } of changes) {
-    let turns = byPath.get(path);
-    if (!turns) {
-      turns = new Set();
-      byPath.set(path, turns);
+  const byPath = new Map<string, Map<string, ChangeRef>>();
+  for (const change of changes) {
+    let refs = byPath.get(change.path);
+    if (!refs) {
+      refs = new Map();
+      byPath.set(change.path, refs);
     }
-    turns.add(turn);
+    const id = JSON.stringify([change.session ?? '', change.turn]);
+    if (!refs.has(id)) refs.set(id, change);
   }
-  return [...byPath].flatMap(([path, turns]) =>
-    [...turns]
-      .sort((a, b) => (isBefore(b, a) ? -1 : isBefore(a, b) ? 1 : 0))
-      .map((turn) => ({ turn, path })),
+  const last = (turn: string) => {
+    const range = splitRange(turn);
+    return range.to ?? range.turn;
+  };
+  return [...byPath.values()].flatMap((refs) =>
+    [...refs.values()].sort((a, b) => {
+      const [x, y] = [last(a.turn), last(b.turn)];
+      return isBefore(y, x) ? -1 : isBefore(x, y) ? 1 : 0;
+    }),
   );
+}
+
+/** The session a change of a burst for `sessionID` belongs to (#303). */
+const ownerOf = (sessionID: string, change: { session?: string }) => change.session ?? sessionID;
+
+/** The lookup of a session's files; undefined: none. */
+type Lookup = ((path: string) => Promise<WorkspaceFile | undefined>) | undefined;
+
+/** A review state to write: of a turn of the burst's session or, with `session`, of another. */
+interface StateEntry {
+  session?: string;
+  turn: string;
+  path: string;
+  state: ReviewState;
+}
+
+/** The entries by the session they belong to, the burst's own first. */
+function bySession<T extends { session?: string }>(
+  sessionID: string,
+  entries: readonly T[],
+): Map<string, T[]> {
+  const groups = new Map<string, T[]>([[sessionID, []]]);
+  for (const entry of entries) {
+    const owner = ownerOf(sessionID, entry);
+    let list = groups.get(owner);
+    if (!list) {
+      list = [];
+      groups.set(owner, list);
+    }
+    list.push(entry);
+  }
+  for (const [owner, list] of groups) if (list.length === 0) groups.delete(owner);
+  return groups;
 }
 
 /** Accept and Discard (SPEC-CHG-05): what the chat editors and the commands run. */
@@ -564,21 +686,28 @@ export class ReviewActions {
   async accept(sessionID: string, changes: readonly ChangeRef[]): Promise<void> {
     const { source, log, ui } = this.deps;
     const t = this.deps.t;
-    const byTurn = new Map<string, Map<string, ReviewState>>();
-    for (const { turn, path } of changes) {
-      if (source.running(sessionID, turn)) continue;
-      if (source.stateOf(sessionID, turn, path) !== 'unreviewed') continue;
-      let files = byTurn.get(turn);
-      if (!files) {
-        files = new Map();
-        byTurn.set(turn, files);
+    // By session and turn (#303: a task row's subagents' changes go to their own sessions).
+    const byTurn = new Map<
+      string,
+      { session: string; turn: string; files: Map<string, ReviewState> }
+    >();
+    for (const change of changes) {
+      const { turn, path } = change;
+      const owner = ownerOf(sessionID, change);
+      if (source.running(owner, turn)) continue;
+      if (source.stateOf(owner, turn, path) !== 'unreviewed') continue;
+      const id = JSON.stringify([owner, turn]);
+      let one = byTurn.get(id);
+      if (!one) {
+        one = { session: owner, turn, files: new Map() };
+        byTurn.set(id, one);
       }
-      files.set(path, 'accepted');
+      one.files.set(path, 'accepted');
     }
     if (byTurn.size === 0) return;
     try {
       await Promise.all(
-        [...byTurn].map(([turn, files]) => source.setStates(sessionID, turn, files)),
+        [...byTurn.values()].map((one) => source.setStates(one.session, one.turn, one.files)),
       );
     } catch (error) {
       log.warn(
@@ -637,10 +766,27 @@ export class ReviewActions {
     }
   }
 
-  /** Busy or not connected: nothing is read or written. */
+  /** The root of the session's tree (#303): a subagent's discard is one state with its root's. */
+  private rootOf(sessionID: string): string {
+    return this.deps.store.ancestry?.(sessionID).at(-1) ?? sessionID;
+  }
+
+  /** Busy (any session of the root's tree, #303) or not connected: nothing is read or written. */
   private refusal(sessionID: string, undo = false): string | undefined {
     const t = this.deps.t;
-    if (this.deps.store.treeBusy(sessionID)) {
+    const root = this.rootOf(sessionID);
+    // A subagent's chat whose own sessions are idle: its Stop does not stop the main session, so
+    // the message names it (review 2 of #303, N3).
+    if (
+      root !== sessionID &&
+      !this.deps.store.treeBusy(sessionID) &&
+      this.deps.store.treeBusy(root)
+    ) {
+      return undo
+        ? t('Stop the main session first to undo the discard.')
+        : t('Stop the main session first to discard.');
+    }
+    if (this.deps.store.treeBusy(root)) {
       return undo
         ? t('Stop the agent first to undo the discard.')
         : t('Stop the agent first to discard.');
@@ -711,30 +857,62 @@ export class ReviewActions {
       problems.push(refused);
       return;
     }
-    const resolve = await this.lookup(sessionID);
-    for (const [index, change] of changes.entries()) {
+    // The lookup of each session's files (#303: a subagent's session has its own folder).
+    const lookups = new Map<
+      string,
+      Promise<((path: string) => Promise<WorkspaceFile | undefined>) | undefined>
+    >();
+    const lookupOf = (owner: string) => {
+      let found = lookups.get(owner);
+      if (!found) {
+        found = this.lookup(owner);
+        lookups.set(owner, found);
+      }
+      return found;
+    };
+    // A path changed by more than one session (#303: a task row's main session and subagents) goes
+    // as one unit, all or nothing (review 1 of #303, B1 and M1); every other change on its own.
+    const owners = new Map<string, Set<string>>();
+    for (const change of changes) {
+      const set = owners.get(change.path) ?? new Set<string>();
+      set.add(ownerOf(sessionID, change));
+      owners.set(change.path, set);
+    }
+    const units: { path: string; refs: ChangeRef[]; shared: boolean }[] = [];
+    for (const change of changes) {
+      const shared = (owners.get(change.path)?.size ?? 0) > 1;
+      const last = units.at(-1);
+      if (shared && last?.shared && last.path === change.path) last.refs.push(change);
+      else units.push({ path: change.path, refs: [change], shared });
+    }
+    for (const [index, unit] of units.entries()) {
       const stop = this.refusal(sessionID);
       if (stop !== undefined) {
         problems.push(stop);
-        left?.push(...changes.slice(index).map((each) => each.path));
+        left?.push(...units.slice(index).map((each) => each.path));
         break;
       }
       const before = { done: done.length, problems: problems.length };
       try {
-        await this.discardOne(sessionID, change, resolve, done, problems, left !== undefined);
+        const [change] = unit.refs;
+        if (unit.shared) await this.discardShared(sessionID, unit.refs, lookupOf, done, problems);
+        else if (change) {
+          const resolve = await lookupOf(ownerOf(sessionID, change));
+          await this.discardOne(sessionID, change, resolve, done, problems, left !== undefined);
+        }
       } catch (error) {
         log.warn(
           `Discard in session ${sessionID} failed: ${error instanceof Error ? error.name : 'error'}`,
         );
-        problems.push(t('Could not write {0}.', nameOf(change.path)));
+        problems.push(t('Could not write {0}.', nameOf(unit.path)));
       }
       const taken = done
         .slice(before.done)
-        .some((each) => each.also !== true && each.path === change.path);
+        .some((each) => each.also !== true && each.path === unit.path);
       if (left && !taken) {
         // Not discarded: named in the batch's message, not warned of one by one.
         problems.splice(before.problems);
-        left.push(change.path);
+        left.push(unit.path);
       }
     }
     log.debug(
@@ -742,10 +920,167 @@ export class ReviewActions {
     );
   }
 
+  /**
+   * A path that more than one session changed (#303: the main session's and its subagents' changes
+   * of a task row, whose patches may overlap, P8): planned in memory, each change's reverse apply
+   * on the text the one before left (burst order), and written in one step only if every one comes
+   * out cleanly. One that conflicts or is refused leaves the file and every state as they are: no
+   * restore is offered, and the problem names the file (review 1 of #303, B1 and M1).
+   */
+  private async discardShared(
+    sessionID: string,
+    refs: readonly ChangeRef[],
+    lookupOf: (owner: string) => Promise<Lookup>,
+    done: Discarded[],
+    problems: string[],
+  ): Promise<void> {
+    const { source, files } = this.deps;
+    const t = this.deps.t;
+    const path = refs[0]?.path ?? '';
+    const name = nameOf(path);
+    const planned: {
+      change: ChangeRef;
+      owner: string;
+      state: ReviewState;
+      patches: ChangePatches;
+      resolve: Lookup;
+    }[] = [];
+    let file: string | undefined;
+    for (const change of refs) {
+      const owner = ownerOf(sessionID, change);
+      if (source.running(owner, change.turn)) continue;
+      const state = source.stateOf(owner, change.turn, path);
+      if (state === 'discarded') continue;
+      const patches = await source.patches(owner, change.turn, path);
+      if (!patches) {
+        problems.push(t('{0}: this change is no longer available.', name));
+        return;
+      }
+      const resolve = await lookupOf(owner);
+      const found = resolve ? await resolve(path) : undefined;
+      if (!found || (file !== undefined && found.file !== file)) {
+        problems.push(t('{0} is not in a workspace folder, so it is not discarded.', name));
+        return;
+      }
+      file = found.file;
+      planned.push({ change, owner, state, patches, resolve });
+    }
+    if (file === undefined) return;
+    const target = file;
+    // The main session's change of a task row: its "before" side is the file before the task, which
+    // holds no change of any of the row's sources (review 2 of #303, M1: P8).
+    const main =
+      this.rootOf(sessionID) === sessionID
+        ? planned.find((each) => each.owner === sessionID)
+        : undefined;
+    const start = main ? beforeFile(main.patches) : undefined;
+    const plan = (now: DiskFile): Plan | 'overlap' => {
+      const steps: Step[] = [];
+      let text = now;
+      for (const each of [...planned, undefined]) {
+        // P8: once the main session's reverse gives exactly the file before the task, every
+        // source's change is out; "applies cleanly" alone is not enough (hunks apply with offsets).
+        if (main && start) {
+          const whole = planDiscard(main.patches, text);
+          if (whole.kind === 'clean') {
+            const end = whole.step ? afterStep(whole.step) : text;
+            if (sameFile(end, start)) {
+              if (whole.step) steps.push(whole.step);
+              return joinSteps(now, end, steps);
+            }
+          }
+        }
+        if (!each) break;
+        const one = planDiscard(each.patches, text);
+        if (one.kind === 'refused') return one;
+        if (one.kind === 'conflict') return 'overlap';
+        if (one.step) {
+          steps.push(one.step);
+          text = afterStep(one.step);
+        }
+      }
+      return joinSteps(now, text, steps);
+    };
+    const was = await files.read(target);
+    const first = plan(was);
+    if (first === 'overlap') {
+      problems.push(
+        t('{0} is not discarded: the changes of the sessions of this task to it overlap.', name),
+      );
+      return;
+    }
+    if (first.kind !== 'clean') {
+      if (first.kind === 'refused') problems.push(this.refusalText(first.reason, name));
+      return;
+    }
+    // Checked again right before the write: still idle, the same file, still what was read.
+    const again = this.refusal(sessionID);
+    if (again !== undefined) {
+      problems.push(again);
+      return;
+    }
+    for (const each of planned) {
+      const recheck = each.resolve ? await each.resolve(path) : undefined;
+      if (recheck?.file !== target) {
+        problems.push(t('{0} is not in a workspace folder, so it is not discarded.', name));
+        return;
+      }
+    }
+    const now = await files.read(target);
+    const second = plan(now);
+    if (second === 'overlap' || !sameStep(first, second)) {
+      problems.push(t('{0} changed while it was discarded. Nothing was written.', name));
+      return;
+    }
+    const entries: Discarded[] = planned.map(({ change, owner, state }) => {
+      const entry: Discarded = { turn: change.turn, path, file: target, state };
+      if (owner !== sessionID) entry.session = owner;
+      const before = source.statesBefore?.(owner, change.turn, path);
+      if (before) entry.before = before;
+      return entry;
+    });
+    // The entry that holds the write goes last: Undo, newest first, writes it before the others.
+    const holder = entries.at(-1);
+    const { step } = first;
+    if (step && holder) {
+      const outcome = await this.write(target, step);
+      if (outcome !== 'done' && outcome !== 'altered' && outcome !== 'modeLost') {
+        problems.push(this.writeText(outcome, name));
+        return;
+      }
+      let undo = undoOf(step, now);
+      if (outcome === 'modeLost') {
+        problems.push(t('{0} was written, but its permission bits could not be set.', name));
+      }
+      if (outcome === 'altered') {
+        problems.push(
+          t(
+            '{0} was saved, but saving changed it again (format on save, for example). Check the file.',
+            name,
+          ),
+        );
+        if (step.kind === 'edit') {
+          const later = await files.read(target);
+          undo =
+            later.state === 'text' && !later.dirty && undo?.kind === 'edit'
+              ? { ...undo, expected: later.text }
+              : undefined;
+        }
+      }
+      for (const entry of entries) {
+        entry.step = step;
+        if (outcome === 'altered') entry.altered = true;
+        if (entry !== holder) entry.with = holder;
+      }
+      if (undo) holder.undo = undo;
+    }
+    done.push(...entries);
+  }
+
   /** One change of a burst: refused, asked, checked again, written; recorded in `done`. */
   private async discardOne(
     sessionID: string,
-    { turn, path }: ChangeRef,
+    change: ChangeRef,
     resolve: ((path: string) => Promise<WorkspaceFile | undefined>) | undefined,
     done: Discarded[],
     problems: string[],
@@ -754,11 +1089,14 @@ export class ReviewActions {
   ): Promise<void> {
     const { source, files, ui } = this.deps;
     const t = this.deps.t;
+    const { turn, path } = change;
+    // The session of the change (#303: a subagent's change of a task row): its turns, its states.
+    const owner = ownerOf(sessionID, change);
     const name = nameOf(path);
-    if (source.running(sessionID, turn)) return;
-    const state = source.stateOf(sessionID, turn, path);
+    if (source.running(owner, turn)) return;
+    const state = source.stateOf(owner, turn, path);
     if (state === 'discarded') return;
-    const patches = await source.patches(sessionID, turn, path);
+    const patches = await source.patches(owner, turn, path);
     if (!patches) {
       problems.push(t('{0}: this change is no longer available.', name));
       return;
@@ -779,12 +1117,17 @@ export class ReviewActions {
     const later =
       plan.kind === 'conflict'
         ? source
-            .laterTurns(sessionID, turn, path)
+            .laterTurns(owner, turn, path)
             .filter(
               (each) =>
-                !source.running(sessionID, each) &&
-                source.stateOf(sessionID, each, path) !== 'discarded' &&
-                !done.some((entry) => entry.turn === each && entry.path === path),
+                !source.running(owner, each) &&
+                source.stateOf(owner, each, path) !== 'discarded' &&
+                !done.some(
+                  (entry) =>
+                    ownerOf(sessionID, entry) === owner &&
+                    entry.turn === each &&
+                    entry.path === path,
+                ),
             )
         : [];
     if (plan.kind === 'conflict') {
@@ -829,7 +1172,8 @@ export class ReviewActions {
       return;
     }
     const discarded: Discarded = { turn, path, file: found.file, state };
-    const before = source.statesBefore?.(sessionID, turn, path);
+    if (owner !== sessionID) discarded.session = owner;
+    const before = source.statesBefore?.(owner, turn, path);
     if (before) discarded.before = before;
     const { step } = plan;
     if (step) {
@@ -866,10 +1210,11 @@ export class ReviewActions {
     if (step) {
       for (const each of later) {
         done.push({
+          ...(owner === sessionID ? {} : { session: owner }),
           turn: each,
           path,
           file: found.file,
-          state: source.stateOf(sessionID, each, path),
+          state: source.stateOf(owner, each, path),
           also: true,
         });
       }
@@ -884,48 +1229,102 @@ export class ReviewActions {
     }
   }
 
-  /** Undo: the states as they were, written over whatever is there now (#293). */
-  private async restoreStates(
-    sessionID: string,
-    entries: readonly { turn: string; path: string; state: ReviewState }[],
-  ): Promise<boolean> {
+  /** Undo: the states as they were, written over whatever is there now (#293); per session. */
+  private async restoreStates(sessionID: string, entries: readonly StateEntry[]): Promise<boolean> {
     const { source } = this.deps;
     if (!source.restoreStates) return this.setStates(sessionID, entries, true);
-    try {
-      await source.restoreStates(sessionID, entries);
-      return true;
-    } catch {
-      return false;
-    }
-  }
-
-  /** States back to before, by turn, in one metadata write per turn. */
-  private async setStates(
-    sessionID: string,
-    entries: readonly { turn: string; path: string; state: ReviewState }[],
-    restore = false,
-  ): Promise<boolean> {
-    const byTurn = new Map<string, Map<string, ReviewState>>();
-    for (const { turn, path, state } of entries) {
-      let files = byTurn.get(turn);
-      if (!files) {
-        files = new Map();
-        byTurn.set(turn, files);
-      }
-      files.set(path, state);
-    }
+    const restore = source.restoreStates.bind(source);
     try {
       await Promise.all(
-        [...byTurn].map(([turn, files]) =>
-          restore
-            ? this.deps.source.setStates(sessionID, turn, files, { restore: true })
-            : this.deps.source.setStates(sessionID, turn, files),
+        [...bySession(sessionID, entries)].map(([owner, list]) =>
+          restore(
+            owner,
+            list.map(({ turn, path, state }) => ({ turn, path, state })),
+          ),
         ),
       );
       return true;
     } catch {
       return false;
     }
+  }
+
+  /** States back to before, by session and turn, in one metadata write per turn. */
+  private async setStates(
+    sessionID: string,
+    entries: readonly StateEntry[],
+    restore = false,
+  ): Promise<boolean> {
+    const byTurn = new Map<
+      string,
+      { session: string; turn: string; files: Map<string, ReviewState> }
+    >();
+    for (const entry of entries) {
+      const owner = ownerOf(sessionID, entry);
+      const id = JSON.stringify([owner, entry.turn]);
+      let one = byTurn.get(id);
+      if (!one) {
+        one = { session: owner, turn: entry.turn, files: new Map() };
+        byTurn.set(id, one);
+      }
+      one.files.set(entry.path, entry.state);
+    }
+    try {
+      await Promise.all(
+        [...byTurn.values()].map(({ session, turn, files }) =>
+          restore
+            ? this.deps.source.setStates(session, turn, files, { restore: true })
+            : this.deps.source.setStates(session, turn, files),
+        ),
+      );
+      return true;
+    } catch {
+      return false;
+    }
+  }
+
+  /**
+   * The notes of a burst (#303): the burst's session hears of every file written; each subagent
+   * whose changes went, of its own files. `noteOf` gets the written paths, those saving changed
+   * again and those of later turns taken out too. False if one could not be sent.
+   */
+  private async tellAll(
+    sessionID: string,
+    done: readonly Discarded[],
+    noteOf: (
+      paths: readonly string[],
+      altered: readonly string[],
+      later: readonly string[],
+    ) => string | undefined,
+  ): Promise<boolean> {
+    const noteFor = (entries: readonly Discarded[]) => {
+      // The files the discard wrote; one that already was as before needs none.
+      const written = entries.filter((each) => each.step !== undefined);
+      const unique = (list: readonly Discarded[]) => [...new Set(list.map((each) => each.path))];
+      return noteOf(
+        unique(written),
+        unique(written.filter((each) => each.altered)),
+        unique(entries.filter((each) => each.also)),
+      );
+    };
+    const notes: [string, string | undefined][] = [[sessionID, noteFor(done)]];
+    for (const [owner, entries] of bySession(sessionID, done)) {
+      if (owner !== sessionID) notes.push([owner, noteFor(entries)]);
+    }
+    // A burst of a subagent's own chat: its root hears of it too (#303, review 1 M7).
+    const root = this.rootOf(sessionID);
+    if (!notes.some(([owner]) => owner === root)) notes.push([root, noteFor(done)]);
+    const told = await Promise.all(notes.map(([owner, note]) => this.tell(owner, note)));
+    return told.every(Boolean);
+  }
+
+  /** The signature of the burst's session, its root's and each subagent's whose changes it took out. */
+  private signatureOf(sessionID: string, done: readonly { session?: string }[]): string {
+    return JSON.stringify(
+      [...bySession(sessionID, done).keys(), sessionID, this.rootOf(sessionID)]
+        .filter((owner, index, all) => all.indexOf(owner) === index)
+        .map((owner) => [owner, this.signature(owner)]),
+    );
   }
 
   /** Sends a note; false if it could not. */
@@ -950,11 +1349,14 @@ export class ReviewActions {
     done: readonly Discarded[],
     left: readonly string[],
   ): Promise<void> {
+    // Each path once (#303: a task row has a change per source); one not taken by every source
+    // stays "not discarded".
+    const unique = [...new Set(left)];
     if (done.length > 0) {
-      await this.finish(sessionID, done, left);
+      await this.finish(sessionID, done, unique);
       return;
     }
-    void this.deps.ui.info(this.batchMessage(0, left, false));
+    void this.deps.ui.info(this.batchMessage(0, unique, false));
   }
 
   /** "3 files discarded, 2 not discarded: a.ts, b.ts." (#235); Undo's hint if it can undo. */
@@ -994,21 +1396,26 @@ export class ReviewActions {
     const { ui, log } = this.deps;
     const t = this.deps.t;
     const language = this.deps.language ?? 'en';
-    // The note names the files the discard wrote; one that already was as before needs none.
-    const written = done.filter((each) => each.step !== undefined);
-    const note = discardNote(
-      written.map((each) => each.path),
-      written.filter((each) => each.altered).map((each) => each.path),
-      [...new Set(done.filter((each) => each.also).map((each) => each.path))],
-    );
     // The message counts the files the user discarded; later turns taken out with one are in it.
-    const own = done.filter((each) => !each.also);
+    // A file once, however many sources of a task row changed it (#303); one left is not counted.
+    const leftPaths = new Set(left);
+    const firstOf = new Map<string, Discarded>();
+    for (const each of done) {
+      if (each.also || leftPaths.has(each.path) || firstOf.has(each.path)) continue;
+      firstOf.set(each.path, each);
+    }
+    const own = [...firstOf.values()];
     const [saved, told] = await Promise.all([
       this.setStates(
         sessionID,
-        done.map(({ turn, path }) => ({ turn, path, state: 'discarded' as const })),
+        done.map(({ session, turn, path }) => ({
+          ...(session === undefined ? {} : { session }),
+          turn,
+          path,
+          state: 'discarded' as const,
+        })),
       ),
-      this.tell(sessionID, note),
+      this.tellAll(sessionID, done, discardNote),
     ]);
     log.info(`Discarded ${String(own.length)} files of a session`);
     if (!saved) {
@@ -1050,7 +1457,7 @@ export class ReviewActions {
       return;
     }
     const undo = t('Undo');
-    const signature = this.signature(sessionID);
+    const signature = this.signatureOf(sessionID, done);
     // Not awaited: the message stays while the user works on.
     void Promise.resolve(ui.info(message, undo)).then(async (chosen) => {
       if (chosen === undo) await this.undo(sessionID, done, signature);
@@ -1083,15 +1490,17 @@ export class ReviewActions {
         problems.push(refused);
         return;
       }
-      if (signature !== this.signature(sessionID)) {
+      if (signature !== this.signatureOf(sessionID, done)) {
         problems.push(
           t('The session changed since the discard, so Undo no longer puts the files back.'),
         );
         return;
       }
-      const resolve = await this.lookup(sessionID);
-      const back: { turn: string; path: string; state: ReviewState }[] = [];
-      const restored: string[] = [];
+      // Each session's own lookup (#303: a subagent's changes of a task row).
+      const lookups = new Map<string, Lookup>();
+      const back: StateEntry[] = [];
+      const restored: Discarded[] = [];
+      const kept = new Set<Discarded>();
       for (const each of [...done].reverse()) {
         const name = nameOf(each.path);
         const stop = this.refusal(sessionID, true);
@@ -1099,13 +1508,21 @@ export class ReviewActions {
           problems.push(stop);
           break;
         }
-        if (!(await source.patches(sessionID, each.turn, each.path))) {
+        const owner = ownerOf(sessionID, each);
+        const session = owner === sessionID ? {} : { session: owner };
+        // A change of a shared path (#303) goes back with the write that took it out, or not at all.
+        if (each.with && !kept.has(each.with)) continue;
+        // One that went with the holder's write is back with it: its state follows the file, not
+        // a read that may fail now (review 2 of #303, N1).
+        if (!each.with && !(await source.patches(owner, each.turn, each.path))) {
           problems.push(
             t('{0}: this change is no longer available, so Undo did not put it back.', name),
           );
           continue;
         }
         if (each.undo) {
+          if (!lookups.has(owner)) lookups.set(owner, await this.lookup(owner));
+          const resolve = lookups.get(owner);
           const found = resolve ? await resolve(each.path) : undefined;
           if (found?.file !== each.file) {
             problems.push(
@@ -1133,20 +1550,24 @@ export class ReviewActions {
           if (outcome === 'modeLost') {
             problems.push(t('{0} was written, but its permission bits could not be set.', name));
           }
-          restored.push(each.path);
+          restored.push(each);
+        } else if (each.with && restored.includes(each.with)) {
+          restored.push(each);
         }
+        kept.add(each);
         // As they were before the discard, one by one (a task's turns and its own state).
         if (each.before) {
           for (const one of each.before)
-            back.push({ turn: one.turn, path: each.path, state: one.state });
+            back.push({ ...session, turn: one.turn, path: each.path, state: one.state });
         } else {
-          back.push({ turn: each.turn, path: each.path, state: each.state });
+          back.push({ ...session, turn: each.turn, path: each.path, state: each.state });
         }
       }
       if (back.length > 0 && !(await this.restoreStates(sessionID, back))) {
         this.deps.ui.warn(t('The review state could not be saved.'));
       }
-      if (!(await this.tell(sessionID, undoNote(restored)))) {
+      // `restored` holds what Undo wrote: each counts as written for its note.
+      if (!(await this.tellAll(sessionID, restored, (paths) => undoNote(paths)))) {
         this.deps.ui.warn(t('The agent was not told.'));
       }
       log.info(`Undid a discard of ${String(back.length)} files of a session`);

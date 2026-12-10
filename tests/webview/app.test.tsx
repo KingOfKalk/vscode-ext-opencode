@@ -299,6 +299,8 @@ describe('chat editor webview', () => {
         change,
         turn: turnID,
         to,
+        task,
+        subagent,
         path,
         ...rest
       } = posted[0] as {
@@ -319,6 +321,8 @@ describe('chat editor webview', () => {
         change?: unknown;
         turn?: unknown;
         to?: unknown;
+        task?: unknown;
+        subagent?: unknown;
         path?: unknown;
       };
       expect(rest).toEqual({ type: 'command', command: action?.command, sessionID: 'ses_a' });
@@ -336,6 +340,10 @@ describe('chat editor webview', () => {
       expect(typeof turnID, element).toBe(arg === 'turn' ? 'string' : 'undefined');
       // A task result names its last user turn too (issue 235).
       expect(to === undefined || arg === 'turn', element).toBe(true);
+      // Open all of a task result with subagents takes their sets too (issue 303).
+      expect(task === undefined || element === 'chat.task-open-all', element).toBe(true);
+      // Open of a subagent's line names the task and the subagent (issue 303).
+      expect(typeof subagent, element).toBe(arg === 'subagent' ? 'object' : 'undefined');
       expect(typeof path, element).toBe(
         arg === 'path' && element !== 'chat.task-open-file' ? 'string' : 'undefined',
       );
@@ -446,7 +454,7 @@ describe('chat editor webview', () => {
     );
     check();
     // A task result (SPEC-CHG-10, issue 235): Accept all, Discard all, Open all, its rows, and the
-    // Open file of a file no diff lists.
+    // Open file of a file no diff lists; with a subagent's changes (issue 303), Open of its line.
     await host(
       init({
         messages: [
@@ -461,10 +469,19 @@ describe('chat editor webview', () => {
               to: 'msg_t2',
               state: 'ready',
               files: [
-                { path: 'a.ts', kind: 'modified', added: 1, removed: 1, state: 'unreviewed' },
+                {
+                  path: 'a.ts',
+                  kind: 'modified',
+                  added: 1,
+                  removed: 1,
+                  state: 'unreviewed',
+                  sources: [{}, { child: 'ses_c', name: 'explore' }],
+                },
               ],
               unlisted: [{ path: 'gen/b.ts', state: 'unreviewed' }],
               unresolved: 2,
+              subagents: [{ id: 'ses_c', name: 'explore', files: 1 }],
+              bySubagents: 1,
             },
           },
         ],

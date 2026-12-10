@@ -3197,3 +3197,22 @@ describe('a task file resolves only when every turn that changed it has a state 
     });
   });
 });
+
+describe("a subagent's turns a task took (#303, review 1 M8: TaskLookup.knows)", () => {
+  it('after a reload (no index, no history) a turn the summary knows is known; any other, and a root’s, is not', () => {
+    const { client } = fakeClient(() => [diff('a.ts')]);
+    const knows = vi.fn(
+      (sessionID: string, turn: string) => turn === 'msg_c1' || turn === 'msg_u1',
+    );
+    const review = managerOf(client);
+    review.tasks = { has: () => false, unlisted: () => new Set(), knows };
+    apply(created('ses_c', { parentID: 'ses_a' }));
+    expect(review.hasChange('ses_c', 'msg_c1', 'a.ts')).toBe(true);
+    expect(review.hasChange('ses_c', 'msg_c2', 'a.ts')).toBe(false);
+    // A root's turns are never known so: its index or history must have them.
+    expect(review.hasChange('ses_a', 'msg_u1', 'a.ts')).toBe(false);
+    // Without the summary's answer the subagent's turn is unknown too.
+    review.tasks = { has: () => false, unlisted: () => new Set() };
+    expect(review.hasChange('ses_c', 'msg_c1', 'a.ts')).toBe(false);
+  });
+});

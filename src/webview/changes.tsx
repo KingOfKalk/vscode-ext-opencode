@@ -19,8 +19,10 @@
 import {
   type ChangesStrings,
   SHOWN_CHANGES,
+  sourceKey,
   splitRange,
   type ViewChange,
+  type ViewChangeSource,
   type ViewTurnChanges,
   WEBVIEW_ACTIONS,
 } from '../chat/protocol';
@@ -40,15 +42,20 @@ export { SHOWN_CHANGES };
  * The change of a row and the turn of a block, by their element: what Open diff and Open all of
  * the Command Palette act on, the row or block that has the focus (app.tsx, issue 232).
  */
-export const CHANGE_OF = new WeakMap<Element, { turn: string; path: string }>();
+export const CHANGE_OF = new WeakMap<Element, { turn: string; path: string; task?: true }>();
 export const TURN_OF = new WeakMap<Element, string>();
 
 /**
  * The change a command names: `{turn, path}`, and for a task result's row (issue 235), whose turn
- * is the task's key (`rangeKey`), the task's last user turn as `to`.
+ * is the task's key (`rangeKey`), the task's last user turn as `to`; a task row with subagents
+ * (issue 303, `task`) asks the host to act on every source of the task that changed the file.
  */
-export function changeRef(turn: string, path: string): { turn: string; path: string; to?: string } {
-  return { ...splitRange(turn), path };
+export function changeRef(
+  turn: string,
+  path: string,
+  task?: boolean,
+): { turn: string; path: string; to?: string; task?: true } {
+  return task === true ? { ...splitRange(turn), path, task: true } : { ...splitRange(turn), path };
 }
 
 /** Why Open diff of a change is disabled, if it is: a binary file, or no content before it. */
@@ -84,7 +91,9 @@ export function OpenDiffButton({
         : strings.openDiff;
   const run = () => {
     if (blocked !== undefined) return;
-    context.command(WEBVIEW_ACTIONS.openDiff, { change: changeRef(turn, change.path) });
+    context.command(WEBVIEW_ACTIONS.openDiff, {
+      change: changeRef(turn, change.path, change.sources !== undefined),
+    });
   };
   return bar ? (
     <button
@@ -163,7 +172,7 @@ export function ReviewButtons({
     blocked === undefined && change.changedAgain === true
       ? strings.task?.discardTaskOnly
       : undefined;
-  const ref = changeRef(turn, change.path);
+  const ref = changeRef(turn, change.path, change.sources !== undefined);
   return (
     <>
       {change.state !== 'discarded' && (
@@ -244,6 +253,53 @@ function rowPieces(change: ViewChange, strings: ChangesStrings, language: string
   };
 }
 
+/** A row names at most this many sources, the rest counted (issue 303). */
+export const SHOWN_SOURCES = 5;
+
+/** A row opens at most this many sources' diffs; Open diff and the subagent's chat show the rest. */
+export const SHOWN_SOURCE_DIFFS = 5;
+
+/**
+ * The name of a source of a task row (issue 303): "main session", the agent, "explore (deleted)",
+ * "2 more subagents" (descendants that are no source of the task).
+ */
+export function sourceName(
+  source: ViewChangeSource,
+  strings: ChangesStrings,
+  language: string,
+): string {
+  const task = strings.task;
+  if (source.more !== undefined) {
+    const count = fmt.exact(source.more, language);
+    return task?.moreSubagents === undefined
+      ? count
+      : fmt.counted(task.moreSubagents, source.more, language, count);
+  }
+  if (source.child === undefined) return task?.mainSession ?? '';
+  const name = visibleText(source.name ?? task?.subagent ?? source.child);
+  return source.deleted === true && task?.subagentDeleted !== undefined
+    ? format(task.subagentDeleted, name)
+    : name;
+}
+
+/** "Changed by main session, explore" (issue 303): up to `SHOWN_SOURCES` names, then "+N". */
+export function changedBy(
+  sources: readonly ViewChangeSource[] | undefined,
+  strings: ChangesStrings,
+  language: string,
+): string | undefined {
+  const text = strings.task?.changedBy;
+  if (sources === undefined || sources.length === 0 || text === undefined) return undefined;
+  const names = sources
+    .slice(0, SHOWN_SOURCES)
+    .map((source) => sourceName(source, strings, language));
+  const more = sources.length - SHOWN_SOURCES;
+  return format(
+    text,
+    more > 0 ? `${names.join(', ')} +${fmt.exact(more, language)}` : names.join(', '),
+  );
+}
+
 /** One changed file: the row of an answer's list and of the session's changes panel (issue 254). */
 export function ChangeRow({
   change,
@@ -266,6 +322,10 @@ export function ChangeRow({
   const open = opens && (context.expanded.get(block) ?? false);
   const { folder, name } = splitPath(change.path);
   const pieces = rowPieces(change, strings, language);
+  // A task row with subagents (issue 303): who changed the file, each with its own diff.
+  const by = changedBy(change.sources, strings, language);
+  const task = change.sources !== undefined;
+  const print = `${change.kind}:${String(change.added)}:${String(change.removed)}`;
   const counts =
     pieces.counts === undefined
       ? undefined
@@ -287,6 +347,7 @@ export function ChangeRow({
     counts,
     pieces.again,
     pieces.state,
+    by,
   ]
     .filter((piece) => piece !== undefined)
     .join(', ');
@@ -345,16 +406,33 @@ export function ChangeRow({
         <span {...elementProps('chat.change-state', change.state)} class="oc-change-state">
           {pieces.state}
         </span>
+        {by !== undefined && (
+          <span {...elementProps('chat.change-sources')} class="oc-change-note">
+            {by}
+          </span>
+        )}
       </span>
     </>
   );
+  const diffs = (change.sources ?? [])
+    // Only sources with a diff of the file: not deleted, not "N more subagents", not one no diff of
+    // which lists the file (review 1 of issue 303, N3).
+    .filter(
+      (source) => source.deleted !== true && source.more === undefined && source.noDiff !== true,
+    )
+    .slice(0, SHOWN_SOURCE_DIFFS);
   return (
     <li
       {...elementProps('chat.change', change.kind)}
       class="oc-change"
       data-block={block}
       ref={(element) => {
-        if (element) CHANGE_OF.set(element, { turn, path: change.path });
+        if (element) {
+          CHANGE_OF.set(
+            element,
+            task ? { turn, path: change.path, task: true } : { turn, path: change.path },
+          );
+        }
       }}
     >
       <div {...elementProps('chat.change-line')} class="oc-change-line">
@@ -386,16 +464,46 @@ export function ChangeRow({
         <OpenDiffButton change={change} turn={turn} context={context} />
         <ReviewButtons change={change} turn={turn} running={running} context={context} />
       </div>
-      {open && (
+      {open && !task && (
         <DiffPanel
           turn={turn}
           path={change.path}
-          print={`${change.kind}:${String(change.added)}:${String(change.removed)}`}
+          print={print}
           block={block}
           context={context}
           actions={<OpenDiffButton change={change} turn={turn} context={context} bar />}
         />
       )}
+      {open &&
+        task &&
+        // Each source's own diff (issue 303), the main session's first; Open diff in the first bar.
+        diffs.map((source, index) => (
+          <div
+            key={source.child ?? ''}
+            {...elementProps('chat.change-source', source.child === undefined ? 'main' : 'child')}
+            class="oc-change-source"
+          >
+            <p {...elementProps('chat.change-source-name')} class="oc-note">
+              {sourceName(source, strings, language)}
+            </p>
+            <DiffPanel
+              turn={sourceKey(turn, source.child)}
+              path={change.path}
+              print={print}
+              block={
+                source.child === undefined
+                  ? block
+                  : blockKey(messageID, 'change-source', `${source.child}/${change.path}`)
+              }
+              context={context}
+              actions={
+                index === 0 ? (
+                  <OpenDiffButton change={change} turn={turn} context={context} bar />
+                ) : undefined
+              }
+            />
+          </div>
+        ))}
     </li>
   );
 }

@@ -738,6 +738,18 @@
         "chat.task-unlisted"
       ]
     },
+    "task-result-subagents.png": {
+      "state": "the result of a task whose subagents changed files: \"(3 files by subagents)\", a line per subagent (one deleted since, without Open), who changed each row, and a row of the main session and a subagent open on both diffs",
+      "ids": [
+        "chat.change-source",
+        "chat.change-source-name",
+        "chat.change-sources",
+        "chat.task-subagent",
+        "chat.task-subagent-files",
+        "chat.task-subagent-open",
+        "chat.task-subagents"
+      ]
+    },
     "changes-panel.png": {
       "state": "\"Changes (7)\" in the header, the panel open: three groups, the newest open with its rows, one reverted, one running with a long title; Load earlier messages",
       "ids": [

@@ -149,6 +149,12 @@ export const COMMANDS = {
    */
   reviewDiscardAll: 'opencode.review.discardAll',
   /**
+   * SPEC-CHG-10, FR-CHG-11 (#303): opens the chat editor of a subagent of a task result (arguments:
+   * the session ID and `{subagent: {turn, to?, child}}`). Only a subagent that is a source of that
+   * task in the store, a descendant of the session; any other ID opens nothing.
+   */
+  reviewOpenSubagent: 'opencode.review.openSubagent',
+  /**
    * SPEC-CHG-02 (per session), FR-CHG-01: opens or closes the session's changes panel of a chat
    * editor (argument: the session ID, else the active chat editor); with `{block}`
    * (`<turn>/page/<n>`) it opens at that turn's group and page.

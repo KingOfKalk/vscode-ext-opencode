@@ -47,6 +47,28 @@
   list-style: none;
 }
 
+/* The subagents of a task result (issue 303): one line each, its name and files, then Open. */
+.oc-task-subagents {
+  margin: 0 0 var(--oc-block-gap);
+  padding: 0;
+  list-style: none;
+}
+
+.oc-task-subagent {
+  display: flex;
+  flex-wrap: wrap;
+  gap: var(--oc-control-gap);
+  align-items: center;
+  min-width: 0;
+  min-height: var(--oc-row-height);
+  overflow-wrap: anywhere;
+
+  /* Open is a button: a row high at least, as every button (the grid of #132). */
+  & > .oc-link-button {
+    min-height: var(--oc-row-height);
+  }
+}
+
 .oc-changes > .oc-note,
 .oc-changes > .oc-link-button {
   margin-top: var(--oc-inner-gap);
@@ -192,6 +214,14 @@
 .oc-change-meta > :not(:last-child)::after {
   margin-left: var(--oc-control-gap);
   content: '·' / '';
+}
+
+/*
+ * A task row with subagents (issue 303): each source's diff under its name, the name one empty
+ * line under the row or the diff before it.
+ */
+.oc-change-source > .oc-note {
+  margin: var(--oc-block-gap) 0 0;
 }
 
 /* The diff of an open row: a box on the text column, one empty line under the row. */

@@ -236,35 +236,52 @@ export class DiffOpener {
    * in OpenCode's order. A file without a "before" side (binary, `noBefore`, no whole-file read)
    * or outside every workspace folder is left out; "Opened N of M files." says so when any is. The
    * Git root and the workspace folders are looked up once, not per file.
+   *
+   * `more` (#303): the sets of a task's subagents, each read in its own session, after the main
+   * session's. A file is shown once, from the first set that has it (the main session's change
+   * first, then the subagents' by start); "M" counts each file once.
    */
-  async openAll(sessionID: string, turn: string): Promise<void> {
-    const changes = await this.deps.source.wholeChanges(sessionID, turn);
-    if (!changes) {
+  async openAll(
+    sessionID: string,
+    turn: string,
+    more: readonly { sessionID: string; key: string }[] = [],
+  ): Promise<void> {
+    const groups = [{ sessionID, key: turn }, ...more];
+    const read = await Promise.all(
+      groups.map((group) => this.deps.source.wholeChanges(group.sessionID, group.key)),
+    );
+    if (read.every((changes) => changes === undefined)) {
       void vscode.window.showInformationMessage(t('These changes are no longer available.'));
       return;
     }
-    const candidates = changes.filter(
-      (change) => !change.binary && (change.kind === 'added' || change.noBefore !== true),
-    );
-    const resolve = candidates.length > 0 ? await this.resolverOf(sessionID) : undefined;
+    const seen = new Set<string>();
     const opened: [vscode.Uri, vscode.Uri, vscode.Uri][] = [];
-    // A few at a time, in order, and no more once `MAX_OPEN_ALL` are found.
-    for (
-      let at = 0;
-      resolve && at < candidates.length && opened.length < MAX_OPEN_ALL;
-      at += RESOLVE_AT_ONCE
-    ) {
-      const batch = candidates.slice(at, at + RESOLVE_AT_ONCE);
-      const files = await Promise.all(batch.map((change) => resolve(change.path)));
-      batch.forEach((change, index) => {
-        const file = files[index];
-        if (!file || opened.length >= MAX_OPEN_ALL) return;
-        // A file whose URI cannot be made is left out; the others still open.
-        const sides = this.sidesOf(sessionID, turn, change, file);
-        if (sides) opened.push([vscode.Uri.file(file.file), ...sides]);
-      });
+    for (const [index, group] of groups.entries()) {
+      const changes = (read[index] ?? []).filter((change) => !seen.has(change.path));
+      for (const change of changes) seen.add(change.path);
+      if (opened.length >= MAX_OPEN_ALL) continue;
+      const candidates = changes.filter(
+        (change) => !change.binary && (change.kind === 'added' || change.noBefore !== true),
+      );
+      const resolve = candidates.length > 0 ? await this.resolverOf(group.sessionID) : undefined;
+      // A few at a time, in order, and no more once `MAX_OPEN_ALL` are found.
+      for (
+        let at = 0;
+        resolve && at < candidates.length && opened.length < MAX_OPEN_ALL;
+        at += RESOLVE_AT_ONCE
+      ) {
+        const batch = candidates.slice(at, at + RESOLVE_AT_ONCE);
+        const files = await Promise.all(batch.map((change) => resolve(change.path)));
+        batch.forEach((change, position) => {
+          const file = files[position];
+          if (!file || opened.length >= MAX_OPEN_ALL) return;
+          // A file whose URI cannot be made is left out; the others still open.
+          const sides = this.sidesOf(group.sessionID, group.key, change, file);
+          if (sides) opened.push([vscode.Uri.file(file.file), ...sides]);
+        });
+      }
     }
-    const total = changes.length;
+    const total = seen.size;
     this.deps.log.debug(
       `Open all of session ${sessionID}: ${String(opened.length)} of ${String(total)} files`,
     );
