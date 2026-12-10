@@ -24,7 +24,7 @@
 //    types against the form, permissions/forms.ts); a message to edit or remove must be queued in
 //    the chat editor's session (SPEC-CHAT-05); the row of the running subagents' list (issue 301)
 //    names its subagent by session ID (`child`), which must be a descendant of the chat editor's
-//    session in the host's own store (`hasSubagent`), else nothing opens.
+//    session in the host's own store (`hasDescendant`), else nothing opens.
 // A message to send (SPEC-CHAT-05) is not empty and at most `MAX_PROMPT_LENGTH` long, its choice for
 // held messages `send` or `remove` (SPEC-CHAT-07); its text is passed to OpenCode as it is and never
 // logged; so are a form's answer and a dismiss reason. Its context items (SPEC-CHAT-09) are at most
@@ -174,7 +174,7 @@ export interface SenderContext {
    * Whether the session is a descendant, at any depth, of the chat editor's session in the store
    * (the row of the running subagents' list, issue 301).
    */
-  hasSubagent?(sessionID: string, childID: string): boolean;
+  hasDescendant?(sessionID: string, childID: string): boolean;
   /**
    * Whether the review manager lists this change: the path in the changes of the session's turn
    * (SPEC-CHG-02, the rule of #16 for every webview message).
@@ -793,7 +793,7 @@ export function checkWebviewMessage(raw: unknown, sender: SenderContext): Checke
       if (
         message.type === 'command' &&
         message.child !== undefined &&
-        !(sender.hasSubagent?.(message.sessionID, message.child) ?? false)
+        !(sender.hasDescendant?.(message.sessionID, message.child) ?? false)
       ) {
         return { ok: false, reason: 'unknown-session' };
       }

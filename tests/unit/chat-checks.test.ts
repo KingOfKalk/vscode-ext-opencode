@@ -790,7 +790,7 @@ describe('untrusted sender (overview §3.4)', () => {
     const below = new Set(['ses_kid', 'ses_grandkid']);
     const own = {
       ...sender,
-      hasSubagent: (id: string, child: string) => id === 'ses_a' && below.has(child),
+      hasDescendant: (id: string, child: string) => id === 'ses_a' && below.has(child),
     };
     const open = (extra: Record<string, unknown>, context: SenderContext = own) =>
       checkWebviewMessage(

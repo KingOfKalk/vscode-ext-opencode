@@ -3392,7 +3392,7 @@ export class ChatEditors implements vscode.Disposable {
       hasSubagentCall: (id, messageID, partID) =>
         this.subagentCall(id, messageID, partID) !== undefined,
       // Issue 301: a row of the running subagents' list names a descendant of the chat's session.
-      hasSubagent: (id, childID) =>
+      hasDescendant: (id, childID) =>
         this.deps.store.descendants(id).some((descendant) => descendant.id === childID),
       // SPEC-CHG-03 (#228): only a change the review manager lists, of a turn the chat editor
       // shows (#249: a page cannot make the manager read any turn it knows).

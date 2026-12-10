@@ -289,7 +289,7 @@ export type ViewConnectionState = ConnectionState | 'restricted';
  * the activity row. A webview of 4 would show that line as before and ignore `agents`; a host of 4
  * sends no `agents` and no `ChatStrings.agents`, so a webview of 5 shows the line again. A row's Open
  * names the child by its session ID (`child`): the host checks it is a descendant of the chat's
- * session in its own store (`SenderContext.hasSubagent`, then `opencode.subagent.open`, which checks
+ * session in its own store (`SenderContext.hasDescendant`, then `opencode.subagent.open`, which checks
  * it again); a forged, unknown or foreign ID opens nothing. The agent and the task of a row are
  * outside text: they reach the page cut (`AGENT_ROW_NAME_LENGTH`, `AGENT_ROW_TASK_LENGTH`) with the
  * bidi controls shown as escapes, and are drawn as text nodes. The list holds `MAX_AGENT_ROWS` rows
