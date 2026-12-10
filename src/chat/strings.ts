@@ -368,6 +368,34 @@ export function chatStrings(t: Translate): ChatStrings {
         'Set by the main session; a change here applies to this subagent and its subagents.',
       ),
     },
+    // The block of a `subagent` call in its parent's stream (SPEC-SUB-02, issue 300).
+    subagentBlock: {
+      starting: t('Starting...'),
+      open: t('Open'),
+      openTitle: t('Open the chat of subagent {0}', '{0}'),
+      deleted: t('The subagent’s session was deleted.'),
+      showPrompt: t('Show prompt'),
+      hidePrompt: t('Hide prompt'),
+      prompt: t('Prompt'),
+      noPrompt: t('No prompt text'),
+      moreLines: {
+        one: t('{0} more line', '{0}'),
+        other: t('{0} more lines', '{0}'),
+      },
+      noResult: t('No result text'),
+      result: t('Result'),
+      showResult: t('Show the whole result'),
+      hideResult: t('Show less'),
+      earlier: t('Earlier results ({0})', '{0}'),
+      omitted: {
+        one: t('{0} older result is not shown.', '{0}'),
+        other: t('{0} older results are not shown.', '{0}'),
+      },
+      usage: t('Used by this subagent and its subagents'),
+      ended: t('Subagent {0}: {1}', '{0}', '{1}'),
+      endedUnnamed: t('Subagent: {0}', '{0}'),
+      trimmed: t('Open the subagent’s chat for the whole result'),
+    },
     // The changed files under an answer and their diffs (SPEC-CHG-02, -03; #228).
     changes: {
       heading: t('Changed files ({0})', '{0}'),
