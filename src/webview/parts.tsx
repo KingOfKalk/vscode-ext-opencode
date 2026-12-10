@@ -8,7 +8,7 @@
 // `aria-expanded`; they run `opencode.chat.toggleBlock` through the host (FR-UI-01), and the host
 // has the webview carry it out (`run`, app.tsx). The user's choice wins over the default. An answer
 // is a timeline: each part, note and error block is a step with a dot for its state (StepDot).
-import { Component, type ComponentChildren } from 'preact';
+import { Component } from 'preact';
 import {
   type ChatStrings,
   type DiffView,
@@ -27,7 +27,9 @@ import { blockKey, domId } from './blocks';
 import { ChangesBlock } from './changes';
 import { TaskResultBlock } from './taskResult';
 import { Codicon } from './codicon';
-import { type ElementState, elementProps } from './elements';
+import { type DotState, Disclosure, StepDot } from './steps';
+import { SubagentBlock } from './subagent';
+import { elementProps } from './elements';
 import { FILE_OF, Gap, Markdown, type MarkdownContext } from './markdown';
 import { type AnswerStatus, AnswerFooter, RowMeta, Stamp, stampDate, stampText } from './metrics';
 import * as fmt from './format';
@@ -64,6 +66,7 @@ export interface PartsContext {
       turn?: string;
       to?: string;
       path?: string;
+      call?: { message: string; part: string };
     },
   ) => void;
   /**
@@ -113,22 +116,6 @@ export interface PartsContext {
 export const isReverted = (messageID: string, boundary: string | undefined): boolean =>
   boundary !== undefined && !(messageID < boundary);
 
-type DotState = ElementState<'chat.step-dot'> | undefined;
-
-/**
- * The dot of a step on the timeline of an answer: its state as colour and shape. Hidden from
- * screen readers where the step says its state in words (the tool status, "Thinking", the notes
- * and the error block); `label` says it where nothing else does (an answer text being written).
- * No state: a step without one, an answer text that ended.
- */
-function StepDot({ state, label }: { state: DotState; label?: string }) {
-  return label === undefined ? (
-    <span {...elementProps('chat.step-dot', state)} class="oc-dot" aria-hidden="true" />
-  ) : (
-    <span {...elementProps('chat.step-dot', state)} class="oc-dot" role="img" aria-label={label} />
-  );
-}
-
 const TEXT_DOTS: Record<'streaming' | 'done' | 'incomplete', DotState> = {
   streaming: 'running',
   done: undefined,
@@ -151,41 +138,6 @@ const TOOL_DOTS: Record<ViewTool['status'], DotState> = {
 };
 
 export { blockKey };
-
-/** The button of a block: chevron, then what it shows; `aria-expanded` and the key. */
-function Disclosure({
-  id,
-  open,
-  block,
-  context,
-  children,
-  label,
-}: {
-  id: 'chat.reasoning-toggle' | 'chat.tool-toggle' | 'chat.unknown-toggle';
-  open: boolean;
-  block: string;
-  context: PartsContext;
-  children: ComponentChildren;
-  /** The accessible name, when the visible text is made of several pieces. */
-  label?: string;
-}) {
-  return (
-    <button
-      {...elementProps(id, open ? 'expanded' : undefined)}
-      class="oc-disclosure"
-      type="button"
-      aria-label={label}
-      aria-expanded={open ? 'true' : 'false'}
-      // The region exists only while expanded: no reference to a missing element.
-      aria-controls={open ? domId(block) : undefined}
-      data-block={block}
-      onClick={() => context.command(WEBVIEW_ACTIONS.toggleBlock, { block })}
-    >
-      <Codicon id="chat.disclosure-icon" name={open ? 'chevron-down' : 'chevron-right'} />
-      {children}
-    </button>
-  );
-}
 
 const STATUS_ICONS: Record<ViewTool['status'], string> = {
   streaming: 'loading~spin',
@@ -602,7 +554,17 @@ function PartView({
       );
     }
     case 'tool':
-      return <ToolBlock part={part} messageID={message.id} context={context} links={links} />;
+      return part.subagentBlock !== undefined && strings.subagentBlock !== undefined ? (
+        <SubagentBlock
+          part={part}
+          block={part.subagentBlock}
+          messageID={message.id}
+          context={context}
+          seconds={(ms) => seconds(ms, context)}
+        />
+      ) : (
+        <ToolBlock part={part} messageID={message.id} context={context} links={links} />
+      );
     case 'unknown': {
       const block = blockKey(message.id, 'unknown', index);
       const open = context.expanded.get(block) ?? false;

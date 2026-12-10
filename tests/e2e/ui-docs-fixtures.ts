@@ -10,6 +10,7 @@ import type {
   ViewMessage,
   ViewPart,
   ViewPending,
+  ViewSubagentBlock,
   ViewSession,
   ViewTool,
 } from '../../src/chat/protocol';
@@ -601,6 +602,142 @@ export const SUBAGENTS: Step[] = [
       ],
     }),
   ),
+];
+
+/** The block of a `subagent` call (SPEC-SUB-02, issue 300). */
+const subagentCall = (
+  id: string,
+  block: ViewSubagentBlock,
+  extra: Partial<ViewTool> = {},
+): ViewTool =>
+  tool({
+    id,
+    name: 'subagent',
+    status: 'completed',
+    icon: 'organization',
+    input: '',
+    ...(block.status === 'starting' ? {} : { subagent: block.status }),
+    subagentBlock: block,
+    ...extra,
+  });
+
+const BLOCK_USAGE = {
+  tokens: { input: 12_000, output: 3_000, reasoning: 0, cacheRead: 0, cacheWrite: 0 },
+  cost: 0.12,
+};
+
+/** The block in every status: a call without a child, one that works, waits, and the ends. */
+export const SUBAGENT_BLOCKS: Step[] = [
+  send(
+    'subagent blocks',
+    init({
+      session: session(WORKING),
+      messages: [
+        user('msg_1', 'Check the callers, the tests and the docs'),
+        assistant(
+          'msg_2',
+          (
+            [
+              ['starting', 'Find the callers'],
+              ['working', 'Run the tests'],
+              ['waiting', 'Read the docs'],
+              ['done', 'Update the lock file'],
+              ['failed', 'Check the license'],
+              ['cancelled', 'Profile the build'],
+              ['interrupted', 'Review the diff'],
+            ] as const
+          ).map(([status, task], index) =>
+            subagentCall(
+              `call_sub_${String(index)}`,
+              {
+                status,
+                agent: 'explore',
+                task,
+                ...(status === 'starting' ? {} : { open: true as const }),
+                ...(status === 'working' || status === 'waiting' ? { since: Date.now() } : {}),
+                ...(status === 'done' || status === 'failed' ? { usage: BLOCK_USAGE } : {}),
+              },
+              status === 'done' || status === 'failed' ? { duration: 83_000 } : {},
+            ),
+          ),
+          { streaming: true },
+        ),
+      ],
+    }),
+  ),
+];
+
+/** One block with everything opened: the prompt, a long result, and the older results. */
+export const SUBAGENT_BLOCK_OPEN: Step[] = [
+  send(
+    'a resumed subagent',
+    init({
+      session: session(DONE),
+      messages: [
+        user('msg_1', 'Find the entry point'),
+        assistant('msg_2', [
+          subagentCall(
+            'call_sub',
+            {
+              status: 'done',
+              agent: 'explore',
+              task: 'Find the entry point',
+              prompt: 'Look at the repository.\n\nBe quick.',
+              promptMore: 12,
+              open: true,
+              usage: BLOCK_USAGE,
+              omitted: 3,
+              results: [
+                { id: 'msg_r1', state: 'error', text: 'It failed.' },
+                { id: 'msg_r2', state: 'cancelled', text: '', empty: true },
+                {
+                  id: 'msg_r3',
+                  state: 'completed',
+                  text: Array.from(
+                    { length: 14 },
+                    (_, index) => `Finding ${String(index + 1)}: src/main.ts`,
+                  ).join('\n'),
+                  more: 40,
+                },
+              ],
+            },
+            { duration: 83_000 },
+          ),
+        ]),
+      ],
+    }),
+  ),
+  { label: 'the prompt opened', act: (page) => expand(page, 'chat.subagent-prompt-toggle') },
+  { label: 'the result opened', act: (page) => expand(page, 'chat.subagent-result-toggle') },
+  { label: 'the earlier results opened', act: (page) => expand(page, 'chat.subagent-earlier') },
+];
+
+/** The notes: a child that is gone, a call that failed without one, an empty prompt. */
+export const SUBAGENT_BLOCK_NOTES: Step[] = [
+  send(
+    'a deleted child and a failed call',
+    init({
+      session: session(DONE),
+      messages: [
+        user('msg_1', 'Find the entry point'),
+        assistant('msg_2', [
+          subagentCall('call_gone', {
+            status: 'done',
+            agent: 'explore',
+            task: 'Find the entry point',
+            prompt: '',
+            deleted: true,
+          }),
+          subagentCall(
+            'call_bad',
+            { status: 'failed', agent: 'nobody', error: 'Unknown agent: nobody' },
+            { status: 'error', error: 'Unknown agent: nobody' },
+          ),
+        ]),
+      ],
+    }),
+  ),
+  { label: 'the empty prompt opened', act: (page) => expand(page, 'chat.subagent-prompt-toggle') },
 ];
 
 /** Many equal tool calls: 30 rows, a box each, one label for the 30. */

@@ -1,38 +1,27 @@
 // What the block of a tool call shows (SPEC-CHAT-04): its icon, its target per the table of the
 // spec, its input and output as text, and its duration. Tools the table does not name, and tool
-// names OpenCode adds later, use the generic rule (SPEC-API-08 AC-2); `subagent` uses it too until
-// its own block comes (v0.6.0). A `subagent` row already shows the status and duration of its
-// child session (SPEC-SUB-02, v0.2.0). A `question` row is the form block of SPEC-PERM-05: it
-// waits while its form is pending, and shows the questions and then the answers below it.
+// names OpenCode adds later, use the generic rule (SPEC-API-08 AC-2); a `subagent` call has the
+// block of SPEC-SUB-02 (`subagentBlock`, chat/subagents.ts) in place of it (v0.6.0), and its row
+// keeps the status and duration of its child session (SPEC-SUB-02, v0.2.0). A `question` row is
+// the form block of SPEC-PERM-05: it waits while its form is pending, and shows the questions and
+// then the answers below it.
 // No VS Code API here.
 import { isRecord, str } from '../api/json';
 import type { Translate } from '../instance/messages';
-import {
-  type PermissionNote,
-  subagentChild,
-  type ToolPart,
-  type TurnOutcome,
-} from '../store/model';
-import type { DisplayStatus } from '../store/status';
+import { type PermissionNote, subagentChild, type ToolPart } from '../store/model';
 import { viewQuestions } from './forms';
 import { isPathLike } from './paths';
-import {
-  MAX_VIEW_CHANGES,
-  type ViewSubagentStatus,
-  type ViewTool,
-  type ViewToolFile,
-} from './protocol';
+import { MAX_VIEW_CHANGES, type ViewTool, type ViewToolFile } from './protocol';
+import { type SubagentBlockSource, viewSubagent, viewSubagentBlock } from './subagents';
 import { shownPath, toolFiles } from './toolDiffs';
 
+export { viewSubagent };
+
 /**
- * What a `subagent` row and the permission note of a call need of the session store
+ * What a `subagent` row and block and the permission note of a call need of the session store
  * (`SessionStore` has all of it).
  */
-export interface SubagentSource {
-  session(
-    id: string,
-  ): { outcome?: TurnOutcome; time: { busy?: number; idle?: number } } | undefined;
-  displayStatus(id: string): DisplayStatus;
+export interface SubagentSource extends SubagentBlockSource {
   /** The note of a call whose permission request went without an answer from here (SPEC-PERM-08). */
   permissionNote?(messageID: string, toolID: string): PermissionNote | undefined;
   /** The latest such note of a child session: its `subagent` row shows it (SPEC-SUB-03). */
@@ -187,51 +176,6 @@ export function toolOutput(content: unknown): string | undefined {
 }
 
 /**
- * The status and duration of a subagent's child session for its `subagent` row (SPEC-SUB-02):
- * from the child's display status, and once it ended from its outcome and its busy and idle
- * times. Live events and a resync's session record both set these (2.4.1–2.4.3, contract test
- * `probes-session` "SPEC-SUB-02: ..."). Undefined while the store does not know the child, or the
- * child has not run yet: the row then shows the call's own status, as before.
- */
-export function viewSubagent(
-  source: SubagentSource,
-  childID: string,
-): { status: ViewSubagentStatus; duration?: number } | undefined {
-  const record = source.session(childID);
-  if (!record) return undefined;
-  let status: ViewSubagentStatus;
-  switch (source.displayStatus(childID)) {
-    case 'waiting-permission':
-    case 'waiting-answer':
-    case 'waiting-review':
-      status = 'waiting';
-      break;
-    case 'working':
-      status = 'working';
-      break;
-    case 'error':
-      status = 'failed';
-      break;
-    case 'cancelled':
-      status = 'cancelled';
-      break;
-    case 'interrupted':
-      status = 'interrupted';
-      break;
-    case 'done':
-    case 'idle':
-      if (record.outcome !== 'succeeded') return undefined;
-      status = 'done';
-  }
-  const { busy, idle } = record.time;
-  if (status === 'working' || status === 'waiting' || busy === undefined || idle === undefined) {
-    return { status };
-  }
-  // An idle time before the busy one is that of an earlier run: no duration.
-  return idle >= busy ? { status, duration: idle - busy } : { status };
-}
-
-/**
  * What the row of a call shows besides its own block (`ViewTool.files`, `moreFiles`, `changed`,
  * `reveal`; SPEC-CHAT-04, decision 8 of issue 16): the files of an `edit` or `patch` call with
  * their counts (at most `MAX_VIEW_CHANGES`, the sums over all of them), or the link to the file's
@@ -295,13 +239,14 @@ export function viewTool(
     name: part.name,
     status: interrupted ? 'interrupted' : waiting ? 'waiting' : part.status,
     icon: toolIcon(part.name),
-    input: part.input === undefined ? '' : displayJson(part.input),
+    // A `subagent` call's input is its block's (the prompt is cut there): not sent twice.
+    input: part.input === undefined || part.name === 'subagent' ? '' : displayJson(part.input),
   };
   const target = toolTarget(part.name, part.input, t);
   if (target !== undefined && target !== '') view.target = target;
   const file = toolFile(part.name, part.input);
   if (file !== undefined && isPathLike(file)) view.file = file;
-  const output = toolOutput(part.content);
+  const output = part.name === 'subagent' ? undefined : toolOutput(part.content);
   if (output !== undefined) view.output = output;
   if (part.error) view.error = part.error.message || part.error.type;
   const start = part.time.ran ?? part.time.created;
@@ -341,6 +286,10 @@ export function viewTool(
     view.subagent = subagent.status;
     if (subagent.duration === undefined) delete view.duration;
     else view.duration = subagent.duration;
+  }
+  // SPEC-SUB-02 (issue 300): the block of the call, with its prompt and results.
+  if (part.name === 'subagent') {
+    view.subagentBlock = viewSubagentBlock(part, interrupted, children, messageID);
   }
   return view;
 }

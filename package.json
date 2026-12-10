@@ -391,6 +391,11 @@
         "command": "opencode.pending.openRequester",
         "title": "%command.pending.openRequester.title%",
         "category": "OpenCode"
+      },
+      {
+        "command": "opencode.subagent.openCall",
+        "title": "%command.subagent.openCall.title%",
+        "category": "OpenCode"
       }
     ],
     "keybindings": [
@@ -782,6 +787,10 @@
         },
         {
           "command": "opencode.pending.openRequester",
+          "when": "false"
+        },
+        {
+          "command": "opencode.subagent.openCall",
           "when": "false"
         }
       ],

@@ -161,6 +161,11 @@ export interface SenderContext {
   /** Whether the message is queued in the chat editor's session (SPEC-CHAT-05). */
   hasQueued?(sessionID: string, inboxID: string): boolean;
   /**
+   * Whether the session's own history has a `subagent` call with this part ID in this message
+   * (the Open of a subagent block, SPEC-SUB-02, issue 300).
+   */
+  hasSubagentCall?(sessionID: string, messageID: string, partID: string): boolean;
+  /**
    * Whether the review manager lists this change: the path in the changes of the session's turn
    * (SPEC-CHG-02, the rule of #16 for every webview message).
    */
@@ -402,6 +407,13 @@ export function parseWebviewMessage(raw: unknown): WebviewMessage | undefined {
         if (!isId(raw.card)) return undefined;
         command.card = raw.card;
       }
+      if (raw.call !== undefined) {
+        // SPEC-SUB-02 (issue 300): the call's message and part ID, nothing else of it is passed on.
+        if (!isRecord(raw.call) || !isId(raw.call.message) || !isId(raw.call.part)) {
+          return undefined;
+        }
+        command.call = { message: raw.call.message, part: raw.call.part };
+      }
       if (raw.answer !== undefined) {
         const answer = parseAnswer(raw.answer);
         if (!answer) return undefined;
@@ -628,7 +640,10 @@ export function checkWebviewMessage(raw: unknown, sender: SenderContext): Checke
         const turn = message.turn !== undefined;
         // The card of a subagent request goes with the link on its card only (#304).
         const card = message.card !== undefined;
+        // The call of a subagent block goes with its Open only (SPEC-SUB-02, issue 300).
+        const call = message.call !== undefined;
         if (
+          (call && action.arg !== 'call') ||
           (change && action.arg !== 'change' && action !== WEBVIEW_ACTIONS.openFile) ||
           (turn && action.arg !== 'turn') ||
           (card && action.arg !== 'card') ||
@@ -691,6 +706,18 @@ export function checkWebviewMessage(raw: unknown, sender: SenderContext): Checke
         )
       ) {
         return { ok: false, reason: 'unknown-request' };
+      }
+      // SPEC-SUB-02 (issue 300): a `subagent` call of the chat editor's own session; the host then takes
+      // the child from that stored part, never from the message.
+      if (
+        message.type === 'command' &&
+        message.call !== undefined &&
+        !(
+          sender.hasSubagentCall?.(message.sessionID, message.call.message, message.call.part) ??
+          false
+        )
+      ) {
+        return { ok: false, reason: 'unknown-message' };
       }
       if (
         message.type === 'command' &&

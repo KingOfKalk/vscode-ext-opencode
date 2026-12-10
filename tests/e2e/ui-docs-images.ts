@@ -400,6 +400,24 @@ export const IMAGES: Shot[] = [
     scope: 'chat.assistant-message',
   },
   {
+    name: 'subagent-block',
+    state: 'subagent blocks: starting, working, waiting, done, failed, cancelled, interrupted',
+    steps: states.SUBAGENT_BLOCKS,
+    scope: 'chat.assistant-message',
+  },
+  {
+    name: 'subagent-block-open',
+    state: 'a resumed subagent with the prompt, the latest result and the earlier results opened',
+    steps: states.SUBAGENT_BLOCK_OPEN,
+    scope: 'chat.assistant-message',
+  },
+  {
+    name: 'subagent-block-notes',
+    state: 'a subagent whose session was deleted, with an empty prompt, and a call that failed',
+    steps: states.SUBAGENT_BLOCK_NOTES,
+    scope: 'chat.assistant-message',
+  },
+  {
     name: 'tools-many',
     state: '30 tool calls in one answer',
     steps: states.TOOLS_MANY,

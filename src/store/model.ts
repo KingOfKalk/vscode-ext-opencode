@@ -301,6 +301,53 @@ export interface OtherMessage {
 export type Message = AssistantMessage | UserMessage | OtherMessage;
 
 /**
+ * How a subagent ended, as a result's `metadata.state` says: it finished (`completed`), failed
+ * (`error`) or was stopped (`cancelled`); 2.4.1–2.4.3, contract test `probes-subagents-results`.
+ */
+export type SubagentResultState = 'completed' | 'error' | 'cancelled';
+
+/** What a subagent's result (SPEC-SUB-02, issue 300) says besides its text: whose it is, and how it ended. */
+export interface SubagentResult {
+  /** The ID of the durable `synthetic` message (the inbox item that became it). */
+  id: string;
+  /** The child session it answers for: `metadata.childID`, never read from the text. */
+  childID: string;
+  state: SubagentResultState;
+  /** The whole text of the message: the wrapper `<background-result ...>` round the answer. */
+  text: string;
+  /** The call's `description`, as the wrapper's attribute of the same name has it. */
+  description?: string;
+  /** When the message was created (epoch ms); 0 for unknown. */
+  at: number;
+}
+
+/**
+ * The subagent result a durable message is: a `synthetic` message whose `metadata` says
+ * `source: "subagent"`, names a `childID` and has a `state` of `completed`, `error` or `cancelled`
+ * (probe P3 of #297). Undefined for any other message, and for one that lacks any of that: the
+ * result is matched to its child by `metadata.childID` only, the text is never parsed for an ID.
+ */
+export function subagentResultOf(message: Message): SubagentResult | undefined {
+  if (message.kind !== 'other' || message.type !== 'synthetic') return undefined;
+  const { metadata } = message.raw;
+  if (!isRecord(metadata) || metadata.source !== 'subagent') return undefined;
+  const childID = str(metadata.childID);
+  const { state } = metadata;
+  if (childID === undefined || childID === '') return undefined;
+  if (state !== 'completed' && state !== 'error' && state !== 'cancelled') return undefined;
+  const result: SubagentResult = {
+    id: message.id,
+    childID,
+    state,
+    text: str(message.raw.text) ?? '',
+    at: message.time.created,
+  };
+  const description = str(message.raw.description);
+  if (description !== undefined) result.description = description;
+  return result;
+}
+
+/**
  * What a compaction that ended well left of the context (#192, SPEC-CHAT-14): the tokens of its
  * summary (`tokens.output` of OpenCode's compaction record, 0 when it reports none), and when it
  * happened (ms), to tell it from the answer steps before and after it.
@@ -351,6 +398,13 @@ export interface InboxItem {
    */
   files?: UserFile[];
   agents?: string[];
+  /**
+   * The `description` and `metadata` of a `synthetic` item (a subagent's result carries
+   * `{source, childID, agent, state}`, SPEC-SUB-02, issue 300): they go with the message it becomes.
+   * Only a `synthetic` item has them.
+   */
+  description?: string;
+  metadata?: Json;
 }
 
 export interface PermissionRequest {
@@ -614,6 +668,11 @@ export function parseInboxItem(sessionID: string, id: string, item: Json): Inbox
     if (key !== 'text' && key !== 'metadata' && Array.isArray(value)) attachments += value.length;
   }
   if (attachments > 0) parsed.attachments = attachments;
+  if (parsed.type === 'synthetic') {
+    const description = str(payload.description);
+    if (description !== undefined) parsed.description = description;
+    if (isRecord(payload.metadata)) parsed.metadata = payload.metadata;
+  }
   // The files and agents themselves are kept too (F11), for the user message once it is delivered.
   return { ...parsed, ...attachmentsOf(payload) };
 }

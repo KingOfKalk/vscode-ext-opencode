@@ -31,6 +31,13 @@ export const COMMANDS = {
    */
   subagentOpen: 'opencode.subagent.open',
   /**
+   * SPEC-SUB-02 (FR-SUB-02, issue 300): the Open of a subagent block (arguments: the chat's session ID
+   * and `{message, part}`, the call's message and part ID). The child is read from the stored tool
+   * part of that session and opened with `opencode.subagent.open`; an unknown call, a part that is
+   * no `subagent` call or a child that is gone opens nothing.
+   */
+  subagentOpenCall: 'opencode.subagent.openCall',
+  /**
    * SPEC-SUB-06 (FR-SUB-03, #299): opens the chat editor of the parent of a subagent's chat
    * (argument: the session ID of the subagent's chat editor, else the active one). The parent is
    * read from the store, never taken from the caller.

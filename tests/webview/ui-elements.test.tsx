@@ -150,6 +150,71 @@ const QUESTIONS: ViewPending = {
   questions: true,
   fields: [{ type: 'string', key: 'q0', description: 'Which one?', options: [], custom: true }],
 };
+/** The blocks of `subagent` calls in every status and with every part (SPEC-SUB-02, issue 300). */
+const BLOCK_USAGE = {
+  tokens: { input: 1200, output: 300, reasoning: 0, cacheRead: 0, cacheWrite: 0 },
+  cost: 0.02,
+};
+const SUBAGENT_BLOCKS: ViewMessage = assistant('msg_sub', {
+  parts: [
+    // Every status; only a child that exists has Open.
+    ...(['starting', 'working', 'waiting', 'failed', 'cancelled', 'interrupted'] as const).map(
+      (status) =>
+        tool(`b_${status}`, 'completed', {
+          name: 'subagent',
+          icon: 'organization',
+          input: '',
+          ...(status === 'starting' ? {} : { subagent: status }),
+          subagentBlock: {
+            status,
+            agent: 'explore',
+            task: 'Find the entry point',
+            ...(status === 'starting' ? {} : { open: true as const }),
+            ...(status === 'working' || status === 'waiting' ? { since: Date.now() } : {}),
+          },
+        }),
+    ),
+    // Done: the prompt, usage, the latest result of more than ten lines, and two older ones.
+    tool('b_done', 'completed', {
+      name: 'subagent',
+      icon: 'organization',
+      input: '',
+      subagent: 'done',
+      duration: 3200,
+      at: 1_700_000_000_000,
+      subagentBlock: {
+        status: 'done',
+        agent: 'explore',
+        task: 'Find the entry point',
+        prompt: 'Look for it.',
+        promptMore: 3,
+        open: true,
+        usage: BLOCK_USAGE,
+        omitted: 2,
+        results: [
+          { id: 'msg_r1', state: 'error', text: 'It failed.' },
+          { id: 'msg_r2', state: 'cancelled', text: '', empty: true },
+          { id: 'msg_r3', state: 'completed', text: LONG, more: 5, at: 1_700_000_001_000 },
+        ],
+      },
+    }),
+    // The session of the child was deleted; a call that failed without a child; an empty prompt.
+    tool('b_deleted', 'completed', {
+      name: 'subagent',
+      icon: 'organization',
+      input: '',
+      subagent: 'done',
+      subagentBlock: { status: 'done', agent: 'explore', deleted: true, prompt: '' },
+    }),
+    tool('b_error', 'error', {
+      name: 'subagent',
+      icon: 'organization',
+      input: '',
+      error: 'Unknown agent',
+      subagentBlock: { status: 'failed', error: 'Unknown agent' },
+    }),
+  ],
+});
 /** Two queued messages, one with attachments, of five (SPEC-CHAT-05). */
 const QUEUE: Partial<ViewSession> = {
   queue: [
@@ -607,6 +672,13 @@ const FIXTURES: (HostMessage | (() => void))[] = [
   // The boundary sorts before both messages' IDs: both are reverted.
   init({ messages: MESSAGES.slice(0, 2), session: session({ revert: { messageID: 'msg_a' } }) }),
   init({ session: session({ folder: 'api', model: 'model-x', agent: 'build' }) }),
+  // The block of a subagent call in its parent's stream (SPEC-SUB-02, issue 300): every status, the
+  // prompt, the results, the earlier ones, each expanded.
+  init({ messages: [SUBAGENT_BLOCKS] }),
+  expand('msg_sub/prompt/b_done'),
+  expand('msg_sub/prompt/b_deleted'),
+  expand('msg_sub/result/b_done/msg_r3'),
+  expand('msg_sub/earlier/b_done'),
   // A subagent's chat editor (SPEC-SUB-06, #299): its line with the chain and the link, a working
   // subagent's read-only box, then a deleted parent.
   init({

@@ -4003,6 +4003,130 @@ describe('ChatEditors', () => {
       expect(parentOf()).toEqual({ agent: 'Deeper', chain: [], deleted: true });
     });
 
+    describe('the Open of a subagent block (opencode.subagent.openCall, SPEC-SUB-02, issue 300)', () => {
+      const parent = { sessionID: 'ses_a', assistantMessageID: 'msg_p' };
+      /** A `subagent` call of ses_a that started `childID` (none: the call has no child yet). */
+      const callOf = (id: string, childID: string | undefined, name = 'subagent') => {
+        const call = { ...parent, id, name };
+        store.applyEvent(ev('session.tool.input.started', call));
+        store.applyEvent(ev('session.tool.called', { ...call, input: {}, executed: false }));
+        if (childID !== undefined) {
+          store.applyEvent(
+            ev('session.tool.progress', { ...call, metadata: { sessionID: childID } }),
+          );
+          store.applyEvent(
+            ev('session.tool.success', {
+              ...call,
+              content: [{ type: 'text', text: 'working' }],
+              metadata: { sessionID: childID },
+            }),
+          );
+        }
+      };
+      const openCall = (id: unknown, args: unknown) =>
+        mock.commands.get(COMMANDS.subagentOpenCall)?.(id, args);
+      const opened = () => mock.executed.filter(([command]) => command === COMMANDS.subagentOpen);
+
+      beforeEach(async () => {
+        await openers.open('ses_a');
+        panel().receive({ type: 'ready' });
+        store.applyEvent(ev('session.execution.started', { sessionID: 'ses_a' }));
+        store.applyEvent(ev('session.step.started', { ...parent, started: 1 }));
+        callOf('call_s', 'ses_c');
+        callOf('call_new', undefined);
+        callOf('call_other_tree', 'ses_x');
+        callOf('call_gone', 'ses_deleted');
+        callOf('call_read', 'ses_c', 'read');
+        mock.executed.length = 0;
+        mock.notifications.length = 0;
+      });
+
+      it('the webview names the call only: the host reads the child from the stored part, for the session of the chat', async () => {
+        panel().receive({
+          type: 'command',
+          command: COMMANDS.subagentOpenCall,
+          sessionID: 'ses_a',
+          // A child ID beside the call is dropped by the host, never read.
+          call: { message: 'msg_p', part: 'call_s', childID: 'ses_g', sessionID: 'ses_b' },
+        });
+        await settle();
+        expect(mock.executed).toContainEqual([
+          COMMANDS.subagentOpenCall,
+          'ses_a',
+          { message: 'msg_p', part: 'call_s' },
+        ]);
+        // The registered command, as the mock runs it: the child comes from the stored part.
+        await openCall('ses_a', { message: 'msg_p', part: 'call_s' });
+        expect(opened()).toEqual([
+          [COMMANDS.subagentOpen, { sessionID: 'ses_a', childID: 'ses_c' }],
+        ]);
+        expect(warnings()).toEqual([]);
+      });
+
+      it('an unknown message or part, another part kind, a call without a child and a child of another tree open nothing', async () => {
+        const forged: [unknown, unknown][] = [
+          ['ses_a', { message: 'msg_x', part: 'call_s' }],
+          ['ses_a', { message: 'msg_p', part: 'call_x' }],
+          // A `read` call that names the same child is no subagent call.
+          ['ses_a', { message: 'msg_p', part: 'call_read' }],
+          ['ses_a', { message: 'msg_p', part: 'call_new' }],
+          // The stored part names a child of another tree: `opencode.subagent.open` refuses it.
+          ['ses_a', { message: 'msg_p', part: 'call_other_tree' }],
+          ['ses_a', { message: ['msg_p'], part: 'call_s' }],
+          ['ses_a', { message: 'msg_p' }],
+          ['ses_a', { part: 'call_s' }],
+          ['ses_a', 'call_s'],
+          ['ses_a', undefined],
+          // Not an editor that is open.
+          ['ses_c', { message: 'msg_p', part: 'call_s' }],
+          ['ses_unknown', { message: 'msg_p', part: 'call_s' }],
+        ];
+        for (const [id, args] of forged) {
+          expect(await openCall(id, args), JSON.stringify(args)).toBe(false);
+        }
+        expect(opened().map(([, args]) => args)).toEqual([
+          { sessionID: 'ses_a', childID: 'ses_x' },
+        ]);
+        expect(mock.panels).toHaveLength(1);
+        expect(JSON.stringify(debug.mock.calls)).not.toContain('ses_c');
+      });
+
+      it('says why: no subagent chat yet, and a session that was deleted', async () => {
+        expect(await openCall('ses_a', { message: 'msg_p', part: 'call_new' })).toBe(false);
+        expect(await openCall('ses_a', { message: 'msg_p', part: 'call_gone' })).toBe(false);
+        expect(warnings()).toEqual([
+          'This call has no subagent chat to open.',
+          'The subagent’s session was deleted.',
+        ]);
+      });
+
+      it('a message from the webview for a call the history does not have is dropped', async () => {
+        for (const call of [
+          { message: 'msg_x', part: 'call_s' },
+          { message: 'msg_p', part: 'call_x' },
+          { message: 'msg_p' },
+          'call_s',
+        ]) {
+          panel().receive({
+            type: 'command',
+            command: COMMANDS.subagentOpenCall,
+            sessionID: 'ses_a',
+            call,
+          });
+        }
+        // A call with another action's argument.
+        panel().receive({
+          type: 'command',
+          command: COMMANDS.subagentOpenCall,
+          sessionID: 'ses_a',
+          call: { message: 'msg_p', part: 'call_s' },
+          card: 'per_1',
+        });
+        await settle();
+        expect(mock.executed).toEqual([]);
+      });
+    });
+
     describe('the parent link (opencode.session.openParent)', () => {
       const openParent = (id?: unknown) => mock.commands.get(COMMANDS.sessionOpenParent)?.(id);
 

@@ -473,6 +473,29 @@ stateDiagram-v2
 - A stopped or failed step always closes its tool calls: OpenCode sends `session.tool.failed` for every call that has no result yet (input still streaming, waiting for a permission, or running) before `session.step.failed`, and the durable record has the call as `error` (2.4.1–2.4.3, `probes-tools`, issue #64). A Stop gives the error `aborted` ("Tool execution interrupted"), or `tool.execution` for a running shell call; a provider connection that breaks while the step streams its tool call gives `provider.transport`. The row therefore ends as "Failed", live and after a resync, never as a "Running" or "Preparing" that stays. `finishParts` (`src/store/reduce.ts`) ends only the part's streaming state and keeps the call's status, so it is a fallback for an event OpenCode does not send. Only the server ending first (`endInstance`, SPEC-API-09) leaves a call open, and that shows "Interrupted".
 - A `subagent` call ends at once: the tool only starts the subagent, which runs on in the background. Once the store knows the subagent, its row shows the subagent's status instead of the call's (SPEC-SUB-02): "Working..." (running dot) while it works, "Waiting for you" while it waits for a permission, an answer or a review, then "Done", "Failed", "Cancelled" (after a Stop) or "Interrupted" (the server ended), with the subagent's run as the duration once it ended. The status element carries it as `data-oc-state` (`working`, `waiting`, `done`, `failed`, `cancelled`, `interrupted`); the part keeps the call's own state `completed`.
 
+### Subagent block
+
+The block of a `subagent` call (SPEC-SUB-02, v0.6.0) is its child's status as the row says it, plus `starting` before there is a child; `view.subagentBlock.status` is that. It never has a state of its own.
+
+```mermaid
+stateDiagram-v2
+  [*] --> starting: call without a child, or a child that has not run
+  starting --> working: child runs
+  working --> waiting: permission, answer or review pending
+  waiting --> working: answered
+  working --> done: succeeded
+  working --> failed: failed
+  working --> cancelled: stopped, or deleted while working
+  working --> interrupted: instance ended
+  done --> working: the child runs again
+  failed --> working: the child runs again
+  cancelled --> working: the child runs again
+```
+
+- A result (a `synthetic` message with `metadata.childID`) comes when the child goes idle: one per run. It lands in the block of the latest call naming that child, until a later call names it again; the block then shows the latest result, the older ones behind "Earlier results".
+- A status that ends is announced once ("Subagent explore: Done"); a child that runs again and ends again is announced again.
+- A deleted child ends the block with the status of its last result, else `cancelled`; the results stay.
+
 ## 11. Send and Stop
 
 `src/webview/app.tsx`, `state.ts`, `src/chat/actions.ts`, `view.ts` (SPEC-CHAT-05, -07). Stop is always the last button at the right end of the input toolbar while the session or a subagent works (#219); left of it stands Queue while the session itself works and Send otherwise, and Send alone when nothing works. A Stop that is under way keeps its place for the moment in which nothing works any more ("Send and Stopping..."); Escape or Stop in an idle session starts no Stop at all (nothing to stop: the host says nothing is stopping). Subagents run in the background and do not block Send: while only they work, Send stays, with Stop right of it. A send is on its way until the host answers; meanwhile another send is ignored.

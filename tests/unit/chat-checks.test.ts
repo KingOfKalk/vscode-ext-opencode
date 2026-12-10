@@ -690,6 +690,94 @@ describe('untrusted sender (overview §3.4)', () => {
     ).toEqual({ ok: false, reason: 'wrong-session' });
   });
 
+  it("the Open of a subagent block (SPEC-SUB-02, issue 300): a call of this session's own history, by its message and part, and no session or child ID", () => {
+    const own = {
+      ...sender,
+      hasSubagentCall: (id: string, message: string, part: string) =>
+        id === 'ses_a' && message === 'msg_1' && part === 'call_1',
+    };
+    const open = (extra: Record<string, unknown>, context: SenderContext = own) =>
+      checkWebviewMessage(
+        { type: 'command', sessionID: 'ses_a', command: COMMANDS.subagentOpenCall, ...extra },
+        context,
+      );
+    expect(WEBVIEW_ACTIONS.openSubagentCall.needsSession).toBe(true);
+    expect(WEBVIEW_ACTIONS.openSubagentCall.arg).toBe('call');
+    const call = { message: 'msg_1', part: 'call_1' };
+    expect(open({ call })).toEqual({
+      ok: true,
+      message: {
+        type: 'command',
+        sessionID: 'ses_a',
+        command: COMMANDS.subagentOpenCall,
+        call,
+      },
+    });
+    // A call the history does not have, and a sender that cannot tell.
+    expect(open({ call: { message: 'msg_1', part: 'call_2' } })).toEqual({
+      ok: false,
+      reason: 'unknown-message',
+    });
+    expect(open({ call: { message: 'msg_2', part: 'call_1' } })).toEqual({
+      ok: false,
+      reason: 'unknown-message',
+    });
+    expect(open({ call }, sender)).toEqual({ ok: false, reason: 'unknown-message' });
+    // The call is two IDs and nothing else: a child ID in it is dropped, none goes beside it.
+    const parsed = parseWebviewMessage({
+      type: 'command',
+      sessionID: 'ses_a',
+      command: COMMANDS.subagentOpenCall,
+      call: { ...call, childID: 'ses_b', sessionID: 'ses_b' },
+    });
+    expect(parsed).toEqual({
+      type: 'command',
+      sessionID: 'ses_a',
+      command: COMMANDS.subagentOpenCall,
+      call,
+    });
+    for (const extra of [
+      { call, card: 'per_1' },
+      { call, request: 'per_1' },
+      { call, block: 'msg_1/x' },
+      { call, text: 'x' },
+    ]) {
+      expect(open(extra), JSON.stringify(extra)).toEqual({
+        ok: false,
+        reason: 'argument-not-allowed',
+      });
+    }
+    // A call that is no pair of IDs.
+    for (const bad of [
+      'msg_1',
+      [],
+      {},
+      { message: 'msg_1' },
+      { part: 'call_1' },
+      { message: 1, part: 'call_1' },
+      { message: '', part: 'call_1' },
+      { message: 'x'.repeat(1000), part: 'call_1' },
+    ]) {
+      expect(open({ call: bad }), JSON.stringify(bad).slice(0, 30)).toEqual({
+        ok: false,
+        reason: 'shape',
+      });
+    }
+    // Another action with a call, and another session's editor.
+    expect(
+      checkWebviewMessage(
+        { type: 'command', sessionID: 'ses_a', command: COMMANDS.pendingDeny, call },
+        own,
+      ),
+    ).toEqual({ ok: false, reason: 'argument-not-allowed' });
+    expect(
+      checkWebviewMessage(
+        { type: 'command', sessionID: 'ses_b', command: COMMANDS.subagentOpenCall, call },
+        own,
+      ),
+    ).toEqual({ ok: false, reason: 'wrong-session' });
+  });
+
   it('SPEC-SES-02: the `...` button of the header is a command of its session and takes no argument', () => {
     const command = (extra: object = {}) =>
       check({

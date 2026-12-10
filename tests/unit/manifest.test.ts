@@ -247,6 +247,7 @@ describe('commands', () => {
       ['opencode.subagent.open', 'Open Subagent Chat', 'OpenCode'],
       ['opencode.session.openParent', 'Open Main Session of Subagent', 'OpenCode'],
       ['opencode.pending.openRequester', 'Open Chat of the Subagent that Asks', 'OpenCode'],
+      ['opencode.subagent.openCall', 'Open Chat of the Subagent of a Call', 'OpenCode'],
     ]);
   });
 
@@ -310,6 +311,7 @@ describe('commands', () => {
       { command: COMMANDS.sessionOpenParent, when: inChat },
       // The link of a subagent's card (#304): it takes the card's ID from the chat editor, so no Palette entry.
       { command: COMMANDS.pendingOpenRequester, when: 'false' },
+      { command: COMMANDS.subagentOpenCall, when: 'false' },
     ]);
   });
 

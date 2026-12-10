@@ -19,6 +19,7 @@ import type {
   ViewProviderLogin,
   ViewSession,
   ViewSlashCommand,
+  ViewSubagentBlock,
   ViewTool,
   ViewToolFile,
   ViewTaskResult,
@@ -4549,6 +4550,244 @@ const childRequests: Fixture = {
   })),
 };
 
+/**
+ * The block of a `subagent` call in its parent's stream (SPEC-SUB-02, FR-SUB-01, FR-SUB-02, issue
+ * 300), in every status and with every part: the prompt, results of 0, 1, many and very many lines,
+ * the older results of a resumed subagent, names of 200 characters, and a result that is no
+ * HTML. The grid, axe and the focus rings check each state (grid.spec.ts, chat.spec.ts).
+ */
+export const SUBAGENT_BLOCK_STATUSES = [
+  'starting',
+  'working',
+  'waiting',
+  'done',
+  'failed',
+  'cancelled',
+  'interrupted',
+] as const;
+
+const subagentCall = (
+  id: string,
+  block: ViewSubagentBlock,
+  extra: Partial<ViewTool> = {},
+): ViewTool =>
+  tool({
+    id,
+    name: 'subagent',
+    status: 'completed',
+    icon: 'organization',
+    input: '',
+    ...(block.status === 'starting' ? {} : { subagent: block.status }),
+    subagentBlock: block,
+    ...extra,
+  });
+
+/** A result of `lines` lines. */
+const resultLines = (lines: number): string =>
+  Array.from({ length: lines }, (_, index) => `Finding ${String(index + 1)}: src/a.ts`).join('\n');
+
+export const SUBAGENT_BLOCK_MESSAGES: { label: string; messages: ViewMessage[] }[] = [
+  {
+    label: 'every status of the block: the row, Open where the child exists',
+    messages: [
+      user('msg_sb1', 'Explore the repository'),
+      {
+        id: 'msg_sb2',
+        role: 'assistant',
+        parts: SUBAGENT_BLOCK_STATUSES.map((status) =>
+          subagentCall(
+            `sb_${status}`,
+            {
+              status,
+              agent: 'explore',
+              task: 'Find the entry point',
+              ...(status === 'starting' ? {} : { open: true as const }),
+              ...(status === 'working' || status === 'waiting' ? { since: 1_700_000_000_000 } : {}),
+              ...(status === 'done' || status === 'failed'
+                ? {
+                    usage: {
+                      tokens: {
+                        input: 12_000,
+                        output: 3_000,
+                        reasoning: 0,
+                        cacheRead: 0,
+                        cacheWrite: 0,
+                      },
+                      cost: 0.12,
+                    },
+                  }
+                : {}),
+            },
+            status === 'done' || status === 'failed' ? { duration: 83_000 } : {},
+          ),
+        ),
+      },
+    ],
+  },
+  {
+    label:
+      'a deleted child, a call that failed without a child, an empty prompt, no agent, no task',
+    messages: [
+      user('msg_sb1', 'Explore the repository'),
+      {
+        id: 'msg_sb2',
+        role: 'assistant',
+        parts: [
+          subagentCall('sb_deleted', {
+            status: 'done',
+            agent: 'explore',
+            task: 'Find it',
+            deleted: true,
+            prompt: '',
+          }),
+          subagentCall(
+            'sb_error',
+            { status: 'failed', agent: 'nobody', error: 'Unknown agent: nobody', prompt: 'Look.' },
+            { status: 'error', error: 'Unknown agent: nobody' },
+          ),
+          subagentCall('sb_bare', { status: 'starting' }),
+        ],
+      },
+    ],
+  },
+  {
+    label: 'results of 0, 1, 12 and 5,000 lines, the long ones cut, a result without text',
+    messages: [
+      user('msg_sb1', 'Explore the repository'),
+      {
+        id: 'msg_sb2',
+        role: 'assistant',
+        parts: [
+          subagentCall('sb_none', {
+            status: 'done',
+            agent: 'explore',
+            task: 'No result',
+            open: true,
+            results: [{ id: 'msg_r0', state: 'completed', text: '', empty: true }],
+          }),
+          subagentCall('sb_one', {
+            status: 'done',
+            agent: 'explore',
+            task: 'One line',
+            open: true,
+            results: [
+              { id: 'msg_r1', state: 'completed', text: 'The entry point is src/main.ts.' },
+            ],
+          }),
+          subagentCall('sb_many', {
+            status: 'done',
+            agent: 'explore',
+            task: '12 lines',
+            open: true,
+            results: [{ id: 'msg_r2', state: 'completed', text: resultLines(12) }],
+          }),
+          subagentCall('sb_huge', {
+            status: 'done',
+            agent: 'explore',
+            task: '5,000 lines, cut',
+            open: true,
+            results: [{ id: 'msg_r3', state: 'completed', text: resultLines(200), more: 4800 }],
+          }),
+          subagentCall('sb_wide', {
+            status: 'failed',
+            agent: 'explore',
+            task: 'One line of 30,000 characters',
+            open: true,
+            results: [{ id: 'msg_r4', state: 'error', text: 'word '.repeat(6000) }],
+          }),
+        ],
+      },
+    ],
+  },
+  {
+    label: 'a resumed subagent: three results, the latest first, the older ones behind a button',
+    messages: [
+      user('msg_sb1', 'Explore the repository'),
+      {
+        id: 'msg_sb2',
+        role: 'assistant',
+        parts: [
+          subagentCall('sb_resumed', {
+            status: 'done',
+            agent: 'explore',
+            task: 'Find the entry point',
+            prompt: 'Look at the repository.\n\nBe quick.',
+            promptMore: 12,
+            open: true,
+            omitted: 3,
+            results: [
+              { id: 'msg_ra', state: 'error', text: 'It failed.' },
+              { id: 'msg_rb', state: 'cancelled', text: '', empty: true },
+              { id: 'msg_rc', state: 'completed', text: resultLines(12) },
+            ],
+          }),
+        ],
+      },
+    ],
+  },
+  {
+    label:
+      'names of 200 and 1,000 characters, a link, a code fence, HTML and a bidi control as text',
+    messages: [
+      user('msg_sb1', 'Explore the repository'),
+      {
+        id: 'msg_sb2',
+        role: 'assistant',
+        parts: [
+          subagentCall('sb_text', {
+            status: 'done',
+            agent: 'a'.repeat(200),
+            task: 'b'.repeat(1000),
+            prompt: '<b>not bold</b>',
+            open: true,
+            results: [
+              {
+                id: 'msg_rt',
+                state: 'completed',
+                text: [
+                  '<img src=x onerror="alert(1)">',
+                  '',
+                  'A [link](https://opencode.ai/) and a bidi control \\u{202E}gnp.exe.',
+                  '',
+                  '```ts',
+                  'const a = 1;',
+                  '```',
+                ].join('\n'),
+              },
+            ],
+          }),
+        ],
+      },
+    ],
+  },
+];
+
+const subagentBlockFixture: Fixture = {
+  name: 'subagent-block',
+  steps: [
+    ...SUBAGENT_BLOCK_MESSAGES.map(({ label, messages }, index): Step => ({
+      label,
+      message: index === 0 ? init({ messages }) : patch({ messages }),
+      shows: async (page) => {
+        await expect(page.locator('[data-oc-id="chat.subagent"]').first()).toBeVisible();
+      },
+    })),
+    {
+      label: 'the prompt, the latest result and the older results opened',
+      act: async (page) => {
+        await toggleBlockOf(page, 'msg_sb2/prompt/sb_text');
+        await toggleBlockOf(page, 'msg_sb2/result/sb_text/msg_rt');
+      },
+      shows: async (page) => {
+        await expect(page.locator('[data-oc-id="chat.subagent-prompt"]')).toBeVisible();
+        await expect(page.locator('[data-oc-id="chat.subagent-result-text"]')).toBeVisible();
+        // The HTML of a result is text, never an element.
+        await expect(page.locator('[data-oc-id="chat.subagent-result-text"] img')).toHaveCount(0);
+      },
+    },
+  ],
+};
+
 export const FIXTURES: Fixture[] = [
   turn,
   filePaths,
@@ -4582,4 +4821,5 @@ export const FIXTURES: Fixture[] = [
   toolDiffs,
   subagentChat,
   childRequests,
+  subagentBlockFixture,
 ];

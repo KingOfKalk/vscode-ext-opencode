@@ -19,6 +19,7 @@ import {
   type ViewMessage,
   type ViewPending,
   type ViewRetry,
+  type ViewSubagentBlockStatus,
   type ViewTool,
   type ViewTurnChanges,
   WEBVIEW_ACTIONS,
@@ -64,7 +65,7 @@ import {
   revealFocus,
 } from './permission';
 import { QueueCard, queueCount } from './queue';
-import { ParentLine } from './subagent';
+import { endedText, hasEnded, ParentLine } from './subagent';
 import { counted } from './format';
 import { ChatState, format, restoredState, type WebviewApi } from './state';
 
@@ -340,6 +341,34 @@ function Announcer({ state }: { state: ChatState }) {
     }
     // What the history had when the editor opened is not new.
     notes.current = before === undefined && messages.length === 0 ? undefined : now;
+    if (fresh.length === 0) return;
+    const announced = fresh.join('. ');
+    setSaid((previous) => ({ text: announced, count: previous.count + 1 }));
+  });
+  // SPEC-SUB-02 (issue 300): a subagent block that ends says so once, "Subagent explore: Done". Not for
+  // a block that was already over when the editor opened, and not for one that never ran here.
+  const subagents = useRef<Map<string, ViewSubagentBlockStatus> | undefined>(undefined);
+  useSignalEffect(() => {
+    const messages = state.messages.value;
+    const strings = state.strings.value;
+    const texts = strings?.subagentBlock;
+    if (!strings || !texts) return;
+    const before = subagents.current;
+    const now = new Map<string, ViewSubagentBlockStatus>();
+    const fresh: string[] = [];
+    for (const message of messages) {
+      for (const part of message.parts ?? []) {
+        if (part.kind !== 'tool' || part.subagentBlock === undefined) continue;
+        const key = `${message.id}/${part.id}`;
+        const block = part.subagentBlock;
+        now.set(key, block.status);
+        const was = before?.get(key);
+        if (was !== undefined && !hasEnded(was) && hasEnded(block.status)) {
+          fresh.push(endedText(block, strings, texts));
+        }
+      }
+    }
+    subagents.current = before === undefined && messages.length === 0 ? undefined : now;
     if (fresh.length === 0) return;
     const announced = fresh.join('. ');
     setSaid((previous) => ({ text: announced, count: previous.count + 1 }));

@@ -30,9 +30,11 @@ import {
   parseSession,
   type ServerStatus,
   type SessionRecord,
+  type SubagentResult,
   type ToolPart,
 } from './model';
 import { reduce } from './reduce';
+import { resultsOfCall } from './subagentResults';
 import { type DisplayStatus, displayStatus, WAITING_STATUSES } from './status';
 import {
   type Asker,
@@ -287,6 +289,27 @@ export class SessionStore {
   /** The latest permission note of a child session, for its parent's `subagent` row (SPEC-SUB-03). */
   subagentNote(childID: string): PermissionNote | undefined {
     return this.state.childNotes.get(childID);
+  }
+
+  /**
+   * The results of the `subagent` call `partID` of message `messageID` that started `childID`, and
+   * the session whose message it is (SPEC-SUB-02, issue 300): the session that holds the message in its
+   * log, found by the message's ID. Undefined while no open session has the message. The log of a
+   * session is kept only while it has an open chat editor.
+   */
+  subagentResults(
+    messageID: string,
+    partID: string,
+    childID: string,
+  ): { parentID: string; results: SubagentResult[] } | undefined {
+    for (const [sessionID, log] of this.state.messages) {
+      if (!log.get(messageID)) continue;
+      return {
+        parentID: sessionID,
+        results: resultsOfCall(log.list(), messageID, partID, childID),
+      };
+    }
+    return undefined;
   }
 
   hasFlag(sessionID: string, flag: Flag): boolean {
