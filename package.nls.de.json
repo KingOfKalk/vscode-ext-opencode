@@ -84,5 +84,6 @@
   "command.subagent.open.title": "Chat des Subagenten öffnen",
   "command.session.openParent.title": "Hauptsitzung des Subagenten öffnen",
   "command.pending.openRequester.title": "Chat des anfragenden Subagenten öffnen",
-  "command.review.openSubagent.title": "Chat eines Subagenten der Aufgabe öffnen"
+  "command.review.openSubagent.title": "Chat eines Subagenten der Aufgabe öffnen",
+  "command.subagent.openCall.title": "Chat des Subagenten eines Aufrufs öffnen"
 }

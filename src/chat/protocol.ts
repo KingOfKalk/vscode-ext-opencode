@@ -270,8 +270,44 @@ export type ViewConnectionState = ConnectionState | 'restricted';
  * Discard and Open diff of a row act on the root's change alone (no `task` sent). A `source` or a
  * `subagent` names a subagent the host looks up among the task's own sources in its store (a
  * descendant of the chat's session), never taken as it is. Saved state is unchanged.
+ * Also 5 (v0.6.0, issue 300):
+ * the subagent block (`ViewTool.subagentBlock`, `ViewSubagentBlock`,
+ * `ViewSubagentResult`, `ChatStrings.subagentBlock`, `SubagentBlockStrings`, `CommandMessage.call`,
+ * the action `openSubagentCall`; SPEC-SUB-02, SPEC-CHAT-04, FR-SUB-01, -02): a `subagent` call is
+ * drawn as a block with its agent, task, status, prompt, usage and the results of its child, in
+ * place of the generic row. A webview of 4 would draw the generic row, whose `input` the host now
+ * leaves empty for such a call (the block carries the prompt), and could not read `results`; a host
+ * of 4 sends no `subagentBlock`, so a webview of 5 draws the generic row for its call too. The
+ * block's Open names the call by its message and part ID (`call`), never a session or a child: the
+ * host takes the child from the stored tool part of the chat's own session, and runs
+ * `opencode.subagent.open` for it. The text of a result is outside text: it reaches the page cut
+ * (`MAX_SUBAGENT_LINES`, `MAX_SUBAGENT_LENGTH`) with the bidi controls shown as escapes, and is
+ * drawn only through the Markdown renderer. Saved state is unchanged.
  */
 export const PROTOCOL = 5;
+
+/**
+ * The prompt and the text of a result of a subagent block reach the page cut after this many
+ * lines or this many characters (UTF-16 units, 1 Mi), whichever comes first, with "N more lines"
+ * (SPEC-SUB-02, issue 300): a result of 1 Mi characters or 1,000,000 lines does not make the page draw
+ * them all. All the results of one block together stay within `MAX_SUBAGENT_LENGTH` too: the older
+ * ones are cut to what the newer leave, but to `SUBAGENT_PREVIEW_LENGTH` at least.
+ */
+export const MAX_SUBAGENT_LINES = 5000;
+export const MAX_SUBAGENT_LENGTH = 1_048_576;
+
+/** A collapsed result shows this many characters at most (and `SUBAGENT_PREVIEW_LINES` lines). */
+export const SUBAGENT_PREVIEW_LENGTH = 1000;
+
+/** A block holds this many results at most (the latest ones); the older are counted (`omitted`). */
+export const MAX_SUBAGENT_RESULTS = 50;
+
+/** The agent's name and the task of a block are cut to these lengths (any text can be sent). */
+export const SUBAGENT_AGENT_LENGTH = 200;
+export const SUBAGENT_TASK_LENGTH = 1000;
+
+/** The latest result of a block shows this many lines collapsed (SPEC-SUB-02). */
+export const SUBAGENT_PREVIEW_LINES = 10;
 
 /**
  * The key of a task's rows when it spans several user turns (#235): its first and last user turn.
@@ -517,6 +553,49 @@ export interface SubagentStrings {
   idle: string;
   /** "Set by the main session; a change here applies to this subagent and its subagents.": the last line of the mode pickers' tooltips. */
   modes: string;
+}
+
+/**
+ * The texts of the subagent block (SPEC-SUB-02, issue 300). Optional: a host that sends none has the
+ * page draw the generic row for a `subagent` call.
+ */
+export interface SubagentBlockStrings {
+  /** "Starting...": the status while the call has no child yet. */
+  starting: string;
+  /** "Open": the button that opens the subagent's chat editor. */
+  open: string;
+  /** "Open the chat of subagent {0}": its tooltip and the agent name's, {0} the agent. */
+  openTitle: string;
+  /** "The subagent’s session was deleted.": the note, and the tooltip of the disabled Open. */
+  deleted: string;
+  /** "Show prompt" and "Hide prompt": the button that expands the prompt. */
+  showPrompt: string;
+  hidePrompt: string;
+  /** "Prompt": the label of the expanded prompt. */
+  prompt: string;
+  /** "No prompt text": the prompt of a call whose prompt is empty. */
+  noPrompt: string;
+  /** "{0} more line" and "{0} more lines": what a cut left out. */
+  moreLines: Plural;
+  /** "No result text": a result without text (the child ended without a text response). */
+  noResult: string;
+  /** "Result": the label of a result. */
+  result: string;
+  /** "Show the whole result" and "Show less": expands and collapses a result of more than 10 lines. */
+  showResult: string;
+  hideResult: string;
+  /** "Earlier results ({0})": the button that opens the older results of a resumed subagent. */
+  earlier: string;
+  /** "{0} older result is not shown." and "{0} older results are not shown.": past `MAX_SUBAGENT_RESULTS`. */
+  omitted: Plural;
+  /** "Used by this subagent and its subagents": the tooltip and the name of the usage. */
+  usage: string;
+  /** "Subagent {0}: {1}": the polite announcement of an end, {0} the agent, {1} the status. */
+  ended: string;
+  /** "Subagent: {0}": the same for a call without an agent name, {0} the status. */
+  endedUnnamed: string;
+  /** "Open the subagent’s chat for the whole result": the note of a result the block cut to fit. */
+  trimmed: string;
 }
 
 /**
@@ -777,6 +856,8 @@ export interface ChatStrings {
   toolbar?: ToolbarStrings;
   /** A subagent's chat editor: the header line and the hints (SPEC-SUB-06); none: as for a main session. */
   subagent?: SubagentStrings;
+  /** The subagent block of a `subagent` call (SPEC-SUB-02, issue 300); none: the generic row. */
+  subagentBlock?: SubagentBlockStrings;
   /** "Working: {0}": the activity row while a tool call runs, {0} its name and target. */
   workingOn: string;
   /** The screen reader labels of the model and the agent in the header. */
@@ -1912,6 +1993,82 @@ export type ViewToolStatus =
 export type ViewSubagentStatus =
   'working' | 'waiting' | 'done' | 'failed' | 'cancelled' | 'interrupted';
 
+/**
+ * The status of a subagent block (SPEC-SUB-02, issue 300): `starting` while the call has no child yet
+ * (or its child has not run), then the status of the child as `ViewSubagentStatus` says it.
+ */
+export type ViewSubagentBlockStatus = 'starting' | ViewSubagentStatus;
+
+/**
+ * One result of a subagent (SPEC-SUB-02, issue 300): the `synthetic` message its child sent to its
+ * parent when it went idle. `state` is OpenCode's own (`completed`, `error`, `cancelled`).
+ */
+export interface ViewSubagentResult {
+  /** The ID of the durable message (the key of its block). */
+  id: string;
+  state: 'completed' | 'error' | 'cancelled';
+  /**
+   * The answer as Markdown source, without OpenCode's wrapper, cut after `MAX_SUBAGENT_LINES` lines
+   * or `MAX_SUBAGENT_LENGTH` characters; outside text: the page draws it only through its Markdown
+   * renderer, never as HTML. Empty with `empty`.
+   */
+  text: string;
+  /** How many lines the cut left out ("N more lines"); never set means none. */
+  more?: number;
+  /** The child ended without a text response: the block says "No result text". */
+  empty?: true;
+  /**
+   * The block's budget cut this result to fewer characters than the host made of it (all the results
+   * of a block together stay within `MAX_SUBAGENT_LENGTH`): the block says the whole result is in the
+   * subagent's chat. Never set means the text is what the host has.
+   */
+  trimmed?: true;
+}
+
+/**
+ * What the block of a `subagent` call shows beyond its row (SPEC-SUB-02, FR-SUB-01, FR-SUB-02,
+ * issue 300). The call's own `input` and `output` are left empty: the block has the prompt and the
+ * results. The child is never named: Open names the call (`CommandMessage.call`) and the host reads
+ * the child from the stored tool part.
+ */
+export interface ViewSubagentBlock {
+  status: ViewSubagentBlockStatus;
+  /** The `agent` of the call's input, cut to `SUBAGENT_AGENT_LENGTH`; never set means none. */
+  agent?: string;
+  /** The `description` of the call's input, cut to `SUBAGENT_TASK_LENGTH`; never set means none. */
+  task?: string;
+  /**
+   * The `prompt` of the call's input, cut like a result; never set means the call has none. An
+   * empty prompt is the empty text.
+   */
+  prompt?: string;
+  /** How many lines the cut of the prompt left out; never set means none. */
+  promptMore?: number;
+  /** The child session is known, in this chat's tree, and still there: Open works. */
+  open?: true;
+  /** The child was known and is gone from the store: "The subagent's session was deleted.". */
+  deleted?: true;
+  /**
+   * While the latest run works or waits: when it began (epoch ms, the child's `time.busy`), for the
+   * live duration; the finished duration is `ViewTool.duration`.
+   */
+  since?: number;
+  /**
+   * The block owns the child's newest results: no later call names the child. Only this block of a
+   * resumed child has the live time (`since`) and is announced when it ends; the earlier blocks show
+   * their own results and the finished duration.
+   */
+  current?: true;
+  /** The usage of the child's tree (`treeUsage`, SPEC-CHAT-14), once it is above 0. */
+  usage?: ViewUsagePart;
+  /** The call failed without a child (an unknown agent, a bad input): its message, cut. */
+  error?: string;
+  /** The results after this call and before the next call that names the same child, oldest first. */
+  results?: ViewSubagentResult[];
+  /** How many older results than `results` there are, past `MAX_SUBAGENT_RESULTS`. */
+  omitted?: number;
+}
+
 /** A tool call as its block shows it (SPEC-CHAT-04). */
 export interface ViewTool {
   kind: 'tool';
@@ -1942,6 +2099,11 @@ export interface ViewTool {
    * call's own, which ends at once (SPEC-SUB-02, SPEC-SUB-04).
    */
   subagent?: ViewSubagentStatus;
+  /**
+   * A `subagent` call: its block (SPEC-SUB-02, issue 300), which the page draws in place of the generic
+   * row (the call's `input` and `output` are then empty). Never set means any other call.
+   */
+  subagentBlock?: ViewSubagentBlock;
   /**
    * Its permission request or form went without an answer from this window (SPEC-PERM-08). On a
    * `subagent` row: the latest such note of its child session (SPEC-SUB-03).
@@ -2780,6 +2942,12 @@ export interface CommandMessage {
    */
   card?: string;
   /**
+   * The `subagent` call whose child's chat to open (SPEC-SUB-02, issue 300): its message and part ID.
+   * The host takes the child from that stored tool part, which must be a `subagent` call of the
+   * chat editor's own session; the webview names no session and no child.
+   */
+  call?: { message: string; part: string };
+  /**
    * Submit: the answer per field key, at most `MAX_FORM_FIELDS` keys and `MAX_ANSWER_LENGTH`
    * characters in all. User content: never logged (SPEC-PLAT-04).
    */
@@ -3083,7 +3251,8 @@ export interface WebviewAction {
     | 'change'
     | 'turn'
     | 'card'
-    | 'subagent';
+    | 'subagent'
+    | 'call';
   /**
    * The arguments the host runs the command with instead of the session ID, for commands that are
    * not about a chat editor (the user guide section, the login).
@@ -3120,6 +3289,9 @@ export const WEBVIEW_ACTIONS = {
       'chat.unknown-toggle',
       'chat.change-toggle',
       'chat.changes-group-toggle',
+      'chat.subagent-prompt-toggle',
+      'chat.subagent-result-toggle',
+      'chat.subagent-earlier',
     ],
     needsSession: false,
     arg: 'block',
@@ -3450,6 +3622,17 @@ export const WEBVIEW_ACTIONS = {
     elements: ['chat.task-subagent-open'],
     needsSession: true,
     arg: 'subagent',
+  },
+  /**
+   * Open of a subagent block, and its agent name (SPEC-SUB-02, FR-SUB-02, issue 300): opens the chat
+   * editor of the call's child. The message names the call (its message and part ID); the host
+   * takes the child from the stored tool part, never an ID from the webview.
+   */
+  openSubagentCall: {
+    command: COMMANDS.subagentOpenCall,
+    elements: ['chat.subagent-open', 'chat.subagent-agent'],
+    needsSession: true,
+    arg: 'call',
   },
   /**
    * A file link of an answer or a tool row (SPEC-CHAT-12): the host checks the path again and

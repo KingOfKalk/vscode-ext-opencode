@@ -396,6 +396,11 @@
         "command": "opencode.review.openSubagent",
         "title": "%command.review.openSubagent.title%",
         "category": "OpenCode"
+      },
+      {
+        "command": "opencode.subagent.openCall",
+        "title": "%command.subagent.openCall.title%",
+        "category": "OpenCode"
       }
     ],
     "keybindings": [
@@ -791,6 +796,10 @@
         },
         {
           "command": "opencode.review.openSubagent",
+          "when": "false"
+        },
+        {
+          "command": "opencode.subagent.openCall",
           "when": "false"
         }
       ],

@@ -257,6 +257,47 @@ Closed calls in each state, calls open, file links in a tool row and in text (SP
 | `chat.question-answer-text` | Answer text | answer | the answer given, choices joined by commas, or "Unanswered" | – |
 | `chat.question-more` | More questions | questions | "and N more": the last line of a list the host cut | – |
 
+### Subagent block
+
+The block of a `subagent` call in its parent's stream (SPEC-SUB-02, FR-SUB-01, FR-SUB-02, issue 300): it takes the place of the generic tool row for a call, when the host sends the block and its texts. The host never sends the child's ID: Open names the call by its message and part, and the host reads the child from its stored tool part. The prompt and the results are outside text: the prompt is plain text, a result is drawn only through the Markdown renderer (no HTML, http(s) links only), both cut by the host after 5,000 lines or 1 Mi characters (the results of a block together keep to 1 Mi characters); a result shows its first ten lines or 1,000 characters, the rest behind "Show the whole result". The state of the block is the status of its child: `starting` while the call has none yet.
+
+![The block of a subagent call in every status](ui/subagent-block.png)
+
+![A resumed subagent with its prompt, its latest result and the earlier results opened](ui/subagent-block-open.png)
+
+![A subagent whose session was deleted with an empty prompt, and a call that failed](ui/subagent-block-notes.png)
+
+| ID | Name | Where | What for | States |
+| --- | --- | --- | --- | --- |
+| `chat.subagent` | Subagent block | assistant message, for a `subagent` call | one block per call: the row, the prompt button, the latest result and the earlier ones | `starting`, `working`, `waiting`, `done`, `failed`, `cancelled`, `interrupted` |
+| `chat.subagent-row` | Subagent row | subagent block | icon, agent, task, Open, then the end of the row (`chat.row-meta`) | – |
+| `chat.subagent-icon` | Subagent icon | subagent row | the codicon `organization` | – |
+| `chat.subagent-agent` | Agent link | subagent row, while the child's chat editor can be opened | the agent's name (cut at 200 characters) as a link, its tooltip "Open the chat of subagent X": runs `opencode.subagent.openCall` with the call | – |
+| `chat.subagent-name` | Agent name | subagent row, where the child cannot be opened | the agent's name as plain text | – |
+| `chat.subagent-task` | Task | subagent row | the call's description (cut at 1,000 characters), on one line with an ellipsis | – |
+| `chat.subagent-open` | Open | subagent row | "Open": runs `opencode.subagent.openCall`; dimmed and without effect (`aria-disabled`) while the call has no child, the child is gone or it is not in this chat's tree; its tooltip says "The subagent's session was deleted." when it is gone | – |
+| `chat.subagent-status` | Subagent status | end of the subagent row | "Starting...", "Working...", "Waiting for you", "Done", "Failed", "Cancelled" or "Interrupted": the child's status; a status that ends is announced once in the polite live region ("Subagent explore: Done") | `starting`, `working`, `waiting`, `done`, `failed`, `cancelled`, `interrupted` |
+| `chat.subagent-status-icon` | Subagent status icon | subagent status | spinner, check, error or slashed circle; a bell while it waits for you | – |
+| `chat.subagent-duration` | Subagent duration | end of the subagent row | counted up every second while the latest run works or waits, then how long the child ran | – |
+| `chat.subagent-usage` | Subagent usage | end of the subagent row, once above 0 | tokens and cost of the child and its subagents (tooltip "Used by this subagent and its subagents") | – |
+| `chat.subagent-note` | Subagent note | below the row | "The subagent's session was deleted." or the call's own error message (a call that failed without a child) | `deleted`, `error` |
+| `chat.subagent-prompt-toggle` | Prompt button | subagent block, when the call has a prompt | "Show prompt" and "Hide prompt": runs `opencode.chat.toggleBlock` | `expanded` |
+| `chat.subagent-details` | Prompt panel | expanded prompt button | the label and the prompt | – |
+| `chat.subagent-prompt-label` | Prompt label | prompt panel | "Prompt" | – |
+| `chat.subagent-prompt` | Prompt | prompt panel | the prompt as plain text | – |
+| `chat.subagent-prompt-empty` | No prompt text | prompt panel | "No prompt text": the call's prompt is empty | – |
+| `chat.subagent-prompt-more` | More prompt lines | prompt panel | "N more lines": what the host's cut left out | – |
+| `chat.subagent-result` | Result | subagent block, below the row | the answer the child sent its parent when it went idle; the state is how it ended (OpenCode's own: `completed`, `error`, `cancelled`) | `completed`, `error`, `cancelled` |
+| `chat.subagent-result-label` | Result label | result | "Result: Done" (or Failed, Cancelled) | – |
+| `chat.subagent-result-text` | Result text | result | the answer as Markdown, its first ten lines (and at most 1,000 characters) until it is expanded | – |
+| `chat.subagent-result-empty` | No result text | result without text | "No result text": the child ended without a text response | – |
+| `chat.subagent-result-more` | More result lines | expanded result | "N more lines": what the host's cut left out | – |
+| `chat.subagent-result-trimmed` | Result cut to fit | result the block cut | "Open the subagent’s chat for the whole result": all results of a block together keep to 1 Mi characters, the older ones are cut first; the note takes the place of the button for the rest of the text | – |
+| `chat.subagent-result-toggle` | Result button | result of more than ten lines or a cut one | "Show the whole result" and "Show less": runs `opencode.chat.toggleBlock` | `expanded` |
+| `chat.subagent-earlier` | Earlier results button | subagent block, once the child ran again | "Earlier results (N)": opens the older results: runs `opencode.chat.toggleBlock` | `expanded` |
+| `chat.subagent-earlier-list` | Earlier results | expanded earlier results button | the older results, oldest first, one box each (`chat.subagent-result`) | – |
+| `chat.subagent-omitted` | Omitted results | earlier results | "N older results are not shown.": past 50 results | – |
+
 ### Times and metrics
 
 The clock time of a step and the status row of an answer (FR-CHAT-23, SPEC-CHAT-15). One format at the right end of every row, the time always last so that all times end on one edge: a tool call "✓ Done · 0.12 s · 09:41 AM", Thinking "Thought … 0.8 s · 09:41 AM", the end of an answer "✓ Done · 1 min 7 s · ⓘ · 09:42 AM"; a user message has its time in the first line below its box, right-aligned on the same right edge (issue 221), and one empty line after it before the answer (issue 261). A time is `HH:MM` in the display language of VS Code ("09:41", in English "09:41 AM"); the full date and time with seconds is its hover text, and a screen reader reads "at 09:41" (the name of the `time`, not a hidden text, so copying picks up only what is visible). A duration is written one way everywhere ("4 s", "1 min 7 s", "1 h 3 min"). An answer text has no time or duration of its own. Only a time the host sent shows. The status row sums up one answer (all its steps until the next user message) once the session is idle; ⓘ opens the models, the tokens by kind, the cost (only when above 0), the two times and the steps as a panel under the row. An older host that sends no strings shows none of these.
@@ -1034,6 +1075,7 @@ Rendered by VS Code: Command Palette, menus and buttons (SPEC-SES-06).
 | `command.opencode.chat.slashCommands` | OpenCode: Insert Slash Command | Command Palette in a chat editor, `/` of the input box | puts `/` at the start of the draft of the chat editor and opens the list of slash commands (SPEC-CHAT-08); nothing runs until the message is sent | – |
 | `command.opencode.slashCommands.resetAllowed` | OpenCode: Reset Allowed Slash Commands | Command Palette | after a modal that names the count, forgets every Run of an OpenCode command kept in this workspace, so each asks again before it runs; with none kept it says so (SPEC-CHAT-08) | – |
 | `command.opencode.subagent.open` | OpenCode: Open Subagent Chat | not in the Command Palette; the subagent block, the list of running subagents and the child requests call it (SPEC-SUB-06) | opens the chat editor of a subagent: the argument is `{sessionID, childID}`, and the child opens only if the store knows `sessionID` and holds `childID` below it, at any depth; another tree, an unknown ID, a main session or anything that is no string opens nothing and says "This subagent session is not part of this chat." | – |
+| `command.opencode.subagent.openCall` | OpenCode: Open Chat of the Subagent of a Call | not in the Command Palette; Open and the agent link of a subagent block | opens the chat editor of the subagent of a `subagent` call: the argument is `{message, part}`, the IDs of the call in this chat's own history. The host reads the child from that stored tool part and runs `opencode.subagent.open` for this chat's session, which checks that the child is below it; an unknown message or part, a part that is no `subagent` call, a call without a child ("This call has no subagent chat to open.") and a child that is gone ("The subagent's session was deleted.") open nothing (SPEC-SUB-02, FR-SUB-02) | – |
 | `command.opencode.session.openParent` | OpenCode: Open Main Session of Subagent | Command Palette in a chat editor, the parent link of a subagent's chat editor | opens the chat editor of the parent of the subagent's chat editor, read from the store; a chat that is no subagent's, or whose parent is gone, says so (SPEC-SUB-06) | – |
 
 ## Settings

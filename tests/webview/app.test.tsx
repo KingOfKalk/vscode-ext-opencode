@@ -218,6 +218,29 @@ describe('chat editor webview', () => {
           { ...(MESSAGES[1]?.parts?.[2] as ViewTool), id: 'call_2', output: long },
           // "Show in changed files" (decision 8 of #16, issue 234).
           { ...(MESSAGES[1]?.parts?.[2] as ViewTool), id: 'call_3', reveal: true },
+          // The block of a subagent call (SPEC-SUB-02, issue 300): Open, its agent link, the prompt,
+          // a long result and the earlier ones.
+          {
+            kind: 'tool',
+            id: 'call_4',
+            name: 'subagent',
+            status: 'completed',
+            icon: 'organization',
+            input: '',
+            subagent: 'done',
+            duration: 3200,
+            subagentBlock: {
+              status: 'done',
+              agent: 'explore',
+              task: 'Find the entry point',
+              prompt: 'Look for it.',
+              open: true,
+              results: [
+                { id: 'msg_r1', state: 'completed', text: 'An older answer.' },
+                { id: 'msg_r2', state: 'completed', text: long, more: 5 },
+              ],
+            },
+          },
           { kind: 'unknown', type: 'future', json: '{}' },
         ],
       },
@@ -270,6 +293,7 @@ describe('chat editor webview', () => {
         answer,
         reason,
         card: cardID,
+        call,
         item,
         model,
         change,
@@ -291,6 +315,7 @@ describe('chat editor webview', () => {
         answer?: unknown;
         reason?: unknown;
         card?: unknown;
+        call?: unknown;
         item?: unknown;
         model?: unknown;
         change?: unknown;
@@ -304,6 +329,8 @@ describe('chat editor webview', () => {
       const arg = action && 'arg' in action ? action.arg : undefined;
       // The link on a subagent's card names the card, no session (#304).
       expect(typeof cardID, element).toBe(arg === 'card' ? 'string' : 'undefined');
+      // The Open of a subagent block names the call: its message and part (issue 300).
+      expect(typeof call, element).toBe(arg === 'call' ? 'object' : 'undefined');
       // Edit and Remove of a queued message name it (SPEC-CHAT-05).
       expect(typeof item, element).toBe(arg === 'item' ? 'string' : 'undefined');
       // Open diff names its change, Open all its turn (SPEC-CHG-04, issue 232); Open file of a

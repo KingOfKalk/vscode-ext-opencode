@@ -248,6 +248,7 @@ describe('commands', () => {
       ['opencode.session.openParent', 'Open Main Session of Subagent', 'OpenCode'],
       ['opencode.pending.openRequester', 'Open Chat of the Subagent that Asks', 'OpenCode'],
       ['opencode.review.openSubagent', 'Open Chat of a Subagent of the Task', 'OpenCode'],
+      ['opencode.subagent.openCall', 'Open Chat of the Subagent of a Call', 'OpenCode'],
     ]);
   });
 
@@ -313,6 +314,7 @@ describe('commands', () => {
       { command: COMMANDS.pendingOpenRequester, when: 'false' },
       // A subagent's line of a task result (#303): it takes a task and a child ID, so no Palette entry.
       { command: COMMANDS.reviewOpenSubagent, when: 'false' },
+      { command: COMMANDS.subagentOpenCall, when: 'false' },
     ]);
   });
 

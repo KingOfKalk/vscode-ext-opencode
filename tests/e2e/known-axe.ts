@@ -432,6 +432,14 @@ export const EXPECTED_ICONS: Record<string, string[]> = {
     'chat.status-icon',
     'chat.stop-icon',
   ],
+  // The block of a subagent call (SPEC-SUB-02, issue 300): its icon and status icon, the buttons.
+  'subagent-block': [
+    'chat.disclosure-icon',
+    'chat.session-actions-icon',
+    'chat.status-icon',
+    'chat.subagent-icon',
+    'chat.subagent-status-icon',
+  ],
   // The input bar foundation (#164): the toolbar's approval mode, the icons of the popup's entries.
   completion: [
     'chat.approval-chevron-icon',
