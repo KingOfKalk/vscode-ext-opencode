@@ -1992,7 +1992,8 @@ export class TaskResults implements TaskLookup {
    * A commit dropped the messages from `to` on: the records of tasks from there on go. A task whose
    * range the boundary cuts keeps its turns before it (review 1, I1): its last user turn before the
    * boundary becomes its `to`, or it has none left after `from`; the turns a subagent's result
-   * started after it are gone with the commit.
+   * started after it are gone with the commit. Those between the new last user turn and the
+   * boundary now follow it, and mark it (#316).
    */
   private committed(commit: CommittedRevert): void {
     const { sessionID, to } = commit;
@@ -2027,6 +2028,18 @@ export class TaskResults implements TaskLookup {
       // Its rows' key changes with its `to`: the rows seen under the old one go (review 2).
       this.seen.delete(`${sessionID}\u0000${rangeKey(task.from, task.to)}`);
       const last = users.filter((turn) => isBefore(task.from, turn.id)).at(-1)?.id;
+      // The result turns between the new last user turn and the boundary (#316): they follow the
+      // task's last user turn now, so their paths mark it (over-mark, never under-mark).
+      const turns = this.deps.store.reviewTurns(sessionID);
+      const at = turns.findIndex((turn) => turn.id === (last ?? task.from));
+      const left = laterAfter(at < 0 ? [] : resultTurns(turns, at));
+      // Proven as for `shrinkLater`: the index has that turn, no gap since it, no unnamed turn
+      // after it. Otherwise a result turn may be one the index does not name: `true`.
+      const proven =
+        at >= 0 &&
+        turns[at]?.gapAfter !== true &&
+        !turns.slice(at + 1).some((turn) => isUnnamed(turn.id));
+      const unknown = left.laterUnknown || !proven;
       const patch: Exclude<TaskPatch, null> = { at: task.at };
       if (last !== undefined) patch.to = last;
       if (task.done) patch.done = true;
@@ -2034,10 +2047,14 @@ export class TaskResults implements TaskLookup {
       if (task.subagents !== undefined) patch.subagents = task.subagents;
       if (task.moreSubagents !== undefined) patch.moreSubagents = task.moreSubagents;
       if (task.moreFiles !== undefined) patch.moreFiles = task.moreFiles;
+      const again = unknown ? true : normalAgain(left.later);
+      if (again !== undefined) patch.again = again;
       patches.set(task.from, patch);
       const seen = live?.get(task.from);
       if (seen) {
-        const kept: LiveTask = { from: seen.from, at: seen.at, unlisted: NO_PATHS };
+        const kept: LiveTask = { from: seen.from, at: seen.at, unlisted: left.unlisted };
+        if (left.later.size > 0) kept.later = left.later;
+        if (unknown) kept.laterUnknown = true;
         if (last !== undefined) kept.to = last;
         if (seen.done) kept.done = true;
         if (seen.subagents) kept.subagents = seen.subagents;
@@ -2077,11 +2094,7 @@ export class TaskResults implements TaskLookup {
     if (at < 0) return undefined;
     // A turn whose user message the index did not see may be one of the task's result turns.
     if (turns.slice(at + 1).some((turn) => isUnnamed(turn.id))) return undefined;
-    // The result turns right after the last user turn, up to the next turn that is not one.
-    let after = turns.slice(at + 1);
-    const end = after.findIndex((turn) => turn.synthetic !== true);
-    if (end >= 0) after = after.slice(0, end);
-    const left = laterAfter(after);
+    const left = laterAfter(resultTurns(turns, at));
     let touched = false;
     const live = this.live.get(sessionID);
     const seen = live?.get(task.from);
@@ -2242,6 +2255,13 @@ const againRecord = (task: LiveTask): true | readonly string[] | undefined => {
   if (task.laterUnknown === true) return true;
   return task.later === undefined ? undefined : normalAgain(task.later);
 };
+
+/** The result turns right after the turn `at`, up to the next turn that is not one. */
+function resultTurns(turns: readonly IndexedTurn[], at: number): IndexedTurn[] {
+  const after = turns.slice(at + 1);
+  const end = after.findIndex((turn) => turn.synthetic !== true);
+  return end >= 0 ? after.slice(0, end) : after;
+}
 
 /**
  * The root turns a subagent's result started after a task's last user turn (`turns` after it):

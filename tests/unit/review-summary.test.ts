@@ -2830,3 +2830,161 @@ describe('the subagents of a task (SPEC-CHG-10, #303)', () => {
     expect(result.unresolved).toBe(1);
   });
 });
+
+describe('a commit at the last user turn of a task (#316, SPEC-CHG-10)', () => {
+  const key = `msg_u1${RANGE}msg_u2`;
+  const marked = (files: ViewChange[]) =>
+    files.filter((file) => file.changedAgain === true).map((file) => file.path);
+  const u1 = (extra: Partial<IndexedTurn> = {}) => indexed('msg_u1', 100, ['a.ts', 'b.ts'], extra);
+  const result = (id: string, at: number, files: string[], extra: Partial<IndexedTurn> = {}) =>
+    indexed(id, at, files, { synthetic: true, ...extra });
+
+  /** The task U1..U2 with the result turns `between` them (S0, S1, ...) ended and recorded. */
+  async function task(between: string[][], options: Parameters<typeof setup>[0] = {}) {
+    const env = setup(options);
+    env.store.turns.set('ses_a', [
+      u1(),
+      ...between.map((files, i) => result(`msg_s${String(i)}`, 105 + i, files)),
+      indexed('msg_u2', 120, ['c.ts']),
+    ]);
+    env.review.set('ses_a', 'msg_u1', [change('a.ts'), change('b.ts')]);
+    env.review.set('ses_a', key, [change('a.ts'), change('b.ts'), change('c.ts')]);
+    env.summary.ended('ses_a', 100);
+    await settle();
+    expect(tasks(env.store).msg_u1).toMatchObject({ to: 'msg_u2' });
+    return env;
+  }
+  /** The commit at `to`: the index keeps `left` (the store dropped the rest first). */
+  async function commit(
+    env: Awaited<ReturnType<typeof task>>,
+    to: string,
+    left: IndexedTurn[],
+    extra: Partial<CommittedRevert> = {},
+  ) {
+    env.store.turns.set('ses_a', left);
+    env.store.emit(['ses_a'], [{ sessionID: 'ses_a', to, ...extra }]);
+    await settle();
+  }
+  const view = (env: Awaited<ReturnType<typeof task>>) =>
+    env.summary.view('ses_a', { task: { from: 'msg_u1', at: 1 }, key: 'msg_u1' });
+
+  it('1: one result turn S0 between U1 and U2: a commit at U2 keeps its marks and its unlisted row', async () => {
+    const env = await task([['n0.ts', 'a.ts']]);
+    await commit(env, 'msg_u2', [u1(), result('msg_s0', 105, ['n0.ts', 'a.ts'])]);
+    expect(tasks(env.store).msg_u1).toMatchObject({ again: ['a.ts', 'n0.ts'] });
+    expect(tasks(env.store).msg_u1?.to).toBeUndefined();
+    const shown = view(env);
+    expect(marked(shown.files)).toEqual(['a.ts']);
+    expect(shown.unlisted?.map((row) => row.path)).toEqual(['n0.ts']);
+    expect(env.summary.changedAgain('ses_a', 'msg_u1')('a.ts')).toBe(true);
+    expect(env.summary.changedAgain('ses_a', 'msg_u1')('b.ts')).toBe(false);
+    // The row Accept of the marked path asks first (the over-mark the rule keeps).
+    await env.summary.askAccept('ses_a', 'msg_u1', 'a.ts');
+    expect(env.chosen).toHaveLength(1);
+  });
+
+  it('0: no result turn between U1 and U2: the record has no `again`, nothing is marked', async () => {
+    const env = await task([]);
+    await commit(env, 'msg_u2', [u1()]);
+    expect(tasks(env.store).msg_u1?.again).toBeUndefined();
+    expect(tasks(env.store).msg_u1?.to).toBeUndefined();
+    const shown = view(env);
+    expect(marked(shown.files)).toEqual([]);
+    expect(shown.unlisted).toBeUndefined();
+  });
+
+  it('2 (n): two result turns between U1 and U2: both name their paths', async () => {
+    const env = await task([
+      ['n0.ts', 'a.ts'],
+      ['n1.ts', 'b.ts'],
+    ]);
+    await commit(env, 'msg_u2', [
+      u1(),
+      result('msg_s0', 105, ['n0.ts', 'a.ts']),
+      result('msg_s1', 106, ['n1.ts', 'b.ts']),
+    ]);
+    expect(tasks(env.store).msg_u1?.again).toEqual(['a.ts', 'b.ts', 'n0.ts', 'n1.ts']);
+    expect(marked(view(env).files)).toEqual(['a.ts', 'b.ts']);
+    expect(view(env).unlisted?.map((row) => row.path)).toEqual(['n0.ts', 'n1.ts']);
+  });
+
+  it('a boundary between U1 and U2, after S0 (a message the index does not know): the turns before it keep their marks', async () => {
+    const env = await task([
+      ['n0.ts', 'a.ts'],
+      ['n1.ts', 'b.ts'],
+    ]);
+    await commit(env, 'msg_u1b', [u1(), result('msg_s0', 105, ['n0.ts', 'a.ts'])]);
+    expect(tasks(env.store).msg_u1?.again).toEqual(['a.ts', 'n0.ts']);
+    expect(marked(view(env).files)).toEqual(['a.ts']);
+  });
+
+  it('n user turns: U1, U2, S, U3 with a commit at U3: the task becomes U1..U2 with the marks of S', async () => {
+    const env = setup();
+    env.store.turns.set('ses_a', [
+      u1(),
+      indexed('msg_u2', 110, ['c.ts']),
+      result('msg_s0', 115, ['c.ts', 'n0.ts']),
+      indexed('msg_u3', 120, ['d.ts']),
+    ]);
+    env.review.set('ses_a', 'msg_u1', [change('a.ts')]);
+    env.summary.ended('ses_a', 100);
+    await settle();
+    await commit(env, 'msg_u3', [
+      u1(),
+      indexed('msg_u2', 110, ['c.ts']),
+      result('msg_s0', 115, ['c.ts', 'n0.ts']),
+    ]);
+    // U3 is gone and S now follows the last user turn U2 of the task `to`: the shrink branch.
+    expect(tasks(env.store).msg_u1).toMatchObject({ to: 'msg_u2', again: ['c.ts', 'n0.ts'] });
+  });
+
+  it('a cap: a result turn that changed more than the index keeps: `true`, every listed path is marked', async () => {
+    const env = await task([['n0.ts']]);
+    await commit(env, 'msg_u2', [u1(), result('msg_s0', 105, ['n0.ts'], { more: 3 })]);
+    expect(tasks(env.store).msg_u1?.again).toBe(true);
+    expect(marked(view(env).files)).toEqual(['a.ts', 'b.ts']);
+  });
+
+  it('very large: more than MAX_AGAIN_PATHS paths in the result turns: `true`; past MAX_INDEXED_PATHS too', async () => {
+    const env = await task([paths(MAX_AGAIN_PATHS + 1, 'n')]);
+    await commit(env, 'msg_u2', [u1(), result('msg_s0', 105, paths(MAX_AGAIN_PATHS + 1, 'n'))]);
+    expect(tasks(env.store).msg_u1?.again).toBe(true);
+    expect(marked(view(env).files)).toEqual(['a.ts', 'b.ts']);
+    const large = await task([['n0.ts']]);
+    await commit(large, 'msg_u2', [u1(), result('msg_s0', 105, paths(MAX_INDEXED_PATHS + 1, 'n'))]);
+    expect(tasks(large.store).msg_u1?.again).toBe(true);
+    expect(marked(view(large).files)).toEqual(['a.ts', 'b.ts']);
+  });
+
+  it('a resync since U1 (`gapAfter`): the index may miss a result turn: `again: true`, also with none left', async () => {
+    const env = await task([]);
+    await commit(env, 'msg_u2', [u1({ gapAfter: true })]);
+    expect(tasks(env.store).msg_u1?.again).toBe(true);
+    expect(marked(view(env).files)).toEqual(['a.ts', 'b.ts']);
+  });
+
+  it('the index does not know U1: `again: true`', async () => {
+    const env = await task([['n0.ts']]);
+    await commit(env, 'msg_u2', []);
+    expect(tasks(env.store).msg_u1?.again).toBe(true);
+    expect(marked(view(env).files)).toEqual(['a.ts', 'b.ts']);
+  });
+
+  it('an unnamed turn after U1 (no `synthetic`): its place is not known: `again: true`', async () => {
+    const env = await task([['n0.ts']]);
+    await commit(env, 'msg_u2', [u1(), indexed(UNKNOWN_TURN, 106, ['n0.ts'])]);
+    expect(tasks(env.store).msg_u1?.again).toBe(true);
+    expect(marked(view(env).files)).toEqual(['a.ts', 'b.ts']);
+  });
+
+  it('a task without `to` (U1 alone): a commit at U1 deletes the record, no `again` written', async () => {
+    const env = setup();
+    env.store.turns.set('ses_a', [u1(), result('msg_s0', 105, ['a.ts'])]);
+    env.review.set('ses_a', 'msg_u1', [change('a.ts'), change('b.ts')]);
+    env.summary.ended('ses_a', 100);
+    await settle();
+    expect(tasks(env.store).msg_u1?.again).toEqual(['a.ts']);
+    await commit(env, 'msg_u1', []);
+    expect(tasks(env.store).msg_u1).toBeUndefined();
+  });
+});
