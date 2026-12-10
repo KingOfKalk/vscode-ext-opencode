@@ -15,6 +15,7 @@ import { format } from '../unit/l10n-format';
 import { cleanUp } from './harness';
 import { afterTool, both, fromUser, notAfterTool, type ToolCall } from './mock-llm';
 import { closeStacks, connect, idle, newSession, type Setup, until } from './stack';
+import { deepConfig } from './subagents';
 import { TARGETS } from './versions';
 
 afterEach(async () => {
@@ -319,6 +320,90 @@ describe.each(TARGETS)('OpenCode $version: permission cards', ({ binary, version
     dispose();
     // Two turns, a subagent and a resync of the request list: more than the default.
   }, 120_000);
+
+  it("SPEC-SUB-03 at depth 2 (#304): a grandchild's request is answered from the root's chat editor, on the grandchild's own route; its card names the chain, and every chat editor's card goes", async () => {
+    const setup = await connect(binary, version, { config: deepConfig(2) });
+    const { store, mock, sandbox } = setup;
+    writeFileSync(join(sandbox.work, '.env'), 'TOKEN=contract\n');
+    const root = await newSession(setup);
+    store.registerOpenSessions(() => [root]);
+    const { actions, broker, dispose } = editorOf(setup);
+    mock.script(
+      {
+        kind: 'tools',
+        when: both(fromUser('PARENT'), notAfterTool),
+        calls: [subagentCall('LVL1X')],
+      },
+      // The subagent asks too, next to the grandchild it starts.
+      {
+        kind: 'tools',
+        when: both(fromUser('LVL1X'), notAfterTool),
+        calls: [subagentCall('LVL2X'), read('.env')],
+      },
+      { kind: 'tools', when: both(fromUser('LVL2X'), notAfterTool), calls: [read('.env')] },
+      { kind: 'text', when: both(fromUser('LVL2X'), afterTool), text: 'Grandchild done.' },
+      { kind: 'text', when: both(fromUser('LVL1X'), afterTool), text: 'Child done.' },
+    );
+    await actions.send(root, 'PARENT');
+    const [first, second] = await asked(setup, 2);
+    if (!first || !second) throw new Error('no requests');
+    const child = store.descendants(root).find((d) => store.session(d.id)?.parentID === root)?.id;
+    const grand = store.descendants(root).find((d) => store.session(d.id)?.parentID === child)?.id;
+    if (!child || !grand) throw new Error('no tree');
+    const own = [first, second].find((request) => request.sessionID === child);
+    const deep = [first, second].find((request) => request.sessionID === grand);
+    if (!own || !deep) throw new Error("the requests are not the subagent's and the grandchild's");
+    // The root's chat editor shows both, the grandchild's with where it sits.
+    const rooted = pendingOf(setup, broker, root);
+    expect(rooted.map((card) => card.id).sort()).toEqual([own.id, deep.id].sort());
+    const ownCard = rooted.find((card) => card.id === own.id);
+    const deepCard = rooted.find((card) => card.id === deep.id);
+    expect(ownCard).toEqual(expect.objectContaining({ subagent: 'general' }));
+    expect(ownCard?.under).toBeUndefined();
+    expect(deepCard).toEqual(expect.objectContaining({ subagent: 'general', under: ['general'] }));
+    // The subagent's chat editor shows both; the grandchild is its direct child there. The
+    // grandchild's own shows its request as its own.
+    const middle = pendingOf(setup, broker, child);
+    expect(middle.map((card) => card.id).sort()).toEqual([own.id, deep.id].sort());
+    expect(middle.find((card) => card.id === deep.id)?.under).toBeUndefined();
+    expect(middle.find((card) => card.id === deep.id)?.subagent).toBe('general');
+    expect(pendingOf(setup, broker, grand)).toEqual([expect.objectContaining({ id: deep.id })]);
+    expect(pendingOf(setup, broker, grand)[0]?.subagent).toBeUndefined();
+    // Whoever asks the broker: the tree of the chat editor that asks decides.
+    expect(broker.pendingIn(root, deep.id)?.sessionID).toBe(grand);
+    expect(broker.pendingIn(child, deep.id)?.sessionID).toBe(grand);
+    expect(broker.pendingIn(grand, own.id)).toBeUndefined();
+
+    // Allow once from the root's chat editor: the grandchild's route, not the root's or the child's.
+    expect(await broker.reply(root, deep.id, 'once')).toEqual({ ok: true });
+    expect(
+      setup.lines.some((line) =>
+        line.includes(`POST /api/session/${grand}/permission/${deep.id}/reply`),
+      ),
+    ).toBe(true);
+    await until('the grandchild ran its call and ended', () =>
+      mock.turns().some(both(fromUser('LVL2X'), afterTool)),
+    );
+    await until('the grandchild is idle', () => store.serverStatus(grand) === 'idle');
+    // The grandchild's card is gone everywhere; the subagent's own waits on.
+    await until("the grandchild's card is gone", () => store.permission(deep.id) === undefined);
+    expect(pendingOf(setup, broker, root).map((card) => card.id)).toEqual([own.id]);
+    expect(pendingOf(setup, broker, child).map((card) => card.id)).toEqual([own.id]);
+    expect(pendingOf(setup, broker, grand)).toEqual([]);
+    expect(store.permission(own.id)?.id).toBe(own.id);
+
+    expect(await broker.reply(root, own.id, 'once')).toEqual({ ok: true });
+    expect(
+      setup.lines.some((line) =>
+        line.includes(`POST /api/session/${child}/permission/${own.id}/reply`),
+      ),
+    ).toBe(true);
+    await until('the subagent is idle', () => store.serverStatus(child) === 'idle');
+    expect(store.permissions()).toEqual([]);
+    expect(pendingOf(setup, broker, root)).toEqual([]);
+    dispose();
+    // Three turns, two subagents and a resync of the request list: more than the default.
+  }, 180_000);
 
   it("SPEC-PERM-02 (#145): a subagent's shell card in its parent's chat editor shows the whole command, loaded from its message; no Save where more runs, and Allow once runs it", async () => {
     const setup = await connect(binary, version, { config: ASK_SHELL });

@@ -386,6 +386,11 @@
         "command": "opencode.session.openParent",
         "title": "%command.session.openParent.title%",
         "category": "OpenCode"
+      },
+      {
+        "command": "opencode.pending.openRequester",
+        "title": "%command.pending.openRequester.title%",
+        "category": "OpenCode"
       }
     ],
     "keybindings": [
@@ -774,6 +779,10 @@
         {
           "command": "opencode.session.openParent",
           "when": "activeWebviewPanelId == 'opencode.chat'"
+        },
+        {
+          "command": "opencode.pending.openRequester",
+          "when": "false"
         }
       ],
       "view/item/context": [

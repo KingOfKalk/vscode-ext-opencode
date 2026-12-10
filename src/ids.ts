@@ -225,6 +225,13 @@ export const COMMANDS = {
    */
   pendingDismissForm: 'opencode.pending.dismissForm',
   /**
+   * SPEC-SUB-03, FR-SUB-04 (#304): opens the chat editor of the subagent that asks (arguments: the
+   * session ID and `{card}`, the ID of a pending permission request or form in that chat's tree).
+   * The subagent is read from that request in the store and opened with `opencode.subagent.open` for
+   * the session of the chat; any other ID opens nothing.
+   */
+  pendingOpenRequester: 'opencode.pending.openRequester',
+  /**
    * SPEC-SES-02, SPEC-SES-06: renames a session with an input box (argument: a session ID, a row of
    * the Sessions view, or `{selected: true}` for the selected row; without one, the session of the
    * active chat editor, else a Quick Pick of the sessions). F2 in the Sessions view.

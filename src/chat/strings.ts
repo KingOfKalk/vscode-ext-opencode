@@ -92,6 +92,9 @@ export function chatStrings(t: Translate): ChatStrings {
     pendingCount: t('{0} requests are waiting', '{0}'),
     permission: {
       fromSubagent: t('from subagent {0}', '{0}'),
+      // #304: a subagent of a subagent, and the tooltip of the link on a subagent's card.
+      fromSubagentUnder: t('from subagent {0} (under {1})', '{0}', '{1}'),
+      openSubagent: t('Open the chat of subagent {0}', '{0}'),
       targets: t('Asks for'),
       commands: t('Runs'),
       alsoRuns: t('OpenCode asks only about: {0}. Also runs: {1}', '{0}', '{1}'),

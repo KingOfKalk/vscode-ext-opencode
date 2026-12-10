@@ -11,13 +11,29 @@ import type { ViewTool } from '../../src/chat/protocol';
 import { viewMessages } from '../../src/chat/view';
 import { Logger } from '../../src/log/logger';
 import { PermissionBroker } from '../../src/permissions/broker';
-import { ApprovalModes, approvalOf, MetadataWriter, MODES_KEY } from '../../src/permissions/modes';
+import {
+  ApprovalModes,
+  approvalOf,
+  MetadataWriter,
+  MODES_KEY,
+  reviewOf,
+} from '../../src/permissions/modes';
+import { ReviewModes } from '../../src/permissions/reviewModes';
 import { UnattendedResponder } from '../../src/permissions/unattended';
 import { SessionStore } from '../../src/store/store';
 import { format } from '../unit/l10n-format';
 import { cleanUp } from './harness';
-import { afterTool, both, fromUser, notAfterTool, type ToolCall } from './mock-llm';
+import {
+  afterTool,
+  both,
+  fromUser,
+  type MockLlm,
+  notAfterTool,
+  subagentCall,
+  type ToolCall,
+} from './mock-llm';
 import { closeStacks, connect, idle, newSession, type Setup, until } from './stack';
+import { deepConfig, gate } from './subagents';
 import { TARGETS } from './versions';
 
 afterEach(async () => {
@@ -62,12 +78,16 @@ function windowOf(
   };
   const actions = new ChatActionRunner({ store, client, log, t: format });
   const broker = new PermissionBroker({ store, client, log, t: format });
-  const modes = new ApprovalModes({ store, writer: new MetadataWriter(client), log, optIns });
+  // One writer for both modes, as the extension has it: they write one object.
+  const writer = new MetadataWriter(client);
+  const modes = new ApprovalModes({ store, writer, log, optIns });
   const responder = new UnattendedResponder({ store, modes, broker });
   return {
     actions,
     broker,
     modes,
+    writer,
+    log,
     responder,
     dispose: () => {
       responder.dispose();
@@ -327,5 +347,162 @@ describe.each(TARGETS)('OpenCode $version: unattended mode', ({ binary, version 
     } finally {
       connection.dispose();
     }
+  });
+
+  describe('FR-CHG-17.2, SPEC-CHG-11, SPEC-PERM-04 at depth 2 (#304): a grandchild inherits both modes', () => {
+    /** The root calls LVL1X, which calls LVL2X (after `release`), which runs a shell command. */
+    const script = (mock: MockLlm, release?: Promise<void>) =>
+      mock.script(
+        {
+          kind: 'tools',
+          when: both(fromUser('PARENT'), notAfterTool),
+          calls: [subagentCall('LVL1X')],
+        },
+        {
+          kind: 'tools',
+          when: both(fromUser('LVL1X'), notAfterTool),
+          calls: [subagentCall('LVL2X')],
+          ...(release === undefined ? {} : { after: release }),
+        },
+        { kind: 'tools', when: both(fromUser('LVL2X'), notAfterTool), calls: [shell('echo gc')] },
+        { kind: 'text', when: both(fromUser('LVL2X'), afterTool), text: 'Grandchild done.' },
+      );
+    /** The subagent and its subagent, once the store has both. */
+    const treeOf = (store: SessionStore, root: string) => {
+      const child = store.descendants(root).find((d) => store.session(d.id)?.parentID === root)?.id;
+      const grand = store
+        .descendants(root)
+        .find((d) => store.session(d.id)?.parentID === child)?.id;
+      if (!child || !grand) throw new Error('no tree');
+      return { child, grand };
+    };
+    /** Both modes as OpenCode has them in the metadata of each session. */
+    async function modesIn(client: ApiClient, ids: string[]) {
+      const found: Record<string, { approval: string; review: string }> = {};
+      for (const id of ids) {
+        const metadata = await metadataOf(client, id);
+        found[id] = { approval: approvalOf(metadata), review: reviewOf(metadata, 'perTask') };
+      }
+      return found;
+    }
+    const unattendedAndNone = (ids: string[]) =>
+      Object.fromEntries(ids.map((id) => [id, { approval: 'unattended', review: 'none' }]));
+
+    it('created after the switch: both modes reach it through its parent, and unattended approves its request without a card', async () => {
+      const setup = await connect(binary, version, {
+        config: deepConfig(2, [rule('shell', 'ask')]),
+      });
+      const { store, mock } = setup;
+      const root = await newSession(setup);
+      store.registerOpenSessions(() => [root]);
+      const window = windowOf(setup);
+      const review = new ReviewModes({
+        store,
+        writer: window.writer,
+        log: window.log,
+        defaultMode: () => 'perTask',
+      });
+      expect(await window.modes.set(root, 'unattended')).toEqual({ ok: true });
+      expect(await review.set(root, 'none')).toEqual({ ok: true });
+      script(mock);
+      await window.actions.send(root, 'PARENT');
+      await until(
+        'the tree has a subagent and its subagent',
+        () => store.descendants(root).length === 2,
+      );
+      const { child, grand } = treeOf(store, root);
+      await until('the grandchild ran its call', () =>
+        mock.turns().some(both(fromUser('LVL2X'), afterTool)),
+      );
+      await until('the grandchild is idle', () => store.serverStatus(grand) === 'idle');
+      // No card waited: the responder approved the grandchild's request by itself.
+      expect(store.permissions()).toEqual([]);
+      const approved = setup.lines.filter((line) =>
+        line.startsWith('info Approved permission request'),
+      );
+      expect(approved).toHaveLength(1);
+      expect(approved[0]).toMatch(/automatically \(unattended\): shell$/);
+      expect(window.modes.isUnattended(grand)).toBe(true);
+      expect(review.mode(grand)).toBe('none');
+      const ids = [root, child, grand];
+      expect(await modesIn(setup.second(), ids)).toEqual(unattendedAndNone(ids));
+      review.dispose();
+      window.dispose();
+    }, 120_000);
+
+    it('created while the switch is under way: the subagent is written, the grandchild it starts meanwhile gets the same modes, and unattended approves its request', async () => {
+      const setup = await connect(binary, version, {
+        config: deepConfig(2, [rule('shell', 'ask')]),
+      });
+      const { store, mock } = setup;
+      const root = await newSession(setup);
+      store.registerOpenSessions(() => [root]);
+      const window = windowOf(setup);
+      const review = new ReviewModes({
+        store,
+        writer: window.writer,
+        log: window.log,
+        defaultMode: () => 'perTask',
+      });
+      const release = gate();
+      script(mock, release.promise);
+      await window.actions.send(root, 'PARENT');
+      await until('the subagent works, held before it starts its own', () => {
+        const [only, ...more] = store.descendants(root);
+        return only !== undefined && more.length === 0 && store.serverStatus(only.id) !== 'idle';
+      });
+      // The switch of both modes and the start of the grandchild at the same time.
+      const switching = Promise.all([
+        window.modes.set(root, 'unattended'),
+        review.set(root, 'none'),
+      ]);
+      release.open();
+      expect(await switching).toEqual([{ ok: true }, { ok: true }]);
+      await until('the tree has a grandchild', () => store.descendants(root).length === 2);
+      const { child, grand } = treeOf(store, root);
+      await until('the grandchild ran its call', () =>
+        mock.turns().some(both(fromUser('LVL2X'), afterTool)),
+      );
+      await until('the grandchild is idle', () => store.serverStatus(grand) === 'idle');
+      expect(store.permissions()).toEqual([]);
+      expect(
+        setup.lines.filter((line) => line.startsWith('info Approved permission request')),
+      ).toHaveLength(1);
+      const ids = [root, child, grand];
+      expect(await modesIn(setup.second(), ids)).toEqual(unattendedAndNone(ids));
+      expect(window.modes.isUnattended(grand)).toBe(true);
+      expect(review.mode(grand)).toBe('none');
+      review.dispose();
+      window.dispose();
+    }, 120_000);
+
+    it('as configured and "per task" by default: a grandchild of a session with no modes of its own has none either, and its request waits for the user', async () => {
+      const setup = await connect(binary, version, {
+        config: deepConfig(2, [rule('shell', 'ask')]),
+      });
+      const { store, mock } = setup;
+      const root = await newSession(setup);
+      store.registerOpenSessions(() => [root]);
+      const window = windowOf(setup);
+      script(mock);
+      await window.actions.send(root, 'PARENT');
+      await until('the grandchild asks', () => store.permissions().length === 1);
+      const { child, grand } = treeOf(store, root);
+      expect(window.modes.isUnattended(grand)).toBe(false);
+      // Nothing is approved by itself, and the card is there to answer.
+      await until('the responder has nothing queued', () => !window.responder.busy);
+      expect(store.permissions().map((request) => request.sessionID)).toEqual([grand]);
+      expect(
+        setup.lines.filter((line) => line.startsWith('info Approved permission request')),
+      ).toEqual([]);
+      const ids = [root, child, grand];
+      expect(await modesIn(setup.second(), ids)).toEqual(
+        Object.fromEntries(ids.map((id) => [id, { approval: 'asConfigured', review: 'perTask' }])),
+      );
+      const [request] = store.permissions();
+      expect(await window.broker.reply(root, request?.id ?? '', 'once')).toEqual({ ok: true });
+      await until('the grandchild is idle', () => store.serverStatus(grand) === 'idle');
+      window.dispose();
+    }, 120_000);
   });
 });

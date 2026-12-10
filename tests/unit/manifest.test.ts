@@ -246,6 +246,7 @@ describe('commands', () => {
       ['opencode.slashCommands.resetAllowed', 'Reset Allowed Slash Commands', 'OpenCode'],
       ['opencode.subagent.open', 'Open Subagent Chat', 'OpenCode'],
       ['opencode.session.openParent', 'Open Main Session of Subagent', 'OpenCode'],
+      ['opencode.pending.openRequester', 'Open Chat of the Subagent that Asks', 'OpenCode'],
     ]);
   });
 
@@ -307,6 +308,8 @@ describe('commands', () => {
       // A subagent's chat editor (#299): the parent link; Open takes a session and a child ID, so no Palette entry.
       { command: COMMANDS.subagentOpen, when: 'false' },
       { command: COMMANDS.sessionOpenParent, when: inChat },
+      // The link of a subagent's card (#304): it takes the card's ID from the chat editor, so no Palette entry.
+      { command: COMMANDS.pendingOpenRequester, when: 'false' },
     ]);
   });
 

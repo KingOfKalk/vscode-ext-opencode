@@ -32,6 +32,7 @@ import { type HostMessage, PROTOCOL, type ViewPending } from '../../src/chat/pro
 import {
   type CardStepOpen,
   expandTools,
+  CHILD_REQUESTS,
   FIXTURES,
   expectHistoryShowsEnd,
   FOCUS_RING_STATES,
@@ -2255,6 +2256,8 @@ test.describe('focus rings in the pending list (issue #117)', () => {
   const STATES: { label: string; pending: ViewPending[]; step?: CardStepOpen }[] = [
     ...MANY_PENDING,
     ...SHELL_PENDING,
+    // The cards of subagents (#304); the state of 200 cards is left out: its fixture checks it.
+    ...CHILD_REQUESTS.slice(0, -1),
     ...FOCUS_RING_STATES,
   ];
   for (const theme of THEMES.filter((each) => each.realContrast)) {

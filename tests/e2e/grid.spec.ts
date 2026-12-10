@@ -12,6 +12,7 @@ import { join } from 'node:path';
 import { type HostMessage } from '../../src/chat/protocol';
 import {
   type CardStepOpen,
+  CHILD_REQUESTS,
   expandTools,
   type Fixture,
   FIXTURES,
@@ -632,6 +633,9 @@ function measureGrid(spec: {
     'chat.changes-load-earlier',
     'chat.permission-manage-saved',
     'chat.permission-save-confirm-manage',
+    // "from subagent <name>" of a card (#304): a link in the heading, as text.
+    'chat.permission-subagent-link',
+    'chat.form-subagent-link',
     // The model and the agent of the header: buttons that look like text, as the others.
     'chat.model',
     'chat.agent',
@@ -928,6 +932,16 @@ const CASES: Case[] = [
     'chat.pending-cards (stack)',
   ]),
   pending('steps, tools and a subagent mixed', { pending: MIXED }, ['chat.permission-card']),
+  // A subagent of a subagent, names of 200 characters (#304): the label wraps inside the card.
+  pending(
+    "a subagent's card with names of 200 characters",
+    stateOf(CHILD_REQUESTS, 'names of 200 characters, in the subagent and in the chain'),
+    ['chat.permission-card'],
+  ),
+  pending('n: 30 cards from 5 subagents', stateOf(CHILD_REQUESTS, '30 cards from 5 subagents'), [
+    'chat.pending-count',
+    'chat.pending-cards (stack)',
+  ]),
   pending(
     'very large: a form of 60 fields',
     stateOf(FOCUS_RING_STATES, 'a form card of 60 fields'),

@@ -818,5 +818,8 @@
   "The subagent is working. Send your message when it is done, or stop it first.": "Der Subagent arbeitet. Senden Sie Ihre Nachricht, wenn er fertig ist, oder stoppen Sie ihn zuerst.",
   "This subagent session is not part of this chat.": "Diese Subagent-Sitzung gehört nicht zu diesem Chat.",
   "This session is not a subagent.": "Diese Sitzung ist kein Subagent.",
-  "The main session of this subagent was deleted.": "Die Hauptsitzung dieses Subagenten wurde gelöscht."
+  "The main session of this subagent was deleted.": "Die Hauptsitzung dieses Subagenten wurde gelöscht.",
+  "from subagent {0} (under {1})": "vom Subagenten {0} (unter {1})",
+  "Open the chat of subagent {0}": "Chat des Subagenten {0} öffnen",
+  "No subagent of this chat has this request pending.": "Kein Subagent dieses Chats hat diese Anfrage offen."
 }

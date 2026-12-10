@@ -398,6 +398,10 @@ export function parseWebviewMessage(raw: unknown): WebviewMessage | undefined {
         if (!isId(raw.form)) return undefined;
         command.form = raw.form;
       }
+      if (raw.card !== undefined) {
+        if (!isId(raw.card)) return undefined;
+        command.card = raw.card;
+      }
       if (raw.answer !== undefined) {
         const answer = parseAnswer(raw.answer);
         if (!answer) return undefined;
@@ -622,9 +626,12 @@ export function checkWebviewMessage(raw: unknown, sender: SenderContext): Checke
         // of a file no diff lists (#235, review 1); a turn with Open all only (SPEC-CHG-04).
         const change = message.change !== undefined;
         const turn = message.turn !== undefined;
+        // The card of a subagent request goes with the link on its card only (#304).
+        const card = message.card !== undefined;
         if (
           (change && action.arg !== 'change' && action !== WEBVIEW_ACTIONS.openFile) ||
           (turn && action.arg !== 'turn') ||
+          (card && action.arg !== 'card') ||
           (item && action.arg !== 'item') ||
           (path && action.arg !== 'path') ||
           (text && action.arg !== 'text') ||
@@ -670,6 +677,18 @@ export function checkWebviewMessage(raw: unknown, sender: SenderContext): Checke
         message.type === 'command' &&
         message.form !== undefined &&
         !(sender.hasForm?.(message.sessionID, message.form) ?? false)
+      ) {
+        return { ok: false, reason: 'unknown-request' };
+      }
+      // #304: a card that is a permission request or a form pending in the session tree of the chat
+      // editor; the host then takes the subagent from that request, never from the message.
+      if (
+        message.type === 'command' &&
+        message.card !== undefined &&
+        !(
+          (sender.hasRequest?.(message.sessionID, message.card) ?? false) ||
+          (sender.hasForm?.(message.sessionID, message.card) ?? false)
+        )
       ) {
         return { ok: false, reason: 'unknown-request' };
       }
