@@ -68,6 +68,7 @@ import { cardGrantPatterns } from '../permissions/grants';
 import { isBroad } from '../permissions/wildcard';
 import { ABORTED, viewError } from './errors';
 import { formText, isQuestion, viewFormFields } from './forms';
+import { limitSubagentText } from './subagents';
 import { displayJson, type SubagentSource, viewTool } from './tools';
 
 /** SPEC-CHAT-01: the tab title is cut at 40 characters. */
@@ -889,6 +890,12 @@ export function viewMessage(
     role: 'assistant',
     parts: message.parts.map((part) => viewPart(part, message.id, t, children, directory)),
   };
+  // SPEC-SUB-02 (issue 318): one text budget for the prompts and results of all its subagent blocks.
+  limitSubagentText(
+    (view.parts ?? []).flatMap((part) =>
+      part.kind === 'tool' && part.subagentBlock ? [part] : [],
+    ),
+  );
   const step = viewStep(message);
   if (step) view.step = step;
   // An incomplete message streams no more (SPEC-API-09): no busy state, Thinking collapses.

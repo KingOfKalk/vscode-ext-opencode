@@ -24,6 +24,7 @@ import {
   type ViewSubagentBlockStatus,
   type ViewSubagentResult,
   type ViewSubagentStatus,
+  type ViewTool,
 } from './protocol';
 
 /**
@@ -171,6 +172,9 @@ export function resultBody(
 /** The views of the results seen so far: a delivered result never changes, so its view is made once. */
 const VIEWS = new WeakMap<SubagentResult, { view: ViewSubagentResult; partial: boolean }>();
 
+/** Whether the cut that made a view went through a line: of every view made, also the cut ones. */
+const PARTIAL = new WeakMap<ViewSubagentResult, boolean>();
+
 function madeOf(result: SubagentResult): { view: ViewSubagentResult; partial: boolean } {
   const known = VIEWS.get(result);
   if (known) return known;
@@ -187,6 +191,7 @@ function madeOf(result: SubagentResult): { view: ViewSubagentResult; partial: bo
   }
   const made = { view, partial };
   VIEWS.set(result, made);
+  PARTIAL.set(view, partial);
   return made;
 }
 
@@ -202,15 +207,17 @@ export function viewSubagentResult(result: SubagentResult): ViewSubagentResult {
 const TRIMMED = new WeakMap<ViewSubagentResult, { max: number; shown: ViewSubagentResult }>();
 
 /** A view cut to `max` characters for the block's budget, with `trimmed`; made once per view and `max`. */
-function trimmedView(view: ViewSubagentResult, partial: boolean, max: number): ViewSubagentResult {
+function trimmedView(view: ViewSubagentResult, max: number): ViewSubagentResult {
   const known = TRIMMED.get(view);
   if (known?.max === max) return known.shown;
+  const partial = PARTIAL.get(view) ?? false;
   const cut = cutLines(view.text, MAX_SUBAGENT_LINES, max);
   // The line the first cut went through is in both counts: once is enough.
   const more = (view.more ?? 0) + cut.more - (partial && cut.more > 0 ? 1 : 0);
   const shown: ViewSubagentResult = { ...view, text: cut.text, trimmed: true };
   if (more > 0) shown.more = more;
   else delete shown.more;
+  PARTIAL.set(shown, cut.more > 0 ? cut.partial : partial);
   TRIMMED.set(view, { max, shown });
   return shown;
 }
@@ -227,13 +234,100 @@ function viewResults(results: readonly SubagentResult[]): ViewSubagentResult[] {
   for (let index = results.length - 1; index >= 0; index--) {
     const result = results[index];
     if (!result) continue;
-    const { view, partial } = madeOf(result);
+    const { view } = madeOf(result);
     const max = Math.max(left, SUBAGENT_PREVIEW_LENGTH);
-    const shown = view.text.length <= max ? view : trimmedView(view, partial, max);
+    const shown = view.text.length <= max ? view : trimmedView(view, max);
     left = Math.max(0, left - shown.text.length);
     views.unshift(shown);
   }
   return views;
+}
+
+/** A prompt as cut for the block: its text, the lines the cut left out, whether it went through a line. */
+interface PromptCut {
+  text: string;
+  more: number;
+  partial: boolean;
+}
+
+/** The prompts cut so far, by the input record of their call: a rebuild does not cut them again. */
+const PROMPTS = new WeakMap<object, { source: string; cut: PromptCut }>();
+
+/** The prompt of a block cut like a result, once per input record. */
+function promptCut(input: unknown, prompt: string): PromptCut {
+  const known = isRecord(input) ? PROMPTS.get(input) : undefined;
+  if (known?.source === prompt) return known.cut;
+  const cut = cutEscapedLines(prompt);
+  if (isRecord(input)) PROMPTS.set(input, { source: prompt, cut });
+  return cut;
+}
+
+/** The prompt cut of each block made, for the budget of its message. */
+const PROMPT_OF = new WeakMap<ViewSubagentBlock, PromptCut>();
+
+/** The cut prompts cut again: per prompt its cut to `max` characters, made again for another `max`. */
+const PROMPTS_TRIMMED = new WeakMap<PromptCut, { max: number; shown: PromptCut }>();
+
+function trimmedPrompt(cut: PromptCut, max: number): PromptCut {
+  const known = PROMPTS_TRIMMED.get(cut);
+  if (known?.max === max) return known.shown;
+  const more = cutLines(cut.text, MAX_SUBAGENT_LINES, max);
+  const shown = {
+    text: more.text,
+    // The line the first cut went through is in both counts: once is enough.
+    more: cut.more + more.more - (cut.partial && more.more > 0 ? 1 : 0),
+    partial: more.more > 0 ? more.partial : cut.partial,
+  };
+  PROMPTS_TRIMMED.set(cut, { max, shown });
+  return shown;
+}
+
+/**
+ * One text budget for the prompts and results of all the subagent blocks of a message (`tools` are
+ * its tool views, oldest first), so a message with many calls stays small whatever its children
+ * sent, however often a usage update builds it again: `MAX_SUBAGENT_LENGTH` characters together.
+ * The newest call comes first, in it the newest result first, then its prompt: the older ones are
+ * cut to what is left, but to `SUBAGENT_PREVIEW_LENGTH` at least, with the lines the cut left out
+ * counted; a result the budget cut says so (`trimmed`). A block keeps the per-block budget of its own
+ * results (`viewSubagentBlock`). Changes the views of the blocks it cuts, never the shared result
+ * views, and makes each cut once (a rebuild with the same texts and the same budgets is the same cut).
+ */
+export function limitSubagentText(tools: readonly ViewTool[]): void {
+  let left = MAX_SUBAGENT_LENGTH;
+  for (let at = tools.length - 1; at >= 0; at--) {
+    const tool = tools[at];
+    const block = tool?.subagentBlock;
+    if (!tool || !block) continue;
+    let results: ViewSubagentResult[] | undefined;
+    const own = block.results;
+    for (let index = (own?.length ?? 0) - 1; own && index >= 0; index--) {
+      const view = own[index];
+      if (!view) continue;
+      const max = Math.max(left, SUBAGENT_PREVIEW_LENGTH);
+      const shown = view.text.length <= max ? view : trimmedView(view, max);
+      left = Math.max(0, left - shown.text.length);
+      if (shown === view) continue;
+      results ??= [...own];
+      results[index] = shown;
+    }
+    let prompt: PromptCut | undefined;
+    const cut = PROMPT_OF.get(block);
+    if (block.prompt !== undefined && cut) {
+      const max = Math.max(left, SUBAGENT_PREVIEW_LENGTH);
+      const shown = block.prompt.length <= max ? cut : trimmedPrompt(cut, max);
+      left = Math.max(0, left - shown.text.length);
+      if (shown !== cut) prompt = shown;
+    }
+    if (!results && !prompt) continue;
+    const limited: ViewSubagentBlock = { ...block };
+    if (results) limited.results = results;
+    if (prompt) {
+      limited.prompt = prompt.text;
+      if (prompt.more > 0) limited.promptMore = prompt.more;
+      else delete limited.promptMore;
+    }
+    tool.subagentBlock = limited;
+  }
 }
 
 /** The fields of a call's input the block shows: its agent, task and prompt. */
@@ -359,9 +453,10 @@ export function viewSubagentBlock(
     block.agent = cutName(escapeBidi(ownAgent), SUBAGENT_AGENT_LENGTH);
   if (task !== undefined) block.task = task;
   if (prompt !== undefined) {
-    const cut = cutEscaped(prompt);
+    const cut = promptCut(part.input, prompt);
     block.prompt = cut.text;
     if (cut.more > 0) block.promptMore = cut.more;
+    PROMPT_OF.set(block, cut);
   }
   if (known) block.open = true;
   if (deleted) block.deleted = true;

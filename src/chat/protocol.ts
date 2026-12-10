@@ -289,8 +289,9 @@ export const PROTOCOL = 5;
  * The prompt and the text of a result of a subagent block reach the page cut after this many
  * lines or this many characters (UTF-16 units, 1 Mi), whichever comes first, with "N more lines"
  * (SPEC-SUB-02, issue 300): a result of 1 Mi characters or 1,000,000 lines does not make the page draw
- * them all. All the results of one block together stay within `MAX_SUBAGENT_LENGTH` too: the older
- * ones are cut to what the newer leave, but to `SUBAGENT_PREVIEW_LENGTH` at least.
+ * them all. All the results of one block together stay within `MAX_SUBAGENT_LENGTH` too, and so do
+ * all the prompts and results of the blocks of one message (#318): the older ones are cut to what
+ * the newer leave, but to `SUBAGENT_PREVIEW_LENGTH` at least.
  */
 export const MAX_SUBAGENT_LINES = 5000;
 export const MAX_SUBAGENT_LENGTH = 1_048_576;
