@@ -271,6 +271,8 @@ function setup(
     choice?: string;
     /** No modal to ask with (`choose` left out). */
     noChoose?: boolean;
+    /** The display language (default `en`). */
+    language?: string;
   } = {},
 ) {
   const store = new FakeStore();
@@ -323,7 +325,7 @@ function setup(
     log: { debug: vi.fn(), warn: vi.fn() },
     t: (message, ...args) =>
       message.replace(/\{(\d+)\}/g, (_, i: string) => String(args[Number(i)])),
-    language: 'en',
+    language: options.language ?? 'en',
     now: () => now,
     defer: (run) => queueMicrotask(run),
   });
@@ -1502,7 +1504,7 @@ describe('a listed path that changed again after the task (#286, probes-review P
       const later = paths(count, 'l');
       const first = await task(['l0.ts', 'a.ts'], [later]);
       const again = tasks(first.store).msg_u1?.again;
-      if (kept === 'list') expect(again).toEqual(later);
+      if (kept === 'list') expect(again).toEqual([...later].sort());
       else expect(again).toBe(kept);
       // A reload: a new window reads the record alone.
       const metadata = first.store.metadata('ses_a');
@@ -1582,5 +1584,414 @@ describe('a listed path that changed again after the task (#286, probes-review P
     expect(await env.summary.askAccept('ses_a', 'msg_u1', 'a.ts')).toBe('accept');
     expect(env.chosen).toEqual([]);
     expect(env.review.running).toHaveBeenCalledWith('ses_a', 'msg_u1');
+  });
+
+  // #295: follow-ups of the review of #286.
+  describe('the live task and the record of the same task (#295, 1 and 1b)', () => {
+    const fuller = (again: unknown, extra: Json = {}): Json => ({
+      [REVIEW_KEY]: { tasks: { msg_u1: { at: 5, again, ...extra } } },
+    });
+
+    it('1: a live task that knows a.ts and a record of another window with a.ts and b.ts: both are marked, Accept all skips both, the row Accept of b.ts asks', async () => {
+      const env = await task(['a.ts', 'b.ts', 'c.ts'], [['a.ts']]);
+      expect(marked(env.summary.view('ses_a', placement).files)).toEqual(['a.ts']);
+      env.store.setMetadata('ses_a', fuller(['a.ts', 'b.ts']));
+      await settle();
+      const view = env.summary.view('ses_a', placement);
+      expect(marked(view.files)).toEqual(['a.ts', 'b.ts']);
+      expect(view.changedAgain).toBe(2);
+      await env.summary.acceptAll('ses_a', 'msg_u1');
+      await settle();
+      expect(env.accepted).toEqual([[{ turn: 'msg_u1', path: 'c.ts' }]]);
+      expect(env.infos).toEqual([
+        'Accept all skipped 2 files that changed again after this task. Accept each on its row.',
+      ]);
+      expect(await rowAccept(env, 'msg_u1', 'b.ts')).toBe('cancel');
+      expect(env.chosen).toHaveLength(1);
+      // c.ts is in neither.
+      expect(await env.summary.askAccept('ses_a', 'msg_u1', 'c.ts')).toBe('accept');
+    });
+
+    it('1: the record of another range, or of another task end with another `to`, is ignored', async () => {
+      const env = await task(['a.ts', 'b.ts'], [['a.ts']]);
+      env.store.setMetadata('ses_a', fuller(['a.ts', 'b.ts'], { to: 'msg_u9' }));
+      await settle();
+      expect(marked(env.summary.view('ses_a', placement).files)).toEqual(['a.ts']);
+      env.store.setMetadata('ses_a', {
+        [REVIEW_KEY]: { tasks: { msg_u7: { at: 5, again: true } } },
+      });
+      await settle();
+      expect(marked(env.summary.view('ses_a', placement).files)).toEqual(['a.ts']);
+    });
+
+    it('1: a live task with no later path and a record with `true`: every listed row is marked', async () => {
+      const env = await task(['a.ts', 'b.ts'], []);
+      expect(marked(env.summary.view('ses_a', placement).files)).toEqual([]);
+      env.store.setMetadata('ses_a', fuller(true));
+      await settle();
+      expect(marked(env.summary.view('ses_a', placement).files)).toEqual(['a.ts', 'b.ts']);
+    });
+
+    it('1b: the task end writes with `mergeAgain`: the window that writes second keeps what the first wrote', async () => {
+      const env = await task(['a.ts', 'b.ts'], [['a.ts']], { metadata: fuller(['b.ts', 'z.ts']) });
+      // The window's own list [a.ts] joins the record's, sorted.
+      expect(tasks(env.store).msg_u1?.again).toEqual(['a.ts', 'b.ts', 'z.ts']);
+    });
+
+    it('1b: 21 paths in all are `true`; a window with `true` makes the record `true`', async () => {
+      const env = await task(['a.ts'], [['a.ts']], { metadata: fuller(paths(MAX_AGAIN_PATHS)) });
+      expect(tasks(env.store).msg_u1?.again).toBe(true);
+      const other = await task(['a.ts'], [['a.ts']], { metadata: fuller(true) });
+      expect(tasks(other.store).msg_u1?.again).toBe(true);
+    });
+  });
+
+  describe('a commit after the task cuts the turns after its last user turn (#295, 2)', () => {
+    /** Two result turns after a task of one user turn: n1/a.ts and n2/b.ts (n1, n2 listed nowhere). */
+    async function twoResults(options: Parameters<typeof setup>[0] = {}) {
+      const env = await task(
+        ['a.ts', 'b.ts'],
+        [
+          ['n1.ts', 'a.ts'],
+          ['n2.ts', 'b.ts'],
+        ],
+        options,
+      );
+      expect(tasks(env.store).msg_u1?.again).toEqual(['a.ts', 'b.ts', 'n1.ts', 'n2.ts']);
+      return env;
+    }
+    const commit = async (
+      env: Awaited<ReturnType<typeof task>>,
+      to: string,
+      left: IndexedTurn[],
+    ) => {
+      env.store.turns.set('ses_a', left);
+      env.store.emit(['ses_a'], [{ sessionID: 'ses_a', to }]);
+      await settle();
+    };
+    const u1 = () => indexed('msg_u1', 100, ['a.ts', 'b.ts']);
+    const s1 = () => indexed('msg_s1', 110, ['n1.ts', 'a.ts'], { synthetic: true });
+    const s2 = () => indexed('msg_s2', 111, ['n2.ts', 'b.ts'], { synthetic: true });
+
+    it('the boundary inside the result turns: 1 of 2 dropped, its paths are unmarked and its row is gone', async () => {
+      const env = await twoResults();
+      await commit(env, 'msg_x2', [u1(), s1()]);
+      expect(tasks(env.store).msg_u1?.again).toEqual(['a.ts', 'n1.ts']);
+      const view = env.summary.view('ses_a', placement);
+      expect(marked(view.files)).toEqual(['a.ts']);
+      expect(view.unlisted?.map((row) => row.path)).toEqual(['n1.ts']);
+      await env.summary.acceptAll('ses_a', 'msg_u1');
+      await settle();
+      expect(env.accepted).toEqual([
+        [
+          { turn: 'msg_u1', path: 'b.ts' },
+          { turn: 'msg_u1', path: 'n1.ts' },
+        ],
+      ]);
+    });
+
+    it('the boundary before all of them: no mark, no unlisted row, and the flag goes once the listed files are reviewed', async () => {
+      const env = await twoResults();
+      expect(flagged(env.store)).toBe(true);
+      await commit(env, 'msg_x1', [u1()]);
+      expect(tasks(env.store).msg_u1?.again).toBeUndefined();
+      const view = env.summary.view('ses_a', placement);
+      expect(marked(view.files)).toEqual([]);
+      expect(view.unlisted).toBeUndefined();
+      expect(view.changedAgain).toBeUndefined();
+      await env.summary.acceptAll('ses_a', 'msg_u1');
+      await settle();
+      expect(env.accepted).toEqual([
+        [
+          { turn: 'msg_u1', path: 'a.ts' },
+          { turn: 'msg_u1', path: 'b.ts' },
+        ],
+      ]);
+      expect(flagged(env.store)).toBe(false);
+    });
+
+    it('the boundary after all of them, or inside a result turn that stays: nothing changes, no write', async () => {
+      const env = await twoResults();
+      const writes = env.writer.writes.length;
+      await commit(env, 'msg_x9', [u1(), s1(), s2()]);
+      // A boundary inside the last result turn: the turn stays whole in the index.
+      await commit(env, 'msg_x2b', [u1(), s1(), s2()]);
+      expect(env.writer.writes).toHaveLength(writes);
+      expect(tasks(env.store).msg_u1?.again).toEqual(['a.ts', 'b.ts', 'n1.ts', 'n2.ts']);
+      expect(marked(env.summary.view('ses_a', placement).files)).toEqual(['a.ts', 'b.ts']);
+    });
+
+    it("the index does not know the task's last user turn: the marks stay (over-mark)", async () => {
+      const env = await twoResults();
+      await commit(env, 'msg_x1', []);
+      expect(tasks(env.store).msg_u1?.again).toEqual(['a.ts', 'b.ts', 'n1.ts', 'n2.ts']);
+      expect(marked(env.summary.view('ses_a', placement).files)).toEqual(['a.ts', 'b.ts']);
+    });
+
+    it('a turn after the task that is not named yet: the marks stay (over-mark)', async () => {
+      const env = await twoResults();
+      await commit(env, 'msg_x2', [
+        u1(),
+        s1(),
+        indexed(UNKNOWN_TURN, 111, [], { synthetic: true }),
+      ]);
+      expect(tasks(env.store).msg_u1?.again).toEqual(['a.ts', 'b.ts', 'n1.ts', 'n2.ts']);
+    });
+
+    it('a task of two user turns: the boundary after the last one cuts the result turns after it', async () => {
+      const env = setup();
+      env.store.turns.set('ses_a', [
+        indexed('msg_u1', 100, ['a.ts']),
+        indexed('msg_u2', 120, ['b.ts']),
+        indexed('msg_s1', 130, ['a.ts'], { synthetic: true }),
+      ]);
+      env.summary.ended('ses_a', 100);
+      await settle();
+      expect(tasks(env.store).msg_u1).toMatchObject({ to: 'msg_u2', again: ['a.ts'] });
+      env.store.turns.set('ses_a', [
+        indexed('msg_u1', 100, ['a.ts']),
+        indexed('msg_u2', 120, ['b.ts']),
+      ]);
+      env.store.emit(['ses_a'], [{ sessionID: 'ses_a', to: 'msg_x1' }]);
+      await settle();
+      expect(tasks(env.store).msg_u1).toEqual({ at: 1_000_000, to: 'msg_u2' });
+    });
+
+    it('a record-only window: the list shrinks to what the turns left name', async () => {
+      const env = setup({
+        metadata: {
+          [REVIEW_KEY]: { tasks: { msg_u1: { at: 5, again: ['a.ts', 'b.ts', 'gone.ts'] } } },
+        },
+      });
+      env.store.turns.set('ses_a', [u1(), indexed('msg_s1', 110, ['a.ts'], { synthetic: true })]);
+      env.store.emit(['ses_a'], [{ sessionID: 'ses_a', to: 'msg_x2' }]);
+      await settle();
+      expect(tasks(env.store).msg_u1?.again).toEqual(['a.ts']);
+    });
+
+    it('a record-only window: `true` is computed again when the index has the turns, else it stays', async () => {
+      const metadata = { [REVIEW_KEY]: { tasks: { msg_u1: { at: 5, again: true } } } };
+      const known = setup({ metadata });
+      known.store.turns.set('ses_a', [u1(), indexed('msg_s1', 110, ['x.ts'], { synthetic: true })]);
+      known.store.emit(['ses_a'], [{ sessionID: 'ses_a', to: 'msg_x2' }]);
+      await settle();
+      expect(tasks(known.store).msg_u1?.again).toEqual(['x.ts']);
+      const none = setup({ metadata });
+      none.store.turns.set('ses_a', [u1()]);
+      none.store.emit(['ses_a'], [{ sessionID: 'ses_a', to: 'msg_x1' }]);
+      await settle();
+      expect(tasks(none.store).msg_u1?.again).toBeUndefined();
+      const unknown = setup({ metadata });
+      unknown.store.emit(['ses_a'], [{ sessionID: 'ses_a', to: 'msg_x1' }]);
+      await settle();
+      expect(tasks(unknown.store).msg_u1?.again).toBe(true);
+    });
+
+    it('a record-only window with a result turn that changed more than the index keeps: the list stays', async () => {
+      const env = setup({
+        metadata: { [REVIEW_KEY]: { tasks: { msg_u1: { at: 5, again: ['a.ts', 'b.ts'] } } } },
+      });
+      env.store.turns.set('ses_a', [
+        u1(),
+        indexed('msg_s1', 110, ['a.ts'], { synthetic: true, more: 3 }),
+      ]);
+      env.store.emit(['ses_a'], [{ sessionID: 'ses_a', to: 'msg_x2' }]);
+      await settle();
+      expect(tasks(env.store).msg_u1?.again).toEqual(['a.ts', 'b.ts']);
+    });
+
+    it('1,000 later paths, all dropped: the record and the rows are clear again', async () => {
+      const many = paths(1_000, 'm');
+      const env = await task(['m0.ts', 'm999.ts'], [many]);
+      expect(tasks(env.store).msg_u1?.again).toBe(true);
+      expect(env.summary.view('ses_a', placement).unlisted).toHaveLength(MAX_VIEW_CHANGES - 2);
+      await commit(env, 'msg_x1', [indexed('msg_u1', 100, ['m0.ts', 'm999.ts'])]);
+      expect(tasks(env.store).msg_u1?.again).toBeUndefined();
+      const view = env.summary.view('ses_a', placement);
+      expect(view.unlisted).toBeUndefined();
+      expect(marked(view.files)).toEqual([]);
+    });
+  });
+
+  describe('an `again` this version cannot read (#295, 3)', () => {
+    it.each([
+      ['an empty list', []],
+      ['21 paths', paths(21)],
+      ['a path of 4,097 characters', ['x'.repeat(4_097)]],
+      ['a number in the list', [1]],
+      ['a string', 'a.ts'],
+      ['an object', {}],
+      ['false', false],
+      ['null', null],
+    ])(
+      '%s: the task is read (flag, rows marked), a done write keeps the raw value',
+      async (_name, raw) => {
+        const env = setup({
+          metadata: { [REVIEW_KEY]: { tasks: { msg_u1: { at: 5, again: raw } } } },
+        });
+        env.review.set('ses_a', 'msg_u1', [change('a.ts'), change('b.ts')]);
+        env.store.turns.set('ses_a', [indexed('msg_u1', 100, ['a.ts', 'b.ts'])]);
+        env.summary.refreshAll();
+        await settle();
+        expect(flagged(env.store)).toBe(true);
+        expect(marked(env.summary.view('ses_a', placement).files)).toEqual(['a.ts', 'b.ts']);
+        // Accept all skips both and asks nothing it should not; accepting one row asks.
+        await env.summary.acceptAll('ses_a', 'msg_u1');
+        await settle();
+        expect(env.accepted).toEqual([]);
+        expect(await rowAccept(env, 'msg_u1', 'a.ts')).toBe('cancel');
+        // Accept anyway on both: the last one resolves the task, `done` is written, `again` stays.
+        for (const path of ['a.ts', 'b.ts']) {
+          await env.states.set('ses_a', 'msg_u1', 1, new Map([[path, 'accepted' as const]]));
+        }
+        await settle();
+        const record = (env.store.metadata('ses_a')[REVIEW_KEY] as { tasks: Record<string, Json> })
+          .tasks.msg_u1;
+        expect(record?.done).toBe(true);
+        expect(JSON.stringify(record?.again)).toBe(JSON.stringify(raw));
+        expect(flagged(env.store)).toBe(false);
+      },
+    );
+  });
+
+  describe('a task end that waits for the names of its turns (#295, 4a)', () => {
+    /** `windows` task ends, each: a user turn, an unnamed turn and a result turn naming `a.ts`. */
+    async function pending(windows: number, names = ['a.ts']) {
+      const env = setup();
+      const turns: IndexedTurn[] = [];
+      for (let i = 0; i < windows; i++) {
+        const at = 100 * (i + 1);
+        turns.push(
+          indexed(`msg_u${String(i).padStart(2, '0')}`, at, ['a.ts', 'b.ts']),
+          indexed(UNKNOWN_TURN, at + 1),
+          indexed(`msg_s${String(i).padStart(2, '0')}`, at + 2, names, { synthetic: true }),
+        );
+        env.store.turns.set('ses_a', [...turns]);
+        env.summary.ended('ses_a', at);
+        env.review.set('ses_a', `msg_u${String(i).padStart(2, '0')}`, [
+          change('a.ts'),
+          change('b.ts'),
+        ]);
+      }
+      await settle();
+      expect(tasks(env.store)).toEqual({});
+      return env;
+    }
+
+    it.each([[1], [MAX_PENDING_TASKS], [MAX_PENDING_TASKS + 1]])(
+      "U1, an unnamed turn and a result turn naming a.ts, naming failed (%i windows): Accept of a.ts on the last user turn's row asks, b.ts does not",
+      async (windows) => {
+        const env = await pending(windows);
+        const last = `msg_u${String(windows - 1).padStart(2, '0')}`;
+        expect(await env.summary.askAccept('ses_a', last, 'b.ts')).toBe('accept');
+        expect(env.chosen).toEqual([]);
+        expect(await env.summary.askAccept('ses_a', last, 'a.ts')).toBe('cancel');
+        expect(env.chosen).toHaveLength(1);
+      },
+    );
+
+    it('a result turn that changed more than the index keeps: every path asks', async () => {
+      const env = setup();
+      env.store.turns.set('ses_a', [
+        indexed('msg_u1', 100, ['a.ts', 'b.ts']),
+        indexed(UNKNOWN_TURN, 101),
+        indexed('msg_s1', 102, [], { synthetic: true, more: 4 }),
+      ]);
+      env.summary.ended('ses_a', 100);
+      env.review.set('ses_a', 'msg_u1', [change('a.ts'), change('b.ts')]);
+      await settle();
+      expect(await env.summary.askAccept('ses_a', 'msg_u1', 'b.ts')).toBe('cancel');
+    });
+
+    it('no result turn, or a user turn of another window: no ask', async () => {
+      const env = await pending(1, []);
+      expect(await env.summary.askAccept('ses_a', 'msg_u00', 'a.ts')).toBe('accept');
+      expect(await env.summary.askAccept('ses_a', 'msg_other', 'a.ts')).toBe('accept');
+    });
+
+    it('once the names came and the task is recorded, as before', async () => {
+      const env = await pending(1);
+      env.store.turns.set('ses_a', [
+        indexed('msg_u00', 100, ['a.ts', 'b.ts']),
+        indexed('msg_s0', 101, [], { synthetic: true }),
+        indexed('msg_s00', 102, ['a.ts'], { synthetic: true }),
+      ]);
+      env.store.emit(['ses_a']);
+      await settle();
+      expect(tasks(env.store).msg_u00?.again).toEqual(['a.ts']);
+      expect(await env.summary.askAccept('ses_a', 'msg_u00', 'b.ts')).toBe('accept');
+      expect(await env.summary.askAccept('ses_a', 'msg_u00', 'a.ts')).toBe('cancel');
+    });
+  });
+
+  describe('a list that cannot be read cancels the Accept (#295, 4b)', () => {
+    it('a marked path and no list: no accept, one info, no modal; another path does not ask', async () => {
+      const env = await task(['a.ts', 'b.ts'], [['a.ts']]);
+      env.review.listed = () => Promise.resolve(undefined);
+      expect(await env.summary.askAccept('ses_a', 'msg_u1', 'a.ts')).toBe('cancel');
+      expect(env.infos).toEqual(['The changes of this file could not be read. Try again.']);
+      expect(env.chosen).toEqual([]);
+      expect(await env.summary.askAccept('ses_a', 'msg_u1', 'b.ts')).toBe('accept');
+      expect(env.infos).toHaveLength(1);
+    });
+
+    it('with no modal to ask with it cancels too, and a path no task names accepts at once', async () => {
+      const env = await task(['a.ts'], [['a.ts']], { noChoose: true });
+      env.review.listed = () => Promise.resolve(undefined);
+      expect(await env.summary.askAccept('ses_a', 'msg_u1', 'a.ts')).toBe('cancel');
+      expect(await env.summary.askAccept('ses_a', 'msg_u1', 'other.ts')).toBe('accept');
+    });
+  });
+
+  describe('nits (#295)', () => {
+    it.each([
+      ['binary', { binary: true }, 0],
+      ['truncated', { truncated: true }, 0],
+      ['text', {}, 1],
+    ])('the whole read before the modal: a %s row', async (_name, extra, reads) => {
+      const env = await task(['a.ts'], [['a.ts']]);
+      env.review.set('ses_a', 'msg_u1', [change('a.ts', extra)]);
+      const whole = vi.fn(env.review.wholeChanges);
+      env.review.wholeChanges = whole;
+      expect(await env.summary.askAccept('ses_a', 'msg_u1', 'a.ts')).toBe('cancel');
+      expect(whole).toHaveBeenCalledTimes(reads);
+      expect(env.chosen).toHaveLength(1);
+      expect(env.chosen[0]?.actions).toEqual(
+        reads === 0 ? ['Accept anyway'] : ['Open diff', 'Accept anyway'],
+      );
+    });
+
+    it.each([
+      ['en', 'Accept all skipped 1,000 files'],
+      ['de', 'Accept all skipped 1.000 files'],
+      // A tag `Intl` rejects: no exception, the number as the default language writes it.
+      ['en_US', 'Accept all skipped 1'],
+    ])('1,000 skipped files: the count in %s', async (language, text) => {
+      const many = paths(1_000);
+      const env = await task(many, [many], { language });
+      expect(tasks(env.store).msg_u1?.again).toBe(true);
+      await env.summary.acceptAll('ses_a', 'msg_u1');
+      await settle();
+      expect(env.accepted).toEqual([]);
+      expect(env.infos).toHaveLength(1);
+      expect(env.infos[0]?.startsWith(text)).toBe(true);
+      expect(env.infos[0]).toMatch(/1.?000 files/);
+    });
+
+    it('`again` is written sorted: [b, a] and [a, b] are the same task end (no write)', async () => {
+      const env = await task(['a.ts', 'b.ts'], [['b.ts', 'a.ts']]);
+      expect(tasks(env.store).msg_u1?.again).toEqual(['a.ts', 'b.ts']);
+      const writes = env.writer.writes.length;
+      env.store.setMetadata('ses_a', {
+        [REVIEW_KEY]: { tasks: { msg_u1: { at: 1_000_000, again: ['b.ts', 'a.ts'] } } },
+      });
+      await settle();
+      // The same set in the record's order: nothing to write for it.
+      await env.states.setTasks(
+        'ses_a',
+        new Map([['msg_u1', { at: 1_000_000, again: ['a.ts', 'b.ts'] }]]),
+      );
+      expect(env.writer.writes).toHaveLength(writes);
+    });
   });
 });

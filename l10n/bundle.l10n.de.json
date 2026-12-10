@@ -808,5 +808,6 @@
   "Discard takes out only this task’s changes; if they no longer apply, it asks first": "Verwerfen nimmt nur die Änderungen dieser Aufgabe heraus; passen sie nicht mehr, fragt es zuerst",
   "Accept anyway": "Trotzdem annehmen",
   "{0}: a later change to it is not in this row’s diff. Accept anyway accepts it too.": "{0}: Eine spätere Änderung daran ist nicht im Diff dieser Zeile. „Trotzdem annehmen“ nimmt sie mit an.",
-  "Open diff shows the file before this row’s changes against the file now, the later change included.": "„Diff öffnen“ zeigt die Datei vor den Änderungen dieser Zeile im Vergleich zur Datei jetzt, die spätere Änderung eingeschlossen."
+  "Open diff shows the file before this row’s changes against the file now, the later change included.": "„Diff öffnen“ zeigt die Datei vor den Änderungen dieser Zeile im Vergleich zur Datei jetzt, die spätere Änderung eingeschlossen.",
+  "The changes of this file could not be read. Try again.": "Die Änderungen dieser Datei konnten nicht gelesen werden. Versuchen Sie es erneut."
 }

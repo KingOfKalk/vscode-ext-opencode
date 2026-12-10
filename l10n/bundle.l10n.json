@@ -808,5 +808,6 @@
   "Discard takes out only this task’s changes; if they no longer apply, it asks first": "Discard takes out only this task’s changes; if they no longer apply, it asks first",
   "Accept anyway": "Accept anyway",
   "{0}: a later change to it is not in this row’s diff. Accept anyway accepts it too.": "{0}: a later change to it is not in this row’s diff. Accept anyway accepts it too.",
-  "Open diff shows the file before this row’s changes against the file now, the later change included.": "Open diff shows the file before this row’s changes against the file now, the later change included."
+  "Open diff shows the file before this row’s changes against the file now, the later change included.": "Open diff shows the file before this row’s changes against the file now, the later change included.",
+  "The changes of this file could not be read. Try again.": "The changes of this file could not be read. Try again."
 }

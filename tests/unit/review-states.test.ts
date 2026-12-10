@@ -6,10 +6,12 @@ import type { UpdateSessionBody } from '../../src/api/client';
 import type { Json } from '../../src/api/json';
 import { MetadataWriter } from '../../src/permissions/modes';
 import {
+  MAX_AGAIN_CHARS,
   MAX_AGAIN_PATHS,
   MAX_REVIEW_ENTRIES,
   MAX_REVIEW_TASKS,
   REVIEW_KEY,
+  normalAgain,
   type ReviewState,
   ReviewStates,
   reviewOf,
@@ -494,7 +496,7 @@ describe('task records (SPEC-CHG-10, #235)', () => {
   it.each([
     ['0 paths', [], undefined],
     ['1 path', ['a.ts'], ['a.ts']],
-    ['MAX_AGAIN_PATHS paths', paths(MAX_AGAIN_PATHS), paths(MAX_AGAIN_PATHS)],
+    ['MAX_AGAIN_PATHS paths', paths(MAX_AGAIN_PATHS), paths(MAX_AGAIN_PATHS).sort()],
     ['MAX_AGAIN_PATHS + 1 paths', paths(MAX_AGAIN_PATHS + 1), true],
     ['a path too long to keep', ['x'.repeat(5000)], true],
   ] as const)('`again` of %s is written as %j', (_name, again, written) => {
@@ -502,15 +504,205 @@ describe('task records (SPEC-CHG-10, #235)', () => {
     expect(tasksOf(next).t1?.again).toEqual(written);
   });
 
-  it('a record whose `again` this version cannot read is kept as it came', () => {
-    for (const again of [[], 'a.ts', paths(MAX_AGAIN_PATHS + 1), [1], false]) {
-      const metadata: Json = { [REVIEW_KEY]: { tasks: { t1: { at: 5, again } } } };
-      expect(tasksOf(metadata)).toEqual({});
-      const next = withStates(metadata, new Map(), 10, new Map([['t9', { at: 9 }]]));
-      expect((next as Record<string, Record<string, Json>>)[REVIEW_KEY]?.tasks).toMatchObject({
-        t1: { at: 5, again },
-      });
+  // #295, 3: an `again` this version cannot read keeps the task: it reads as `true`, the raw
+  // value goes back as it came until a write sets `again`.
+  /** 20 distinct paths of `total` characters in all (19 of 100, the last the rest). */
+  const listOf = (total: number) =>
+    Array.from({ length: MAX_AGAIN_PATHS }, (_, i) =>
+      String(i)
+        .padStart(2, '0')
+        .padEnd(i === MAX_AGAIN_PATHS - 1 ? total - 100 * (MAX_AGAIN_PATHS - 1) : 100, 'x'),
+    );
+  const UNREADABLE: [string, unknown][] = [
+    ['an empty list', []],
+    ['21 paths', paths(MAX_AGAIN_PATHS + 1)],
+    ['a path of 4,097 characters', ['x'.repeat(4_097)]],
+    ['a number in the list', [1]],
+    ['a string', 'a.ts'],
+    ['an object', {}],
+    ['false', false],
+    ['null', null],
+    ['a list one character past the character cap', listOf(MAX_AGAIN_CHARS + 1)],
+  ];
+  const rawTasks = (metadata: Json | undefined) =>
+    ((metadata?.[REVIEW_KEY] as { tasks?: Json } | undefined)?.tasks ?? {}) as Record<string, Json>;
+
+  it.each(UNREADABLE)(
+    '#295: an `again` of %s reads as `true` and keeps the task',
+    (_name, again) => {
+      const metadata: Json = { [REVIEW_KEY]: { tasks: { t1: { at: 5, to: 't3', again } } } };
+      const review = reviewOf(metadata);
+      expect(review.otherTasks).toBeUndefined();
+      expect(review.tasks.t1).toMatchObject({ at: 5, to: 't3', again: true, otherAgain: again });
+      const raw = JSON.stringify(again);
+      // A `done` write (no `again` named) keeps the raw value byte for byte.
+      const done = withStates(
+        metadata,
+        new Map(),
+        10,
+        new Map([['t1', { at: 5, to: 't3', done: true }]]),
+      );
+      expect(rawTasks(done).t1?.done).toBe(true);
+      expect(JSON.stringify(rawTasks(done).t1?.again)).toBe(raw);
+      // So does a write of states that names no task.
+      const states = withStates(metadata, new Map([['t1', turn(1, [['a.ts', 'accepted']])]]), 10);
+      expect(JSON.stringify(rawTasks(states).t1?.again)).toBe(raw);
+      // The task end of this window that names no list changes nothing.
+      expect(
+        withStates(metadata, new Map(), 10, new Map([['t1', { at: 5, to: 't3' }]])),
+      ).toBeUndefined();
+      // A new `again` replaces it.
+      const set = withStates(
+        metadata,
+        new Map(),
+        10,
+        new Map([['t1', { at: 5, to: 't3', again: ['b.ts'] }]]),
+      );
+      expect(rawTasks(set).t1?.again).toEqual(['b.ts']);
+      expect(reviewOf(set).tasks.t1?.otherAgain).toBeUndefined();
+      // `again: []` (a commit that took every later turn away) clears it.
+      const cleared = withStates(
+        metadata,
+        new Map(),
+        10,
+        new Map([['t1', { at: 5, to: 't3', again: [] }]]),
+      );
+      expect(rawTasks(cleared).t1).toEqual({ at: 5, to: 't3' });
+    },
+  );
+
+  it('#295: 1 and 20 valid paths (also 20 of the character cap in all) still read as lists', () => {
+    for (const again of [['a.ts'], paths(MAX_AGAIN_PATHS), listOf(MAX_AGAIN_CHARS)]) {
+      const review = reviewOf({ [REVIEW_KEY]: { tasks: { t1: { at: 5, again } } } });
+      expect(review.tasks.t1?.again).toEqual(again);
+      expect(review.tasks.t1?.otherAgain).toBeUndefined();
     }
+    expect(listOf(MAX_AGAIN_CHARS).join('')).toHaveLength(MAX_AGAIN_CHARS);
+    // 0 paths: no `again`.
+    expect(reviewOf({ [REVIEW_KEY]: { tasks: { t1: { at: 5 } } } }).tasks.t1).toEqual({ at: 5 });
+  });
+
+  // #295, 1b: task ends of several windows join their `again`.
+  const againOf = (metadata: Json | undefined) => reviewOf(metadata).tasks.t1?.again;
+  const end = (
+    metadata: Json | undefined,
+    again: true | string[] | undefined,
+    extra: { to?: string } = {},
+  ) =>
+    withStates(
+      metadata ?? {},
+      new Map(),
+      10,
+      new Map([
+        [
+          't1',
+          { at: 5, mergeAgain: true as const, ...(again === undefined ? {} : { again }), ...extra },
+        ],
+      ]),
+    ) ?? metadata;
+
+  it.each([
+    ['1 window', [['a.ts']], ['a.ts']],
+    ['2 windows, each a part', [['a.ts'], ['b.ts', 'a.ts']], ['a.ts', 'b.ts']],
+    ['3 windows, each a part', [['c.ts'], ['a.ts'], ['b.ts']], ['a.ts', 'b.ts', 'c.ts']],
+    ['a smaller list after a fuller one', [['a.ts', 'b.ts'], ['a.ts']], ['a.ts', 'b.ts']],
+    ['a list and `true`', [['a.ts'], true], true],
+    ['`true` and a list', [true, ['a.ts']], true],
+  ] as const)('#295, 1b: task ends of %s: the union', (_name, ends, union) => {
+    let metadata: Json | undefined;
+    for (const again of ends) metadata = end(metadata, again as true | string[]);
+    expect(againOf(metadata)).toEqual(union);
+  });
+
+  it('#295, 1b: 20 distinct paths in all are a list, 21 are `true`', () => {
+    const all = paths(MAX_AGAIN_PATHS + 1);
+    let metadata = end(undefined, all.slice(0, 10));
+    metadata = end(metadata, all.slice(10, 20));
+    expect(againOf(metadata)).toEqual(all.slice(0, 20).sort());
+    metadata = end(metadata, [all[20] ?? '']);
+    expect(againOf(metadata)).toBe(true);
+  });
+
+  it('#295, 1b: the union past the character cap is `true`', () => {
+    const half = (c: string) => c.repeat(MAX_AGAIN_CHARS / 2);
+    let metadata = end(undefined, [half('a')]);
+    metadata = end(metadata, [half('b')]);
+    expect(againOf(metadata)).toEqual([half('a'), half('b')]);
+    metadata = end(metadata, ['c']);
+    expect(againOf(metadata)).toBe(true);
+  });
+
+  it('#295, 1b: another `to`, a write without `mergeAgain` and `again: []` replace; a task end without a list keeps the record', () => {
+    const first = end(undefined, ['a.ts', 'b.ts']);
+    expect(againOf(end(first, ['c.ts'], { to: 't2' }))).toEqual(['c.ts']);
+    const replaced = withStates(
+      first ?? {},
+      new Map(),
+      10,
+      new Map([['t1', { at: 5, again: ['c.ts'] }]]),
+    );
+    expect(againOf(replaced)).toEqual(['c.ts']);
+    const cleared = withStates(first ?? {}, new Map(), 10, new Map([['t1', { at: 5, again: [] }]]));
+    expect(againOf(cleared)).toBeUndefined();
+    expect(againOf(end(first, undefined))).toEqual(['a.ts', 'b.ts']);
+  });
+
+  it('#295, 1b: the union with a raw value this version cannot read stays `true` and keeps it', () => {
+    const metadata: Json = { [REVIEW_KEY]: { tasks: { t1: { at: 5, again: paths(21) } } } };
+    const next = end(metadata, ['a.ts']);
+    expect(againOf(next)).toBe(true);
+    expect(rawTasks(next).t1?.again).toEqual(paths(21));
+  });
+
+  it('#295: `again` is written sorted, once each, and the same set in another order is no write', () => {
+    const first = end(undefined, ['b.ts', 'a.ts', 'b.ts']);
+    expect(rawTasks(first).t1?.again).toEqual(['a.ts', 'b.ts']);
+    expect(
+      withStates(first ?? {}, new Map(), 10, new Map([['t1', { at: 5, again: ['b.ts', 'a.ts'] }]])),
+    ).toBeUndefined();
+    // A record an older version wrote unsorted is no write either.
+    const old: Json = { [REVIEW_KEY]: { tasks: { t1: { at: 5, again: ['b.ts', 'a.ts'] } } } };
+    expect(
+      withStates(old, new Map(), 10, new Map([['t1', { at: 5, again: ['a.ts', 'b.ts'] }]])),
+    ).toBeUndefined();
+  });
+
+  it.each([
+    ['no path', [], undefined],
+    ['1 path', ['a.ts'], ['a.ts']],
+    ['1 path of the cap', ['x'.repeat(MAX_AGAIN_CHARS)], ['x'.repeat(MAX_AGAIN_CHARS)]],
+    ['1 character past the cap', ['x'.repeat(MAX_AGAIN_CHARS), 'y'], true],
+    ['1 path of 4,096', ['x'.repeat(4_096)], true],
+    ['21 paths', paths(21), true],
+  ] as const)('#295: normalAgain of %s', (_name, input, expected) => {
+    expect(normalAgain(input)).toEqual(expected);
+  });
+
+  it('#295: 20 paths just under the cap are a list, 1 character over is `true`', () => {
+    const at = (list: string[]) =>
+      againOf(withStates({}, new Map(), 10, new Map([['t1', { at: 5, again: list }]])));
+    expect(at(listOf(MAX_AGAIN_CHARS))).toEqual(listOf(MAX_AGAIN_CHARS).sort());
+    expect(at(listOf(MAX_AGAIN_CHARS + 1))).toBe(true);
+  });
+
+  it('#295: 100 records at the character cap keep the metadata under the bound', () => {
+    let metadata: Json = {};
+    for (let i = 0; i < MAX_REVIEW_TASKS; i++) {
+      metadata =
+        withStates(
+          metadata,
+          new Map(),
+          10,
+          new Map([[`t${String(i)}`, { at: i, again: listOf(MAX_AGAIN_CHARS) }]]),
+        ) ?? metadata;
+    }
+    const tasks = reviewOf(metadata).tasks;
+    expect(Object.keys(tasks)).toHaveLength(MAX_REVIEW_TASKS);
+    expect(Object.values(tasks).every((one) => Array.isArray(one.again))).toBe(true);
+    // 100 records of at most 2,048 characters of paths, about 210 KB with the JSON around them.
+    expect(JSON.stringify(metadata).length).toBeLessThan(
+      MAX_REVIEW_TASKS * (MAX_AGAIN_CHARS + 200),
+    );
   });
 
   it('a task at or before acceptedBefore counts as done', () => {
