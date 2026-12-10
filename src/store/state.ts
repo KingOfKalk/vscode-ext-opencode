@@ -121,9 +121,10 @@ export interface IndexedTurn {
    */
   resynced?: true;
   /**
-   * A resync happened after this turn was indexed (`resyncSession`): the stream was down for a
-   * while, so turns after it may be missing from the index (#295). A turn indexed after the last
-   * resync of its session has none; the index is gap-free from such a turn on.
+   * The index may miss a turn start after this turn (#295): a resync happened after it was indexed
+   * (`resyncSession`, the stream was down for a while), or a step arrived with no turn open, which
+   * made an unnamed turn (`indexStep`). A turn indexed after the last such event of its session has
+   * none; the index is gap-free from such a turn on.
    */
   gapAfter?: true;
   /**
@@ -764,6 +765,8 @@ export class StoreState {
         // the files are in that turn's snapshots (review 1 of #263).
         if (turn) moveSaves(index, turn);
         index.turns.delete(UNKNOWN_TURN);
+        // The index missed this turn's start, so it is not continuous before it (#295).
+        for (const earlier of index.turns.values()) earlier.gapAfter = true;
         turn = { id: UNKNOWN_TURN, at, open: true, paths: new Set(), more: 0, steps: new Set() };
         index.turns.set(UNKNOWN_TURN, turn);
         capTurns(index);

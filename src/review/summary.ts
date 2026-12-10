@@ -1209,6 +1209,8 @@ export class TaskResults implements TaskLookup {
     const seen = live?.get(task.from);
     const mine = seen !== undefined && seen.to === task.to ? seen : undefined;
     if (mine !== undefined) {
+      // `left` covers every result turn up to the next user turn, also one that ended after the
+      // task's end: it can over-show unlisted rows of such a result, never under-mark.
       const kept: LiveTask = { from: mine.from, at: mine.at, unlisted: left.unlisted };
       const later = new Set([...(mine.later ?? [])].filter((path) => left.later.has(path)));
       if (later.size > 0) kept.later = later;

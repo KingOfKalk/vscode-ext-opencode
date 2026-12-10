@@ -5,6 +5,7 @@
 // cleared when everything is resolved, on "None", by a staged revert, a commit, another window),
 // and Accept all and Discard all. A fake store and manager, the real ReviewStates.
 import { afterEach, describe, expect, it, vi } from 'vitest';
+import type { ApiEvent } from '../../src/api/events';
 import type { Json } from '../../src/api/json';
 import { MAX_VIEW_CHANGES, type ViewChange } from '../../src/chat/protocol';
 import type { ReviewMode } from '../../src/permissions/modes';
@@ -34,7 +35,7 @@ import {
   MAX_INDEXED_PATHS,
   type StoreChange,
 } from '../../src/store/state';
-import { UNKNOWN_TURN } from '../../src/store/store';
+import { SessionStore, UNKNOWN_TURN } from '../../src/store/store';
 
 const RANGE = '\u0001';
 
@@ -2154,5 +2155,154 @@ describe('a listed path that changed again after the task (#286, probes-review P
       );
       expect(env.writer.writes).toHaveLength(writes);
     });
+  });
+});
+
+describe('a commit and the record of a task that ended before it (#295, review 2)', () => {
+  const stored = (extra: Record<string, unknown>) => ({
+    [REVIEW_KEY]: { tasks: { msg_u1: { at: 5, ...extra } } },
+  });
+
+  it('N-c: a commit at a step of the last user turn `to` of a task clears `again`, the gap does not matter', async () => {
+    const env = setup({ metadata: stored({ to: 'msg_u2', again: ['b.ts'] }) });
+    env.review.set('ses_a', 'msg_u1', [change('a.ts'), change('b.ts')]);
+    env.store.turns.set('ses_a', [
+      indexed('msg_u1', 100, ['a.ts']),
+      indexed('msg_u2', 120, ['b.ts'], { gapAfter: true }),
+    ]);
+    env.store.emit(
+      ['ses_a'],
+      [{ sessionID: 'ses_a', to: 'msg_u2_step', holder: 'msg_u2', known: true }],
+    );
+    await settle();
+    expect(tasks(env.store).msg_u1).toMatchObject({ to: 'msg_u2' });
+    expect(tasks(env.store).msg_u1?.again).toBeUndefined();
+  });
+
+  it('N-c: the holder is the last user turn `to` but the index does not place the boundary (no `known`): the gap keeps the record', async () => {
+    const env = setup({ metadata: stored({ to: 'msg_u2', again: ['b.ts'] }) });
+    env.review.set('ses_a', 'msg_u1', [change('a.ts'), change('b.ts')]);
+    env.store.turns.set('ses_a', [
+      indexed('msg_u1', 100, ['a.ts']),
+      indexed('msg_u2', 120, ['b.ts'], { gapAfter: true }),
+    ]);
+    const writes = env.writer.writes.length;
+    env.store.emit(['ses_a'], [{ sessionID: 'ses_a', to: 'msg_u2_step', holder: 'msg_u2' }]);
+    await settle();
+    expect(env.writer.writes).toHaveLength(writes);
+    expect(tasks(env.store).msg_u1?.again).toEqual(['b.ts']);
+  });
+});
+
+describe('the store and the summary together (#295, review 2)', () => {
+  let counter = 0;
+  const ev = (type: string, data: Json): ApiEvent => {
+    counter++;
+    return { type, id: `evt_${String(counter)}`, created: 1_000 + counter, data, raw: {} };
+  };
+  let real: SessionStore;
+  let steps = 0;
+
+  /** The real store drives the index and the commits; the summary reads them through the fake one. */
+  function together(again: unknown) {
+    const env = setup({ metadata: { [REVIEW_KEY]: { tasks: { msg_u1: { at: 5, again } } } } });
+    env.review.set('ses_a', 'msg_u1', [change('a.ts'), change('b.ts')]);
+    real = new SessionStore({ debug: () => undefined, warn: () => undefined });
+    env.store.reviewTurns = (id) => [...real.reviewTurns(id)];
+    real.onDidChange((one) => {
+      if (one.committed.length > 0) env.store.emit(['ses_a'], [...one.committed]);
+    });
+    apply(ev('session.created', { sessionID: 'ses_a', location: { directory: '/work' } }));
+    return env;
+  }
+  function apply(...events: ApiEvent[]) {
+    for (const event of events) real.applyEvent(event);
+  }
+  const start = () => apply(ev('session.execution.started', { sessionID: 'ses_a' }));
+  const end = () => apply(ev('session.execution.succeeded', { sessionID: 'ses_a' }));
+  const deliver = (inboxID: string, type = 'user') =>
+    apply(
+      ev('session.inbox.enqueued', {
+        sessionID: 'ses_a',
+        inboxID,
+        item: { type, payload: { text: 'go' }, delivery: 'steer' },
+      }),
+      ev('session.inbox.delivered', { sessionID: 'ses_a', inboxID }),
+    );
+  const step = (files: string[]) => {
+    steps++;
+    apply(
+      ev('session.step.ended', {
+        sessionID: 'ses_a',
+        assistantMessageID: `msg_a${String(steps)}`,
+        finish: 'stop',
+        cost: 0,
+        tokens: {},
+        snapshot: 'snap',
+        files,
+      }),
+    );
+  };
+  const commit = async (to: string) => {
+    apply(ev('session.revert.committed', { sessionID: 'ses_a', to }));
+    await settle();
+  };
+  /** U1 (a.ts, b.ts), then a subagent's result V1 (a.ts), both ended. */
+  const taskAndResult = () => {
+    start();
+    deliver('msg_u1');
+    step(['a.ts', 'b.ts']);
+    end();
+    start();
+    deliver('msg_v1', 'synthetic');
+    step(['a.ts']);
+    end();
+  };
+
+  it('M-A: a turn the index missed the start of (a step with no turn open) gaps the turns before it: a commit that removes it leaves the record', async () => {
+    const env = together(['b.ts']);
+    taskAndResult();
+    // An execution OpenCode started without a delivery event: its step goes to an unnamed turn.
+    start();
+    step(['b.ts']);
+    expect(real.reviewTurn('ses_a', UNKNOWN_TURN)).toBeDefined();
+    const writes = env.writer.writes.length;
+    // A boundary the index does not know (a step past the cap): the unnamed turn goes with it.
+    await commit('msg_x1');
+    expect(real.reviewTurn('ses_a', UNKNOWN_TURN)).toBeUndefined();
+    expect(env.writer.writes).toHaveLength(writes);
+    expect(tasks(env.store).msg_u1?.again).toEqual(['b.ts']);
+  });
+
+  it('N-c: a resync while the session works gaps the turns: a commit after it leaves the record', async () => {
+    const env = together(['b.ts']);
+    start();
+    deliver('msg_u1');
+    step(['a.ts', 'b.ts']);
+    // The stream was down while a result turn began: the resync finds the session working.
+    real.applySnapshot({
+      sessions: [{ id: 'ses_a', time: { created: 1 } }],
+      active: { ses_a: { type: 'running' } },
+      permissions: [],
+      forms: [],
+      messages: new Map(),
+      inbox: new Map(),
+    });
+    expect(real.reviewTurn('ses_a', 'msg_u1')?.gapAfter).toBe(true);
+    step(['b.ts']);
+    end();
+    const writes = env.writer.writes.length;
+    await commit('msg_x1');
+    expect(env.writer.writes).toHaveLength(writes);
+    expect(tasks(env.store).msg_u1?.again).toEqual(['b.ts']);
+  });
+
+  it('control: no gap and a boundary before the result turn: the commit cut it, `again` goes', async () => {
+    const env = together(['a.ts', 'b.ts']);
+    taskAndResult();
+    expect(real.reviewTurn('ses_a', 'msg_u1')?.gapAfter).toBeUndefined();
+    await commit('msg_v0');
+    expect(real.reviewTurn('ses_a', 'msg_v1')).toBeUndefined();
+    expect(tasks(env.store).msg_u1?.again).toBeUndefined();
   });
 });
