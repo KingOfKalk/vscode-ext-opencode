@@ -551,3 +551,192 @@ describe('task records (SPEC-CHG-10, #235)', () => {
     expect(review.turns.t1?.files).toEqual({ 'a.ts': 'accepted' });
   });
 });
+
+describe('task-level states under `ranges` (SPEC-CHG-06, #293)', () => {
+  const RANGE = 'msg_u1\u0001msg_u3';
+  const rangesOf = (metadata: Json | undefined) =>
+    (metadata?.[REVIEW_KEY] as { ranges?: Json } | undefined)?.ranges;
+
+  it('0 ranges: a write of turns writes no `ranges` key; an old record reads as no ranges', () => {
+    const next = withStates({}, new Map([['t1', turn(1, [['a.ts', 'accepted']])]]));
+    expect(rangesOf(next)).toBeUndefined();
+    expect(Object.keys(reviewOf(next).ranges)).toEqual([]);
+    expect(Object.keys(reviewOf({ [REVIEW_KEY]: { turns: {} } }).ranges)).toEqual([]);
+  });
+
+  it('1 range: a write on the task key goes to `ranges`, in the shape of a turn, and no turn entry is made for it', () => {
+    const next = withStates({}, new Map([[RANGE, turn(5, [['a.ts', 'accepted']])]]));
+    expect(rangesOf(next)).toEqual({ [RANGE]: { at: 5, files: { 'a.ts': 'accepted' } } });
+    expect((next?.[REVIEW_KEY] as { turns: Json }).turns).toEqual({});
+    const review = reviewOf(next);
+    expect(review.ranges[RANGE]?.files['a.ts']).toBe('accepted');
+    expect(Object.keys(review.turns)).toEqual([]);
+  });
+
+  it('a range and its turns in one write; a later write of one leaves the other as it was', () => {
+    const first = withStates(
+      {},
+      new Map([
+        ['msg_u1', turn(1, [['a.ts', 'accepted']])],
+        [RANGE, turn(1, [['a.ts', 'accepted']])],
+      ]),
+    );
+    const next = withStates(first ?? {}, new Map([['msg_u1', turn(1, [['a.ts', 'discarded']])]]));
+    const review = reviewOf(next);
+    expect(review.turns.msg_u1?.files['a.ts']).toBe('discarded');
+    expect(review.ranges[RANGE]?.files['a.ts']).toBe('accepted');
+  });
+
+  it('2,000 range entries are kept (a cap of their own, apart from the 2,000 of the turns); 2,001 in one write keep the first 2,000 in order', () => {
+    const all = paths(2001).sort();
+    const full = withStates(
+      {},
+      new Map([
+        [
+          'msg_u1',
+          turn(
+            1,
+            paths(MAX_REVIEW_ENTRIES).map((p): [string, ReviewState] => [p, 'accepted']),
+          ),
+        ],
+        [
+          RANGE,
+          turn(
+            1,
+            all.slice(0, 2000).map((p): [string, ReviewState] => [p, 'accepted']),
+          ),
+        ],
+      ]),
+    );
+    expect(Object.keys(reviewOf(full).ranges[RANGE]?.files ?? {})).toHaveLength(2000);
+    expect(Object.keys(reviewOf(full).turns.msg_u1?.files ?? {})).toHaveLength(2000);
+    const over = withStates(
+      {},
+      new Map([
+        [
+          RANGE,
+          turn(
+            1,
+            all.map((p): [string, ReviewState] => [p, 'accepted']),
+          ),
+        ],
+      ]),
+    );
+    expect(Object.keys(reviewOf(over).ranges[RANGE]?.files ?? {}).sort()).toEqual(
+      all.slice(0, 2000),
+    );
+  });
+
+  it('an older range goes whole when a newer one needs the room; the turns keep their entries', () => {
+    const older = 'msg_a1\u0001msg_a2';
+    const first = withStates(
+      {},
+      new Map([
+        ['msg_a1', turn(1, [['x.ts', 'accepted']])],
+        [
+          older,
+          turn(
+            1,
+            paths(1500).map((p): [string, ReviewState] => [p, 'accepted']),
+          ),
+        ],
+      ]),
+    );
+    const next = withStates(
+      first ?? {},
+      new Map([
+        [
+          RANGE,
+          turn(
+            2,
+            paths(1000, 'n').map((p): [string, ReviewState] => [p, 'accepted']),
+          ),
+        ],
+      ]),
+    );
+    const review = reviewOf(next);
+    expect(Object.keys(review.ranges)).toEqual([RANGE]);
+    expect(review.turns.msg_a1?.files['x.ts']).toBe('accepted');
+  });
+
+  it('a range this version cannot read, and a `ranges` of another shape, come back as they came', () => {
+    const odd = { [REVIEW_KEY]: { ranges: { bad: { files: 1 } }, turns: {} } };
+    const next = withStates(odd, new Map([['t1', turn(1, [['a.ts', 'accepted']])]]));
+    expect(rangesOf(next)).toEqual({ bad: { files: 1 } });
+    const text = { [REVIEW_KEY]: { ranges: 'x', turns: {} } };
+    expect(reviewOf(text).ranges).toEqual({});
+  });
+
+  describe('many ranges (the oldest go first, a written one stays; 0, 1, n and the cap)', () => {
+    const range = (i: number) =>
+      `msg_a${String(i).padStart(3, '0')}\u0001msg_b${String(i).padStart(3, '0')}`;
+    const entries = (count: number, prefix: string): [string, ReviewState][] =>
+      paths(count, prefix).map((p) => [p, 'accepted']);
+
+    it('100 ranges of 30 paths, written one by one: the newest 66 stay (1,980 entries), the oldest 34 went whole', () => {
+      let metadata: Json = {};
+      for (let i = 0; i < 100; i++) {
+        metadata =
+          withStates(metadata, new Map([[range(i), turn(i + 1, entries(30, 'f'))]])) ?? metadata;
+      }
+      const kept = Object.keys(reviewOf(metadata).ranges).sort();
+      expect(kept).toEqual(Array.from({ length: 66 }, (_, i) => range(i + 34)));
+      for (const key of kept) {
+        expect(Object.keys(reviewOf(metadata).ranges[key]?.files ?? {})).toHaveLength(30);
+      }
+    });
+
+    it('0 and 1 ranges at the cap: kept; exactly 2,000 in two ranges: both kept; one path more: the older goes whole', () => {
+      expect(Object.keys(reviewOf(withStates({}, new Map())).ranges)).toEqual([]);
+      const one = withStates({}, new Map([[range(1), turn(1, entries(2000, 'a'))]]));
+      expect(Object.keys(reviewOf(one).ranges)).toEqual([range(1)]);
+      const two = withStates(
+        {},
+        new Map([
+          [range(1), turn(1, entries(1000, 'a'))],
+          [range(2), turn(2, entries(1000, 'b'))],
+        ]),
+      );
+      expect(Object.keys(reviewOf(two).ranges).sort()).toEqual([range(1), range(2)]);
+      const three = withStates(two ?? {}, new Map([[range(3), turn(3, entries(1, 'c'))]]));
+      expect(Object.keys(reviewOf(three).ranges).sort()).toEqual([range(2), range(3)]);
+    });
+
+    it('a range of the write at hand stays even when it is the oldest; the others go', () => {
+      const first = withStates(
+        {},
+        new Map([
+          [range(5), turn(50, entries(1500, 'a'))],
+          [range(6), turn(60, entries(400, 'b'))],
+        ]),
+      );
+      // Written now with `at` older than both: it stays, and the room comes from the others, oldest first.
+      const next = withStates(first ?? {}, new Map([[range(1), turn(1, entries(1000, 'c'))]]));
+      expect(Object.keys(reviewOf(next).ranges).sort()).toEqual([range(1), range(6)]);
+    });
+  });
+
+  it('ReviewStates.set on a task key writes `ranges`, in the same write as the turns', async () => {
+    let metadata: Json = {};
+    const writes: Json[] = [];
+    const states = new ReviewStates({
+      // Asynchronous, as the real writer is.
+      update: (_id, change) =>
+        Promise.resolve().then(() => {
+          const next = change(metadata);
+          if (next !== undefined) {
+            metadata = next;
+            writes.push(next);
+          }
+        }),
+    });
+    await Promise.all([
+      states.set('ses_a', 'msg_u1', 1, new Map([['a.ts', 'accepted']])),
+      states.set('ses_a', RANGE, 1, new Map([['a.ts', 'accepted']])),
+    ]);
+    expect(writes).toHaveLength(1);
+    const review = reviewOf(metadata);
+    expect(review.turns.msg_u1?.files['a.ts']).toBe('accepted');
+    expect(review.ranges[RANGE]?.files['a.ts']).toBe('accepted');
+  });
+});

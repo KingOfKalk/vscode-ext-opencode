@@ -9,6 +9,7 @@ import {
   sameFolder,
   type SessionRow,
   sessionRows,
+  sessionTree,
   shortTime,
   statusIcon,
   statusLabel,
@@ -31,6 +32,7 @@ interface Raw {
   title?: string;
   directory?: string;
   updated: number;
+  created?: number;
   parentID?: string;
   archived?: boolean;
   model?: { id: string; providerID: string };
@@ -44,7 +46,11 @@ const raw = (s: Raw) => ({
   ...(s.model === undefined ? {} : { model: s.model }),
   ...(s.agent === undefined ? {} : { agent: s.agent }),
   location: { directory: s.directory ?? ROOT },
-  time: { created: s.updated - HOUR, updated: s.updated, ...(s.archived ? { archived: 1 } : {}) },
+  time: {
+    created: s.created ?? s.updated - HOUR,
+    updated: s.updated,
+    ...(s.archived ? { archived: 1 } : {}),
+  },
 });
 
 /** A real store, filled the way a resync does: `running` are the executing sessions. */
@@ -430,5 +436,301 @@ describe('status icons and words (SPEC-SES-01, SPEC-PLAT-03)', () => {
     expect(ok?.tooltip).not.toContain('Interrupted when');
     const [german] = rows(source, inGerman, 'de');
     expect(german?.tooltip).toContain('Unterbrochen, als OpenCode beendet wurde');
+  });
+});
+
+describe('subagent rows below a main session (SPEC-SES-01, SPEC-SUB-01)', () => {
+  const tree = (source: SessionStore, t: typeof format = format, language = 'en', root = ROOT) =>
+    sessionTree(source, { root, now: NOW, language, t });
+  const ids = (list: readonly SessionRow[]) => list.map((row) => row.id);
+  const kids = (parentID: string, count: number): Raw[] =>
+    Array.from({ length: count }, (_, i) => ({
+      id: `k${String(i).padStart(3, '0')}`,
+      parentID,
+      agent: 'explore',
+      updated: NOW - MINUTE,
+      created: NOW - HOUR + i * 1000,
+    }));
+
+  it('0 children: the row has none and is not collapsible', () => {
+    const source = tree(store([{ id: 'main', updated: NOW }]));
+    expect(source.roots.map((row) => [row.id, row.kind, row.childCount])).toEqual([
+      ['main', 'root', 0],
+    ]);
+    expect(source.children('main')).toEqual([]);
+    expect(source.children('unknown')).toEqual([]);
+    expect(source.waitingChildren).toEqual([]);
+  });
+
+  it('1 child: a child row below its parent, listed under it and not at the top', () => {
+    const built = tree(store([{ id: 'main', updated: NOW }, ...kids('main', 1)]));
+    expect(ids(built.roots)).toEqual(['main']);
+    expect(built.roots[0]?.childCount).toBe(1);
+    const [child] = built.children('main');
+    expect(child).toMatchObject({ id: 'k000', kind: 'child', parentID: 'main', childCount: 0 });
+    expect(built.parent('k000')?.id).toBe('main');
+    expect(built.parent('main')).toBeUndefined();
+    expect(built.row('k000')).toBe(child);
+  });
+
+  it('5 and 50 children: sorted by start time, then by ID, whatever their activity', () => {
+    for (const count of [5, 50]) {
+      const list = kids('main', count);
+      const shuffled = [...list].reverse();
+      // The last one to start is the most recently active: the order is still by start.
+      const last = shuffled[0];
+      if (last) last.updated = NOW;
+      const built = tree(store([{ id: 'main', updated: NOW }, ...shuffled]));
+      expect(ids(built.children('main'))).toEqual(list.map((child) => child.id));
+      expect(built.roots[0]?.childCount).toBe(count);
+    }
+    // The same start time: by ID.
+    const same = tree(
+      store([
+        { id: 'main', updated: NOW },
+        { id: 'b', parentID: 'main', updated: NOW, created: 5 },
+        { id: 'a', parentID: 'main', updated: NOW, created: 5 },
+      ]),
+    );
+    expect(ids(same.children('main'))).toEqual(['a', 'b']);
+  });
+
+  it('depth 1, 2 and 10: every level is below its parent, up to the main session', () => {
+    for (const depth of [1, 2, 10]) {
+      const chain: Raw[] = [{ id: 's0', updated: NOW }];
+      for (let level = 1; level <= depth; level += 1) {
+        chain.push({ id: `s${level}`, parentID: `s${level - 1}`, updated: NOW, agent: 'explore' });
+      }
+      const built = tree(store(chain));
+      expect(ids(built.roots)).toEqual(['s0']);
+      for (let level = 1; level <= depth; level += 1) {
+        expect(ids(built.children(`s${level - 1}`))).toEqual([`s${level}`]);
+        expect(built.parent(`s${level}`)?.id).toBe(`s${level - 1}`);
+        expect(built.row(`s${level}`)?.kind).toBe('child');
+      }
+      expect(built.children(`s${depth}`)).toEqual([]);
+    }
+  });
+
+  it('labels a child with its title, else with "Subagent <agent>", else with "Subagent"', () => {
+    const built = tree(
+      store([
+        { id: 'main', updated: NOW },
+        {
+          id: 'a',
+          parentID: 'main',
+          title: 'Find the bug',
+          agent: 'explore',
+          updated: NOW,
+          created: 1,
+        },
+        { id: 'b', parentID: 'main', agent: 'general', updated: NOW, created: 2 },
+        { id: 'c', parentID: 'main', title: '   ', agent: 'general', updated: NOW, created: 3 },
+        { id: 'd', parentID: 'main', updated: NOW, created: 4 },
+        {
+          id: 'e',
+          parentID: 'main',
+          title: 'one\ntwo\t three',
+          agent: ' ',
+          updated: NOW,
+          created: 5,
+        },
+      ]),
+    );
+    expect(built.children('main').map((row) => row.label)).toEqual([
+      'Find the bug',
+      'Subagent general',
+      'Subagent general',
+      'Subagent',
+      'one two three',
+    ]);
+    // A main session without a title stays "Untitled session".
+    expect(tree(store([{ id: 'x', updated: NOW }])).roots[0]?.label).toBe('Untitled session');
+    const german = tree(
+      store([
+        { id: 'main', updated: NOW },
+        { id: 'b', parentID: 'main', agent: 'general', updated: NOW },
+        { id: 'd', parentID: 'main', updated: NOW, created: 1 },
+      ]),
+      inGerman,
+      'de',
+    );
+    expect(german.children('main').map((row) => row.label)).toEqual([
+      'Subagent',
+      'Subagent general',
+    ]);
+  });
+
+  it('describes a child as "· <agent> · <time>", like the Quick Pick, and a child without an agent as "· <time>"', () => {
+    const built = tree(
+      store([
+        { id: 'main', updated: NOW },
+        { id: 'a', parentID: 'main', agent: 'explore', updated: NOW - 5 * MINUTE, created: 1 },
+        { id: 'b', parentID: 'main', updated: NOW - 3 * HOUR, created: 2 },
+      ]),
+    );
+    expect(built.children('main').map((row) => row.description)).toEqual([
+      '· explore · 5 min',
+      '· 3 hr',
+    ]);
+    const [german] = tree(
+      store([
+        { id: 'main', updated: NOW },
+        { id: 'a', parentID: 'main', agent: 'explore', updated: NOW - 4 * DAY },
+      ]),
+      inGerman,
+      'de',
+    ).children('main');
+    expect(german?.description).toBe('· explore · 4 Tg.');
+  });
+
+  it('gives a child the icon and the words of its own status', () => {
+    const source = store(
+      [
+        { id: 'main', updated: NOW },
+        { id: 'w', parentID: 'main', agent: 'explore', updated: NOW, created: 1 },
+        { id: 'i', parentID: 'main', agent: 'explore', updated: NOW, created: 2 },
+      ],
+      ['w'],
+    );
+    const built = tree(source);
+    const [working, idle] = built.children('main');
+    expect(working).toMatchObject({
+      status: 'working',
+      icon: 'sync~spin',
+      color: 'charts.blue',
+      statusText: 'Working',
+    });
+    expect(idle).toMatchObject({ status: 'idle', icon: 'circle-outline' });
+    // The main session's own status is not the children's.
+    expect(built.roots[0]?.status).toBe('idle');
+  });
+
+  it('lists the children that wait for the user, at any depth', () => {
+    const source = store([
+      { id: 'main', updated: NOW },
+      { id: 'c', parentID: 'main', agent: 'explore', updated: NOW, created: 1 },
+      { id: 'g', parentID: 'c', agent: 'explore', updated: NOW },
+      { id: 'quiet', parentID: 'main', agent: 'explore', updated: NOW, created: 2 },
+    ]);
+    source.applyEvent({
+      type: 'permission.asked',
+      data: { id: 'per_1', sessionID: 'g', action: 'read', resources: ['.env'] },
+      raw: {},
+    });
+    const built = tree(source);
+    expect(ids(built.waitingChildren)).toEqual(['g']);
+    expect(built.row('g')).toMatchObject({ status: 'waiting-permission', icon: 'shield' });
+  });
+
+  it('marks an unattended child before the time and in its accessible label', () => {
+    const source = store([
+      { id: 'main', updated: NOW },
+      { id: 'u', parentID: 'main', title: 'Scan', agent: 'explore', updated: NOW - 5 * MINUTE },
+    ]);
+    source.setFlag('u', 'unattended', true);
+    expect(tree(source).row('u')).toMatchObject({
+      description: '· explore · Unattended · 5 min',
+      accessibleLabel: 'Scan, Idle, runs unattended, last activity 5 minutes ago',
+    });
+    expect(tree(source).row('u')?.tooltip).toContain('Runs unattended');
+    expect(tree(source, inGerman, 'de').row('u')?.description).toBe(
+      '· explore · Unbeaufsichtigt · 5 Min.',
+    );
+  });
+
+  it('a 10,000-character title is cut to one short line; the Markdown stays escaped', () => {
+    const long = `${'x'.repeat(5000)}\n_[bold](https://example.test)_${'y'.repeat(5000)}`;
+    const built = tree(
+      store([
+        { id: 'main', updated: NOW },
+        { id: 'a', parentID: 'main', title: long, agent: 'a'.repeat(10_000), updated: NOW },
+      ]),
+    );
+    const row = built.row('a');
+    expect(row?.label).toHaveLength(200);
+    expect(row?.label.endsWith('…')).toBe(true);
+    expect(row?.label).not.toContain('\n');
+    expect(row?.description.length).toBeLessThan(220);
+    expect(row?.accessibleLabel.length).toBeLessThan(500);
+    expect(row?.tooltip.length).toBeLessThan(1200);
+    // A title that links is escaped, not drawn as a link.
+    const linked = tree(
+      store([
+        { id: 'main', updated: NOW },
+        { id: 'a', parentID: 'main', title: '[x](https://e.test)', updated: NOW },
+      ]),
+    ).row('a');
+    expect(linked?.tooltip).toContain('\\[x\\]');
+  });
+
+  it('a child whose parent the store does not know is a main session row (an orphan)', () => {
+    const built = tree(
+      store([
+        { id: 'main', updated: NOW },
+        { id: 'orphan', parentID: 'gone', title: 'Lost', agent: 'explore', updated: NOW - MINUTE },
+        { id: 'under', parentID: 'orphan', agent: 'explore', updated: NOW },
+      ]),
+    );
+    expect(ids(built.roots)).toEqual(['main', 'orphan']);
+    expect(built.row('orphan')).toMatchObject({ kind: 'root', parentID: undefined, childCount: 1 });
+    expect(ids(built.children('orphan'))).toEqual(['under']);
+    expect(built.parent('orphan')).toBeUndefined();
+    // `sessionRows` is the top level.
+    expect(
+      sessionRows(
+        store([
+          { id: 'main', updated: NOW },
+          { id: 'orphan', parentID: 'gone', updated: NOW },
+        ]),
+        { root: ROOT, now: NOW, language: 'en', t: format },
+      ).map((row) => row.id),
+    ).toEqual(['main', 'orphan']);
+  });
+
+  it('lists a tree by its main session: its folder and its archive flag decide, and an orphan is its own tree', () => {
+    const source = store([
+      { id: 'mine', updated: NOW },
+      { id: 'mine-child', parentID: 'mine', directory: '/work/web', updated: NOW },
+      { id: 'old', updated: NOW, archived: true },
+      { id: 'old-child', parentID: 'old', updated: NOW },
+      { id: 'web', directory: '/work/web', updated: NOW },
+      { id: 'web-child', parentID: 'web', updated: NOW },
+      { id: 'orphan-web', parentID: 'gone', directory: '/work/web', updated: NOW },
+    ]);
+    const built = tree(source);
+    expect(ids(built.roots)).toEqual(['mine']);
+    expect(ids(built.children('mine'))).toEqual(['mine-child']);
+    expect(built.row('old-child')).toBeUndefined();
+    expect(built.row('web-child')).toBeUndefined();
+    const web = tree(source, format, 'en', '/work/web');
+    expect(ids(web.roots).sort()).toEqual(['orphan-web', 'web']);
+    expect(ids(web.children('web'))).toEqual(['web-child']);
+  });
+
+  it('survives a session that is its own parent and a cycle: one row is the root', () => {
+    const own = tree(store([{ id: 'me', parentID: 'me', updated: NOW }]));
+    expect(ids(own.roots)).toEqual(['me']);
+    const cycle = tree(
+      store([
+        { id: 'a', parentID: 'b', updated: NOW },
+        { id: 'b', parentID: 'a', updated: NOW },
+      ]),
+    );
+    expect(cycle.roots).toHaveLength(1);
+    const [top] = cycle.roots;
+    expect(cycle.children(top?.id ?? '')).toHaveLength(1);
+  });
+
+  it('the children never show in the main session rows, the order of the main sessions is by their own status', () => {
+    const source = store(
+      [
+        { id: 'busy-child-parent', updated: NOW - 2 * HOUR },
+        { id: 'child', parentID: 'busy-child-parent', agent: 'explore', updated: NOW },
+        { id: 'recent', updated: NOW - MINUTE },
+      ],
+      ['child'],
+    );
+    expect(ids(rows(source))).toEqual(['recent', 'busy-child-parent']);
   });
 });

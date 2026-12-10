@@ -331,17 +331,19 @@ describe('commands', () => {
     }
   });
 
-  it('offers Continue as an inline action of an interrupted row of the Sessions view only (SPEC-INST-07), and Rename, Compact and Delete in the menu of every row (SPEC-SES-02)', () => {
-    const row = `view == ${VIEWS.sessions} && viewItem =~ /^session/`;
+  it('offers Continue as an inline action of an interrupted row of the Sessions view only (SPEC-INST-07), and Open and Rename in the menu of every row, Compact and Delete in that of a main session only (SPEC-SES-02, decision 8 of v0.6.0)', () => {
+    const any = `view == ${VIEWS.sessions} && viewItem =~ /^session\\./`;
+    const root = `view == ${VIEWS.sessions} && viewItem =~ /^session\\.root/`;
     expect(pkg.contributes.menus['view/item/context']).toEqual([
       {
         command: COMMANDS.chatContinueInterrupted,
-        when: `view == ${VIEWS.sessions} && viewItem == session.interrupted`,
+        when: `view == ${VIEWS.sessions} && viewItem == session.root.interrupted`,
         group: 'inline',
       },
-      { command: COMMANDS.sessionRename, when: row, group: '1_modification@1' },
-      { command: COMMANDS.sessionCompact, when: row, group: '1_modification@2' },
-      { command: COMMANDS.sessionDelete, when: row, group: '1_modification@3' },
+      { command: COMMANDS.sessionOpen, when: any, group: '0_open@1' },
+      { command: COMMANDS.sessionRename, when: any, group: '1_modification@1' },
+      { command: COMMANDS.sessionCompact, when: root, group: '1_modification@2' },
+      { command: COMMANDS.sessionDelete, when: root, group: '1_modification@3' },
     ]);
     const continueCommand = commands.find((c) => c.command === COMMANDS.chatContinueInterrupted);
     expect(continueCommand?.icon).toBe('$(debug-continue)');
@@ -375,7 +377,7 @@ describe('commands', () => {
         command: COMMANDS.sessionDelete,
         key: 'delete',
         mac: 'cmd+backspace',
-        when: `focusedView == ${VIEWS.sessions} && listFocus && !inputFocus`,
+        when: `focusedView == ${VIEWS.sessions} && listFocus && !inputFocus && !${CONTEXT.sessionsSelectedChild}`,
         args: { selected: true },
       },
       // SPEC-SES-01: Enter opens the selected row with the focus in the input box (a click keeps it in the list).

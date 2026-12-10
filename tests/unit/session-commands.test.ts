@@ -18,6 +18,9 @@ import { mock } from './vscode-mock';
 
 const row = (id: string, label: string, statusText: string): SessionRow => ({
   id,
+  kind: 'root',
+  parentID: undefined,
+  childCount: 0,
   label,
   description: '· 5 min',
   status: 'idle',

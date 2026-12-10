@@ -21,7 +21,7 @@ import {
   sideBytes,
   utf8Length,
 } from '../../src/review/manager';
-import { REVIEW_KEY, type ReviewStates } from '../../src/review/states';
+import { REVIEW_KEY, ReviewStates } from '../../src/review/states';
 import { SessionStore, UNKNOWN_TURN } from '../../src/store/store';
 import { mock, Uri } from './vscode-mock';
 
@@ -76,12 +76,12 @@ const created = (id: string, extra: Json = {}) =>
   ev('session.created', { sessionID: id, location: { directory: '/work' }, ...extra });
 
 /** A user message delivered to an idle session: a new turn. */
-function startTurn(id: string, user: string): void {
+function startTurn(id: string, user: string, type: 'user' | 'synthetic' = 'user'): void {
   apply(
     ev('session.inbox.enqueued', {
       sessionID: id,
       inboxID: user,
-      item: { type: 'user', payload: { text: 'go' }, delivery: 'steer' },
+      item: { type, payload: { text: 'go' }, delivery: 'steer' },
     }),
     ev('session.execution.started', { sessionID: id }),
     ev('session.inbox.delivered', { sessionID: id, inboxID: user }),
@@ -2458,12 +2458,15 @@ describe('a task of several user turns: the range read (SPEC-CHG-10, #235)', () 
     expect(written.get('msg_u2')).toEqual(['a.ts']);
     expect(written.get('msg_u3')).toEqual(['c.ts']);
     // One entry per path and turn that lists it: c.ts not again under msg_u1.
-    expect([...written.values()].flat()).toHaveLength(5);
+    const perTurn = [...written].filter(([turn]) => turn !== KEY).flatMap(([, paths]) => paths);
+    expect(perTurn).toHaveLength(5);
+    // The task's own state of each path it lists (#293), once.
+    expect(written.get(KEY)).toEqual(['a.ts', 'c.ts', 'd.ts', 'gen/x.ts']);
     // A path the task does not list, or no diff lists and the summary did not name: never written.
     expect([...written.values()].flat()).not.toContain('z.ts');
   });
 
-  it('a row counts as reviewed when its state is under the first turn, or every turn that lists it has one', async () => {
+  it('a row counts as reviewed when every turn that changed it has a state (the first turn one of them), or none lists it and the first turn has one', async () => {
     const { review } = await threeTurns();
     review.changes('ses_a', KEY);
     await vi.advanceTimersByTimeAsync(COALESCE_MS);
@@ -2473,7 +2476,7 @@ describe('a task of several user turns: the range read (SPEC-CHG-10, #235)', () 
         metadata: {
           [REVIEW_KEY]: {
             turns: {
-              msg_u1: { at: 1, files: { 'b.ts': 'accepted' } },
+              msg_u1: { at: 1, files: { 'b.ts': 'accepted', 'x.ts': 'accepted' } },
               msg_u3: { at: 3, files: { 'c.ts': 'discarded' } },
             },
           },
@@ -2481,7 +2484,10 @@ describe('a task of several user turns: the range read (SPEC-CHG-10, #235)', () 
       }),
     );
     const state = review.statesOf('ses_a', KEY);
-    expect(state('b.ts')).toBe('accepted');
+    // x.ts: no turn lists it (the fallback write of a version before #293 and of #284).
+    expect(state('x.ts')).toBe('accepted');
+    // b.ts: msg_u2 lists it, and has no state: the first turn's alone does not decide (#293).
+    expect(state('b.ts')).toBe('unreviewed');
     expect(state('c.ts')).toBe('discarded');
     // a.ts: msg_u1 and msg_u2 list it, neither has a state.
     expect(state('a.ts')).toBe('unreviewed');
@@ -2524,5 +2530,670 @@ describe('a task of several user turns: the range read (SPEC-CHG-10, #235)', () 
     expect(review.hasChange('ses_a', KEY, 'c.ts')).toBe(true);
     apply(ev('session.revert.committed', { sessionID: 'ses_a', to: 'msg_u3' }));
     expect(review.cachedChanges('ses_a', KEY)).toBeUndefined();
+  });
+});
+
+describe('a task file resolves only when every turn that changed it has a state (SPEC-CHG-06, SPEC-CHG-10, #293)', () => {
+  /** `msg_t001`, `msg_t002`, ...: the IDs ascend with the turns (`isBefore`). */
+  const id = (n: number) => `msg_t${String(n).padStart(3, '0')}`;
+  /** A turn, the files its steps changed, and whether a subagent's result started it. */
+  type Turn = readonly [turn: string, files: readonly string[], synthetic?: 'synthetic'];
+  const S = 'synthetic' as const;
+
+  /**
+   * A session of `turns` (in order); the task is the range from the first to the last of them. The
+   * fake store of states writes into the session's metadata, as the real one does, so that
+   * `statesOf` sees what a row Accept wrote. A synthetic turn (a subagent's result) has no list of
+   * its own: only the index knows its paths, and no row of its own.
+   */
+  async function rangeOf(
+    turns: readonly Turn[],
+    unlisted: string[] = [],
+    reads = true,
+    /** `known`: the turns the index knows (a reload, the cap); `metadata`: the states there already. */
+    start: { known?: ReadonlySet<string>; metadata?: Json } = {},
+  ) {
+    const first = turns[0]?.[0] ?? id(1);
+    const last = turns[turns.length - 1]?.[0] ?? first;
+    const key = first === last ? first : `${first}\u0001${last}`;
+    const files = new Map(turns.map(([turn, changed]) => [turn, changed]));
+    const { client } = fakeClient((_id, query) => {
+      const from = query.from ?? first;
+      const until = query.to ?? from;
+      const union = new Set<string>();
+      for (const [turn, changed] of turns) {
+        if (turn >= from && turn <= until) for (const path of changed) union.add(path);
+      }
+      // A turn of its own lists what its steps changed.
+      return [...(query.to === undefined ? (files.get(from) ?? []) : union)].map((path) =>
+        diff(path),
+      );
+    });
+    if (start.metadata) {
+      apply(ev('session.metadata.updated', { sessionID: 'ses_a', metadata: start.metadata }));
+    }
+    // The real writer of the states into the session's metadata, as OpenCode would tell it.
+    const real = new ReviewStates({
+      // Asynchronous, as the real writer is: the change runs after `set` returned.
+      update: (sessionID, change) =>
+        Promise.resolve().then(() => {
+          const next = change(store.session(sessionID)?.metadata ?? {});
+          if (next !== undefined) {
+            apply(ev('session.metadata.updated', { sessionID, metadata: next }));
+          }
+        }),
+    });
+    const set = vi.fn<ReviewStates['set']>((...args) => real.set(...args));
+    const review = managerOf(reads ? client : undefined, { states: { set } });
+    review.tasks = {
+      has: (_sessionID, from, to) => from === first && to === last && first !== last,
+      unlisted: (_sessionID, taskKey) => new Set(taskKey === key ? unlisted : []),
+    };
+    const begin = async (turn: string) => {
+      const found = turns.find(([one]) => one === turn);
+      if (!found) return;
+      startTurn('ses_a', turn, found[2] ?? 'user');
+      step('ses_a', [...found[1]]);
+      endTurn('ses_a');
+      await vi.advanceTimersByTimeAsync(COALESCE_MS);
+    };
+    for (const [turn] of turns) if (!start.known || start.known.has(turn)) await begin(turn);
+    return {
+      review,
+      key,
+      set,
+      /** The turn starts now (it was not known before). */
+      begin,
+      /** The metadata of the session now: what a reload would find. */
+      metadata: () => store.session('ses_a')?.metadata ?? {},
+      /** The row Accept (or Discard) of `paths` under `turn`. */
+      row: (turn: string, paths: readonly string[], state: 'accepted' | 'discarded' = 'accepted') =>
+        review.setStates('ses_a', turn, new Map(paths.map((path) => [path, state] as const))),
+      /** The Discard of the task's row. */
+      discard: (paths: readonly string[]) =>
+        review.setStates('ses_a', key, new Map(paths.map((path) => [path, 'discarded'] as const))),
+      /** The Accept of the task's row (and Accept all). */
+      accept: (paths: readonly string[]) =>
+        review.setStates('ses_a', key, new Map(paths.map((path) => [path, 'accepted'] as const))),
+      /** The state of the task's row. */
+      task: (path: string) => review.statesOf('ses_a', key)(path),
+      /** The turns the writes since the last `set.mockClear()` went to, the task's key apart. */
+      written: () =>
+        set.mock.calls
+          .map(([, turn]) => turn)
+          .filter((turn) => turn !== key)
+          .sort(),
+      /** The paths written under the task's key since then. */
+      ranged: () =>
+        set.mock.calls
+          .filter(([, turn]) => turn === key)
+          .flatMap(([, , , files]) => [...files.keys()]),
+    };
+  }
+
+  it('1 user turn: the task key is the turn; Accept on its row resolves it (guard)', async () => {
+    const env = await rangeOf([[id(1), ['p.ts']]]);
+    expect(env.key).toBe(id(1));
+    expect(env.task('p.ts')).toBe('unreviewed');
+    await env.row(id(1), ['p.ts']);
+    expect(env.task('p.ts')).toBe('accepted');
+  });
+
+  describe('2 user turns that both changed p', () => {
+    const turns: Turn[] = [
+      [id(1), ['p.ts']],
+      [id(2), ['p.ts']],
+    ];
+
+    it('Accept on U1 row only: the task row stays unreviewed', async () => {
+      const env = await rangeOf(turns);
+      await env.row(id(1), ['p.ts']);
+      expect(env.task('p.ts')).toBe('unreviewed');
+    });
+
+    it('Accept on U2 row only (the mirror): the task row stays unreviewed', async () => {
+      const env = await rangeOf(turns);
+      await env.row(id(2), ['p.ts']);
+      expect(env.task('p.ts')).toBe('unreviewed');
+    });
+
+    it('both rows accepted: accepted', async () => {
+      const env = await rangeOf(turns);
+      await env.row(id(1), ['p.ts']);
+      await env.row(id(2), ['p.ts']);
+      expect(env.task('p.ts')).toBe('accepted');
+    });
+
+    it('U1 discarded and U2 accepted: discarded', async () => {
+      const env = await rangeOf(turns);
+      await env.row(id(1), ['p.ts'], 'discarded');
+      await env.row(id(2), ['p.ts']);
+      expect(env.task('p.ts')).toBe('discarded');
+    });
+
+    it.each([
+      ['U1', id(1), id(2)],
+      ['U2', id(2), id(1)],
+    ])(
+      'B1: %s discarded on its row, then the task Accept: its discarded stays, the other turn is written, the task row says discarded',
+      async (_name, discarded, other) => {
+        const env = await rangeOf(turns);
+        await env.row(discarded, ['p.ts'], 'discarded');
+        expect(env.task('p.ts')).toBe('unreviewed');
+        env.set.mockClear();
+        await env.accept(['p.ts']);
+        expect(env.written()).toEqual([other]);
+        expect(env.task('p.ts')).toBe('discarded');
+        // The row of the discarded turn still says so.
+        expect(env.review.statesOf('ses_a', discarded)('p.ts')).toBe('discarded');
+      },
+    );
+
+    it('a path only U2 changed: Accept on U1 row is not that file, Accept on U2 row resolves it', async () => {
+      const env = await rangeOf([
+        [id(1), ['a.ts']],
+        [id(2), ['b.ts']],
+      ]);
+      await env.row(id(1), ['a.ts']);
+      expect(env.task('a.ts')).toBe('accepted');
+      expect(env.task('b.ts')).toBe('unreviewed');
+      await env.row(id(2), ['b.ts']);
+      expect(env.task('b.ts')).toBe('accepted');
+    });
+  });
+
+  describe('U1, subagent result turns S (synthetic) and U2 that all changed p', () => {
+    /** U1, `count` synthetic turns, U2. */
+    const turnsOf = (count: number): Turn[] => [
+      [id(1), ['p.ts']],
+      ...Array.from({ length: count }, (_, i): Turn => [id(i + 2), ['p.ts'], S]),
+      [id(count + 2), ['p.ts']],
+    ];
+
+    it('0 S in between: both rows accepted resolve it (guard)', async () => {
+      const env = await rangeOf(turnsOf(0));
+      await env.row(id(1), ['p.ts']);
+      expect(env.task('p.ts')).toBe('unreviewed');
+      await env.row(id(2), ['p.ts']);
+      expect(env.task('p.ts')).toBe('accepted');
+    });
+
+    it('a path only U1 changed, with S turns that changed other files: Accept on U1 row resolves it (guard)', async () => {
+      const env = await rangeOf([
+        [id(1), ['p.ts']],
+        [id(2), ['q.ts'], S],
+        [id(3), ['r.ts']],
+      ]);
+      await env.row(id(1), ['p.ts']);
+      expect(env.task('p.ts')).toBe('accepted');
+    });
+
+    it.each([1, 20])(
+      '%i S in between: Accept on U1 row and on U2 row leave it unreviewed; an S has no row to accept',
+      async (count) => {
+        const env = await rangeOf(turnsOf(count));
+        await env.row(id(1), ['p.ts']);
+        expect(env.task('p.ts')).toBe('unreviewed');
+        await env.row(id(count + 2), ['p.ts']);
+        expect(env.task('p.ts')).toBe('unreviewed');
+        expect(env.review.hasChange('ses_a', id(2), 'p.ts')).toBe(false);
+        await expect(env.row(id(2), ['p.ts'])).rejects.toThrow();
+        expect(env.task('p.ts')).toBe('unreviewed');
+      },
+    );
+
+    it.each([1, 20])(
+      '%i S in between: the task Accept writes U1, every S and U2, and resolves it',
+      async (count) => {
+        const env = await rangeOf(turnsOf(count));
+        env.set.mockClear();
+        await env.accept(['p.ts']);
+        expect(env.written()).toEqual(Array.from({ length: count + 2 }, (_, i) => id(i + 1)));
+        expect(env.task('p.ts')).toBe('accepted');
+      },
+    );
+
+    it('1 S in between, U1 and U2 accepted on their rows: the task Accept writes the S turn and resolves it', async () => {
+      const env = await rangeOf(turnsOf(1));
+      await env.row(id(1), ['p.ts']);
+      await env.row(id(3), ['p.ts']);
+      env.set.mockClear();
+      await env.accept(['p.ts']);
+      expect(env.written()).toEqual([id(2)]);
+      expect(env.task('p.ts')).toBe('accepted');
+    });
+  });
+
+  describe('50 user turns with a subagent result turn between each pair, p changed by all', () => {
+    // User turns are the odd IDs 1..99, the 49 subagent turns the even ones.
+    const turns: Turn[] = Array.from({ length: 99 }, (_, i): Turn =>
+      i % 2 === 0 ? [id(i + 1), ['p.ts']] : [id(i + 1), ['p.ts'], S],
+    );
+    const users = Array.from({ length: 50 }, (_, i) => id(2 * i + 1));
+
+    it('every own row but one accepted: unreviewed; the task Accept writes that one and the 49 subagent turns, and resolves it', async () => {
+      const env = await rangeOf(turns);
+      for (const user of users) if (user !== id(51)) await env.row(user, ['p.ts']);
+      expect(env.task('p.ts')).toBe('unreviewed');
+      env.set.mockClear();
+      await env.accept(['p.ts']);
+      expect(env.written()).toHaveLength(50);
+      expect(env.written()).toContain(id(51));
+      expect(env.task('p.ts')).toBe('accepted');
+    });
+
+    it('B1: Accept all with one discarded turn among the 50: its discarded stays, the task row says discarded', async () => {
+      const env = await rangeOf(turns);
+      await env.row(id(51), ['p.ts'], 'discarded');
+      env.set.mockClear();
+      await env.accept(['p.ts']);
+      // Every turn but the discarded one, in one burst.
+      expect(env.written()).toHaveLength(98);
+      expect(env.written()).not.toContain(id(51));
+      expect(env.task('p.ts')).toBe('discarded');
+      expect(env.review.statesOf('ses_a', id(51))('p.ts')).toBe('discarded');
+    });
+  });
+
+  it('the fallback stays: a path no turn lists, written under the first turn, is accepted; so is one the task names as unlisted', async () => {
+    const env = await rangeOf(
+      [
+        [id(1), ['a.ts', 'u.ts']],
+        [id(2), ['a.ts', 'u.ts']],
+      ],
+      ['u.ts'],
+    );
+    // The steps name `u.ts` but no diff lists it (#284): Accept writes it under U1 only, and that
+    // is enough, as `setStates` writes it.
+    await env.accept(['u.ts']);
+    expect(env.written()).toEqual([id(1)]);
+    expect(env.task('u.ts')).toBe('accepted');
+    // A path no turn lists.
+    apply(
+      ev('session.metadata.updated', {
+        sessionID: 'ses_a',
+        metadata: {
+          [REVIEW_KEY]: { turns: { [id(1)]: { at: 1, files: { 'n.ts': 'accepted' } } } },
+        },
+      }),
+    );
+    expect(env.task('n.ts')).toBe('accepted');
+  });
+
+  describe('1,000 paths', () => {
+    const all = Array.from({ length: 1000 }, (_, i) => `f${String(i).padStart(4, '0')}.ts`);
+    const resolved = (env: { task: (path: string) => string }) =>
+      all.filter((path) => env.task(path) === 'accepted').length;
+
+    it.each([
+      [0, 1000],
+      [1, 999],
+      [1000, 0],
+    ])(
+      'U1 changed 1,000, U2 changed %i of them: Accept of all on U1 row resolves %i task rows; the task Accept all resolves all, with one entry per turn that still lacks a state',
+      async (shared, expected) => {
+        const env = await rangeOf([
+          [id(1), all],
+          [id(2), all.slice(0, shared)],
+        ]);
+        await env.row(id(1), all);
+        expect(resolved(env)).toBe(expected);
+        env.set.mockClear();
+        await env.accept(all);
+        expect(resolved(env)).toBe(1000);
+        // U1 holds its states already: only U2, once, with the paths it changed.
+        expect(env.written()).toEqual(shared === 0 ? [] : [id(2)]);
+        expect(env.set.mock.calls.find(([, turn]) => turn === id(2))?.[3].size ?? 0).toBe(shared);
+        // The task-level entries: every path once.
+        expect(env.ranged()).toHaveLength(1000);
+      },
+    );
+
+    it('a first turn with more paths than the index keeps and no cached list: the fallback rule applies (documented limit)', async () => {
+      const many = Array.from({ length: 2001 }, (_, i) => `g${String(i).padStart(4, '0')}.ts`);
+      // No client: no turn is read, so no list is cached (the index alone, capped at 2,000 paths).
+      const env = await rangeOf(
+        [
+          [id(1), many],
+          [id(2), many],
+        ],
+        [],
+        false,
+      );
+      const kept = 'g0000.ts';
+      const lost = 'g2000.ts';
+      apply(
+        ev('session.metadata.updated', {
+          sessionID: 'ses_a',
+          metadata: {
+            [REVIEW_KEY]: {
+              turns: { [id(1)]: { at: 1, files: { [kept]: 'accepted', [lost]: 'accepted' } } },
+            },
+          },
+        }),
+      );
+      // The index lists `kept` under U1 and under U2: U2 has no state.
+      expect(env.task(kept)).toBe('unreviewed');
+      // The index does not list `lost` under U1 (past its cap): U1's state alone decides.
+      expect(env.task(lost)).toBe('accepted');
+    });
+
+    it('past the cap in U1 while U2 (known) lists the path: U1 is a lister by its state, U2 has none: unreviewed (M1)', async () => {
+      const many = Array.from({ length: 2001 }, (_, i) => `g${String(i).padStart(4, '0')}.ts`);
+      const env = await rangeOf(
+        [
+          [id(1), many],
+          [id(2), ['g2000.ts']],
+        ],
+        [],
+        false,
+      );
+      apply(
+        ev('session.metadata.updated', {
+          sessionID: 'ses_a',
+          metadata: {
+            [REVIEW_KEY]: { turns: { [id(1)]: { at: 1, files: { 'g2000.ts': 'accepted' } } } },
+          },
+        }),
+      );
+      // U1 does not list g2000.ts any more (past its cap) but holds a state for it, so it is one of
+      // the turns that changed it; U2 lists it without one.
+      expect(env.task('g2000.ts')).toBe('unreviewed');
+    });
+  });
+
+  describe('task-level states (the owner decision on M1 and M2 of review 1 of #305)', () => {
+    const both: Turn[] = [
+      [id(1), ['p.ts']],
+      [id(2), ['p.ts']],
+    ];
+    /** What a reload finds: the metadata only, the index knows `known` and the cache nothing. */
+    function reload(metadata: Json): void {
+      manager?.dispose();
+      manager = undefined;
+      store = new SessionStore(log);
+      apply(created('ses_a'));
+      apply(ev('session.metadata.updated', { sessionID: 'ses_a', metadata }));
+    }
+
+    it('M1: accepted on U1 row, then U1 leaves the index (a reload, the cap) and U2 lists p: unreviewed, U2 accepted: accepted', async () => {
+      const first = await rangeOf(both);
+      await first.row(id(1), ['p.ts']);
+      expect(first.task('p.ts')).toBe('unreviewed');
+      const metadata = first.metadata();
+      reload(metadata);
+      const env = await rangeOf(both, [], true, { known: new Set([id(2)]), metadata });
+      expect(env.task('p.ts')).toBe('unreviewed');
+      await env.row(id(2), ['p.ts']);
+      expect(env.task('p.ts')).toBe('accepted');
+    });
+
+    /** Three user turns that all changed p; the middle one can be unknown (the index's cap, a reload). */
+    const three: Turn[] = [...both, [id(3), ['p.ts']]];
+    const ends = new Set([id(1), id(3)]);
+
+    it('M2: a task Accept while a turn between is unknown, then it is known and lists p: stays accepted', async () => {
+      const env = await rangeOf(three, [], true, { known: ends });
+      await env.accept(['p.ts']);
+      expect(env.written()).toEqual([id(1), id(3)]);
+      expect(env.ranged()).toEqual(['p.ts']);
+      expect(env.task('p.ts')).toBe('accepted');
+      await env.begin(id(2));
+      expect(env.task('p.ts')).toBe('accepted');
+      // The unknown turn's own row has no state of its own, as it was not known then.
+      expect(env.review.statesOf('ses_a', id(2))('p.ts')).toBe('unreviewed');
+    });
+
+    it('a task Accept survives a reload: the metadata alone, no turn known, says accepted', async () => {
+      const first = await rangeOf(three, [], true, { known: ends });
+      await first.accept(['p.ts']);
+      const metadata = first.metadata();
+      reload(metadata);
+      const env = await rangeOf(three, [], false, { known: new Set(), metadata });
+      expect(env.task('p.ts')).toBe('accepted');
+      expect(env.task('q.ts')).toBe('unreviewed');
+    });
+
+    it('a task Discard after a task Accept: the task row says discarded, so do the turns', async () => {
+      const env = await rangeOf(both);
+      await env.accept(['p.ts']);
+      expect(env.task('p.ts')).toBe('accepted');
+      await env.discard(['p.ts']);
+      expect(env.task('p.ts')).toBe('discarded');
+      expect(env.review.statesOf('ses_a', id(1))('p.ts')).toBe('discarded');
+      expect(env.review.statesOf('ses_a', id(2))('p.ts')).toBe('discarded');
+      // A task Accept after it does not take the discard back (B1).
+      await env.accept(['p.ts']);
+      expect(env.task('p.ts')).toBe('discarded');
+    });
+
+    it('a per-turn Discard after a task Accept: the task row says discarded; B1 holds for a second task Accept', async () => {
+      const env = await rangeOf(both);
+      await env.accept(['p.ts']);
+      await env.row(id(1), ['p.ts'], 'discarded');
+      expect(env.task('p.ts')).toBe('discarded');
+      expect(env.review.statesOf('ses_a', id(2))('p.ts')).toBe('accepted');
+      await env.accept(['p.ts']);
+      expect(env.task('p.ts')).toBe('discarded');
+      expect(env.review.statesOf('ses_a', id(1))('p.ts')).toBe('discarded');
+    });
+
+    it('a per-turn Discard after a task Accept that the turn did not know: the row still says discarded', async () => {
+      const env = await rangeOf(three, [], true, { known: ends });
+      await env.accept(['p.ts']);
+      await env.begin(id(2));
+      await env.row(id(2), ['p.ts'], 'discarded');
+      expect(env.task('p.ts')).toBe('discarded');
+    });
+
+    it('an old record without task-level entries reads by the turns: both written resolve it; the first turn alone, the only one that lists it, resolves it', async () => {
+      const metadata = (turns: Record<string, string[]>): Json => ({
+        [REVIEW_KEY]: {
+          turns: Object.fromEntries(
+            Object.entries(turns).map(([turn, paths], i) => [
+              turn,
+              { at: i + 1, files: Object.fromEntries(paths.map((path) => [path, 'accepted'])) },
+            ]),
+          ),
+        },
+      });
+      const bothDone = await rangeOf(both, [], true, {
+        metadata: metadata({ [id(1)]: ['p.ts'], [id(2)]: ['p.ts'] }),
+      });
+      expect(bothDone.task('p.ts')).toBe('accepted');
+      reload({});
+      const onlyFirst = await rangeOf(both, [], true, {
+        metadata: metadata({ [id(1)]: ['p.ts'] }),
+      });
+      expect(onlyFirst.task('p.ts')).toBe('unreviewed');
+      reload({});
+      // A path no turn lists, written under the first turn by a version before this one.
+      const fallback = await rangeOf(both, [], true, { metadata: metadata({ [id(1)]: ['n.ts'] }) });
+      expect(fallback.task('n.ts')).toBe('accepted');
+    });
+
+    describe('Undo of a task Discard (the real states, #293)', () => {
+      const entries = (
+        env: Awaited<ReturnType<typeof rangeOf>>,
+        before: readonly { turn: string; state: 'unreviewed' | 'accepted' | 'discarded' }[],
+      ) => before.map(({ turn, state }) => ({ turn, path: 'p.ts', state }));
+
+      it('Accept, Discard, then the restore of `accepted`: the task row and both turns say accepted again', async () => {
+        const env = await rangeOf(both);
+        await env.accept(['p.ts']);
+        await env.discard(['p.ts']);
+        expect(env.task('p.ts')).toBe('discarded');
+        // Without `restore` the Accept leaves a discarded alone (B1 of review 1).
+        await env.accept(['p.ts']);
+        expect(env.task('p.ts')).toBe('discarded');
+        await env.review.setStates('ses_a', env.key, new Map([['p.ts', 'accepted']]), {
+          restore: true,
+        });
+        expect(env.task('p.ts')).toBe('accepted');
+        expect(env.review.statesOf('ses_a', id(1))('p.ts')).toBe('accepted');
+        expect(env.review.statesOf('ses_a', id(2))('p.ts')).toBe('accepted');
+      });
+
+      it('M1: U1 accepted on its row, U2 not: the states before are one per turn and the task; the restore puts exactly those back', async () => {
+        const env = await rangeOf(both);
+        await env.row(id(1), ['p.ts']);
+        const before = env.review.statesBefore('ses_a', env.key, 'p.ts');
+        expect(before).toEqual([
+          { turn: env.key, state: 'unreviewed' },
+          { turn: id(1), state: 'accepted' },
+          { turn: id(2), state: 'unreviewed' },
+        ]);
+        await env.discard(['p.ts']);
+        expect(env.task('p.ts')).toBe('discarded');
+        await env.review.restoreStates('ses_a', entries(env, before));
+        expect(env.review.statesOf('ses_a', id(1))('p.ts')).toBe('accepted');
+        expect(env.review.statesOf('ses_a', id(2))('p.ts')).toBe('unreviewed');
+        expect(env.task('p.ts')).toBe('unreviewed');
+      });
+
+      it('a task Accepted before the Discard: the states before include the task-level one; one turn, an unlisted path and a path no turn lists', async () => {
+        const env = await rangeOf(both, ['u.ts']);
+        await env.accept(['p.ts']);
+        expect(env.review.statesBefore('ses_a', env.key, 'p.ts')).toEqual([
+          { turn: env.key, state: 'accepted' },
+          { turn: id(1), state: 'accepted' },
+          { turn: id(2), state: 'accepted' },
+        ]);
+        // A turn's own row: its state alone.
+        expect(env.review.statesBefore('ses_a', id(1), 'p.ts')).toEqual([
+          { turn: id(1), state: 'accepted' },
+        ]);
+        // An unlisted path and one no turn lists go to `from` alone.
+        expect(env.review.statesBefore('ses_a', env.key, 'u.ts')).toEqual([
+          { turn: env.key, state: 'unreviewed' },
+          { turn: id(1), state: 'unreviewed' },
+        ]);
+      });
+
+      it('0 and 1 entries: nothing written for none, one entry for one', async () => {
+        const env = await rangeOf(both);
+        env.set.mockClear();
+        await env.review.restoreStates('ses_a', []);
+        expect(env.set).not.toHaveBeenCalled();
+        await env.review.restoreStates('ses_a', [{ turn: id(1), path: 'p.ts', state: 'accepted' }]);
+        expect(env.written()).toEqual([id(1)]);
+      });
+    });
+
+    it('N2: resolvesTask is true only where the entry resolves a row that was open: not one already accepted by the task, not one a turn discarded', async () => {
+      const env = await rangeOf(three, [], true, { known: ends });
+      expect(env.review.resolvesTask('ses_a', env.key, id(1), 'p.ts')).toBe(false);
+      await env.accept(['p.ts']);
+      await env.begin(id(2));
+      // The task row is accepted already (the task-level state): nothing left to resolve.
+      expect(env.task('p.ts')).toBe('accepted');
+      expect(env.review.resolvesTask('ses_a', env.key, id(2), 'p.ts')).toBe(false);
+      // A path only one turn lists: that turn resolves it while open.
+      const one = await rangeOf([
+        [id(1), ['a.ts']],
+        [id(2), ['b.ts']],
+      ]);
+      expect(one.review.resolvesTask('ses_a', one.key, id(1), 'a.ts')).toBe(true);
+      await one.row(id(1), ['a.ts']);
+      expect(one.review.resolvesTask('ses_a', one.key, id(1), 'a.ts')).toBe(false);
+    });
+
+    it("M2: a task whose last user turn changes reads by its turns: the old range's task-level state no longer counts (pinned)", async () => {
+      const env = await rangeOf(three, [], true, { known: ends });
+      await env.accept(['p.ts']);
+      await env.begin(id(2));
+      expect(env.task('p.ts')).toBe('accepted');
+      // The same task, now ending at the middle turn: its own key, no task-level state.
+      const merged = `${id(1)}\u0001${id(2)}`;
+      expect(env.review.statesOf('ses_a', merged)('p.ts')).toBe('unreviewed');
+      // The turn U2 has no state of its own, as it was unknown at the task Accept.
+      expect(env.review.statesOf('ses_a', id(1))('p.ts')).toBe('accepted');
+    });
+
+    it('a task Accept of 0 and 1 paths: no task-level entry, one entry', async () => {
+      const env = await rangeOf(both);
+      env.set.mockClear();
+      await env.accept([]);
+      expect(env.set).not.toHaveBeenCalled();
+      await env.accept(['p.ts']);
+      expect(env.ranged()).toEqual(['p.ts']);
+    });
+  });
+
+  describe('resolvesTask (the modal of a user turn row, #286)', () => {
+    const both: Turn[] = [
+      [id(1), ['p.ts']],
+      [id(2), ['p.ts']],
+    ];
+
+    it('both turns list p: false for either row; once the other turn is accepted: true', async () => {
+      const env = await rangeOf(both);
+      expect(env.review.resolvesTask('ses_a', env.key, id(1), 'p.ts')).toBe(false);
+      expect(env.review.resolvesTask('ses_a', env.key, id(2), 'p.ts')).toBe(false);
+      await env.row(id(2), ['p.ts']);
+      expect(env.review.resolvesTask('ses_a', env.key, id(1), 'p.ts')).toBe(true);
+      // U2's own row is accepted already: U1 is still open.
+      expect(env.review.resolvesTask('ses_a', env.key, id(2), 'p.ts')).toBe(false);
+    });
+
+    it('a path only one turn lists: that turn resolves it', async () => {
+      const env = await rangeOf([
+        [id(1), ['p.ts']],
+        [id(2), ['q.ts']],
+      ]);
+      expect(env.review.resolvesTask('ses_a', env.key, id(1), 'p.ts')).toBe(true);
+      expect(env.review.resolvesTask('ses_a', env.key, id(2), 'q.ts')).toBe(true);
+    });
+
+    it('a subagent result turn between: the user turns alone never resolve it', async () => {
+      const env = await rangeOf([
+        [id(1), ['p.ts']],
+        [id(2), ['p.ts'], S],
+        [id(3), ['p.ts']],
+      ]);
+      await env.row(id(3), ['p.ts']);
+      expect(env.review.resolvesTask('ses_a', env.key, id(1), 'p.ts')).toBe(false);
+    });
+
+    it('the task key resolves it; a one-turn task is its own turn', async () => {
+      const env = await rangeOf(both);
+      expect(env.review.resolvesTask('ses_a', env.key, env.key, 'p.ts')).toBe(true);
+      const one = await rangeOf([[id(1), ['p.ts']]]);
+      expect(one.review.resolvesTask('ses_a', id(1), id(1), 'p.ts')).toBe(true);
+    });
+
+    it('N1: false where another turn is discarded: the task row would say discarded, not accepted', async () => {
+      const env = await rangeOf(both);
+      await env.row(id(1), ['p.ts'], 'discarded');
+      expect(env.review.resolvesTask('ses_a', env.key, id(2), 'p.ts')).toBe(false);
+    });
+
+    it('a turn with no entry that the index does not know (the `at` falls back to now): it counts as a turn of the range, resolves nothing that is open', async () => {
+      const env = await rangeOf(both);
+      // `msg_t001b` lies in the range but the manager has no record of it: its entry is a turn of
+      // the range that left the index and the cache (R2-4); U1 and U2 still lack theirs.
+      expect(env.review.resolvesTask('ses_a', env.key, 'msg_t001b', 'p.ts')).toBe(false);
+      await env.row(id(1), ['p.ts']);
+      // One turn still open: the unknown one does not resolve it either.
+      expect(env.review.resolvesTask('ses_a', env.key, 'msg_t001b', 'p.ts')).toBe(false);
+      // The last open turn resolves it.
+      expect(env.review.resolvesTask('ses_a', env.key, id(2), 'p.ts')).toBe(true);
+    });
+
+    it('writes nothing and leaves the states as they were', async () => {
+      const env = await rangeOf(both);
+      env.set.mockClear();
+      env.review.resolvesTask('ses_a', env.key, id(1), 'p.ts');
+      expect(env.set).not.toHaveBeenCalled();
+      expect(env.task('p.ts')).toBe('unreviewed');
+      expect(env.review.statesOf('ses_a', id(1))('p.ts')).toBe('unreviewed');
+    });
+
+    it('after dispose: false', async () => {
+      const env = await rangeOf(both);
+      env.review.dispose();
+      expect(env.review.resolvesTask('ses_a', env.key, env.key, 'p.ts')).toBe(false);
+      expect(env.review.resolvesTask('ses_a', env.key, id(1), 'p.ts')).toBe(false);
+    });
   });
 });

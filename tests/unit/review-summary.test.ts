@@ -139,10 +139,57 @@ function fakeReview(store: FakeStore) {
   const reads: string[] = [];
   const listeners = new Set<(sessionID: string, turn: string) => void>();
   const fromOf = (key: string) => key.split(RANGE)[0] ?? key;
+  /**
+   * The rule of the manager (#293): a task-level state (`ranges`) decides; else a task's path is
+   * resolved when every turn of the range that changed it has a state, `from` one of them. A turn
+   * changed a path when its list (`set` under the turn's own key) or the index's paths
+   * (`store.turns`) have it, or it holds a state for it.
+   * Not here: the turns that left the index and the cache but hold a state (R2-4), the task's
+   * unlisted paths and the index cap (the manager's tests cover them).
+   */
   const statesOf =
     (sessionID: string, key: string, review: StoredReview = reviewOf(store.metadata(sessionID))) =>
-    (path: string): ReviewState =>
-      review.turns[fromOf(key)]?.files[path] ?? 'unreviewed';
+    (path: string): ReviewState => {
+      const from = fromOf(key);
+      const to = key.split(RANGE)[1];
+      const own = review.turns[from]?.files[path] ?? 'unreviewed';
+      if (to === undefined) return own;
+      const listing = new Set<string>();
+      for (const [turn, entry] of cached) {
+        if (entry.changes.some((one) => one.path === path)) listing.add(turn);
+      }
+      for (const turn of store.reviewTurns(sessionID)) {
+        if (turn.paths.has(path)) listing.add(turn.id);
+      }
+      for (const [turn, stored] of Object.entries(review.turns)) {
+        if (path in stored.files) listing.add(turn);
+      }
+      const listers = [...listing].filter(
+        (turn) => !turn.includes(RANGE) && turn >= from && turn <= to,
+      );
+      const task = review.ranges[key]?.files[path];
+      const states = listers.map((turn) => review.turns[turn]?.files[path] ?? 'unreviewed');
+      if (task === 'discarded' || states.includes('discarded')) return 'discarded';
+      if (task === 'accepted') return 'accepted';
+      if (states.length === 0) return 'unreviewed';
+      return states.includes('unreviewed') ? 'unreviewed' : 'accepted';
+    };
+  /** Whether `turn`'s Accept of `path` resolves the task `key`: `statesOf` with that entry added. */
+  const resolvesTask = (sessionID: string, key: string, turn: string, path: string): boolean => {
+    const review = reviewOf(store.metadata(sessionID));
+    const added: StoredReview = {
+      ...review,
+      turns: {
+        ...review.turns,
+        [turn]: { at: 1, files: { ...review.turns[turn]?.files, [path]: 'accepted' as const } },
+      },
+    };
+    // As the manager's: a row that was open and that the entry accepts.
+    return (
+      statesOf(sessionID, key, review)(path) === 'unreviewed' &&
+      statesOf(sessionID, key, added)(path) === 'accepted'
+    );
+  };
   /** The views that may read (`viewChanges`): a view sent again must not (review 1, I2). */
   const viewReads: string[] = [];
   const viewOf = (sessionID: string, key: string) => {
@@ -173,6 +220,7 @@ function fakeReview(store: FakeStore) {
     }),
     cachedChanges: (_sessionID: string, key: string) => cached.get(key),
     statesOf,
+    resolvesTask,
     viewChanges: (sessionID: string, key: string) => {
       viewReads.push(key);
       return viewOf(sessionID, key);
@@ -245,12 +293,13 @@ function setup(
     actions: {
       accept: (sessionID, changes) => {
         accepted.push([...changes]);
-        return states.set(
-          sessionID,
-          changes[0]?.turn.split(RANGE)[0] ?? '',
-          1,
-          new Map(changes.map((one) => [one.path, 'accepted'])),
-        );
+        const turn = changes[0]?.turn ?? '';
+        const files = new Map(changes.map((one) => [one.path, 'accepted' as const]));
+        // A task's key (#293): the first turn's entry and the task-level one (not every turn's).
+        return Promise.all([
+          states.set(sessionID, turn.split(RANGE)[0] ?? '', 1, files),
+          ...(turn.includes(RANGE) ? [states.set(sessionID, turn, 1, files)] : []),
+        ]).then(() => undefined);
       },
       discard: (_sessionID, changes, opts) => {
         discarded.push({ changes: [...changes], skipped: opts?.batch?.skipped ?? [] });
@@ -1306,13 +1355,90 @@ describe('a listed path that changed again after the task (#286, probes-review P
     const view = env.summary.view('ses_a', { task: { from: 'msg_u1', to: 'msg_u2', at: 1 }, key });
     // b.ts changed between the user turns: in the range's diff, not marked.
     expect(marked(view.files)).toEqual(['a.ts']);
+    // The task's own row asks. A user turn's row asks only when its Accept resolves the task's
+    // file (#293): both turns list a.ts, so each leaves the other one open.
+    expect(await env.summary.askAccept('ses_a', key, 'a.ts')).toBe('cancel');
     for (const turn of [key, 'msg_u1', 'msg_u2']) {
-      expect(await env.summary.askAccept('ses_a', turn, 'a.ts')).toBe('cancel');
       expect(await env.summary.askAccept('ses_a', turn, 'b.ts')).toBe('accept');
     }
+    expect(await env.summary.askAccept('ses_a', 'msg_u1', 'a.ts')).toBe('accept');
+    expect(await env.summary.askAccept('ses_a', 'msg_u2', 'a.ts')).toBe('accept');
     expect(await env.summary.askAccept('ses_a', 'msg_u0', 'a.ts')).toBe('accept');
     expect(await env.summary.askAccept('ses_x', key, 'a.ts')).toBe('accept');
-    expect(env.chosen).toHaveLength(3);
+    expect(env.chosen).toHaveLength(1);
+  });
+
+  describe('two user turns that both list a path that changed again after the task (#293)', () => {
+    const key = `msg_u1${RANGE}msg_u2`;
+    const taskPlacement = { task: { from: 'msg_u1', to: 'msg_u2', at: 1 }, key };
+    /** U1 and U2 list `a.ts`; a subagent result turn after the task changed it again. */
+    async function twoTurns(options: Parameters<typeof setup>[0] = {}, second = ['a.ts']) {
+      const env = setup(options);
+      env.store.turns.set('ses_a', [
+        indexed('msg_u1', 100, ['a.ts']),
+        indexed('msg_u2', 120, second),
+        indexed('msg_s1', 130, ['a.ts'], { synthetic: true }),
+      ]);
+      env.review.set('ses_a', 'msg_u1', [change('a.ts')]);
+      env.review.set(
+        'ses_a',
+        'msg_u2',
+        second.map((path) => change(path)),
+      );
+      env.review.set('ses_a', key, [
+        change('a.ts'),
+        ...second.slice(1).map((path) => change(path)),
+      ]);
+      env.summary.ended('ses_a', 100);
+      await settle();
+      return env;
+    }
+
+    it('Accept on U1 row: no modal while U2 lists the path; the last unresolved turn asks', async () => {
+      const env = await twoTurns({ choice: 'Accept anyway' });
+      expect(await rowAccept(env, 'msg_u1', 'a.ts')).toBe('accept');
+      expect(env.chosen).toEqual([]);
+      // U1's state alone leaves the task's row open (the flag stays), and the marks stay.
+      expect(env.summary.view('ses_a', taskPlacement).files[0]?.state).toBe('unreviewed');
+      expect(env.summary.view('ses_a', taskPlacement).changedAgain).toBe(1);
+      expect(flagged(env.store)).toBe(true);
+      // U2's row is the last unresolved turn: its Accept resolves the task's file, so it asks.
+      expect(await rowAccept(env, 'msg_u2', 'a.ts')).toBe('accept');
+      expect(env.chosen).toHaveLength(1);
+      expect(env.summary.view('ses_a', taskPlacement).files[0]?.state).toBe('accepted');
+      expect(flagged(env.store)).toBe(false);
+    });
+
+    it('Accept on U2 row first (the mirror): no modal while U1 lists the path and is open', async () => {
+      const env = await twoTurns();
+      expect(await rowAccept(env, 'msg_u2', 'a.ts')).toBe('accept');
+      expect(env.chosen).toEqual([]);
+      expect(env.summary.view('ses_a', taskPlacement).files[0]?.state).toBe('unreviewed');
+      expect(await env.summary.askAccept('ses_a', 'msg_u1', 'a.ts')).toBe('cancel');
+      expect(env.chosen).toHaveLength(1);
+    });
+
+    it('a path only U1 lists: its row is the last unresolved turn, it asks; the task row asks too', async () => {
+      const env = await twoTurns({}, ['b.ts']);
+      expect(await env.summary.askAccept('ses_a', 'msg_u1', 'a.ts')).toBe('cancel');
+      expect(await env.summary.askAccept('ses_a', key, 'a.ts')).toBe('cancel');
+      expect(env.chosen).toHaveLength(2);
+    });
+
+    it('the task Accept of the row resolves the task; the flag goes with it', async () => {
+      const env = await twoTurns({ choice: 'Accept anyway' });
+      expect(flagged(env.store)).toBe(true);
+      expect(await env.summary.askAccept('ses_a', key, 'a.ts')).toBe('accept');
+      // The task Accept writes every turn of the range that lists the path.
+      const files = new Map([['a.ts', 'accepted' as const]]);
+      await Promise.all([
+        env.states.set('ses_a', 'msg_u1', 1, files),
+        env.states.set('ses_a', 'msg_u2', 2, files),
+      ]);
+      await settle();
+      expect(env.summary.view('ses_a', taskPlacement).files[0]?.state).toBe('accepted');
+      expect(flagged(env.store)).toBe(false);
+    });
   });
 
   it.each([

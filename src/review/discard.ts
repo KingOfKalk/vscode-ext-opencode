@@ -137,12 +137,31 @@ export interface DiscardUi {
 /** What Discard needs of the review manager (`ReviewManager` has all of it). */
 export interface DiscardSource {
   patches(sessionID: string, turn: string, path: string): Promise<ChangePatches | undefined>;
+  /**
+   * `restore`: the Undo of a discard writes every state as it was; an `accepted` of Accept and
+   * Accept all leaves a `discarded` of a task's turns alone (#293).
+   */
   setStates(
     sessionID: string,
     turn: string,
     files: ReadonlyMap<string, ReviewState>,
+    options?: { restore?: true },
   ): Promise<void>;
   stateOf(sessionID: string, turn: string, path: string): ReviewState;
+  /**
+   * The states a Discard of the change overwrites (a task's key: its own and those of its turns),
+   * put back as they were by Undo (#293). Without it Undo sets the one state read before.
+   */
+  statesBefore?(
+    sessionID: string,
+    turn: string,
+    path: string,
+  ): { turn: string; state: ReviewState }[];
+  /** Writes those states as they are (Undo); without it, `setStates` with `restore`. */
+  restoreStates?(
+    sessionID: string,
+    entries: readonly { turn: string; path: string; state: ReviewState }[],
+  ): Promise<void>;
   /** Whether the turn still runs: no Accept or Discard before it ended. */
   running(sessionID: string, turn: string): boolean;
   /**
@@ -474,6 +493,8 @@ interface Discarded {
   file: string;
   /** The state before the discard, set again by Undo. */
   state: ReviewState;
+  /** The states of the turns and the task it overwrites, put back as they were (#293). */
+  before?: readonly { turn: string; state: ReviewState }[];
   /** What the discard wrote; none: the file already was as before the change. */
   step?: Step;
   /** Saving changed the file again (`altered`). */
@@ -808,6 +829,8 @@ export class ReviewActions {
       return;
     }
     const discarded: Discarded = { turn, path, file: found.file, state };
+    const before = source.statesBefore?.(sessionID, turn, path);
+    if (before) discarded.before = before;
     const { step } = plan;
     if (step) {
       const outcome = await this.write(found.file, step);
@@ -861,10 +884,26 @@ export class ReviewActions {
     }
   }
 
+  /** Undo: the states as they were, written over whatever is there now (#293). */
+  private async restoreStates(
+    sessionID: string,
+    entries: readonly { turn: string; path: string; state: ReviewState }[],
+  ): Promise<boolean> {
+    const { source } = this.deps;
+    if (!source.restoreStates) return this.setStates(sessionID, entries, true);
+    try {
+      await source.restoreStates(sessionID, entries);
+      return true;
+    } catch {
+      return false;
+    }
+  }
+
   /** States back to before, by turn, in one metadata write per turn. */
   private async setStates(
     sessionID: string,
     entries: readonly { turn: string; path: string; state: ReviewState }[],
+    restore = false,
   ): Promise<boolean> {
     const byTurn = new Map<string, Map<string, ReviewState>>();
     for (const { turn, path, state } of entries) {
@@ -877,7 +916,11 @@ export class ReviewActions {
     }
     try {
       await Promise.all(
-        [...byTurn].map(([turn, files]) => this.deps.source.setStates(sessionID, turn, files)),
+        [...byTurn].map(([turn, files]) =>
+          restore
+            ? this.deps.source.setStates(sessionID, turn, files, { restore: true })
+            : this.deps.source.setStates(sessionID, turn, files),
+        ),
       );
       return true;
     } catch {
@@ -1092,9 +1135,15 @@ export class ReviewActions {
           }
           restored.push(each.path);
         }
-        back.push({ turn: each.turn, path: each.path, state: each.state });
+        // As they were before the discard, one by one (a task's turns and its own state).
+        if (each.before) {
+          for (const one of each.before)
+            back.push({ turn: one.turn, path: each.path, state: one.state });
+        } else {
+          back.push({ turn: each.turn, path: each.path, state: each.state });
+        }
       }
-      if (back.length > 0 && !(await this.setStates(sessionID, back))) {
+      if (back.length > 0 && !(await this.restoreStates(sessionID, back))) {
         this.deps.ui.warn(t('The review state could not be saved.'));
       }
       if (!(await this.tell(sessionID, undoNote(restored)))) {

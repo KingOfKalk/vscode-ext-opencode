@@ -91,7 +91,7 @@ export class EventEmitter<T> {
 export interface FakeTreeView {
   id: string;
   provider: {
-    getChildren(): unknown[];
+    getChildren(element?: never): unknown[];
     getTreeItem(element: never): TreeItem;
     onDidChangeTreeData: (listener: () => void) => { dispose(): void };
     getParent?(element: never): unknown;
@@ -102,7 +102,20 @@ export interface FakeTreeView {
   revealed: { element: { id: string }; options: unknown }[];
   /** `reveal` rejects, as it does when the tree changed meanwhile. */
   revealFails: boolean;
-  reveal(element: { id: string }, options?: { select?: boolean }): Promise<void>;
+  reveal(
+    element: { id: string },
+    options?: { select?: boolean; focus?: boolean; expand?: boolean | number },
+  ): Promise<void>;
+  /**
+   * The IDs of the rows `reveal` expanded, as VS Code does: the parents of the element, found by
+   * `getParent`, and the element itself with `expand`.
+   */
+  expanded: Set<string>;
+  /** The user selects rows (a click): sets `selection` and fires `onDidChangeSelection`. */
+  select(...elements: { id: string }[]): void;
+  onDidChangeSelection: (listener: (e: { selection: { id: string }[] }) => void) => {
+    dispose(): void;
+  };
   visible: boolean;
   message: string | undefined;
   description: string | undefined;
@@ -414,18 +427,38 @@ export const window = {
     options: { treeDataProvider: FakeTreeView['provider'] },
   ): FakeTreeView => {
     const visibility = new EventEmitter<{ visible: boolean }>();
+    const selection = new EventEmitter<{ selection: { id: string }[] }>();
     const view: FakeTreeView = {
       id,
       provider: options.treeDataProvider,
       selection: [],
       revealed: [],
       revealFails: false,
+      expanded: new Set<string>(),
       reveal: (element, revealOptions) => {
         view.revealed.push({ element, options: revealOptions });
         if (view.revealFails) return Promise.reject(new Error('Cannot resolve tree item'));
-        if (revealOptions?.select) view.selection = [element];
+        // VS Code expands the parents of the element, found by `getParent`, and the element
+        // itself if asked to.
+        const seen = new Set<string>([element.id]);
+        let above = view.provider.getParent?.(element as never) as { id: string } | undefined;
+        while (above && !seen.has(above.id)) {
+          seen.add(above.id);
+          view.expanded.add(above.id);
+          above = view.provider.getParent?.(above as never) as { id: string } | undefined;
+        }
+        if (revealOptions?.expand) view.expanded.add(element.id);
+        if (revealOptions?.select) {
+          view.selection = [element];
+          selection.fire({ selection: view.selection });
+        }
         return Promise.resolve();
       },
+      select: (...elements) => {
+        view.selection = elements;
+        selection.fire({ selection: elements });
+      },
+      onDidChangeSelection: selection.event,
       visible: mock.viewVisible,
       message: undefined,
       description: undefined,

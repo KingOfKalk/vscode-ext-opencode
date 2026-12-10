@@ -20,6 +20,8 @@ import { type FakeFolders, type FakeTreeView, type MarkdownString, mock } from '
 
 const ROOT = '/work/api';
 const NOW = Date.UTC(2026, 11, 2, 12, 0, 0);
+/** The time a refresh of 20,000 sessions may take, in milliseconds (a generous bound: CI is slow). */
+const REFRESH_BOUND_MS = 1000;
 
 class FakeConnection {
   status: ConnectionStatus = { state: 'disconnected' };
@@ -189,7 +191,7 @@ describe('SessionsView', () => {
         id: 'S',
         label: 'Fix the build',
         description: '· 5 min',
-        contextValue: 'session',
+        contextValue: 'session.root',
         accessibilityInformation: { label: 'Fix the build, Idle, last activity 5 minutes ago' },
         command: { command: 'opencode.session.open', arguments: [{ id: 'S', click: true }] },
       });
@@ -213,14 +215,14 @@ describe('SessionsView', () => {
       vi.advanceTimersByTime(300);
       const items = rows().map((row) => treeView().provider.getTreeItem(row as never));
       expect(items.map((item) => [item.id, item.contextValue])).toEqual([
-        ['I', 'session.interrupted'],
-        ['S', 'session'],
+        ['I', 'session.root.interrupted'],
+        ['S', 'session.root'],
       ]);
       // Continued: a new turn clears it, and the row goes back to the plain context.
       store.applyEvent({ type: 'session.execution.started', data: { sessionID: 'I' }, raw: {} });
       vi.advanceTimersByTime(300);
       const row = rows().find((each) => each.id === 'I');
-      expect(treeView().provider.getTreeItem(row as never).contextValue).toBe('session');
+      expect(treeView().provider.getTreeItem(row as never).contextValue).toBe('session.root');
     });
 
     it('exposes the rows for the Quick Pick', () => {
@@ -603,7 +605,7 @@ describe('SessionsView', () => {
       treeView().setVisible(true);
     });
 
-    it('has root sessions only: every row has no parent, which TreeView.reveal needs', () => {
+    it('a main session row has no parent, which TreeView.reveal needs', () => {
       expect(treeView().provider.getParent?.(rows()[0] as never)).toBeUndefined();
     });
 
@@ -783,7 +785,7 @@ describe('SessionsView', () => {
       });
     });
 
-    describe('a subagent session (only root rows exist)', () => {
+    describe('a subagent session (its own row, the way to it opens; SPEC-SES-01 AC-6)', () => {
       const withChild = () => {
         store.applySnapshot({
           sessions: [
@@ -801,31 +803,36 @@ describe('SessionsView', () => {
         vi.advanceTimersByTime(300);
       };
 
-      it('selects the row of its root when its chat editor becomes active', () => {
+      it('selects its own row when its chat editor becomes active, and opens the way to it', () => {
         withChild();
         chat.activate('C');
-        expect(shown()).toEqual(['A']);
+        expect(shown()).toEqual(['C']);
+        expect(treeView().selection.map((row) => row.id)).toEqual(['C']);
+        expect([...treeView().expanded]).toEqual(['A']);
         chat.activate('D');
-        treeView().selection = [{ id: 'B' }];
+        expect(shown()).toEqual(['C', 'D']);
+        expect([...treeView().expanded].sort()).toEqual(['A', 'C']);
+        treeView().select({ id: 'B' });
         chat.activate('D');
-        expect(shown()).toEqual(['A', 'A']);
+        expect(shown()).toEqual(['C', 'D', 'D']);
       });
 
-      it('selects the row of its root when it is chosen from a list', () => {
+      it('selects its own row when it is chosen from a list', () => {
         withChild();
         view.reveal('D');
-        expect(shown()).toEqual(['A']);
+        expect(shown()).toEqual(['D']);
       });
 
-      it('selects the root once the view shows', () => {
+      it('selects its row once the view shows', () => {
         withChild();
         treeView().setVisible(false);
         chat.activate('C');
+        expect(shown()).toEqual([]);
         treeView().setVisible(true);
-        expect(shown()).toEqual(['A']);
+        expect(shown()).toEqual(['C']);
       });
 
-      it('selects the root when the subagent is known before its parent row is drawn', () => {
+      it('waits for the row of a subagent that is not drawn yet, and selects it once it is', () => {
         chat.activate('C');
         store.applySnapshot({
           sessions: [session('A', NOW - 2000), { ...session('C', NOW), parentID: 'A' }],
@@ -836,7 +843,7 @@ describe('SessionsView', () => {
           inbox: new Map(),
         });
         vi.advanceTimersByTime(300);
-        expect(shown()).toEqual(['A']);
+        expect(shown()).toEqual(['C']);
       });
     });
 
@@ -953,6 +960,398 @@ describe('SessionsView', () => {
       expect(other.listenerCount).toBe(0);
       other.activate('B');
       expect(shown()).toEqual([]);
+    });
+  });
+
+  describe('subagent sessions as a tree (SPEC-SES-01, SPEC-SUB-01)', () => {
+    const child = (id: string, parentID: string, updated = NOW, extra: object = {}) => ({
+      ...session(id, updated, id),
+      parentID,
+      agent: 'explore',
+      ...extra,
+    });
+    const rowOf = (id: string): SessionRow => {
+      const found = [rows(), ...rows().flatMap((row) => walk(row))].flat().find((r) => r.id === id);
+      if (!found) throw new Error(`no row ${id}`);
+      return found;
+    };
+    const kidsOf = (row?: SessionRow) =>
+      treeView().provider.getChildren(row as never) as SessionRow[];
+    const walk = (row: SessionRow): SessionRow[] =>
+      kidsOf(row).flatMap((kid) => [kid, ...walk(kid)]);
+    const item = (row: SessionRow) => treeView().provider.getTreeItem(row as never);
+    const refresh = () => vi.advanceTimersByTime(300);
+    const wait = (id: string, sessionID: string) =>
+      store.applyEvent({
+        type: 'permission.asked',
+        data: { id, sessionID, action: 'read', resources: ['.env'] },
+        raw: {},
+      });
+
+    it('0 children: a row with no subagents is not collapsible', () => {
+      fill(session('A', NOW));
+      refresh();
+      expect(kidsOf(rows()[0])).toEqual([]);
+      expect(item(rows()[0] as SessionRow).collapsibleState).toBe(0);
+    });
+
+    it('1, 5 and 50 children: collapsed under their main session, by start time', () => {
+      for (const count of [1, 5, 50]) {
+        const kids = Array.from({ length: count }, (_, i) => ({
+          ...child(`k${String(i).padStart(2, '0')}`, 'A', NOW - i),
+          time: { created: NOW - 100_000 + i * 1000, updated: NOW - i },
+        }));
+        fill(session('A', NOW), ...kids);
+        refresh();
+        expect(rows().map((row) => row.id)).toEqual(['A']);
+        expect(item(rows()[0] as SessionRow).collapsibleState).toBe(1);
+        expect(kidsOf(rows()[0]).map((row) => row.id)).toEqual(kids.map((kid) => kid.id));
+      }
+    });
+
+    it('draws a subagent row with its title, agent, status icon, the Open command and the child context (decision 8)', () => {
+      fill(session('A', NOW), child('C', 'A', NOW - 300_000, { title: 'Find the bug' }));
+      store.applyEvent({ type: 'session.execution.started', data: { sessionID: 'C' }, raw: {} });
+      refresh();
+      const [row] = kidsOf(rows()[0]);
+      const drawn = item(row as SessionRow);
+      expect(drawn).toMatchObject({
+        id: 'C',
+        label: 'Find the bug',
+        // The start of the turn moved its last activity to now.
+        description: '· explore · now',
+        contextValue: 'session.child',
+        collapsibleState: 0,
+        command: { command: 'opencode.session.open', arguments: [{ id: 'C', click: true }] },
+      });
+      expect(drawn.iconPath).toMatchObject({ id: 'sync~spin' });
+    });
+
+    it('keeps the item ID of a row across refreshes, so VS Code keeps its expansion', () => {
+      fill(session('A', NOW), child('C', 'A'), child('D', 'C'));
+      refresh();
+      const before = [rowOf('A'), rowOf('C'), rowOf('D')].map((row) => item(row).id);
+      store.setFlag('C', 'unattended', true);
+      refresh();
+      expect([rowOf('A'), rowOf('C'), rowOf('D')].map((row) => item(row).id)).toEqual(before);
+      expect(before).toEqual(['A', 'C', 'D']);
+    });
+
+    it('getParent gives the row above, at depth 1, 2 and 10, and none for a main session', () => {
+      const chain = [session('s0', NOW)];
+      for (let level = 1; level <= 10; level += 1) {
+        chain.push(child(`s${level}`, `s${level - 1}`));
+      }
+      fill(...chain);
+      refresh();
+      const parent = (id: string) =>
+        (treeView().provider.getParent?.(rowOf(id) as never) as SessionRow | undefined)?.id;
+      expect(parent('s0')).toBeUndefined();
+      expect(parent('s1')).toBe('s0');
+      expect(parent('s2')).toBe('s1');
+      expect(parent('s10')).toBe('s9');
+    });
+
+    it('an orphan subagent (its parent is unknown) is a main session row', () => {
+      fill(session('A', NOW), child('O', 'gone', NOW - 1000));
+      refresh();
+      expect(rows().map((row) => row.id)).toEqual(['A', 'O']);
+      expect(item(rowOf('O')).contextValue).toBe('session.root');
+    });
+
+    it('the rows for the Quick Pick are the main sessions only', () => {
+      fill(session('A', NOW), child('C', 'A'));
+      refresh();
+      expect(view.rows.map((row) => row.id)).toEqual(['A']);
+    });
+
+    it('reveals a collapsed subagent at depth 10: its own row is selected and the way opens', () => {
+      const chain = [session('s0', NOW)];
+      for (let level = 1; level <= 10; level += 1) {
+        chain.push(child(`s${level}`, `s${level - 1}`));
+      }
+      fill(...chain);
+      refresh();
+      treeView().setVisible(true);
+      view.reveal('s10');
+      expect(treeView().revealed.map((call) => call.element.id)).toEqual(['s10']);
+      expect(treeView().revealed[0]?.options).toEqual({
+        select: true,
+        focus: false,
+        expand: false,
+      });
+      expect(treeView().selection.map((row) => row.id)).toEqual(['s10']);
+      expect([...treeView().expanded].sort()).toEqual(
+        Array.from({ length: 10 }, (_, i) => `s${i}`).sort(),
+      );
+      // Chosen again: it is selected already, so nothing is revealed twice.
+      view.reveal('s10');
+      expect(treeView().revealed).toHaveLength(1);
+    });
+
+    describe('expansion (decision 7)', () => {
+      const expands = () =>
+        treeView().revealed.filter((call) => (call.options as { expand?: boolean }).expand);
+
+      beforeEach(() => {
+        treeView().setVisible(true);
+      });
+
+      it('main sessions start collapsed, and none expands while no subagent waits', () => {
+        fill(session('A', NOW), child('C', 'A'));
+        store.applyEvent({ type: 'session.execution.started', data: { sessionID: 'C' }, raw: {} });
+        refresh();
+        expect(item(rowOf('A')).collapsibleState).toBe(1);
+        expect(treeView().revealed).toEqual([]);
+        expect(treeView().expanded.size).toBe(0);
+      });
+
+      it('a main session expands once when one of its subagents waits, and not again on later refreshes', () => {
+        fill(session('A', NOW), session('B', NOW - 1), child('C', 'A'));
+        refresh();
+        wait('per_1', 'C');
+        refresh();
+        expect(expands().map((call) => call.element.id)).toEqual(['A']);
+        expect(expands()[0]?.options).toEqual({ select: false, focus: false, expand: true });
+        expect([...treeView().expanded]).toEqual(['A']);
+        // The user collapses it again: later refreshes leave it alone.
+        store.setFlag('C', 'unattended', true);
+        refresh();
+        refresh();
+        expect(expands()).toHaveLength(1);
+        // The wait ends and the same subagent waits again: that expands again.
+        store.applyEvent({
+          type: 'permission.replied',
+          data: { requestID: 'per_1', sessionID: 'C', reply: 'once' },
+          raw: {},
+        });
+        refresh();
+        wait('per_2', 'C');
+        refresh();
+        expect(expands()).toHaveLength(2);
+      });
+
+      it('a subagent at depth 2 that waits opens the way down to it', () => {
+        fill(session('A', NOW), child('C', 'A'), child('G', 'C'));
+        refresh();
+        wait('per_1', 'G');
+        refresh();
+        expect(expands().map((call) => call.element.id)).toEqual(['C']);
+        expect([...treeView().expanded].sort()).toEqual(['A', 'C']);
+      });
+
+      it('several subagents of one main session expand it once; another main session has its own', () => {
+        fill(
+          session('A', NOW),
+          session('B', NOW - 1),
+          child('C1', 'A'),
+          child('C2', 'A'),
+          child('D', 'B'),
+        );
+        refresh();
+        wait('per_1', 'C1');
+        wait('per_2', 'C2');
+        wait('per_3', 'D');
+        refresh();
+        expect(expands().map((call) => call.element.id)).toEqual(['A', 'B']);
+      });
+
+      it('a waiting main session expands nothing: only a waiting subagent does', () => {
+        fill(session('A', NOW), child('C', 'A'));
+        refresh();
+        wait('per_1', 'A');
+        refresh();
+        expect(expands()).toEqual([]);
+      });
+
+      it('a hidden view expands nothing (a reveal would show it), and does it when the view shows', () => {
+        treeView().setVisible(false);
+        fill(session('A', NOW), child('C', 'A'));
+        refresh();
+        wait('per_1', 'C');
+        refresh();
+        expect(treeView().revealed).toEqual([]);
+        treeView().setVisible(true);
+        expect(expands().map((call) => call.element.id)).toEqual(['A']);
+      });
+
+      it('1,000 subagents that wait at once: one main session, one expansion', () => {
+        fill(
+          session('A', NOW),
+          ...Array.from({ length: 1000 }, (_, i) => child(`c${i}`, 'A', NOW - i)),
+        );
+        refresh();
+        for (let i = 0; i < 1000; i += 1) wait(`per_${i}`, `c${i}`);
+        refresh();
+        expect(expands().map((call) => call.element.id)).toEqual(['A']);
+      });
+
+      it('50 main sessions whose subagents wait at once: 20 expand at a time, the rest with the next refresh', () => {
+        fill(
+          ...Array.from({ length: 50 }, (_, i) => session(`m${i}`, NOW - i)),
+          ...Array.from({ length: 50 }, (_, i) => child(`k${i}`, `m${i}`)),
+        );
+        refresh();
+        for (let i = 0; i < 50; i += 1) wait(`p${i}`, `k${i}`);
+        refresh();
+        expect(expands()).toHaveLength(20);
+        refresh();
+        expect(expands()).toHaveLength(40);
+        refresh();
+        expect(expands()).toHaveLength(50);
+        refresh();
+        expect(expands()).toHaveLength(50);
+      });
+    });
+
+    describe('a subagent that changes during a refresh', () => {
+      it('shows a child that is created with the next refresh, not half-way: the tree is a snapshot', () => {
+        fill(session('A', NOW));
+        refresh();
+        // A refresh just ran: the next waits for the end of its 250 ms.
+        store.applyEvent({
+          type: 'session.renamed',
+          data: { sessionID: 'A', title: 'Renamed' },
+          raw: {},
+        });
+        const before = kidsOf(rowOf('A'));
+        store.applyEvent({
+          type: 'session.created',
+          data: { sessionID: 'N', parentID: 'A', agent: 'explore', location: { directory: ROOT } },
+          raw: {},
+        });
+        // The tree is the one of the last refresh, in itself consistent.
+        expect(kidsOf(rowOf('A'))).toEqual(before);
+        expect(item(rowOf('A')).collapsibleState).toBe(0);
+        refresh();
+        expect(kidsOf(rowOf('A')).map((row) => row.id)).toEqual(['N']);
+        expect(item(rowOf('A')).collapsibleState).toBe(1);
+      });
+
+      it('shows a rename in the next refresh, under the same ID', () => {
+        fill(session('A', NOW), child('C', 'A', NOW, { title: 'Old' }));
+        refresh();
+        expect(rowOf('C').label).toBe('Old');
+        store.applyEvent({
+          type: 'session.renamed',
+          data: { sessionID: 'C', title: 'New' },
+          raw: {},
+        });
+        refresh();
+        expect(item(rowOf('C'))).toMatchObject({ id: 'C', label: 'New' });
+      });
+
+      it('drops a deleted child; a stale row asked for its children gets none', () => {
+        fill(session('A', NOW), child('C', 'A'), child('G', 'C'));
+        refresh();
+        const stale = rowOf('C');
+        store.applyEvent({ type: 'session.deleted', data: { sessionID: 'C' }, raw: {} });
+        refresh();
+        // The grandchild's parent is unknown now: it shows as a main session row.
+        expect(rows().map((row) => row.id)).toEqual(['A', 'G']);
+        expect(kidsOf(rowOf('A'))).toEqual([]);
+        expect(kidsOf(stale)).toEqual([]);
+        expect(treeView().provider.getParent?.(stale as never)).toBeUndefined();
+      });
+
+      it('drops the subagents of a deleted main session with it', () => {
+        fill(session('A', NOW), session('B', NOW - 1), child('C', 'A'));
+        refresh();
+        store.applyEvent({ type: 'session.deleted', data: { sessionID: 'A' }, raw: {} });
+        store.applyEvent({ type: 'session.deleted', data: { sessionID: 'C' }, raw: {} });
+        refresh();
+        expect(rows().map((row) => row.id)).toEqual(['B']);
+      });
+
+      it('a subagent chosen while its row is deleted is not selected, without an error', async () => {
+        treeView().setVisible(true);
+        fill(session('A', NOW), child('C', 'A'));
+        refresh();
+        view.reveal('C');
+        expect(treeView().selection.map((row) => row.id)).toEqual(['C']);
+        treeView().select({ id: 'A' });
+        store.applyEvent({ type: 'session.deleted', data: { sessionID: 'C' }, raw: {} });
+        refresh();
+        view.reveal('C');
+        await vi.advanceTimersByTimeAsync(0);
+        expect(treeView().selection.map((row) => row.id)).toEqual(['A']);
+      });
+    });
+
+    describe('Delete does not apply to a subagent (decision 8)', () => {
+      const selectedChild = () =>
+        mock.executed
+          .filter(
+            ([command, key]) =>
+              command === 'setContext' && key === 'opencode.sessions.selectedChild',
+          )
+          .map(([, , value]) => value);
+
+      it('tells the keybinding when a subagent is selected, once per change', () => {
+        fill(session('A', NOW), child('C', 'A'));
+        refresh();
+        expect(selectedChild()).toEqual([]);
+        treeView().select(rowOf('C'));
+        expect(selectedChild()).toEqual([true]);
+        treeView().select(rowOf('C'));
+        refresh();
+        expect(selectedChild()).toEqual([true]);
+        treeView().select(rowOf('A'));
+        expect(selectedChild()).toEqual([true, false]);
+        treeView().select();
+        expect(selectedChild()).toEqual([true, false]);
+      });
+
+      it('F2 and Delete read the selected row: its ID, whatever its depth', () => {
+        fill(session('A', NOW), child('C', 'A'));
+        refresh();
+        treeView().select(rowOf('C'));
+        expect(view.selectedID).toBe('C');
+      });
+    });
+
+    describe('very large', () => {
+      it('20,000 sessions with 1,000 subagents under one main session: a refresh stays within its bound', () => {
+        const sessions = [
+          ...Array.from({ length: 19_000 }, (_, i) => session(`m${i}`, NOW - i * 1000)),
+          ...Array.from({ length: 1000 }, (_, i) => child(`c${i}`, 'm0', NOW - i)),
+        ];
+        fill(...sessions);
+        const started = process.hrtime.bigint();
+        view.dispose();
+        view = new SessionsView({
+          store,
+          connection: connection as unknown as Connection,
+          manager,
+          providers: providers as unknown as ProviderCheck,
+          rootFolder: () => ROOT,
+          start,
+        });
+        const milliseconds = Number(process.hrtime.bigint() - started) / 1e6;
+        expect(rows()).toHaveLength(19_000);
+        expect(kidsOf(rows().find((row) => row.id === 'm0'))).toHaveLength(1000);
+        expect(milliseconds).toBeLessThan(REFRESH_BOUND_MS);
+        // Asking for the children is a lookup, not a scan of the 20,000.
+        const asked = process.hrtime.bigint();
+        for (let i = 0; i < 100; i += 1) kidsOf(rowOf('m0'));
+        expect(Number(process.hrtime.bigint() - asked) / 1e6).toBeLessThan(200);
+      });
+
+      it('a 10,000-character title of a subagent is one short line in the row', () => {
+        fill(session('A', NOW), child('C', 'A', NOW, { title: `a\n${'b'.repeat(10_000)}` }));
+        refresh();
+        const drawn = item(rowOf('C'));
+        expect(String(drawn.label).length).toBeLessThanOrEqual(200);
+        expect(String(drawn.label)).not.toContain('\n');
+        expect((drawn.tooltip as MarkdownString).value.length).toBeLessThan(1200);
+      });
+
+      it('an unattended subagent says so before the time', () => {
+        fill(session('A', NOW), child('C', 'A', NOW - 300_000));
+        store.setFlag('C', 'unattended', true);
+        refresh();
+        expect(item(rowOf('C')).description).toBe('· explore · Unattended · 5 min');
+      });
     });
   });
 
