@@ -5,17 +5,18 @@
 // `git` and need a Git repository, so these tests need `git` on PATH and start OpenCode in a
 // fresh repository; one test starts it without one (no snapshots).
 import { execFileSync } from 'node:child_process';
-import { existsSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
+import { existsSync, readFileSync, writeFileSync } from 'node:fs';
 import { join } from 'node:path';
 import { afterEach, beforeAll, describe, expect, it } from 'vitest';
 import { BusyError } from '../../src/api/errors';
 import { rangeKey } from '../../src/chat/protocol';
 import { MetadataWriter } from '../../src/permissions/modes';
-import { type DiscardFiles, ReviewActions } from '../../src/review/discard';
+import { ReviewActions } from '../../src/review/discard';
 import { ReviewManager } from '../../src/review/manager';
 import { REVIEW_KEY, ReviewStates } from '../../src/review/states';
 import { isBefore } from '../../src/store/state';
 import { cleanUp, type Sandbox } from './harness';
+import { nodeFiles } from './review-tasks';
 import { afterTool, both, fromUser, notAfterTool, type ToolCall } from './mock-llm';
 import { closeStacks, connect, idle, lastAssistant, newSession, type Setup, until } from './stack';
 import { TARGETS } from './versions';
@@ -95,44 +96,6 @@ function managerOf(setup: Setup): ReviewManager {
     states: new ReviewStates(new MetadataWriter(client)),
   });
   return manager;
-}
-
-/**
- * The file system of Discard on Node (discardHost.ts needs VS Code): the files of `work`, each
- * step only while the file is still what it expects.
- */
-function nodeFiles(work: string): DiscardFiles {
-  const read = (file: string) => (existsSync(file) ? readFileSync(file, 'utf8') : undefined);
-  return {
-    root: () => Promise.resolve(work),
-    resolver: () =>
-      Promise.resolve((path: string) => {
-        const file = join(work, path);
-        return Promise.resolve(
-          file.startsWith(`${work}/`) ? { file, exists: existsSync(file) } : undefined,
-        );
-      }),
-    read(file) {
-      const text = read(file);
-      return Promise.resolve(
-        text === undefined ? { state: 'missing' } : { state: 'text', text, dirty: false },
-      );
-    },
-    write(file, step) {
-      const now = read(file);
-      if (step.kind === 'create') {
-        if (now !== undefined) return Promise.resolve('changed');
-        writeFileSync(file, step.text);
-      } else if (now !== step.expected) {
-        return Promise.resolve('changed');
-      } else if (step.kind === 'edit') {
-        writeFileSync(file, step.text);
-      } else {
-        rmSync(file);
-      }
-      return Promise.resolve('done');
-    },
-  };
 }
 
 describe.each(TARGETS)('OpenCode $version: the review manager', ({ binary, version }) => {
