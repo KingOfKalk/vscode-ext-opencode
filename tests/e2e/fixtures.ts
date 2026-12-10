@@ -4951,6 +4951,38 @@ const agentsPillFixture: Fixture = {
         await expect(page.locator('[data-oc-id="chat.agents-option-time"]')).toBeVisible();
         await expect(page.locator('[data-oc-id="chat.agents-option-level"]')).toHaveCount(2);
         await expect(page.locator('[data-oc-id="chat.agents-option-task"]').nth(1)).toBeVisible();
+        // The tree connector "╰" (issue 327) before the icon of every row: generated content with an
+        // empty alternative text, in a colour of the theme, one unit of the grid wide, and the row's
+        // contents stay in the row at every width (the grid runs this at 320 px).
+        const connectors = await page
+          .locator('[data-oc-id="chat.agents-option-row"]')
+          .evaluateAll((rows) =>
+            rows.map((row) => {
+              const before = getComputedStyle(row, '::before');
+              const icon = row.querySelector('[data-oc-id="chat.agents-option-icon"]');
+              const bounds = row.getBoundingClientRect();
+              const mark = icon?.getBoundingClientRect();
+              return {
+                content: before.content,
+                color: before.color,
+                width: before.width,
+                flexShrink: before.flexShrink,
+                fits: row.scrollWidth <= row.clientWidth,
+                // The icon follows the connector and stays in the row.
+                inside:
+                  mark !== undefined && mark.left >= bounds.left && mark.right <= bounds.right,
+              };
+            }),
+          );
+        expect(connectors).toHaveLength(3);
+        for (const each of connectors) {
+          expect(each.content).toBe('"╰" / ""');
+          expect(each.color).not.toBe('rgba(0, 0, 0, 0)');
+          expect(Number.parseFloat(each.width)).toBeGreaterThan(0);
+          expect(each.flexShrink).toBe('0');
+          expect(each.fits).toBe(true);
+          expect(each.inside).toBe(true);
+        }
       },
     },
     {

@@ -310,6 +310,28 @@ describe('chat editor styles (SPEC-CHAT-17)', () => {
     expect(code).not.toMatch(/\.oc-copy-status[^{]*\{[^}]*color/);
   });
 
+  it('draws the connector of a running subagent as decoration: a "╰" with an empty alternative text (#327)', () => {
+    // jsdom draws no pseudo-element, so the rules are checked here; the drawn connector is in the E2E tests.
+    const sheet = readFileSync(join(DIR, 'styles', 'agents.css'), 'utf8').replace(
+      /\/\*[\s\S]*?\*\//g,
+      '',
+    );
+    const rule = (selector: string) =>
+      new Map(declarations(new RegExp(`\\n${selector} \\{([^}]*)\\}`).exec(sheet)?.[1] ?? ''));
+    const connector = rule('\\.oc-agents-row::before');
+    expect(connector.get('content')).toBe("'╰' / ''");
+    expect(connector.get('color')).toBe(
+      'var(--vscode-tree-indentGuidesStroke, var(--vscode-descriptionForeground))',
+    );
+    // It keeps its width on the grid and does not shrink or wrap away from its row.
+    expect(connector.get('flex')).toBe('none');
+    expect(connector.get('width')).toBe('var(--oc-indent)');
+    expect(connector.get('white-space')).toBe('nowrap');
+    expect(rule("\\[data-oc-state='active'\\] > \\.oc-agents-row::before").get('color')).toBe(
+      'inherit',
+    );
+  });
+
   it('defines no VS Code variable: the theme sets them', () => {
     for (const [property] of declarations(css)) expect(property).not.toMatch(/^--vscode-/);
   });
