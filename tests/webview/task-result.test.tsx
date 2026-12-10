@@ -593,6 +593,31 @@ describe('the task result (SPEC-CHG-10, #235)', () => {
         ]);
       });
 
+      it('a row the main session changed whose other sources are a deleted subagent or "N more" stays dimmed (review 1, M2); alone they keep Accept', async () => {
+        const deleted = { child: 'ses_d', name: 'review', deleted: true as const };
+        await show(
+          task({
+            reverted: true,
+            reviewSubagents: true,
+            files: [row('src/a.ts', { sources: [{}, deleted] })],
+            unlisted: [
+              { path: 'src/m.ts', state: 'unreviewed', sources: [{}, { more: 2 }] },
+              { path: 'src/d.ts', state: 'unreviewed', sources: [deleted] },
+              { path: 'src/u.ts', state: 'unreviewed', sources: [{ more: 2 }] },
+              { path: 'src/x.ts', state: 'unreviewed', sources: [{}, deleted, explore] },
+            ],
+            unresolved: 3,
+            bySubagents: 5,
+          }),
+        );
+        expect(actions('src/a.ts')).toEqual([]);
+        expect(actions('src/m.ts')).toEqual([]);
+        expect(actions('src/d.ts')).toEqual(['Accept', 'Discard']);
+        expect(actions('src/u.ts')).toEqual(['Accept', 'Discard']);
+        // A subagent whose session is there: its own change, apart from the main session's.
+        expect(actions('src/x.ts')).toEqual(['Accept', 'Discard']);
+      });
+
       it('5 subagents and 1,000 rows: each subagent row keeps its review', async () => {
         const many = paths(1_000).map((path, i) =>
           row(path, {

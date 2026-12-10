@@ -273,10 +273,11 @@ export type ViewConnectionState = ConnectionState | 'restricted';
  * 5 (v0.6.0, #322): a reverted task result keeps its subagents' changes reviewable
  * (`ViewTaskResult.reviewSubagents`; SPEC-CHG-10, FR-CHG-11): with it, the rows a subagent changed
  * keep Accept and Discard, and the bar Accept all and Discard all, while the root's own rows stay
- * dimmed with none; `unresolved` then counts the subagents' changes alone. Optional: an older
- * webview shows the whole reverted result without review, as before; a host of 4 sends none, so a
- * webview of 5 does too. The actions name the task's row as before; the host looks up the
- * subagents' changes in its store and leaves the root's out. Saved state is unchanged.
+ * dimmed with none; `unresolved` then counts the subagents' changes alone. A deleted subagent's or
+ * "N more" source counts only on a row the root did not change too. Absent: the webview shows the
+ * reverted result without review, as before (an older host sends none). The actions name the task's
+ * row as before; the host looks up the subagents' changes in its store, never takes the root's own,
+ * and offers no restore when a Discard conflicts. Saved state is unchanged.
  * 5 (v0.6.0, issue 300): the subagent block (`ViewTool.subagentBlock`, `ViewSubagentBlock`,
  * `ViewSubagentResult`, `ChatStrings.subagentBlock`, `SubagentBlockStrings`, `CommandMessage.call`,
  * the action `openSubagentCall`; SPEC-SUB-02, SPEC-CHAT-04, FR-SUB-01, -02): a `subagent` call is
@@ -2268,7 +2269,9 @@ export interface ViewTaskResult {
    * A reverted task whose subagents changed files (#322): the revert of the root does not take
    * their changes back, so the rows a subagent changed keep Accept, Discard and Open diff, and the
    * bar Accept all and Discard all, all acting on the subagents' changes alone; `unresolved`
-   * counts those. The root's own rows stay dimmed without review. Only with `reverted`.
+   * counts those. The root's own rows stay dimmed without review, and so does a row the root changed
+   * whose other sources are deleted subagents or "N more" (their states are the root's). Only with
+   * `reverted`.
    */
   reviewSubagents?: true;
   /**

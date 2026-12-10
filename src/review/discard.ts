@@ -203,6 +203,11 @@ export interface ChangeRef {
   turn: string;
   path: string;
   session?: string;
+  /**
+   * A change of a row of a task a revert took back (#322, review 1 B1): a conflict leaves it as it
+   * is, no restore is offered.
+   */
+  reverted?: true;
 }
 
 /**
@@ -1112,6 +1117,17 @@ export class ReviewActions {
       return;
     }
     if (plan.kind === 'conflict' && batch) return;
+    // A reverted task's row (#322, review 1 B1): its revert may have taken the change out already,
+    // and a restore would write the main session's reverted change back. Not discarded.
+    if (plan.kind === 'conflict' && change.reverted === true) {
+      problems.push(
+        t(
+          '{0} is not discarded: it changed since, and the revert may have taken this change out already.',
+          name,
+        ),
+      );
+      return;
+    }
     // A restore of the whole "before" side also takes out the changes of later turns to the file:
     // they are discarded with it, and the modal says so (review 2 of #279).
     const later =

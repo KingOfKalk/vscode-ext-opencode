@@ -23,6 +23,7 @@ import {
   type StoredReview,
 } from '../../src/review/states';
 import {
+  MAX_DROP_READS,
   MAX_PENDING_TASKS,
   MAX_SEEN_TASKS,
   placementOf,
@@ -3147,7 +3148,7 @@ describe("a reverted task keeps its subagents' changes reviewable (#322, SPEC-CH
     expect(result.unresolved).toBe(2);
     // A row's actions take the subagent's change alone; the root's own row none of its own.
     expect(await summary.rowRefs('ses_a', 'msg_u1', 'a.ts')).toEqual([
-      { session: 'ses_c00', turn: 'msg_c00', path: 'a.ts' },
+      { session: 'ses_c00', turn: 'msg_c00', path: 'a.ts', reverted: true },
     ]);
     expect(await summary.rowRefs('ses_a', 'msg_u1', 'c.ts')).toEqual([]);
     // Accept in the subagent's own chat resolves the row, though the root's part is open.
@@ -3179,6 +3180,8 @@ describe("a reverted task keeps its subagents' changes reviewable (#322, SPEC-CH
     expect(view(summary).bySubagents).toBe(6);
     await summary.discardAll('ses_a', 'msg_u1');
     expect(asked.at(-1)?.message).toBe('Discard the changes to 6 files of this task?');
+    // Review 1 N1: the dialog says the main session's changes are reverted already.
+    expect(asked.at(-1)?.detail).toMatch(/^Only the changes of the subagents are taken out; /);
     expect(discarded.at(-1)?.changes.every((one) => one.session?.startsWith('ses_c'))).toBe(true);
     expect(discarded.at(-1)?.changes).toHaveLength(6);
     await accept(env, 'ses_c00', 'msg_c00', ['a.ts', 'b0.ts']);
@@ -3316,7 +3319,7 @@ describe("a reverted task keeps its subagents' changes reviewable (#322, SPEC-CH
     ]);
     expect(result.unresolved).toBe(2);
     expect(await summary.rowRefs('ses_a', 'msg_u1', 'o.ts')).toEqual([
-      { session: 'ses_a', turn: 'msg_u1', path: 'o.ts' },
+      { session: 'ses_a', turn: 'msg_u1', path: 'o.ts', reverted: true },
     ]);
     await summary.acceptAll('ses_a', 'msg_u1');
     expect(accepted.at(-1)).toEqual([
@@ -3352,5 +3355,199 @@ describe("a reverted task keeps its subagents' changes reviewable (#322, SPEC-CH
     }
     await settle();
     expect(flagged(store)).toBe(false);
+  });
+
+  // Review 1 of #322.
+  const user = (id: string, created: number): Message => ({
+    kind: 'user',
+    id,
+    text: 'go',
+    time: { created },
+  });
+  /** A record of the task `msg_u1` that says a commit took it back, with or without its source. */
+  const droppedRecord = (withSource: boolean): Json => ({
+    'vscodeExt.review': {
+      turns: {},
+      tasks: {
+        msg_u1: {
+          at: 1,
+          dropped: true,
+          ...(withSource ? { subagents: [{ session: 'ses_c00', from: 'msg_c00' }] } : {}),
+        },
+      },
+    },
+  });
+
+  it('a deleted subagent and a descendant that is no source on a path the root changed too: that row stays dimmed, nothing writes its state under the root while staged (M2)', async () => {
+    const env = setup();
+    const { store, review, summary, accepted } = env;
+    store.turns.set('ses_a', [indexed('msg_u1', 100, ['a.ts'])]);
+    review.set('ses_a', 'msg_u1', [change('a.ts')]);
+    subagent(store, 'ses_o1', [indexed('msg_o1', 105, ['a.ts', 'o.ts'], { synthetic: true })]);
+    subagent(store, 'ses_d1', [indexed('msg_d1', 106, ['a.ts', 'd.ts'])]);
+    review.set('ses_d1', 'msg_d1', [change('a.ts'), change('d.ts')]);
+    summary.ended('ses_a', 100);
+    await settle();
+    store.records.delete('ses_d1');
+    store.emit(['ses_d1']);
+    stage(store);
+    await settle();
+    const result = view(summary);
+    expect(result.files.map((file) => [file.path, file.state, file.sources])).toEqual([
+      ['a.ts', 'unreviewed', [{}, { child: 'ses_d1', name: 'explore', deleted: true }]],
+    ]);
+    // Only o.ts and d.ts are the subagents' alone.
+    expect(result.unresolved).toBe(2);
+    expect(await summary.rowRefs('ses_a', 'msg_u1', 'a.ts')).toEqual([]);
+    await summary.acceptAll('ses_a', 'msg_u1');
+    expect(accepted.at(-1)).toEqual([
+      { turn: 'msg_u1', path: 'o.ts' },
+      { turn: 'msg_u1', path: 'd.ts' },
+    ]);
+    await settle();
+    expect(flagged(store)).toBe(false);
+    // Undo revert: the root's own change of a.ts is still open.
+    undo(store);
+    await settle();
+    expect(view(summary).files[0]).toMatchObject({ path: 'a.ts', state: 'unreviewed' });
+    expect(flagged(store)).toBe(true);
+  });
+
+  it('a nested source and a file only a subagent changed: reviewable while staged, each change in its own session', async () => {
+    const env = setup();
+    const { store, review, summary, accepted } = env;
+    store.turns.set('ses_a', [indexed('msg_u1', 100, ['a.ts'])]);
+    review.set('ses_a', 'msg_u1', [change('a.ts')]);
+    subagent(store, 'ses_c00', [indexed('msg_c00', 101, ['b.ts'])]);
+    subagent(store, 'ses_g00', [indexed('msg_g00', 102, ['g.ts'])], 'ses_c00');
+    review.set('ses_c00', 'msg_c00', [change('b.ts')]);
+    review.set('ses_g00', 'msg_g00', [change('g.ts')]);
+    summary.ended('ses_a', 100);
+    await settle();
+    stage(store);
+    await settle();
+    expect(view(summary).unresolved).toBe(2);
+    expect(await summary.rowRefs('ses_a', 'msg_u1', 'g.ts', { listedOnly: true })).toEqual([
+      { session: 'ses_g00', turn: 'msg_g00', path: 'g.ts', reverted: true },
+    ]);
+    expect(await summary.rowRefs('ses_a', 'msg_u1', 'a.ts', { listedOnly: true })).toEqual([]);
+    await summary.acceptAll('ses_a', 'msg_u1');
+    expect(accepted.at(-1)).toEqual([
+      { session: 'ses_c00', turn: 'msg_c00', path: 'b.ts' },
+      { session: 'ses_g00', turn: 'msg_g00', path: 'g.ts' },
+    ]);
+    await settle();
+    expect(flagged(store)).toBe(false);
+  });
+
+  it('a commit: a source whose set OpenCode no longer has counts as resolved only once its turns are gone from the store (M3)', async () => {
+    const env = await ended(1);
+    const { store, review } = env;
+    stage(store);
+    await settle();
+    commit(env);
+    await settle();
+    expect(flagged(store)).toBe(true);
+    // Its range read answers 404 (a commit in its own chat to a turn inside it, or not final yet).
+    review.set('ses_c00', 'msg_c00', [], 'unavailable');
+    // Its messages not known, then its turn still there: open (over-mark).
+    for (const history of [[], [user('msg_c00', 101)]]) {
+      store.history.set('ses_c00', history);
+      store.emit(['ses_c00']);
+      review.emit('ses_c00', 'msg_c00');
+      await settle();
+      expect(flagged(store)).toBe(true);
+    }
+    store.history.set('ses_c00', [user('msg_b00', 99)]);
+    store.emit(['ses_c00']);
+    review.emit('ses_c00', 'msg_c00');
+    await settle();
+    expect(flagged(store)).toBe(false);
+  });
+
+  it('a `dropped` record whose root turns are still in the store reads as a live task; it counts once they are gone (M4)', async () => {
+    const env = setup({ metadata: droppedRecord(true) });
+    const { store, review, summary } = env;
+    store.history.set('ses_a', [user('msg_u1', 100)]);
+    subagent(store, 'ses_c00', [indexed('msg_c00', 101, ['b0.ts'])]);
+    review.set('ses_a', 'msg_u1', [change('a.ts')]);
+    review.set('ses_c00', 'msg_c00', [change('b0.ts')]);
+    summary.refreshAll();
+    await settle();
+    expect(summary.tasksOf('ses_a')[0]?.dropped).toBeUndefined();
+    expect(view(summary).files.map((file) => file.path)).toEqual(['a.ts', 'b0.ts']);
+    expect(view(summary).unresolved).toBe(2);
+    await accept(env, 'ses_c00', 'msg_c00', ['b0.ts']);
+    review.emit('ses_c00', 'msg_c00');
+    await settle();
+    // The root's own change still counts: no `done`.
+    expect(flagged(store)).toBe(true);
+    expect(tasks(store).msg_u1?.done).toBeUndefined();
+    // The store holds the root's messages, none of the task's (a commit): `dropped` counts.
+    store.history.set('ses_a', [user('msg_u0', 50)]);
+    store.emit(['ses_a']);
+    await settle();
+    expect(summary.tasksOf('ses_a')[0]?.dropped).toBe(true);
+    expect(flagged(store)).toBe(false);
+    expect(tasks(store).msg_u1?.done).toBe(true);
+  });
+
+  it('a `dropped` record with no source: no flag and never `done` (M4)', async () => {
+    const env = setup({ metadata: droppedRecord(false) });
+    const { store, summary } = env;
+    store.history.set('ses_a', [user('msg_u0', 50)]);
+    summary.refreshAll();
+    await settle();
+    expect(summary.tasksOf('ses_a')[0]?.dropped).toBe(true);
+    expect(flagged(store)).toBe(false);
+    expect(tasks(store).msg_u1?.done).toBeUndefined();
+  });
+
+  it('a reload after the commit: the flag stays, no read for it; a change in the subagent’s chat reads its set, and its states clear the flag', async () => {
+    const first = await ended(1);
+    stage(first.store);
+    await settle();
+    commit(first);
+    await settle();
+    const metadata = first.store.metadata('ses_a');
+    const children = [...first.store.records.values()].filter((one) => one.id !== 'ses_a');
+    first.summary.dispose();
+    const env = setup({ metadata });
+    const { store, review, summary } = env;
+    for (const child of children) store.records.set(child.id, child);
+    // The store holds the root's messages before the task: the task's are gone.
+    store.history.set('ses_a', [user('msg_u0', 50)]);
+    const listed = vi.spyOn(review, 'listed');
+    summary.refreshAll();
+    await settle();
+    expect(flagged(store)).toBe(true);
+    expect(listed).not.toHaveBeenCalled();
+    review.emit('ses_c00', 'msg_c00');
+    await settle();
+    expect(listed).toHaveBeenCalledWith('ses_c00', 'msg_c00');
+    review.set('ses_c00', 'msg_c00', [change('a.ts'), change('b0.ts')]);
+    await accept(env, 'ses_c00', 'msg_c00', ['a.ts', 'b0.ts']);
+    review.emit('ses_c00', 'msg_c00');
+    await settle();
+    expect(flagged(store)).toBe(false);
+  });
+
+  it(`a commit with ${String(MAX_TASK_SUBAGENTS)} sources not cached reads at most ${String(MAX_DROP_READS)} of them (N3)`, async () => {
+    const first = await ended(MAX_TASK_SUBAGENTS);
+    const metadata = first.store.metadata('ses_a');
+    const children = [...first.store.records.values()].filter((one) => one.id !== 'ses_a');
+    first.summary.dispose();
+    const env = setup({ metadata });
+    const { store, review } = env;
+    for (const child of children) store.records.set(child.id, child);
+    const listed = vi.spyOn(review, 'listed');
+    stage(store);
+    await settle();
+    listed.mockClear();
+    commit(env);
+    await settle();
+    expect(listed.mock.calls.filter(([id]) => id !== 'ses_a')).toHaveLength(MAX_DROP_READS);
+    expect(tasks(store).msg_u1?.subagents).toHaveLength(MAX_TASK_SUBAGENTS);
+    expect(flagged(store)).toBe(true);
   });
 });

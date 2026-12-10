@@ -1243,4 +1243,18 @@ describe('the subagent sources of a task record (#303, review 1 M8, M9, N5)', ()
       subagents: sources(1),
     });
   });
+
+  it('#322 (review 1 M7): two windows commit at once: one finds the task resolved, the other keeps it `dropped`; either order writes no `done`', () => {
+    const dropped = { at: 1, dropped: true as const, subagents: sources(1) };
+    // The resolved one first: the record goes, the `dropped` write brings it back (over-mark).
+    const gone = withStates(record(sources(1)), new Map(), 1, new Map([['u1', null]]));
+    expect(read(gone ?? {})).toBeUndefined();
+    const back = withStates(gone ?? {}, new Map(), 1, new Map([['u1', dropped]]));
+    expect(read(back ?? {})).toEqual(dropped);
+    // The `dropped` one first: the resolved one's write takes the record.
+    const first = withStates(record(sources(1)), new Map(), 1, new Map([['u1', dropped]]));
+    expect(read(first ?? {})).toEqual(dropped);
+    const after = withStates(first ?? {}, new Map(), 1, new Map([['u1', null]]));
+    expect(read(after ?? {})).toBeUndefined();
+  });
 });

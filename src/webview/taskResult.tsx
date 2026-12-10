@@ -40,9 +40,20 @@ export const TASK_OF = new WeakMap<Element, { turn: string; to?: string }>();
 const taskArgs = (task: ViewTaskResult): { turn: string; to?: string } =>
   task.to === undefined ? { turn: task.from } : { turn: task.from, to: task.to };
 
-/** Whether a row names a subagent's change: its own, a deleted one's, "N more" (issue 322). */
-const bySubagent = (sources: readonly ViewChangeSource[] | undefined): boolean =>
-  sources?.some((source) => source.child !== undefined || source.more !== undefined) === true;
+/**
+ * Whether a row names a subagent's change apart from the main session's (issue 322): a subagent's
+ * own; a deleted one's or "N more" (states under the main session) only where the main session did
+ * not change the file too, as they share its state, which the revert took back (review 1, M2).
+ */
+const bySubagent = (sources: readonly ViewChangeSource[] | undefined): boolean => {
+  if (!sources) return false;
+  const main = sources.some((source) => source.child === undefined && source.more === undefined);
+  return sources.some(
+    (source) =>
+      (source.child !== undefined && source.deleted !== true) ||
+      (!main && (source.deleted === true || source.more !== undefined)),
+  );
+};
 
 /**
  * Whether a row offers review (issue 322): not in a reverted task, except a row a subagent changed
