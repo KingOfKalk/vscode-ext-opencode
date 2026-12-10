@@ -197,15 +197,15 @@ test.describe('the toolbar with every control fits in every width (#229)', () =>
                     // of the agent's text.
                     agentIcon: grants > 0 && (state === 'working' || agents > 0) && width < 561,
                     // The pill: its number at every width. Its icon only (agents.css, measured here) with the grants,
-                    // below 23em of the input box (320 px), from 34em to 41em (481 to 550 px, where the pickers' texts
-                    // are back) and, with Queue, from 52em to 57em (715 to 780 px, where its text is back).
+                    // below 23em of the input box (320 px), above 480 px and below 41em (481 to 570 px, where the pickers' texts
+                    // are back) and, with Queue, above 720 px and below 57em (721 to 780 px, where its text is back).
                     pill:
                       agents === 0
                         ? 'none'
                         : grants > 0 ||
                             width < 338 ||
-                            (width >= 481 && width < 572) ||
-                            (state === 'working' && width >= 715 && width < 780)
+                            (width > 480 && width < 572) ||
+                            (state === 'working' && width > 720 && width < 780)
                           ? 'icon'
                           : 'number',
                   },

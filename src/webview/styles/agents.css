@@ -44,9 +44,9 @@
  * those of the input box at 13px, 1em is 13px):
  * - with the session grants below 74em,
  * - below 23em (a window of 320 px: the toolbar has 28 px to spare and the number needs more),
- * - from 34em to 41em (a window of 481 to 550 px: the pickers' texts come back above 480 px),
- * - from 52em to 57em with Queue (a window of 721 to 770 px: Queue and Stop show their texts again
- *   above 720 px).
+ * - above 480 px of the window and below 41em (481 to 570 px: the pickers' texts come back above 480 px),
+ * - above 720 px of the window and below 57em, with Queue (721 to 780 px: Queue and Stop show their
+ *   texts again above 720 px).
  */
 .oc-agents-words {
   display: none;
@@ -76,7 +76,7 @@
   }
 }
 
-@container oc-box ((width < 23em) or (34em <= width < 41em)) {
+@container oc-box (width < 23em) {
   .oc-agents-short {
     display: none;
   }
@@ -86,13 +86,29 @@
   }
 }
 
-@container oc-box (52em <= width < 57em) {
-  .oc-input-toolbar:has([data-oc-id='chat.queue-button']) .oc-agents-short {
-    display: none;
-  }
+/* The pickers' texts are back above 480 px of the window (tokens.css). */
+@media (width > 480px) {
+  @container oc-box (width < 41em) {
+    .oc-agents-short {
+      display: none;
+    }
 
-  .oc-input-toolbar:has([data-oc-id='chat.queue-button']) .oc-agents-pill:has(.oc-agents-bell) .oc-agents-icon {
-    display: none;
+    .oc-agents-pill:has(.oc-agents-bell) .oc-agents-icon {
+      display: none;
+    }
+  }
+}
+
+/* The text of Queue and Stop is back above 720 px of the window (tokens.css). */
+@media (width > 720px) {
+  @container oc-box (width < 57em) {
+    .oc-input-toolbar:has(.oc-queue-button) .oc-agents-short {
+      display: none;
+    }
+
+    .oc-input-toolbar:has(.oc-queue-button) .oc-agents-pill:has(.oc-agents-bell) .oc-agents-icon {
+      display: none;
+    }
   }
 }
 
