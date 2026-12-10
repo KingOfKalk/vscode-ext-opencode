@@ -3012,6 +3012,104 @@ describe('a task file resolves only when every turn that changed it has a state 
       expect(fallback.task('n.ts')).toBe('accepted');
     });
 
+    describe('Undo of a task Discard (the real states, #293)', () => {
+      const entries = (
+        env: Awaited<ReturnType<typeof rangeOf>>,
+        before: readonly { turn: string; state: 'unreviewed' | 'accepted' | 'discarded' }[],
+      ) => before.map(({ turn, state }) => ({ turn, path: 'p.ts', state }));
+
+      it('Accept, Discard, then the restore of `accepted`: the task row and both turns say accepted again', async () => {
+        const env = await rangeOf(both);
+        await env.accept(['p.ts']);
+        await env.discard(['p.ts']);
+        expect(env.task('p.ts')).toBe('discarded');
+        // Without `restore` the Accept leaves a discarded alone (B1 of review 1).
+        await env.accept(['p.ts']);
+        expect(env.task('p.ts')).toBe('discarded');
+        await env.review.setStates('ses_a', env.key, new Map([['p.ts', 'accepted']]), {
+          restore: true,
+        });
+        expect(env.task('p.ts')).toBe('accepted');
+        expect(env.review.statesOf('ses_a', id(1))('p.ts')).toBe('accepted');
+        expect(env.review.statesOf('ses_a', id(2))('p.ts')).toBe('accepted');
+      });
+
+      it('M1: U1 accepted on its row, U2 not: the states before are one per turn and the task; the restore puts exactly those back', async () => {
+        const env = await rangeOf(both);
+        await env.row(id(1), ['p.ts']);
+        const before = env.review.statesBefore('ses_a', env.key, 'p.ts');
+        expect(before).toEqual([
+          { turn: env.key, state: 'unreviewed' },
+          { turn: id(1), state: 'accepted' },
+          { turn: id(2), state: 'unreviewed' },
+        ]);
+        await env.discard(['p.ts']);
+        expect(env.task('p.ts')).toBe('discarded');
+        await env.review.restoreStates('ses_a', entries(env, before));
+        expect(env.review.statesOf('ses_a', id(1))('p.ts')).toBe('accepted');
+        expect(env.review.statesOf('ses_a', id(2))('p.ts')).toBe('unreviewed');
+        expect(env.task('p.ts')).toBe('unreviewed');
+      });
+
+      it('a task Accepted before the Discard: the states before include the task-level one; one turn, an unlisted path and a path no turn lists', async () => {
+        const env = await rangeOf(both, ['u.ts']);
+        await env.accept(['p.ts']);
+        expect(env.review.statesBefore('ses_a', env.key, 'p.ts')).toEqual([
+          { turn: env.key, state: 'accepted' },
+          { turn: id(1), state: 'accepted' },
+          { turn: id(2), state: 'accepted' },
+        ]);
+        // A turn's own row: its state alone.
+        expect(env.review.statesBefore('ses_a', id(1), 'p.ts')).toEqual([
+          { turn: id(1), state: 'accepted' },
+        ]);
+        // An unlisted path and one no turn lists go to `from` alone.
+        expect(env.review.statesBefore('ses_a', env.key, 'u.ts')).toEqual([
+          { turn: env.key, state: 'unreviewed' },
+          { turn: id(1), state: 'unreviewed' },
+        ]);
+      });
+
+      it('0 and 1 entries: nothing written for none, one entry for one', async () => {
+        const env = await rangeOf(both);
+        env.set.mockClear();
+        await env.review.restoreStates('ses_a', []);
+        expect(env.set).not.toHaveBeenCalled();
+        await env.review.restoreStates('ses_a', [{ turn: id(1), path: 'p.ts', state: 'accepted' }]);
+        expect(env.written()).toEqual([id(1)]);
+      });
+    });
+
+    it('N2: resolvesTask is true only where the entry resolves a row that was open: not one already accepted by the task, not one a turn discarded', async () => {
+      const env = await rangeOf(three, [], true, { known: ends });
+      expect(env.review.resolvesTask('ses_a', env.key, id(1), 'p.ts')).toBe(false);
+      await env.accept(['p.ts']);
+      await env.begin(id(2));
+      // The task row is accepted already (the task-level state): nothing left to resolve.
+      expect(env.task('p.ts')).toBe('accepted');
+      expect(env.review.resolvesTask('ses_a', env.key, id(2), 'p.ts')).toBe(false);
+      // A path only one turn lists: that turn resolves it while open.
+      const one = await rangeOf([
+        [id(1), ['a.ts']],
+        [id(2), ['b.ts']],
+      ]);
+      expect(one.review.resolvesTask('ses_a', one.key, id(1), 'a.ts')).toBe(true);
+      await one.row(id(1), ['a.ts']);
+      expect(one.review.resolvesTask('ses_a', one.key, id(1), 'a.ts')).toBe(false);
+    });
+
+    it("M2: a task whose last user turn changes reads by its turns: the old range's task-level state no longer counts (pinned)", async () => {
+      const env = await rangeOf(three, [], true, { known: ends });
+      await env.accept(['p.ts']);
+      await env.begin(id(2));
+      expect(env.task('p.ts')).toBe('accepted');
+      // The same task, now ending at the middle turn: its own key, no task-level state.
+      const merged = `${id(1)}\u0001${id(2)}`;
+      expect(env.review.statesOf('ses_a', merged)('p.ts')).toBe('unreviewed');
+      // The turn U2 has no state of its own, as it was unknown at the task Accept.
+      expect(env.review.statesOf('ses_a', id(1))('p.ts')).toBe('accepted');
+    });
+
     it('a task Accept of 0 and 1 paths: no task-level entry, one entry', async () => {
       const env = await rangeOf(both);
       env.set.mockClear();
@@ -3070,14 +3168,16 @@ describe('a task file resolves only when every turn that changed it has a state 
       expect(env.review.resolvesTask('ses_a', env.key, id(2), 'p.ts')).toBe(false);
     });
 
-    it('a turn with no entry and none the index knows: the entry still counts at the time now', async () => {
+    it('a turn with no entry that the index does not know (the `at` falls back to now): it counts as a turn of the range, resolves nothing that is open', async () => {
       const env = await rangeOf(both);
-      // `msg_t001b` lies in the range but the manager has no record of it: the added state is a
-      // turn of the range that left the index and the cache (R2-4), and the others still lack theirs.
+      // `msg_t001b` lies in the range but the manager has no record of it: its entry is a turn of
+      // the range that left the index and the cache (R2-4); U1 and U2 still lack theirs.
       expect(env.review.resolvesTask('ses_a', env.key, 'msg_t001b', 'p.ts')).toBe(false);
       await env.row(id(1), ['p.ts']);
-      await env.row(id(2), ['p.ts']);
-      expect(env.review.resolvesTask('ses_a', env.key, 'msg_t001b', 'p.ts')).toBe(true);
+      // One turn still open: the unknown one does not resolve it either.
+      expect(env.review.resolvesTask('ses_a', env.key, 'msg_t001b', 'p.ts')).toBe(false);
+      // The last open turn resolves it.
+      expect(env.review.resolvesTask('ses_a', env.key, id(2), 'p.ts')).toBe(true);
     });
 
     it('writes nothing and leaves the states as they were', async () => {

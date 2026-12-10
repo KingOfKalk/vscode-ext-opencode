@@ -667,6 +667,55 @@ describe('task-level states under `ranges` (SPEC-CHG-06, #293)', () => {
     expect(reviewOf(text).ranges).toEqual({});
   });
 
+  describe('many ranges (the oldest go first, a written one stays; 0, 1, n and the cap)', () => {
+    const range = (i: number) =>
+      `msg_a${String(i).padStart(3, '0')}\u0001msg_b${String(i).padStart(3, '0')}`;
+    const entries = (count: number, prefix: string): [string, ReviewState][] =>
+      paths(count, prefix).map((p) => [p, 'accepted']);
+
+    it('100 ranges of 30 paths, written one by one: the newest 66 stay (1,980 entries), the oldest 34 went whole', () => {
+      let metadata: Json = {};
+      for (let i = 0; i < 100; i++) {
+        metadata =
+          withStates(metadata, new Map([[range(i), turn(i + 1, entries(30, 'f'))]])) ?? metadata;
+      }
+      const kept = Object.keys(reviewOf(metadata).ranges).sort();
+      expect(kept).toEqual(Array.from({ length: 66 }, (_, i) => range(i + 34)));
+      for (const key of kept) {
+        expect(Object.keys(reviewOf(metadata).ranges[key]?.files ?? {})).toHaveLength(30);
+      }
+    });
+
+    it('0 and 1 ranges at the cap: kept; exactly 2,000 in two ranges: both kept; one path more: the older goes whole', () => {
+      expect(Object.keys(reviewOf(withStates({}, new Map())).ranges)).toEqual([]);
+      const one = withStates({}, new Map([[range(1), turn(1, entries(2000, 'a'))]]));
+      expect(Object.keys(reviewOf(one).ranges)).toEqual([range(1)]);
+      const two = withStates(
+        {},
+        new Map([
+          [range(1), turn(1, entries(1000, 'a'))],
+          [range(2), turn(2, entries(1000, 'b'))],
+        ]),
+      );
+      expect(Object.keys(reviewOf(two).ranges).sort()).toEqual([range(1), range(2)]);
+      const three = withStates(two ?? {}, new Map([[range(3), turn(3, entries(1, 'c'))]]));
+      expect(Object.keys(reviewOf(three).ranges).sort()).toEqual([range(2), range(3)]);
+    });
+
+    it('a range of the write at hand stays even when it is the oldest; the others go', () => {
+      const first = withStates(
+        {},
+        new Map([
+          [range(5), turn(50, entries(1500, 'a'))],
+          [range(6), turn(60, entries(400, 'b'))],
+        ]),
+      );
+      // Written now with `at` older than both: it stays, and the room comes from the others, oldest first.
+      const next = withStates(first ?? {}, new Map([[range(1), turn(1, entries(1000, 'c'))]]));
+      expect(Object.keys(reviewOf(next).ranges).sort()).toEqual([range(1), range(6)]);
+    });
+  });
+
   it('ReviewStates.set on a task key writes `ranges`, in the same write as the turns', async () => {
     let metadata: Json = {};
     const writes: Json[] = [];

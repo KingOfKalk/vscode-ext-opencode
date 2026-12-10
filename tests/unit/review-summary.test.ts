@@ -184,7 +184,11 @@ function fakeReview(store: FakeStore) {
         [turn]: { at: 1, files: { ...review.turns[turn]?.files, [path]: 'accepted' as const } },
       },
     };
-    return statesOf(sessionID, key, added)(path) !== 'unreviewed';
+    // As the manager's: a row that was open and that the entry accepts.
+    return (
+      statesOf(sessionID, key, review)(path) === 'unreviewed' &&
+      statesOf(sessionID, key, added)(path) === 'accepted'
+    );
   };
   /** The views that may read (`viewChanges`): a view sent again must not (review 1, I2). */
   const viewReads: string[] = [];
