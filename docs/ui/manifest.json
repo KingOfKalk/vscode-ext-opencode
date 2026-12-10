@@ -1438,11 +1438,37 @@
       ]
     },
     "activity.png": {
-      "state": "only subagents work",
+      "state": "the session reads a file",
       "ids": [
         "chat.activity",
         "chat.activity-dot",
         "chat.activity-text",
+        "chat.context-add",
+        "chat.context-add-icon",
+        "chat.input",
+        "chat.input-area",
+        "chat.input-controls",
+        "chat.input-row",
+        "chat.input-status",
+        "chat.input-toolbar",
+        "chat.key-hint",
+        "chat.queue-button",
+        "chat.queue-button-icon",
+        "chat.queue-button-text",
+        "chat.stop",
+        "chat.stop-icon",
+        "chat.stop-text"
+      ]
+    },
+    "agents-pill.png": {
+      "state": "three subagents work, one waits for the user; the pill before the usage",
+      "ids": [
+        "chat.agents",
+        "chat.agents-bell-icon",
+        "chat.agents-button",
+        "chat.agents-count",
+        "chat.agents-icon",
+        "chat.agents-text",
         "chat.context-add",
         "chat.context-add-icon",
         "chat.input",
@@ -1457,7 +1483,87 @@
         "chat.send-text",
         "chat.stop",
         "chat.stop-icon",
-        "chat.stop-text"
+        "chat.stop-text",
+        "chat.usage",
+        "chat.usage-context",
+        "chat.usage-context-label",
+        "chat.usage-context-value",
+        "chat.usage-cost",
+        "chat.usage-detail",
+        "chat.usage-separator",
+        "chat.usage-slot",
+        "chat.usage-tokens"
+      ]
+    },
+    "agents-pill-short.png": {
+      "state": "the same in a medium window: the icon and the number",
+      "ids": [
+        "chat.agents",
+        "chat.agents-bell-icon",
+        "chat.agents-button",
+        "chat.agents-count",
+        "chat.agents-icon",
+        "chat.agents-text",
+        "chat.context-add",
+        "chat.context-add-icon",
+        "chat.input",
+        "chat.input-area",
+        "chat.input-controls",
+        "chat.input-row",
+        "chat.input-status",
+        "chat.input-toolbar",
+        "chat.key-hint",
+        "chat.send",
+        "chat.send-icon",
+        "chat.send-text",
+        "chat.stop",
+        "chat.stop-icon",
+        "chat.stop-text",
+        "chat.usage",
+        "chat.usage-context",
+        "chat.usage-context-label",
+        "chat.usage-context-value",
+        "chat.usage-cost",
+        "chat.usage-detail",
+        "chat.usage-separator",
+        "chat.usage-slot",
+        "chat.usage-tokens"
+      ]
+    },
+    "agents-list.png": {
+      "state": "the list of the running subagents open: three levels, one waits, a long task, and 3 more",
+      "ids": [
+        "chat.agents",
+        "chat.agents-bell-icon",
+        "chat.agents-button",
+        "chat.agents-icon",
+        "chat.agents-list",
+        "chat.agents-more",
+        "chat.agents-option",
+        "chat.agents-option-agent",
+        "chat.agents-option-icon",
+        "chat.agents-option-level",
+        "chat.agents-option-meta",
+        "chat.agents-option-row",
+        "chat.agents-option-status",
+        "chat.agents-option-task",
+        "chat.agents-option-text",
+        "chat.agents-option-time",
+        "chat.app",
+        "chat.input-row",
+        "chat.input-status",
+        "chat.input-toolbar"
+      ]
+    },
+    "agents-list-empty.png": {
+      "state": "the list open after every subagent ended: the note, no choice",
+      "ids": [
+        "chat.agents",
+        "chat.agents-button",
+        "chat.agents-empty",
+        "chat.agents-list",
+        "chat.app",
+        "chat.input-toolbar"
       ]
     },
     "compacting.png": {
@@ -1580,6 +1686,7 @@
         "chat.usage-cost",
         "chat.usage-detail",
         "chat.usage-separator",
+        "chat.usage-slot",
         "chat.usage-tokens"
       ]
     },

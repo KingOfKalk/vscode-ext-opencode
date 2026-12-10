@@ -60,11 +60,20 @@ export function escapeMarkdown(text: string): string {
   return text.replace(/[\\`*_{}[\]()#+\-.!|<>~&]/g, '\\$&');
 }
 
-/** The counts in words for screen readers: "3 open, 1 working, 2 waiting for you, 1 subagent running". */
+/** The counts in words for screen readers: "3 open, 1 working, 2 are waiting for you, 1 subagent running". */
 function countsLabel(summary: StatusSummary, t: Translate, language: string): string {
   const parts = [t('{0} open', summary.open)];
   if (summary.working > 0) parts.push(t('{0} working', summary.working));
-  if (summary.waiting > 0) parts.push(t('{0} waiting for you', summary.waiting));
+  if (summary.waiting > 0) {
+    const count = summary.waiting;
+    parts.push(
+      plural(
+        count,
+        { one: t('{0} is waiting for you', count), other: t('{0} are waiting for you', count) },
+        language,
+      ),
+    );
+  }
   if (summary.subagents > 0) {
     const count = summary.subagents;
     parts.push(

@@ -17,6 +17,7 @@ import type {
   ViewPart,
   ViewPending,
   ViewProviderLogin,
+  ViewRunningAgent,
   ViewSession,
   ViewSlashCommand,
   ViewSubagentBlock,
@@ -3131,8 +3132,10 @@ const toolbar: Fixture = {
         await expect(page.locator('[data-oc-id="chat.stop"]')).toHaveCount(1);
         await expect(page.locator('[data-oc-id="chat.queue-button"]')).toHaveCount(0);
         await expect(page.locator('[data-oc-id="chat.activity-stop"]')).toHaveCount(0);
-        await expect(page.locator('[data-oc-id="chat.activity-text"]')).toContainText(
-          subagents === 1 ? '1 subagent is working' : `${String(subagents)} subagents are working`,
+        // The pill of the input bar says it (issue 301), not the activity row.
+        await expect(page.locator('[data-oc-id="chat.activity"]')).toHaveCount(0);
+        await expect(page.locator('[data-oc-id="chat.agents-text"]')).toHaveText(
+          subagents === 1 ? '1 agent' : `${subagents > 999 ? '999+' : String(subagents)} agents`,
         );
       },
     })),
@@ -4833,6 +4836,195 @@ const subagentBlockFixture: Fixture = {
   ],
 };
 
+/** A running subagent of the list (what the host sends, `ViewRunningAgent`). */
+const agentRow = (index: number, extra: Partial<ViewRunningAgent> = {}): ViewRunningAgent => ({
+  id: `ses_agent${String(index)}`,
+  agent: 'explore',
+  task: `Look into part ${String(index)} of the build`,
+  status: 'working',
+  level: 1,
+  ...extra,
+});
+
+/** `count` running subagents, the first `shown` of them in the list (the host sends at most 200). */
+const runningOf = (count: number, shown = count, waiting = 0): Partial<ViewSession> => ({
+  subagents: count,
+  runningAgents: {
+    rows: Array.from({ length: shown }, (_, index) =>
+      agentRow(index, {
+        level: (index % 3) + 1,
+        status: index < waiting ? 'waiting' : 'working',
+      }),
+    ),
+    ...(count > shown ? { more: count - shown } : {}),
+    ...(waiting > 0 ? { waiting } : {}),
+  },
+});
+
+/** The words of a task of exactly 300 characters, and an agent name of 100 characters in one word. */
+const LONG_TASK =
+  `${'Read every file of the package and write down what it does. '.repeat(6)}`.slice(0, 300);
+const LONG_AGENT = 'a'.repeat(100);
+
+const agentsPill = (page: Page) => page.locator('[data-oc-id="chat.agents-button"]');
+const agentsList = (page: Page) => page.locator('[data-oc-id="chat.agents-list"]');
+
+/**
+ * The "N agents" pill and the list of the running subagents (SPEC-SUB-04, issue 301): 1 and 3
+ * subagents with one that waits (the bell), the list open, live while one ends and while a new one
+ * starts, three levels, a task of 300 characters and an agent name of 100, 1,000 running ("999+
+ * agents", 200 rows and "and 800 more"), the keyboard only, none left while the list is open, and
+ * German. Every state keeps the toolbar whole (the grid runs it at 320 px, with every control).
+ */
+const agentsPillFixture: Fixture = {
+  name: 'agents-pill',
+  steps: [
+    {
+      label: 'one subagent works: "1 agent", no bell, Send and Stop beside the pill',
+      message: init({
+        session: toolbarSession(runningOf(1)),
+        messages: [user('msg_1', 'Check the build')],
+      }),
+      act: expectToolbarAndStop,
+      shows: async (page) => {
+        await expect(page.locator('[data-oc-id="chat.agents-text"]')).toHaveText('1 agent');
+        await expect(page.locator('[data-oc-id="chat.agents-bell-icon"]')).toHaveCount(0);
+        await expect(page.locator('[data-oc-id="chat.activity"]')).toHaveCount(0);
+      },
+    },
+    {
+      label: 'three subagents, one waits for you: the bell and "1 is waiting for you" in its name',
+      message: patch({ session: toolbarSession(runningOf(3, 3, 1)) }),
+      act: expectToolbarAndStop,
+      shows: async (page) => {
+        await expect(agentsPill(page)).toHaveAccessibleName('3 agents, 1 is waiting for you');
+        await expect(page.locator('[data-oc-id="chat.agents-bell-icon"]')).toBeVisible();
+      },
+    },
+    {
+      label: 'the list open: three rows at three levels, the pill expanded, the list has the focus',
+      act: async (page) => {
+        await agentsPill(page).click();
+        await expect(agentsList(page)).toBeFocused();
+        await expectInWindow(page, 'chat.agents-list');
+      },
+      shows: async (page) => {
+        await expect(agentsPill(page)).toHaveAttribute('aria-expanded', 'true');
+        await expect(page.getByRole('option')).toHaveCount(3);
+        await expect(page.locator('[data-oc-id="chat.agents-option-icon"]')).toHaveCount(3);
+        await expect(page.getByRole('option').first()).toHaveAttribute('data-oc-state', 'active');
+      },
+    },
+    {
+      label: 'a subagent ends while the list is open: it leaves the list, the list keeps the focus',
+      message: patch({ session: toolbarSession(runningOf(2, 2)) }),
+      act: async (page) => {
+        await expect(page.getByRole('option')).toHaveCount(2);
+        await expect(agentsList(page)).toBeFocused();
+        await expectInWindow(page, 'chat.agents-list');
+      },
+      shows: async (page) => {
+        await expect(page.getByRole('option')).toHaveCount(2);
+        await expect(page.locator('[data-oc-id="chat.agents-text"]')).toHaveText('2 agents');
+      },
+    },
+    {
+      label: 'a new one starts while it is open, with a task of 300 characters and a name of 100',
+      message: patch({
+        session: toolbarSession({
+          subagents: 3,
+          runningAgents: {
+            rows: [
+              agentRow(0, { since: Date.now() - 67_000 }),
+              agentRow(1, { level: 2, agent: LONG_AGENT, task: LONG_TASK }),
+              agentRow(2, { level: 3, status: 'waiting' }),
+            ],
+            waiting: 1,
+          },
+        }),
+      }),
+      act: async (page) => {
+        await expect(page.getByRole('option')).toHaveCount(3);
+        await expectInWindow(page, 'chat.agents-list');
+      },
+      shows: async (page) => {
+        await expect(page.locator('[data-oc-id="chat.agents-option-time"]')).toBeVisible();
+        await expect(page.locator('[data-oc-id="chat.agents-option-level"]')).toHaveCount(2);
+        await expect(page.locator('[data-oc-id="chat.agents-option-task"]').nth(1)).toBeVisible();
+      },
+    },
+    {
+      label:
+        'the keyboard only: End moves to the last row, Escape closes, the focus is on the pill',
+      act: async (page) => {
+        await page.keyboard.press('End');
+        await expect(page.getByRole('option').last()).toHaveAttribute('data-oc-state', 'active');
+        await page.keyboard.press('Escape');
+        await expect(agentsList(page)).toHaveCount(0);
+        await expect(agentsPill(page)).toBeFocused();
+      },
+      shows: async (page) => {
+        await expect(agentsPill(page)).toHaveAttribute('aria-expanded', 'false');
+      },
+    },
+    {
+      label: '1,000 subagents: "999+ agents", the list holds 200 rows and "and 800 more"',
+      message: patch({ session: toolbarSession(runningOf(1000, 200, 3)) }),
+      act: async (page) => {
+        await expectToolbarAndStop(page);
+        await page.keyboard.press('Enter');
+        await expect(agentsList(page)).toBeFocused();
+        await expect(page.getByRole('option')).toHaveCount(201);
+        await page.keyboard.press('End');
+        await expectInWindow(page, 'chat.agents-list');
+      },
+      shows: async (page) => {
+        await expect(page.locator('[data-oc-id="chat.agents-text"]')).toHaveText('999+ agents');
+        await expect(page.locator('[data-oc-id="chat.agents-more"]')).toBeVisible();
+        await expect(page.locator('[data-oc-id="chat.agents-more"]')).toHaveText('and 800 more');
+      },
+    },
+    {
+      label:
+        'all end while the list is open: "No subagents are working", Escape goes to the input box',
+      message: patch({ session: toolbarSession({ subagents: 0, runningAgents: undefined }) }),
+      act: async (page) => {
+        await expect(page.locator('[data-oc-id="chat.agents-empty"]')).toHaveText(
+          'No subagents are working',
+        );
+        await expectInWindow(page, 'chat.agents-list');
+        await page.keyboard.press('Escape');
+        await expect(agentsList(page)).toHaveCount(0);
+        await expect(page.locator('[data-oc-id="chat.agents"]')).toHaveCount(0);
+        await expect(page.locator('[data-oc-id="chat.input"]')).toBeFocused();
+      },
+      shows: async (page) => {
+        await expect(page.locator('[data-oc-id="chat.agents"]')).toHaveCount(0);
+        await expect(page.locator('[data-oc-id="chat.stop"]')).toHaveCount(0);
+      },
+    },
+    {
+      label: 'in German: "2 Agenten", the list open',
+      message: init({
+        language: 'de',
+        strings: deStrings,
+        session: toolbarSession({ ...runningOf(2, 2, 1), grants: 12 }),
+        messages: [user('msg_1', 'Hallo')],
+      }),
+      act: async (page) => {
+        await expectToolbarAndStop(page);
+        await agentsPill(page).click();
+        await expect(agentsList(page)).toBeFocused();
+        await expectInWindow(page, 'chat.agents-list');
+      },
+      shows: async (page) => {
+        await expect(page.locator('[data-oc-id="chat.agents-text"]')).toHaveText('2 Agenten');
+        await expect(page.getByRole('listbox')).toHaveAccessibleName(/Laufende Subagenten/);
+      },
+    },
+  ],
+};
+
 export const FIXTURES: Fixture[] = [
   turn,
   filePaths,
@@ -4867,4 +5059,5 @@ export const FIXTURES: Fixture[] = [
   subagentChat,
   childRequests,
   subagentBlockFixture,
+  agentsPillFixture,
 ];

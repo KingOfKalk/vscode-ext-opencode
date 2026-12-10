@@ -247,6 +247,8 @@ const PLACES: Place[] = [
   { id: 'chat.review-option-mark', left: { box: 'text' } },
   // The model list (SPEC-CFG-07, #204): its border on the edge column as the other lists', its
   // check marks, group headings and status line on the text column.
+  // The list of the running subagents (issue 301): its border on the edge column, as the other lists.
+  { id: 'chat.agents-list', left: { box: 'edge' } },
   { id: 'chat.model-popup', left: { box: 'edge' } },
   { id: 'chat.model-option-mark', left: { box: 'text' } },
   { id: 'chat.model-status', left: { content: 'text' } },
@@ -909,6 +911,13 @@ const CASES: Case[] = [
   fixture('toolbar-de', ['chat.input-toolbar', 'chat.input-row (stack)', 'chat.stop']),
   // The model list (#204): loading, groups, filtered, none, and 1,000 models.
   fixture('model-list', ['chat.model-popup', 'chat.model-option-mark', 'chat.model-status']),
+  // The pill and the list of the running subagents (issue 301): 1, 3, 1,000 running, German.
+  fixture('agents-pill', [
+    'chat.input-toolbar',
+    'chat.input-row (stack)',
+    'chat.stop',
+    'chat.agents-list',
+  ]),
   fixture('metrics', [
     'chat.metrics',
     'chat.answer-status',
@@ -981,6 +990,7 @@ const WIDE = [
   'the toolbar fixture',
   'the toolbar-de fixture',
   'the model-list fixture',
+  'the agents-pill fixture',
   // The lists of the pickers lie in a window of 320 px at every font size (#204).
   'the approval fixture',
   // The changes panel and its header button, icon only at 320 px (#254).

@@ -207,7 +207,8 @@
   "Permission request for {1}: {0}": "Permission request for {1}: {0}",
   "{0} open": "{0} open",
   "{0} working": "{0} working",
-  "{0} waiting for you": "{0} waiting for you",
+  "{0} is waiting for you": "{0} is waiting for you",
+  "{0} are waiting for you": "{0} are waiting for you",
   "{0} subagent running": "{0} subagent running",
   "{0} subagents running": "{0} subagents running",
   "Session": "Session",
@@ -854,5 +855,12 @@
   "Subagent {0}: {1}": "Subagent {0}: {1}",
   "Subagent: {0}": "Subagent: {0}",
   "Open the subagent’s chat for the whole result": "Open the subagent’s chat for the whole result",
-  "This call has no subagent chat to open.": "This call has no subagent chat to open."
+  "This call has no subagent chat to open.": "This call has no subagent chat to open.",
+  "{0} agent": "{0} agent",
+  "{0} agents": "{0} agents",
+  "Show the running subagents of this chat": "Show the running subagents of this chat",
+  "Running subagents": "Running subagents",
+  "No subagents are working": "No subagents are working",
+  "Level {0}": "Level {0}",
+  "Select a subagent to open": "Select a subagent to open"
 }

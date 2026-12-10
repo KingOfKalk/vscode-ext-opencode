@@ -210,13 +210,15 @@
 /*
  * The usage gives way before the pickers (#216, #229): it has no size of its own, only the room the
  * controls and Send leave (a basis of 0 that grows), so a picker keeps its value where the usage
- * can give room. It is a container of its own: what does not fit its room is not cut with "…" but
- * left out whole (metrics.css) - tokens and cost first, then the figure.
+ * can give room. The usage is a container of its own (agents.css): what does not fit its room is not
+ * cut with "…" but left out whole (metrics.css) - tokens and cost first, then the figure. The pill
+ * of the running subagents stands before it and keeps its size.
  */
 .oc-input-status {
   flex: 1 1 0;
   justify-content: flex-end;
-  container: oc-status / inline-size;
+  /* At least the pill (agents.css): the usage beside it is what gives way. */
+  min-width: min-content;
 }
 
 /* Send, Queue and Stop of the toolbar are never shrunk or wrapped (#216). */
