@@ -3061,6 +3061,36 @@ const toolbar: Fixture = {
       }),
     },
     {
+      label: 'the tree total of a session with subagents (#302): the same slot, split in the hover',
+      message: patch({
+        session: toolbarSession({
+          usage: {
+            tokens: { input: 940_000, output: 9900, reasoning: 0, cacheRead: 0, cacheWrite: 0 },
+            cost: 12.3456,
+            context: TOOLBAR_USAGE.context,
+            split: {
+              own: {
+                tokens: { input: 40_000, output: 9900, reasoning: 0, cacheRead: 0, cacheWrite: 0 },
+                cost: 0.0102,
+              },
+              subagents: {
+                count: 1000,
+                tokens: { input: 900_000, output: 0, reasoning: 0, cacheRead: 0, cacheWrite: 0 },
+                cost: 12.3354,
+              },
+            },
+          },
+        }),
+      }),
+      shows: async (page) => {
+        const usage = page.locator('[data-oc-id="chat.usage"]');
+        await expect(usage).toContainText('949.9k tokens');
+        await expect(usage).toHaveAttribute('title', /Subagents \(1,000\): 900,000 tokens/);
+        await expect(usage).toHaveAttribute('title', /This session: 49,900 tokens/);
+        await expect(page.locator('[data-oc-id="chat.usage-cost"]')).toHaveText('$12.3456');
+      },
+    },
+    {
       label: 'the session works, nothing queued: the hint, Queue and Stop',
       message: patch({ session: toolbarSession({ ...WORKING }) }),
       shows: async (page) => {

@@ -3922,6 +3922,132 @@ describe('ChatEditors', () => {
     });
   });
 
+  describe('the usage over the session tree is live (SPEC-CHAT-14, FR-CHAT-08, #302)', () => {
+    const usage = (id: string, cost: number, input: number) =>
+      store.applyEvent(
+        ev('session.usage.updated', {
+          sessionID: id,
+          cost,
+          tokens: { input, output: 0, reasoning: 0, cache: { read: 0, write: 0 } },
+        }),
+      );
+    /** The usage of the newest init or patch of a chat editor that carried a session. */
+    const usageOf = (index = 0) => {
+      const view = [...posted(panel(index))]
+        .reverse()
+        .find(
+          (message) => (message.type === 'init' || message.type === 'patch') && message.session,
+        );
+      return view && 'session' in view ? view.session?.usage : undefined;
+    };
+    /** How many patches of a chat editor carried a session (a repaint of its header and toolbar). */
+    const repaints = (index = 0) =>
+      patches(panel(index)).filter((patch) => patch.session !== undefined).length;
+    const open = async (id: string, index = 0) => {
+      await openers.open(id);
+      panel(index).receive({ type: 'ready' });
+      await settle();
+    };
+
+    it("a subagent's usage repaints the open parent, which is not told anything else", async () => {
+      store.applyEvent(ev('session.created', { sessionID: 'ses_c', parentID: 'ses_a' }));
+      await open('ses_a');
+      expect(usageOf()).toBeUndefined();
+      usage('ses_a', 1, 100);
+      vi.advanceTimersByTime(PATCH_INTERVAL_MS);
+      expect(usageOf()).toMatchObject({ cost: 1, tokens: { input: 100 } });
+      // A subagent that has used nothing yet is still one: the split names it with 0 tokens.
+      expect(usageOf()?.split?.subagents).toMatchObject({ count: 1, cost: 0 });
+      usage('ses_c', 2, 50);
+      vi.advanceTimersByTime(PATCH_INTERVAL_MS);
+      expect(usageOf()).toMatchObject({
+        cost: 3,
+        tokens: { input: 150 },
+        split: { own: { cost: 1 }, subagents: { count: 1, cost: 2 } },
+      });
+    });
+
+    it('the whole chain repaints: a grandchild reaches the open root and the open child', async () => {
+      store.applyEvent(ev('session.created', { sessionID: 'ses_c', parentID: 'ses_a' }));
+      store.applyEvent(ev('session.created', { sessionID: 'ses_d', parentID: 'ses_c' }));
+      await open('ses_a');
+      await open('ses_c', 1);
+      usage('ses_d', 4, 400);
+      vi.advanceTimersByTime(PATCH_INTERVAL_MS);
+      expect(usageOf(0)).toMatchObject({ cost: 4, split: { subagents: { count: 2 } } });
+      // The child's chat editor shows its own subtree: the grandchild, not its parent.
+      expect(usageOf(1)).toMatchObject({ cost: 4, split: { subagents: { count: 1 } } });
+      usage('ses_a', 1, 1);
+      vi.advanceTimersByTime(PATCH_INTERVAL_MS);
+      // The root's own usage is no part of the child's tree.
+      expect(usageOf(1)).toMatchObject({ cost: 4 });
+      expect(usageOf(0)).toMatchObject({ cost: 5 });
+    });
+
+    it("a sibling's or an unrelated session's usage repaints no other editor", async () => {
+      store.applyEvent(ev('session.created', { sessionID: 'ses_c', parentID: 'ses_a' }));
+      store.applyEvent(ev('session.created', { sessionID: 'ses_s', parentID: 'ses_a' }));
+      await open('ses_c');
+      const before = posted(panel()).length;
+      usage('ses_s', 1, 1);
+      usage('ses_b', 1, 1);
+      vi.advanceTimersByTime(PATCH_INTERVAL_MS * 4);
+      expect(posted(panel())).toHaveLength(before);
+    });
+
+    it('a burst of 100 usage events inside 100 ms repaints at most once per interval, and the last one shows', async () => {
+      store.applyEvent(ev('session.created', { sessionID: 'ses_c', parentID: 'ses_a' }));
+      await open('ses_a');
+      await open('ses_c', 1);
+      const parent = repaints(0);
+      const child = repaints(1);
+      for (let index = 1; index <= 100; index++) {
+        usage('ses_c', index, index);
+        vi.advanceTimersByTime(1);
+      }
+      vi.advanceTimersByTime(PATCH_INTERVAL_MS);
+      // 100 ms and one interval: the first at once, then at most one per interval.
+      const limit = Math.ceil(100 / PATCH_INTERVAL_MS) + 2;
+      expect(repaints(0) - parent).toBeLessThanOrEqual(limit);
+      expect(repaints(1) - child).toBeLessThanOrEqual(limit);
+      expect(repaints(0) - parent).toBeGreaterThan(0);
+      expect(usageOf(0)).toMatchObject({ cost: 100, tokens: { input: 100 } });
+      expect(usageOf(1)).toMatchObject({ cost: 100, tokens: { input: 100 } });
+    });
+
+    it('1,000 subagents: one event of one repaints the parent once, with the total of all', async () => {
+      for (let index = 0; index < 1000; index++) {
+        store.applyEvent(
+          ev('session.created', { sessionID: `ses_k${String(index)}`, parentID: 'ses_a' }),
+        );
+      }
+      await open('ses_a');
+      for (let index = 0; index < 1000; index++) usage(`ses_k${String(index)}`, 0.5, 1);
+      vi.advanceTimersByTime(PATCH_INTERVAL_MS);
+      const before = repaints();
+      usage('ses_k999', 1.5, 3);
+      vi.advanceTimersByTime(PATCH_INTERVAL_MS);
+      expect(repaints() - before).toBe(1);
+      expect(usageOf()).toMatchObject({
+        cost: 500 + 1,
+        tokens: { input: 1002 },
+        split: { subagents: { count: 1000 } },
+      });
+    });
+
+    it('a deleted subagent leaves the open parent’s total', async () => {
+      store.applyEvent(ev('session.created', { sessionID: 'ses_c', parentID: 'ses_a' }));
+      await open('ses_a');
+      usage('ses_a', 1, 1);
+      usage('ses_c', 2, 2);
+      vi.advanceTimersByTime(PATCH_INTERVAL_MS);
+      expect(usageOf()).toMatchObject({ cost: 3 });
+      store.applyEvent(ev('session.deleted', { sessionID: 'ses_c' }));
+      vi.advanceTimersByTime(PATCH_INTERVAL_MS);
+      expect(usageOf()).toMatchObject({ cost: 1 });
+    });
+  });
+
   it('leaves the tabs open on dispose (a reload restores them) and stops listening (SPEC-INST-09)', async () => {
     await openers.open('ses_a');
     panel().receive({ type: 'ready' });

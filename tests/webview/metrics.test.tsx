@@ -12,6 +12,7 @@ import type {
   ViewSession,
   ViewTokens,
   ViewUsage,
+  ViewUsagePart,
 } from '../../src/chat/protocol';
 import { PROTOCOL, WEBVIEW_ACTIONS } from '../../src/chat/protocol';
 import { chatStrings } from '../../src/chat/strings';
@@ -811,6 +812,102 @@ describe('metrics, clock times and the usage indicator', () => {
       const indicator = screen.getByRole('group', { name: 'Nutzung der Sitzung' });
       expect(indicator.textContent).toContain('34 %');
       expect(indicator.textContent).toContain('0,0116\u00a0$');
+    });
+
+    describe('the tree total and its split (#302)', () => {
+      const part = (input: number, cost: number): ViewUsagePart => ({
+        tokens: { input, output: 0, reasoning: 0, cacheRead: 0, cacheWrite: 0 },
+        cost,
+      });
+      /** A tree of `count` subagents: 1,000 tokens and $1 of the session, 100 and $0.5 of each. */
+      const tree = (count: number, extra: Partial<ViewUsage> = {}): ViewUsage => ({
+        tokens: part(1000 + 100 * count, 1 + 0.5 * count).tokens,
+        cost: 1 + 0.5 * count,
+        split: {
+          own: part(1000, 1),
+          subagents: { count, ...part(100 * count, 0.5 * count) },
+        },
+        ...extra,
+      });
+      const titleOf = (name = 'Session usage') =>
+        screen.getByRole('group', { name }).getAttribute('title') ?? '';
+
+      it('the visible text is the tree total; the hover and the hidden text split it', async () => {
+        await show([], {
+          session: session(tree(3, { context: { used: 34_000, limit: 100_000 } })),
+        });
+        const indicator = screen.getByRole('group', { name: 'Session usage' });
+        expect(indicator.textContent).toContain('1.3k tokens \u00b7 $2.50 \u00b7 context 34 %');
+        const lines = titleOf().split('\n');
+        // The breakdown is the total, so no "This session" heading above it.
+        expect(lines[0]).toBe('Input tokens: 1,300');
+        expect(lines).toContain('Cost: $2.50');
+        expect(lines).toContain('This session: 1,000 tokens \u00b7 $1.00');
+        expect(lines).toContain('Subagents (3): 300 tokens \u00b7 $1.50');
+        // The fill is the session's own and stays last.
+        expect(lines.at(-1)).toBe('context 34,000 of 100,000 tokens');
+        expect(byID('chat.usage-detail')[0]?.textContent).toContain(
+          'This session: 1,000 tokens \u00b7 $1.00, Subagents (3): 300 tokens \u00b7 $1.50',
+        );
+      });
+
+      it.each([1, 5, 50, 1000])('%i subagents: their count and their part', async (count) => {
+        await show([], { session: session(tree(count)) });
+        const number = new Intl.NumberFormat('en');
+        expect(titleOf()).toContain(
+          `Subagents (${number.format(count)}): ${number.format(100 * count)} tokens`,
+        );
+      });
+
+      it('0 subagents: no "Subagents" line, the heading "This session" as before', async () => {
+        await show([], { session: session(usage()) });
+        expect(titleOf().split('\n')[0]).toBe('This session');
+        expect(titleOf()).not.toContain('Subagents');
+        expect(byID('chat.usage-detail')[0]?.textContent).not.toContain('Subagents');
+      });
+
+      it('a host that sends no string for the split shows the total without it', async () => {
+        const without = strings();
+        if (without.metrics) delete without.metrics.subagents;
+        await show([], { session: session(tree(2)), strings: without });
+        expect(titleOf()).not.toContain('Subagents');
+        expect(titleOf()).toContain('Input tokens: 1,200');
+      });
+
+      it('10\u2079 tokens in the tree and a subagent without cost keep their figures', async () => {
+        await show([], {
+          session: session({
+            tokens: part(3_000_000_000, 0).tokens,
+            cost: 0,
+            split: {
+              own: part(1_000_000_000, 0),
+              subagents: { count: 2, ...part(2_000_000_000, 0) },
+            },
+          }),
+        });
+        const indicator = screen.getByRole('group', { name: 'Session usage' });
+        expect(indicator.textContent).toMatch(/^3B tokens(?! \u00b7)/);
+        expect(titleOf()).toContain('Subagents (2): 2,000,000,000 tokens \u00b7 $0.00');
+      });
+
+      it('the German tooltip says "Diese Sitzung" and "Subagenten (n)"', async () => {
+        await show([], { language: 'de', session: session(tree(3)) });
+        const title = titleOf('Nutzung der Sitzung');
+        expect(title).toContain('Diese Sitzung: 1.000 Tokens \u00b7 1,00\u00a0$');
+        expect(title).toContain('Subagenten (3): 300 Tokens \u00b7 1,50\u00a0$');
+      });
+
+      it('the narrow layout is unchanged: the same parts carry the class that hides them', async () => {
+        await show([], {
+          session: session(tree(3, { context: { used: 34_000, limit: 100_000 } })),
+        });
+        const indicator = screen.getByRole('group', { name: 'Session usage' });
+        const hidden = Array.from(indicator.querySelectorAll('.oc-usage-extra')).map(
+          (node) => node.textContent,
+        );
+        expect(hidden).toEqual(expect.arrayContaining(['1.3k tokens', '$2.50']));
+        expect(byID('chat.usage-context-value')[0]?.closest('.oc-usage-extra')).toBeNull();
+      });
     });
   });
 

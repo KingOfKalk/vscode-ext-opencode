@@ -3,7 +3,8 @@
 // the tokens by kind, the cost and the two times. Pure, no VS Code API and no DOM: the webview
 // computes it from the messages it holds, so a step that changes never leaves a stale footer in
 // another message, and the unit tests drive it with plain messages.
-import { modelKey, type ViewMessage, type ViewTokens } from './protocol';
+import { modelKey, type ViewMessage, type ViewTokens, type ViewUsagePart } from './protocol';
+import type { Tokens } from '../store/model';
 
 /** What the footer of one answer shows. */
 export interface TurnMetrics {
@@ -186,4 +187,79 @@ export const turnFooters = (
 /** Whether two metrics are the same, so a footer that did not change keeps its object. */
 export function sameMetrics(a: TurnMetrics, b: TurnMetrics): boolean {
   return JSON.stringify(a) === JSON.stringify(b);
+}
+
+/** What `treeUsage` reads of a session: its totals as the store keeps them (`Tokens`, `cost`). */
+export interface UsageSource {
+  session(id: string):
+    | {
+        tokens?: Tokens;
+        cost?: number;
+      }
+    | undefined;
+  /** Every session below `id`, at any depth (`SessionStore.descendants`). */
+  descendants(id: string): { id: string }[];
+}
+
+/** The usage of a session tree (SPEC-CHAT-14, FR-CHAT-08). */
+export interface TreeUsage {
+  /** The session itself. */
+  own: ViewUsagePart;
+  /** Its subagents, at any depth; `count`: the sessions that are known, 0 for none. */
+  subagents: ViewUsagePart & { count: number };
+  /** `own` and `subagents` together. */
+  total: ViewUsagePart;
+}
+
+/** A count the server sent, else 0: an unknown or broken figure never poisons a sum. */
+const amount = (value: number | undefined): number =>
+  value !== undefined && Number.isFinite(value) ? value : 0;
+
+/**
+ * The usage of the session and of every subagent session below it, each as OpenCode reports it
+ * (`Session.tokens`, `Session.cost`; spike F4: a parent's totals do not hold its children's), added
+ * per token kind and for the cost: `tokens(s) = s.tokens + sum(tokens(c) for every child c)`. One
+ * pass over the descendants, so linear in the size of the tree. A subagent that is not known (gone
+ * between the two reads) or has no cost counts 0 and is not counted; so does a session without
+ * tokens. Pure: the host passes the store.
+ */
+export function treeUsage(source: UsageSource, id: string): TreeUsage {
+  const part = (session: ReturnType<UsageSource['session']>): ViewUsagePart => ({
+    tokens: {
+      input: amount(session?.tokens?.input),
+      output: amount(session?.tokens?.output),
+      reasoning: amount(session?.tokens?.reasoning),
+      cacheRead: amount(session?.tokens?.cache.read),
+      cacheWrite: amount(session?.tokens?.cache.write),
+    },
+    cost: amount(session?.cost),
+  });
+  const own = part(source.session(id));
+  const subagents = { tokens: { ...NO_TOKENS }, cost: 0, count: 0 };
+  for (const descendant of source.descendants(id)) {
+    const record = source.session(descendant.id);
+    if (!record) continue;
+    const used = part(record);
+    subagents.count++;
+    subagents.cost += used.cost;
+    subagents.tokens.input += used.tokens.input;
+    subagents.tokens.output += used.tokens.output;
+    subagents.tokens.reasoning += used.tokens.reasoning;
+    subagents.tokens.cacheRead += used.tokens.cacheRead;
+    subagents.tokens.cacheWrite += used.tokens.cacheWrite;
+  }
+  return {
+    own,
+    subagents,
+    total: {
+      tokens: {
+        input: own.tokens.input + subagents.tokens.input,
+        output: own.tokens.output + subagents.tokens.output,
+        reasoning: own.tokens.reasoning + subagents.tokens.reasoning,
+        cacheRead: own.tokens.cacheRead + subagents.tokens.cacheRead,
+        cacheWrite: own.tokens.cacheWrite + subagents.tokens.cacheWrite,
+      },
+      cost: own.cost + subagents.cost,
+    },
+  };
 }

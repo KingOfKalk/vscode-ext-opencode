@@ -1029,6 +1029,11 @@ export class StoreState {
   removeSession(sessionID: string): void {
     // While the record still names the parent.
     this.touchSubagentRows(sessionID);
+    // The usage of the parent's tree lost the session's share (SPEC-CHAT-14, #302): the chat
+    // editors of the parent and of the sessions above it paint it again. A touch of the removed
+    // session alone would reach none of them, as the chain of its ancestors is gone with it.
+    const parentID = this.sessions.get(sessionID)?.parentID;
+    if (parentID !== undefined) this.touch('sessions', parentID);
     this.sessions.delete(sessionID);
     this.status.delete(sessionID);
     this.messages.delete(sessionID);

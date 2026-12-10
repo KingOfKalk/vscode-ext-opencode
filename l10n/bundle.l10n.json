@@ -513,6 +513,7 @@
   "context n/a": "context n/a",
   "Session usage": "Session usage",
   "This session": "This session",
+  "Subagents ({0})": "Subagents ({0})",
   "Input tokens": "Input tokens",
   "Output tokens": "Output tokens",
   "Reasoning tokens": "Reasoning tokens",
