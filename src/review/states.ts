@@ -22,6 +22,13 @@
 //   `again` (#286): the paths that root turns a subagent's result started after its last user turn
 //   changed (at most `MAX_AGAIN_PATHS`), or `true` past that: every listed path of the task counts
 //   as changed again after it, also after a reload and in another window.
+// - Task-level states (#293): `ranges: {[from + \u0001 + to]: {at, files}}`, the shape of a turn, for a
+//   write on a task's row (Accept, Discard, Accept all): its paths, in the same write as the
+//   states of the turns that list them. A task-level state decides the task's row for the whole
+//   range, also for turns the extension did not know when it was written; a turn's `discarded`
+//   still wins over a task-level `accepted`. At most `MAX_REVIEW_ENTRIES` entries of their own
+//   (the oldest ranges go whole; the turns' states stay, so the row falls back to them). A version
+//   without this key keeps it as it came (an unknown key of the review object).
 // - Every write goes through `MetadataWriter` (SPEC-CHG-11): read, change this key, keep every
 //   other one, also those of other clients, write the whole object, one write per session at a
 //   time. The states of one burst (Accept all of 1,000 files) are one write. Two windows or clients
@@ -29,6 +36,7 @@
 // No VS Code API here: the unit tests drive it with a fake writer.
 import { isRecord, type Json, num } from '../api/json';
 import type { MetadataWriter } from '../permissions/modes';
+import { RANGE_SEPARATOR } from '../chat/protocol';
 
 /** The metadata key of the review states. */
 export const REVIEW_KEY = 'vscodeExt.review';
@@ -75,6 +83,13 @@ export interface StoredReview {
   otherTurns?: Json;
   /** An `acceptedBefore` this version ignores (later than now, not a number), written back as it came. */
   otherAcceptedBefore?: unknown;
+  /**
+   * Task-level states (#293), by the task's range key (`from`, the separator, `to`); the shape of
+   * a turn. A task's own Accept or Discard decides its row, whatever the turns the index knows.
+   */
+  ranges: Record<string, StoredTurn>;
+  /** Ranges this version cannot read, written back as they came. */
+  otherRanges?: Json;
   /** The task records (#235), by their first user turn. */
   tasks: Record<string, StoredTask>;
   /** Task records this version cannot read, written back as they came. */
@@ -132,9 +147,10 @@ export function reviewOf(metadata: unknown, now: number = Date.now()): StoredRev
   const review: StoredReview = {
     turns: Object.create(null) as Record<string, StoredTurn>,
     tasks: Object.create(null) as Record<string, StoredTask>,
+    ranges: Object.create(null) as Record<string, StoredTurn>,
   };
   if (!isRecord(raw)) return review;
-  const rest = restOf(raw, ['turns', 'acceptedBefore', 'tasks']);
+  const rest = restOf(raw, ['turns', 'acceptedBefore', 'tasks', 'ranges']);
   if (rest) review.rest = rest;
   const before = num(raw.acceptedBefore);
   if (before !== undefined && Number.isFinite(before) && before <= now) {
@@ -143,13 +159,26 @@ export function reviewOf(metadata: unknown, now: number = Date.now()): StoredRev
     review.otherAcceptedBefore = raw.acceptedBefore;
   }
   if (isRecord(raw.tasks)) readTasks(raw.tasks, review);
-  if (!isRecord(raw.turns)) return review;
-  for (const [turnID, turn] of Object.entries(raw.turns)) {
+  if (isRecord(raw.turns)) {
+    const other = readTurns(raw.turns, review.turns);
+    if (other) review.otherTurns = other;
+  }
+  if (isRecord(raw.ranges)) {
+    const other = readTurns(raw.ranges, review.ranges);
+    if (other) review.otherRanges = other;
+  }
+  return review;
+}
+
+/** The turns (or ranges) of `raw` this version reads go into `into`; the others are returned as they came. */
+function readTurns(raw: Json, into: Record<string, StoredTurn>): Json | undefined {
+  let otherTurns: Json | undefined;
+  for (const [turnID, turn] of Object.entries(raw)) {
     if (!isKey(turnID)) continue;
     const at = isRecord(turn) ? num(turn.at) : undefined;
     if (!isRecord(turn) || !isRecord(turn.files) || at === undefined || !Number.isFinite(at)) {
-      review.otherTurns ??= {};
-      review.otherTurns[turnID] = turn;
+      otherTurns ??= {};
+      otherTurns[turnID] = turn;
       continue;
     }
     const files = Object.create(null) as Record<string, StoredState>;
@@ -166,9 +195,9 @@ export function reviewOf(metadata: unknown, now: number = Date.now()): StoredRev
     if (otherFiles) stored.otherFiles = otherFiles;
     const turnRest = restOf(turn, ['at', 'files']);
     if (turnRest) stored.rest = turnRest;
-    review.turns[turnID] = stored;
+    into[turnID] = stored;
   }
-  return review;
+  return otherTurns;
 }
 
 /** The task records of a review object: those this version reads, the others kept as they came. */
@@ -344,8 +373,51 @@ export function withStates(
 ): Json | undefined {
   const review = reviewOf(metadata, now);
   const turns = new Map(Object.entries(review.turns));
+  const ranges = new Map(Object.entries(review.ranges));
   const records = patchedTasks(review.tasks, tasks);
-  let changed = records !== undefined;
+  // A task's key (#293) is a task-level state: kept apart, with a cap of its own.
+  const ofTurns = new Map([...changes].filter(([id]) => !id.includes(RANGE_SEPARATOR)));
+  const ofRanges = new Map([...changes].filter(([id]) => id.includes(RANGE_SEPARATOR)));
+  const changedTurns = applyStates(turns, ofTurns);
+  const changedRanges = applyStates(ranges, ofRanges);
+  const changed = records !== undefined || changedTurns || changedRanges;
+  if (!changed) return undefined;
+  const trimmed = trim(turns, review.acceptedBefore, new Set(ofTurns.keys()));
+  const next: Json = {
+    ...review.rest,
+    turns: {
+      ...review.otherTurns,
+      ...Object.fromEntries([...trimmed.turns].map(([id, turn]) => [id, turnJson(turn)])),
+    },
+  };
+  const keptRanges = trimRanges(ranges, new Set(ofRanges.keys()));
+  if (keptRanges.size > 0 || review.otherRanges !== undefined) {
+    next.ranges = {
+      ...review.otherRanges,
+      ...Object.fromEntries([...keptRanges].map(([id, range]) => [id, turnJson(range)])),
+    };
+  }
+  const kept = records ?? new Map(Object.entries(review.tasks));
+  if (kept.size > 0 || review.otherTasks !== undefined) {
+    next.tasks = {
+      ...review.otherTasks,
+      ...Object.fromEntries([...kept].map(([from, task]) => [from, taskJson(task)])),
+    };
+  }
+  if (trimmed.acceptedBefore !== undefined) next.acceptedBefore = trimmed.acceptedBefore;
+  // An `acceptedBefore` this version ignores is another client's: it stays as it came.
+  else if (review.otherAcceptedBefore !== undefined) {
+    next.acceptedBefore = review.otherAcceptedBefore;
+  }
+  return { ...(isRecord(metadata) ? metadata : {}), [REVIEW_KEY]: next };
+}
+
+/** Sets `update`'s paths in `turns` (a turn or a range by ID); whether anything changed. */
+function applyStates(
+  turns: Map<string, StoredTurn>,
+  changes: ReadonlyMap<string, TurnStates>,
+): boolean {
+  let changed = false;
   for (const [turnID, update] of changes) {
     if (!isKey(turnID)) continue;
     const turn = turns.get(turnID) ?? {
@@ -371,28 +443,40 @@ export function withStates(
       turns.delete(turnID);
     }
   }
-  if (!changed) return undefined;
-  const trimmed = trim(turns, review.acceptedBefore, new Set(changes.keys()));
-  const next: Json = {
-    ...review.rest,
-    turns: {
-      ...review.otherTurns,
-      ...Object.fromEntries([...trimmed.turns].map(([id, turn]) => [id, turnJson(turn)])),
-    },
-  };
-  const kept = records ?? new Map(Object.entries(review.tasks));
-  if (kept.size > 0 || review.otherTasks !== undefined) {
-    next.tasks = {
-      ...review.otherTasks,
-      ...Object.fromEntries([...kept].map(([from, task]) => [from, taskJson(task)])),
-    };
+  return changed;
+}
+
+/**
+ * At most `MAX_REVIEW_ENTRIES` task-level entries (#293): the oldest ranges go whole (by `at`, then
+ * key), never one of this write; a write that has more than that alone keeps the first paths in
+ * order. What goes is no state lost: the turns' own entries stay and the row falls back to them.
+ */
+function trimRanges(
+  ranges: Map<string, StoredTurn>,
+  written: ReadonlySet<string>,
+): Map<string, StoredTurn> {
+  const size = (range: StoredTurn) => Object.keys(range.files).length;
+  let total = [...ranges.values()].reduce((n, range) => n + size(range), 0);
+  if (total <= MAX_REVIEW_ENTRIES) return ranges;
+  const order = [...ranges.entries()].sort(([a, x], [b, y]) => x.at - y.at || (a < b ? -1 : 1));
+  for (const [key, range] of order) {
+    if (total <= MAX_REVIEW_ENTRIES) break;
+    if (written.has(key)) continue;
+    ranges.delete(key);
+    total -= size(range);
   }
-  if (trimmed.acceptedBefore !== undefined) next.acceptedBefore = trimmed.acceptedBefore;
-  // An `acceptedBefore` this version ignores is another client's: it stays as it came.
-  else if (review.otherAcceptedBefore !== undefined) {
-    next.acceptedBefore = review.otherAcceptedBefore;
+  let left = MAX_REVIEW_ENTRIES;
+  for (const [key, range] of order) {
+    if (!ranges.has(key)) continue;
+    const kept = Object.keys(range.files).sort().slice(0, left);
+    if (kept.length < size(range)) {
+      const files = Object.create(null) as Record<string, StoredState>;
+      for (const path of kept) files[path] = range.files[path] ?? 'accepted';
+      range.files = files;
+    }
+    left -= kept.length;
   }
-  return { ...(isRecord(metadata) ? metadata : {}), [REVIEW_KEY]: next };
+  return ranges;
 }
 
 /**

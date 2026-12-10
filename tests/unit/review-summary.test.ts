@@ -140,9 +140,10 @@ function fakeReview(store: FakeStore) {
   const listeners = new Set<(sessionID: string, turn: string) => void>();
   const fromOf = (key: string) => key.split(RANGE)[0] ?? key;
   /**
-   * The rule of the manager (#293): a task's path is resolved when every turn of the range that
-   * lists it has a state; `from` alone decides a path `from` does not list. A turn lists a path
-   * when its list (`set` under the turn's own key) or the index's paths (`store.turns`) have it.
+   * The rule of the manager (#293): a task-level state (`ranges`) decides; else a task's path is
+   * resolved when every turn of the range that changed it has a state, `from` one of them. A turn
+   * changed a path when its list (`set` under the turn's own key) or the index's paths
+   * (`store.turns`) have it, or it holds a state for it.
    * Not here: the turns that left the index and the cache but hold a state (R2-4), the task's
    * unlisted paths and the index cap (the manager's tests cover them).
    */
@@ -160,14 +161,18 @@ function fakeReview(store: FakeStore) {
       for (const turn of store.reviewTurns(sessionID)) {
         if (turn.paths.has(path)) listing.add(turn.id);
       }
+      for (const [turn, stored] of Object.entries(review.turns)) {
+        if (path in stored.files) listing.add(turn);
+      }
       const listers = [...listing].filter(
         (turn) => !turn.includes(RANGE) && turn >= from && turn <= to,
       );
-      if (listers.includes(from) ? own === 'unreviewed' : own !== 'unreviewed') return own;
+      const task = review.ranges[key]?.files[path];
       const states = listers.map((turn) => review.turns[turn]?.files[path] ?? 'unreviewed');
-      if (states.length === 0) return own;
-      if (states.includes('unreviewed')) return 'unreviewed';
-      return states.includes('discarded') || own === 'discarded' ? 'discarded' : 'accepted';
+      if (task === 'discarded' || states.includes('discarded')) return 'discarded';
+      if (task === 'accepted') return 'accepted';
+      if (states.length === 0) return 'unreviewed';
+      return states.includes('unreviewed') ? 'unreviewed' : 'accepted';
     };
   /** Whether `turn`'s Accept of `path` resolves the task `key`: `statesOf` with that entry added. */
   const resolvesTask = (sessionID: string, key: string, turn: string, path: string): boolean => {
@@ -284,12 +289,13 @@ function setup(
     actions: {
       accept: (sessionID, changes) => {
         accepted.push([...changes]);
-        return states.set(
-          sessionID,
-          changes[0]?.turn.split(RANGE)[0] ?? '',
-          1,
-          new Map(changes.map((one) => [one.path, 'accepted'])),
-        );
+        const turn = changes[0]?.turn ?? '';
+        const files = new Map(changes.map((one) => [one.path, 'accepted' as const]));
+        // A task's key (#293): the first turn's entry and the task-level one (not every turn's).
+        return Promise.all([
+          states.set(sessionID, turn.split(RANGE)[0] ?? '', 1, files),
+          ...(turn.includes(RANGE) ? [states.set(sessionID, turn, 1, files)] : []),
+        ]).then(() => undefined);
       },
       discard: (_sessionID, changes, opts) => {
         discarded.push({ changes: [...changes], skipped: opts?.batch?.skipped ?? [] });

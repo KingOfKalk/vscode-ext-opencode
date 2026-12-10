@@ -637,11 +637,13 @@ export class ReviewManager {
    * The states of a turn's or a task's paths, by path (#235: the turns of a range are looked up once
    * per call, not once per path); `review`: the states to read (a write about to go, `finish`).
    *
-   * A task's path (#293), by the rule `setStates` writes by: every turn of the range that changed
-   * it, `from` included, has a state: `discarded` if one is, else `accepted`; `unreviewed` while one
-   * has none. So Accept on one turn's own row does not resolve a change of another turn that no diff
-   * of that row showed. `from`'s entry alone decides a path `from` itself does not list: one no turn
-   * lists, or no diff lists (the fallback write of `setStates`, #284), or past the index's cap.
+   * A task's path (#293), by the rule `setStates` writes by: a task-level state (the row's own
+   * Accept or Discard, kept under the range key) decides for the whole range, also for turns the
+   * extension did not know then; without one, every turn of the range that changed it has a state,
+   * `from` one of them (a turn changed it if the index or the cache lists it, or it holds a state
+   * for it). A turn's `discarded` wins over a task-level `accepted`. So Accept on one turn's own
+   * row does not resolve a change of another turn that no diff of that row showed. A path the
+   * summary names as unlisted (#284) belongs to `from` alone.
    */
   statesOf(
     sessionID: string,
@@ -653,7 +655,9 @@ export class ReviewManager {
     if (to === undefined) return (path) => stateOf(review, turn, path, at);
     const inRange = this.rangeTurns(sessionID, turn, to);
     const head = inRange.find((one) => one.id === turn);
-    const turns = inRange.filter((one) => one.id !== turn);
+    // `from` first: every turn of the range is one of the turns that may have changed the path.
+    const turns: RangeTurn[] = [{ id: turn, ...(at === undefined ? {} : { at }), ...head }];
+    for (const one of inRange) if (one.id !== turn) turns.push(one);
     // A turn of the range that left the index and the cache still lists the paths it has states
     // for (review 2, R2-4): a row accepted there stays accepted.
     const known = new Set(inRange.map((one) => one.id));
@@ -667,25 +671,25 @@ export class ReviewManager {
       const files = Object.hasOwn(review.turns, id) ? review.turns[id]?.files : undefined;
       return files !== undefined && Object.hasOwn(files, path);
     };
+    const taskLevel = Object.hasOwn(review.ranges, key) ? review.ranges[key]?.files : undefined;
     return (path) => {
-      const first = stateOf(review, turn, path, at);
-      // `from` lists it, and the task's Accept writes it to `from` and every other turn that lists
-      // it; a path the summary names as unlisted goes to `from` alone.
-      const fromLists =
-        !unlisted.has(path) &&
-        (head?.paths?.has(path) === true || head?.listed?.has(path) === true);
-      if (fromLists ? first === 'unreviewed' : first !== 'unreviewed') return first;
-      let discarded = first === 'discarded';
-      let listed = fromLists;
+      const decided =
+        taskLevel !== undefined && Object.hasOwn(taskLevel, path) ? taskLevel[path] : undefined;
+      if (decided === 'discarded') return 'discarded';
+      let discarded = false;
+      let listed = false;
       for (const one of turns) {
-        if (!one.paths?.has(path) && one.listed?.has(path) !== true && !stored(one.id, path))
-          continue;
+        // An unlisted path went to `from` alone.
+        const indexed =
+          !unlisted.has(path) && (one.paths?.has(path) === true || one.listed?.has(path) === true);
+        if (!indexed && !stored(one.id, path)) continue;
         listed = true;
         const state = stateOf(review, one.id, path, one.at);
-        if (state === 'unreviewed') return state;
         if (state === 'discarded') discarded = true;
+        else if (state === 'unreviewed' && decided === undefined) return state;
       }
-      return !listed ? 'unreviewed' : discarded ? 'discarded' : 'accepted';
+      if (discarded) return 'discarded';
+      return decided === 'accepted' || listed ? 'accepted' : 'unreviewed';
     };
   }
 
@@ -832,7 +836,7 @@ export class ReviewManager {
       await states.set(sessionID, from, at(from), listed);
       return;
     }
-    const held = this.review(sessionID).turns;
+    const { turns: heldTurns, ranges: heldRanges } = this.review(sessionID);
     const byTurn = new Map<string, { at: number; files: Map<string, ReviewState> }>();
     const add = (id: string, started: number | undefined, path: string, state: ReviewState) => {
       let one = byTurn.get(id);
@@ -843,6 +847,7 @@ export class ReviewManager {
       one.files.set(path, state);
     };
     const put = (id: string, started: number | undefined, path: string, state: ReviewState) => {
+      const held = id.includes('\u0001') ? heldRanges : heldTurns;
       if (state === 'accepted' && Object.hasOwn(held, id)) {
         const files = held[id]?.files;
         if (files !== undefined && Object.hasOwn(files, path)) return;
@@ -863,6 +868,9 @@ export class ReviewManager {
         }
       }
       if (!listedBy) put(from, undefined, path, state);
+      // The task's own state (#293): it decides the row for the whole range, whichever turns the
+      // index or the cache know now or later.
+      put(turn, undefined, path, state);
     }
     // Set in one go: the writer takes them all into one write.
     await Promise.all([...byTurn].map(([id, one]) => states.set(sessionID, id, one.at, one.files)));
