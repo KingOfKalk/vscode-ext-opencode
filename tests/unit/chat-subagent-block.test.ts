@@ -917,6 +917,168 @@ describe('calls and results: 0, 1, n and very large', () => {
   });
 });
 
+describe('one text budget for all the blocks of a message (issue 318)', () => {
+  const KI = 1024;
+  /** One message with `n` calls of `n` children, each with a prompt and a result of `size` characters. */
+  function messageStore(n: number, size: number, unit = 'x'): SessionStore {
+    const text = unit.repeat(size);
+    const ids = Array.from({ length: n }, (_, index) => `ses_k${pad(index)}`);
+    return storeWith(ids.map(childOf), [
+      callsRaw(
+        'msg_c',
+        1000,
+        ids.map(
+          (id, index) =>
+            [
+              `call_${pad(index)}`,
+              id,
+              { agent: 'explore', description: 'Find it', prompt: text },
+            ] as [string, string, Json],
+        ),
+      ),
+      ...ids.map((id, index) =>
+        resultRaw(`msg_r${pad(index)}`, id, text, { created: 2000 + index }),
+      ),
+    ]);
+  }
+
+  const usageOf = (store: SessionStore, id: string, cost: number) =>
+    store.applyEvent(
+      ev('session.usage.updated', {
+        sessionID: id,
+        cost,
+        tokens: { input: 10, output: 5, reasoning: 0, cache: { read: 0, write: 0 } },
+      }),
+    );
+
+  const posted = (store: SessionStore): string => {
+    const message = store.messages('ses_p')[0];
+    return JSON.stringify(message && viewMessage(message, format, store));
+  };
+
+  /** The text of the results and prompts of all blocks, in UTF-16 units. */
+  const textOf = (blocks: ViewSubagentBlock[]): number =>
+    blocks.reduce(
+      (sum, block) =>
+        sum +
+        (block.prompt?.length ?? 0) +
+        (block.results ?? []).reduce((inner, result) => inner + result.text.length, 0),
+      0,
+    );
+
+  /** The text budget and the preview every older prompt and result keeps; JSON adds a little per block. */
+  const bound = (n: number, perChar = 1): number =>
+    perChar * (MAX_SUBAGENT_LENGTH + n * 2 * SUBAGENT_PREVIEW_LENGTH) + n * 4000 + 2000;
+
+  it.each([0, 1, 5, 50])(
+    '%i calls of 0, 1 Ki and 1 Mi characters: the posted message stays under a fixed bound',
+    (n) => {
+      for (const size of [0, KI, MAX_SUBAGENT_LENGTH]) {
+        const store = messageStore(n, size);
+        const label = `${String(n)} x ${String(size)}`;
+        expect(posted(store).length, label).toBeLessThan(bound(n));
+        const blocks = blocksOf(store);
+        expect(blocks, label).toHaveLength(n);
+        expect(textOf(blocks), label).toBeLessThanOrEqual(
+          MAX_SUBAGENT_LENGTH + n * 2 * SUBAGENT_PREVIEW_LENGTH,
+        );
+        // A usage event of the first and of the last child builds the message again, at the same size.
+        for (const index of n === 0 ? [] : [0, n - 1]) {
+          usageOf(store, `ses_k${pad(index)}`, 0.1);
+          expect(posted(store).length, label).toBeLessThan(bound(n));
+        }
+      }
+    },
+  );
+
+  it('1 Ki texts: 50 calls fit the budget, nothing is cut or marked', () => {
+    const blocks = blocksOf(messageStore(50, KI));
+    expect(blocks).toHaveLength(50);
+    for (const block of blocks) {
+      expect(block.prompt).toHaveLength(KI);
+      expect(block.promptMore).toBeUndefined();
+      expect(block.results?.[0]?.text).toHaveLength(KI);
+      expect(block.results?.[0]?.trimmed).toBeUndefined();
+    }
+  });
+
+  it('50 calls with 1 Mi: the newest block keeps its result, every older one its preview, marked and counted', () => {
+    const blocks = blocksOf(messageStore(50, MAX_SUBAGENT_LENGTH));
+    const newest = blocks.at(-1);
+    expect(newest?.results?.[0]?.text).toHaveLength(MAX_SUBAGENT_LENGTH);
+    expect(newest?.results?.[0]?.trimmed).toBeUndefined();
+    // Its prompt gets what the result left: the preview.
+    expect(newest?.prompt).toHaveLength(SUBAGENT_PREVIEW_LENGTH);
+    for (const block of blocks.slice(0, -1)) {
+      const result = block.results?.[0];
+      expect(result?.text).toHaveLength(SUBAGENT_PREVIEW_LENGTH);
+      expect(result?.trimmed).toBe(true);
+      expect(result?.more).toBeGreaterThan(0);
+      expect(block.prompt).toHaveLength(SUBAGENT_PREVIEW_LENGTH);
+      expect(block.promptMore).toBeGreaterThan(0);
+    }
+  });
+
+  it('20 calls of 100 Ki: the newest blocks keep their text, the older shrink towards the preview, newest first', () => {
+    const blocks = blocksOf(messageStore(20, 100 * KI));
+    const lengths = blocks.map((block) => block.results?.[0]?.text.length ?? 0);
+    // Oldest to newest: never longer than a newer one.
+    for (let index = 1; index < lengths.length; index++) {
+      expect(lengths[index], String(index)).toBeGreaterThanOrEqual(lengths[index - 1] ?? 0);
+    }
+    expect(lengths.at(-1)).toBe(100 * KI);
+    expect(lengths[0]).toBe(SUBAGENT_PREVIEW_LENGTH);
+    expect(textOf(blocks)).toBeLessThanOrEqual(
+      MAX_SUBAGENT_LENGTH + 20 * 2 * SUBAGENT_PREVIEW_LENGTH,
+    );
+  });
+
+  it('control characters: the JSON of the message stays under 6 times the text bound', () => {
+    // One control character becomes six in JSON (`\u0001`).
+    const store = messageStore(50, MAX_SUBAGENT_LENGTH, '\u0001');
+    expect(posted(store).length).toBeLessThan(bound(50, 6));
+    usageOf(store, 'ses_k000', 0.1);
+    expect(posted(store).length).toBeLessThan(bound(50, 6));
+  });
+
+  it('a usage event builds the message again: the cut views of the older results are not made again', () => {
+    const store = messageStore(50, MAX_SUBAGENT_LENGTH);
+    const first = blocksOf(store);
+    usageOf(store, 'ses_k000', 0.1);
+    usageOf(store, 'ses_k049', 0.1);
+    const again = blocksOf(store);
+    for (const index of [0, 1, 25, 48, 49]) {
+      expect(again[index]?.results?.[0], String(index)).toBe(first[index]?.results?.[0]);
+    }
+  });
+
+  it('the results of two blocks share the budget: the later call keeps its text, the earlier gets the preview', () => {
+    const half = 'y'.repeat(MAX_SUBAGENT_LENGTH / 2);
+    const store = storeWith(
+      [childOf('ses_a'), childOf('ses_b')],
+      [
+        callsRaw('msg_c', 1000, [
+          ['call_a', 'ses_a', { prompt: 'a' }],
+          ['call_b', 'ses_b', { prompt: 'b' }],
+        ]),
+        resultRaw('msg_ra', 'ses_a', half, { created: 2000 }),
+        resultRaw('msg_rb', 'ses_b', half, { created: 2001 }),
+        resultRaw('msg_rb2', 'ses_b', half, { created: 2002 }),
+      ],
+    );
+    const [a, b] = blocksOf(store);
+    expect(b?.results?.map((result) => result.text.length)).toEqual([
+      MAX_SUBAGENT_LENGTH / 2,
+      MAX_SUBAGENT_LENGTH / 2,
+    ]);
+    expect(a?.results?.map((result) => result.text.length)).toEqual([SUBAGENT_PREVIEW_LENGTH]);
+    expect(a?.results?.[0]?.trimmed).toBe(true);
+    // A short prompt is never cut.
+    expect(a?.prompt).toBe('a');
+    expect(b?.prompt).toBe('b');
+  });
+});
+
 describe('a child in a tree of depth 2', () => {
   const grandchild: Child = { ...childOf('ses_g'), parentID: 'ses_c' };
   const logs = {
