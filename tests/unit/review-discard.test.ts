@@ -5,6 +5,7 @@
 // note and one metadata write per burst, Undo. A fake file system and fake dialogs; a real
 // `ReviewStates` with a real `MetadataWriter` for the write count.
 import { describe, expect, it, vi } from 'vitest';
+import type { ApiEvent } from '../../src/api/events';
 import type { Json } from '../../src/api/json';
 import { MetadataWriter } from '../../src/permissions/modes';
 import {
@@ -20,8 +21,15 @@ import {
   type Step,
   type WriteOutcome,
 } from '../../src/review/discard';
-import type { Change, ChangePatches } from '../../src/review/manager';
+import {
+  type Change,
+  type ChangePatches,
+  COALESCE_MS,
+  maxTextBytes,
+  ReviewManager,
+} from '../../src/review/manager';
 import { type ReviewState, ReviewStates } from '../../src/review/states';
+import { SessionStore } from '../../src/store/store';
 
 // Patches as OpenCode's whole-file read has them (git's headers, one hunk with every line).
 
@@ -1361,5 +1369,160 @@ describe('ReviewActions.accept (SPEC-CHG-05, decision 5 of #16)', () => {
       metadata as { 'vscodeExt.review'?: { turns?: Record<string, { files: object }> } }
     )['vscodeExt.review'];
     expect(Object.keys(review?.turns?.msg_u1?.files ?? {})).toHaveLength(30);
+  });
+});
+
+describe('Discard all and Undo with the real review manager and states (#293)', () => {
+  let n = 0;
+  const ev = (type: string, data: Json): ApiEvent => {
+    n++;
+    return { type, id: `evt_${String(n)}`, created: 1_000 + n, data, raw: {} };
+  };
+  const KEY = 'msg_u1\u0001msg_u2';
+  const silent = { debug: vi.fn(), warn: vi.fn(), info: vi.fn() };
+
+  /** A session whose task U1..U2 both changed `p.ts`, the real manager and states, a fake disk. */
+  async function realSetup() {
+    const store = new SessionStore(silent);
+    const apply = (...events: ApiEvent[]) => {
+      for (const event of events) store.applyEvent(event);
+    };
+    apply(ev('session.created', { sessionID: 'ses_a', location: { directory: '/ws' } }));
+    const states = new ReviewStates({
+      update: (sessionID, change) =>
+        Promise.resolve().then(() => {
+          const next = change(store.session(sessionID)?.metadata ?? {});
+          if (next !== undefined) {
+            apply(ev('session.metadata.updated', { sessionID, metadata: next }));
+          }
+        }),
+    });
+    const manager = new ReviewManager({
+      states,
+      store,
+      client: () => ({
+        sessionDiff: () =>
+          Promise.resolve([
+            {
+              file: 'p.ts',
+              status: 'modified',
+              additions: 1,
+              deletions: 1,
+              patch: gitPatch('p.ts', 'old\n', 'agent\n'),
+            },
+          ]),
+        messages: () => Promise.resolve([]),
+      }),
+      log: silent,
+      maxTextBytes: () => maxTextBytes(undefined),
+    });
+    manager.tasks = {
+      has: (_id, from, to) => from === 'msg_u1' && to === 'msg_u2',
+      unlisted: () => new Set(),
+    };
+    for (const user of ['msg_u1', 'msg_u2']) {
+      apply(
+        ev('session.inbox.enqueued', {
+          sessionID: 'ses_a',
+          inboxID: user,
+          item: { type: 'user', payload: { text: 'go' }, delivery: 'steer' },
+        }),
+        ev('session.execution.started', { sessionID: 'ses_a' }),
+        ev('session.inbox.delivered', { sessionID: 'ses_a', inboxID: user }),
+        ev('session.step.ended', {
+          sessionID: 'ses_a',
+          assistantMessageID: `msg_a${user}`,
+          finish: 'stop',
+          cost: 0,
+          tokens: {},
+          snapshot: `snap${user}`,
+          files: ['p.ts'],
+        }),
+        ev('session.execution.succeeded', { sessionID: 'ses_a' }),
+      );
+      await vi.advanceTimersByTimeAsync(COALESCE_MS);
+    }
+    const files = new FakeFiles();
+    files.disk.set('/ws/p.ts', 'agent\n');
+    const ui = new FakeUi();
+    const actions = new ReviewActions({
+      source: {
+        patches: () => Promise.resolve(patchesOf('p.ts', 'old\n', 'agent\n')),
+        setStates: (sessionID, turn, changed, options) =>
+          manager.setStates(sessionID, turn, changed, options),
+        stateOf: (sessionID, turn, path) => manager.stateOf(sessionID, turn, path),
+        statesBefore: (sessionID, turn, path) => manager.statesBefore(sessionID, turn, path),
+        restoreStates: (sessionID, entries) => manager.restoreStates(sessionID, entries),
+        running: (sessionID, turn) => manager.running(sessionID, turn),
+        laterTurns: (sessionID, turn, path) => manager.laterTurns(sessionID, turn, path),
+      },
+      store: {
+        session: () => ({ directory: '/ws' }),
+        messages: () => [{ id: 'msg_u1' }, { id: 'msg_u2' }],
+        treeBusy: () => false,
+      },
+      client: () => ({ synthetic: () => Promise.resolve({}) }),
+      files,
+      ui,
+      log: silent,
+      t,
+    });
+    const at = (turn: string) => manager.statesOf('ses_a', turn)('p.ts');
+    const undo = async () => {
+      ui.infos.at(-1)?.answer('Undo');
+      await vi.advanceTimersByTimeAsync(10);
+    };
+    return { manager, actions, files, ui, at, undo };
+  }
+
+  it('Accept all, Discard all, Undo: the task row and both turns are accepted again, the file is back', async () => {
+    vi.useFakeTimers();
+    const env = await realSetup();
+    try {
+      await env.manager.setStates('ses_a', KEY, new Map([['p.ts', 'accepted']]));
+      expect([env.at(KEY), env.at('msg_u1'), env.at('msg_u2')]).toEqual([
+        'accepted',
+        'accepted',
+        'accepted',
+      ]);
+      await env.actions.discard('ses_a', [{ turn: KEY, path: 'p.ts' }], { batch: { skipped: [] } });
+      expect(env.files.disk.get('/ws/p.ts')).toBe('old\n');
+      expect([env.at(KEY), env.at('msg_u1'), env.at('msg_u2')]).toEqual([
+        'discarded',
+        'discarded',
+        'discarded',
+      ]);
+      await env.undo();
+      expect(env.files.disk.get('/ws/p.ts')).toBe('agent\n');
+      expect([env.at(KEY), env.at('msg_u1'), env.at('msg_u2')]).toEqual([
+        'accepted',
+        'accepted',
+        'accepted',
+      ]);
+    } finally {
+      env.manager.dispose();
+      vi.useRealTimers();
+    }
+  });
+
+  it('M1: U1 accepted on its row, U2 not: Discard all, Undo: U1 stays accepted, U2 and the task row are open again', async () => {
+    vi.useFakeTimers();
+    const env = await realSetup();
+    try {
+      await env.manager.setStates('ses_a', 'msg_u1', new Map([['p.ts', 'accepted']]));
+      expect(env.at(KEY)).toBe('unreviewed');
+      await env.actions.discard('ses_a', [{ turn: KEY, path: 'p.ts' }], { batch: { skipped: [] } });
+      expect(env.at(KEY)).toBe('discarded');
+      await env.undo();
+      expect(env.files.disk.get('/ws/p.ts')).toBe('agent\n');
+      expect([env.at('msg_u1'), env.at('msg_u2'), env.at(KEY)]).toEqual([
+        'accepted',
+        'unreviewed',
+        'unreviewed',
+      ]);
+    } finally {
+      env.manager.dispose();
+      vi.useRealTimers();
+    }
   });
 });

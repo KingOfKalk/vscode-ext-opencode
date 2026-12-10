@@ -547,6 +547,7 @@ describe('the task result and the detector together (SPEC-CHG-06, #235, review 1
               }
             : undefined,
         statesOf: () => () => (resolved ? 'accepted' : 'unreviewed'),
+        resolvesTask: () => true,
         viewChanges: () => undefined,
         peekChanges: () => undefined,
         wholeChanges: () => Promise.resolve(undefined),
