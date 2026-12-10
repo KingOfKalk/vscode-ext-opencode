@@ -914,6 +914,27 @@ const FIXTURES: (HostMessage | (() => void))[] = [
   expand(CHANGE('f4.ts')),
   ...CHANGES_NOTES.map((messages) => init({ messages })),
   ...TASK_RESULTS.map((messages) => init({ messages })),
+  // A task whose subagents changed files (#303): the subagents' lines (one deleted), who changed
+  // each row, and an open row with each source's diff.
+  init({
+    messages: taskTurn(9, {
+      files: [change('src/s.ts', { sources: [{}, { child: 'ses_sub1', name: 'explore' }] })],
+      unlisted: [
+        {
+          path: 'gen/g.ts',
+          state: 'unreviewed',
+          sources: [{ child: 'ses_sub2', name: 'general', deleted: true }],
+        },
+      ],
+      subagents: [
+        { id: 'ses_sub1', name: 'explore', files: 1 },
+        { id: 'ses_sub2', name: 'general', files: 1, deleted: true },
+      ],
+      bySubagents: 2,
+      unresolved: 2,
+    }),
+  }),
+  expand('msg_tr9c/change/src/s.ts'),
   // Discard all off while the agent works (#235).
   init({
     messages: taskTurn(8, { files: [change('f.ts')], unresolved: 1 }),

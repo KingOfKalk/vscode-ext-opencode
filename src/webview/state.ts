@@ -27,7 +27,9 @@ import {
   type ResolvePathsMessage,
   type SavedState,
   type ScrollAnchor,
+  sourceKey,
   splitRange,
+  splitSource,
   type ThemeKind,
   type ToolDiffCall,
   type ViewAgentList,
@@ -92,7 +94,7 @@ export function diffOf(
   value: unknown,
 ): { seq: number; turn: string; path: string; answer: DiffAnswer } | undefined {
   if (!isRecord(value)) return undefined;
-  const { seq, turn, path, view, patch, moreLines, cutLine, reason, to } = value;
+  const { seq, turn, path, view, patch, moreLines, cutLine, reason, to, source } = value;
   if (typeof seq !== 'number' || !Number.isSafeInteger(seq)) return undefined;
   if (typeof turn !== 'string' || typeof path !== 'string') return undefined;
   if (typeof view !== 'string' || !DIFF_VIEWS.has(view)) return undefined;
@@ -106,7 +108,9 @@ export function diffOf(
   if (typeof reason === 'string' && DIFF_REASONS.has(reason)) answer.reason = reason as DiffReason;
   // The answer for a task result's row (issue 235) names its task: its key is the row's.
   const key = typeof to === 'string' && to !== '' ? rangeKey(turn, to) : turn;
-  return { seq, turn: key, path, answer };
+  // A task row's subagent (issue 303): the key of that source's diff.
+  const child = typeof source === 'string' && source !== '' ? source : undefined;
+  return { seq, turn: sourceKey(key, child), path, answer };
 }
 
 /** The answer of the host the session's changes panel shows (`sessionChanges`, issue 254). */
@@ -601,11 +605,20 @@ export class ChatState {
     }
     this.diffs.value = diffs;
     if (call !== undefined) return { type: 'diffQuery', sessionID, turn, path, view, seq, call };
-    // A task result's row (issue 235) names its task: the first user turn and the last.
-    const range = splitRange(turn);
-    return range.to === undefined
-      ? { type: 'diffQuery', sessionID, turn, path, view, seq }
-      : { type: 'diffQuery', sessionID, turn: range.turn, to: range.to, path, view, seq };
+    // A task result's row (issue 235) names its task: the first user turn and the last; the diff of
+    // a subagent's change to it (issue 303), the subagent as `source`.
+    const { key: rows, source } = splitSource(turn);
+    const range = splitRange(rows);
+    return {
+      type: 'diffQuery',
+      sessionID,
+      turn: range.turn,
+      ...(range.to === undefined ? {} : { to: range.to }),
+      ...(source === undefined ? {} : { source }),
+      path,
+      view,
+      seq,
+    };
   }
 
   /** A diff panel shows the diff (it mounted, or switched view): its entry stays until it goes. */

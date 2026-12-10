@@ -48,6 +48,7 @@ import type { FilePatch } from './patch';
 import { plural } from '../plural';
 import type { WorkspaceFile } from './files';
 import { isBefore } from '../store/state';
+import { splitRange } from '../chat/protocol';
 import type { ChangePatches } from './manager';
 import { OPEN_DIFF_LIMITS } from './sides';
 import type { ReviewState } from './states';
@@ -192,10 +193,14 @@ export interface ReviewActionsDeps {
   language?: string;
 }
 
-/** A change by its turn and path. */
+/**
+ * A change by its turn and path; `session`: the session whose turn it is, when it is not the one a
+ * burst runs for (a subagent's change of a task row, #303).
+ */
 export interface ChangeRef {
   turn: string;
   path: string;
+  session?: string;
 }
 
 /**
@@ -488,6 +493,8 @@ export const MAX_BATCH_NAMED = 3;
 
 /** A change one discard took out, and what puts it back. */
 interface Discarded {
+  /** The session of its turn (#303), if not the burst's. */
+  session?: string;
   turn: string;
   path: string;
   file: string;
@@ -532,22 +539,63 @@ function undoOf(step: Step, was: DiskFile): Step | undefined {
 /**
  * The order of a burst (review 1 of #279): each change once; the changes of one file newest turn
  * first (OpenCode's message IDs ascend with time), so each reverse apply meets the text it made.
+ * A task's key counts by its last user turn, so the sets of a task's sources (#303: the root's and
+ * its subagents', each in its own session) go newest first too.
  */
 function burstOrder(changes: readonly ChangeRef[]): ChangeRef[] {
-  const byPath = new Map<string, Set<string>>();
-  for (const { turn, path } of changes) {
-    let turns = byPath.get(path);
-    if (!turns) {
-      turns = new Set();
-      byPath.set(path, turns);
+  const byPath = new Map<string, Map<string, ChangeRef>>();
+  for (const change of changes) {
+    let refs = byPath.get(change.path);
+    if (!refs) {
+      refs = new Map();
+      byPath.set(change.path, refs);
     }
-    turns.add(turn);
+    const id = JSON.stringify([change.session ?? '', change.turn]);
+    if (!refs.has(id)) refs.set(id, change);
   }
-  return [...byPath].flatMap(([path, turns]) =>
-    [...turns]
-      .sort((a, b) => (isBefore(b, a) ? -1 : isBefore(a, b) ? 1 : 0))
-      .map((turn) => ({ turn, path })),
+  const last = (turn: string) => {
+    const range = splitRange(turn);
+    return range.to ?? range.turn;
+  };
+  return [...byPath.values()].flatMap((refs) =>
+    [...refs.values()].sort((a, b) => {
+      const [x, y] = [last(a.turn), last(b.turn)];
+      return isBefore(y, x) ? -1 : isBefore(x, y) ? 1 : 0;
+    }),
   );
+}
+
+/** The session a change of a burst for `sessionID` belongs to (#303). */
+const ownerOf = (sessionID: string, change: { session?: string }) => change.session ?? sessionID;
+
+/** The lookup of a session's files; undefined: none. */
+type Lookup = ((path: string) => Promise<WorkspaceFile | undefined>) | undefined;
+
+/** A review state to write: of a turn of the burst's session or, with `session`, of another. */
+interface StateEntry {
+  session?: string;
+  turn: string;
+  path: string;
+  state: ReviewState;
+}
+
+/** The entries by the session they belong to, the burst's own first. */
+function bySession<T extends { session?: string }>(
+  sessionID: string,
+  entries: readonly T[],
+): Map<string, T[]> {
+  const groups = new Map<string, T[]>([[sessionID, []]]);
+  for (const entry of entries) {
+    const owner = ownerOf(sessionID, entry);
+    let list = groups.get(owner);
+    if (!list) {
+      list = [];
+      groups.set(owner, list);
+    }
+    list.push(entry);
+  }
+  for (const [owner, list] of groups) if (list.length === 0) groups.delete(owner);
+  return groups;
 }
 
 /** Accept and Discard (SPEC-CHG-05): what the chat editors and the commands run. */
@@ -564,21 +612,28 @@ export class ReviewActions {
   async accept(sessionID: string, changes: readonly ChangeRef[]): Promise<void> {
     const { source, log, ui } = this.deps;
     const t = this.deps.t;
-    const byTurn = new Map<string, Map<string, ReviewState>>();
-    for (const { turn, path } of changes) {
-      if (source.running(sessionID, turn)) continue;
-      if (source.stateOf(sessionID, turn, path) !== 'unreviewed') continue;
-      let files = byTurn.get(turn);
-      if (!files) {
-        files = new Map();
-        byTurn.set(turn, files);
+    // By session and turn (#303: a task row's subagents' changes go to their own sessions).
+    const byTurn = new Map<
+      string,
+      { session: string; turn: string; files: Map<string, ReviewState> }
+    >();
+    for (const change of changes) {
+      const { turn, path } = change;
+      const owner = ownerOf(sessionID, change);
+      if (source.running(owner, turn)) continue;
+      if (source.stateOf(owner, turn, path) !== 'unreviewed') continue;
+      const id = JSON.stringify([owner, turn]);
+      let one = byTurn.get(id);
+      if (!one) {
+        one = { session: owner, turn, files: new Map() };
+        byTurn.set(id, one);
       }
-      files.set(path, 'accepted');
+      one.files.set(path, 'accepted');
     }
     if (byTurn.size === 0) return;
     try {
       await Promise.all(
-        [...byTurn].map(([turn, files]) => source.setStates(sessionID, turn, files)),
+        [...byTurn.values()].map((one) => source.setStates(one.session, one.turn, one.files)),
       );
     } catch (error) {
       log.warn(
@@ -711,7 +766,19 @@ export class ReviewActions {
       problems.push(refused);
       return;
     }
-    const resolve = await this.lookup(sessionID);
+    // The lookup of each session's files (#303: a subagent's session has its own folder).
+    const lookups = new Map<
+      string,
+      Promise<((path: string) => Promise<WorkspaceFile | undefined>) | undefined>
+    >();
+    const lookupOf = (owner: string) => {
+      let found = lookups.get(owner);
+      if (!found) {
+        found = this.lookup(owner);
+        lookups.set(owner, found);
+      }
+      return found;
+    };
     for (const [index, change] of changes.entries()) {
       const stop = this.refusal(sessionID);
       if (stop !== undefined) {
@@ -721,6 +788,7 @@ export class ReviewActions {
       }
       const before = { done: done.length, problems: problems.length };
       try {
+        const resolve = await lookupOf(ownerOf(sessionID, change));
         await this.discardOne(sessionID, change, resolve, done, problems, left !== undefined);
       } catch (error) {
         log.warn(
@@ -745,7 +813,7 @@ export class ReviewActions {
   /** One change of a burst: refused, asked, checked again, written; recorded in `done`. */
   private async discardOne(
     sessionID: string,
-    { turn, path }: ChangeRef,
+    change: ChangeRef,
     resolve: ((path: string) => Promise<WorkspaceFile | undefined>) | undefined,
     done: Discarded[],
     problems: string[],
@@ -754,11 +822,14 @@ export class ReviewActions {
   ): Promise<void> {
     const { source, files, ui } = this.deps;
     const t = this.deps.t;
+    const { turn, path } = change;
+    // The session of the change (#303: a subagent's change of a task row): its turns, its states.
+    const owner = ownerOf(sessionID, change);
     const name = nameOf(path);
-    if (source.running(sessionID, turn)) return;
-    const state = source.stateOf(sessionID, turn, path);
+    if (source.running(owner, turn)) return;
+    const state = source.stateOf(owner, turn, path);
     if (state === 'discarded') return;
-    const patches = await source.patches(sessionID, turn, path);
+    const patches = await source.patches(owner, turn, path);
     if (!patches) {
       problems.push(t('{0}: this change is no longer available.', name));
       return;
@@ -779,12 +850,17 @@ export class ReviewActions {
     const later =
       plan.kind === 'conflict'
         ? source
-            .laterTurns(sessionID, turn, path)
+            .laterTurns(owner, turn, path)
             .filter(
               (each) =>
-                !source.running(sessionID, each) &&
-                source.stateOf(sessionID, each, path) !== 'discarded' &&
-                !done.some((entry) => entry.turn === each && entry.path === path),
+                !source.running(owner, each) &&
+                source.stateOf(owner, each, path) !== 'discarded' &&
+                !done.some(
+                  (entry) =>
+                    ownerOf(sessionID, entry) === owner &&
+                    entry.turn === each &&
+                    entry.path === path,
+                ),
             )
         : [];
     if (plan.kind === 'conflict') {
@@ -829,7 +905,8 @@ export class ReviewActions {
       return;
     }
     const discarded: Discarded = { turn, path, file: found.file, state };
-    const before = source.statesBefore?.(sessionID, turn, path);
+    if (owner !== sessionID) discarded.session = owner;
+    const before = source.statesBefore?.(owner, turn, path);
     if (before) discarded.before = before;
     const { step } = plan;
     if (step) {
@@ -866,10 +943,11 @@ export class ReviewActions {
     if (step) {
       for (const each of later) {
         done.push({
+          ...(owner === sessionID ? {} : { session: owner }),
           turn: each,
           path,
           file: found.file,
-          state: source.stateOf(sessionID, each, path),
+          state: source.stateOf(owner, each, path),
           also: true,
         });
       }
@@ -884,48 +962,99 @@ export class ReviewActions {
     }
   }
 
-  /** Undo: the states as they were, written over whatever is there now (#293). */
-  private async restoreStates(
-    sessionID: string,
-    entries: readonly { turn: string; path: string; state: ReviewState }[],
-  ): Promise<boolean> {
+  /** Undo: the states as they were, written over whatever is there now (#293); per session. */
+  private async restoreStates(sessionID: string, entries: readonly StateEntry[]): Promise<boolean> {
     const { source } = this.deps;
     if (!source.restoreStates) return this.setStates(sessionID, entries, true);
-    try {
-      await source.restoreStates(sessionID, entries);
-      return true;
-    } catch {
-      return false;
-    }
-  }
-
-  /** States back to before, by turn, in one metadata write per turn. */
-  private async setStates(
-    sessionID: string,
-    entries: readonly { turn: string; path: string; state: ReviewState }[],
-    restore = false,
-  ): Promise<boolean> {
-    const byTurn = new Map<string, Map<string, ReviewState>>();
-    for (const { turn, path, state } of entries) {
-      let files = byTurn.get(turn);
-      if (!files) {
-        files = new Map();
-        byTurn.set(turn, files);
-      }
-      files.set(path, state);
-    }
+    const restore = source.restoreStates.bind(source);
     try {
       await Promise.all(
-        [...byTurn].map(([turn, files]) =>
-          restore
-            ? this.deps.source.setStates(sessionID, turn, files, { restore: true })
-            : this.deps.source.setStates(sessionID, turn, files),
+        [...bySession(sessionID, entries)].map(([owner, list]) =>
+          restore(
+            owner,
+            list.map(({ turn, path, state }) => ({ turn, path, state })),
+          ),
         ),
       );
       return true;
     } catch {
       return false;
     }
+  }
+
+  /** States back to before, by session and turn, in one metadata write per turn. */
+  private async setStates(
+    sessionID: string,
+    entries: readonly StateEntry[],
+    restore = false,
+  ): Promise<boolean> {
+    const byTurn = new Map<
+      string,
+      { session: string; turn: string; files: Map<string, ReviewState> }
+    >();
+    for (const entry of entries) {
+      const owner = ownerOf(sessionID, entry);
+      const id = JSON.stringify([owner, entry.turn]);
+      let one = byTurn.get(id);
+      if (!one) {
+        one = { session: owner, turn: entry.turn, files: new Map() };
+        byTurn.set(id, one);
+      }
+      one.files.set(entry.path, entry.state);
+    }
+    try {
+      await Promise.all(
+        [...byTurn.values()].map(({ session, turn, files }) =>
+          restore
+            ? this.deps.source.setStates(session, turn, files, { restore: true })
+            : this.deps.source.setStates(session, turn, files),
+        ),
+      );
+      return true;
+    } catch {
+      return false;
+    }
+  }
+
+  /**
+   * The notes of a burst (#303): the burst's session hears of every file written; each subagent
+   * whose changes went, of its own files. `noteOf` gets the written paths, those saving changed
+   * again and those of later turns taken out too. False if one could not be sent.
+   */
+  private async tellAll(
+    sessionID: string,
+    done: readonly Discarded[],
+    noteOf: (
+      paths: readonly string[],
+      altered: readonly string[],
+      later: readonly string[],
+    ) => string | undefined,
+  ): Promise<boolean> {
+    const noteFor = (entries: readonly Discarded[]) => {
+      // The files the discard wrote; one that already was as before needs none.
+      const written = entries.filter((each) => each.step !== undefined);
+      const unique = (list: readonly Discarded[]) => [...new Set(list.map((each) => each.path))];
+      return noteOf(
+        unique(written),
+        unique(written.filter((each) => each.altered)),
+        unique(entries.filter((each) => each.also)),
+      );
+    };
+    const notes: [string, string | undefined][] = [[sessionID, noteFor(done)]];
+    for (const [owner, entries] of bySession(sessionID, done)) {
+      if (owner !== sessionID) notes.push([owner, noteFor(entries)]);
+    }
+    const told = await Promise.all(notes.map(([owner, note]) => this.tell(owner, note)));
+    return told.every(Boolean);
+  }
+
+  /** The signature of the burst's session and of each subagent's whose changes it took out. */
+  private signatureOf(sessionID: string, done: readonly { session?: string }[]): string {
+    return JSON.stringify(
+      [...bySession(sessionID, done).keys(), sessionID]
+        .filter((owner, index, all) => all.indexOf(owner) === index)
+        .map((owner) => [owner, this.signature(owner)]),
+    );
   }
 
   /** Sends a note; false if it could not. */
@@ -950,11 +1079,14 @@ export class ReviewActions {
     done: readonly Discarded[],
     left: readonly string[],
   ): Promise<void> {
+    // Each path once (#303: a task row has a change per source); one not taken by every source
+    // stays "not discarded".
+    const unique = [...new Set(left)];
     if (done.length > 0) {
-      await this.finish(sessionID, done, left);
+      await this.finish(sessionID, done, unique);
       return;
     }
-    void this.deps.ui.info(this.batchMessage(0, left, false));
+    void this.deps.ui.info(this.batchMessage(0, unique, false));
   }
 
   /** "3 files discarded, 2 not discarded: a.ts, b.ts." (#235); Undo's hint if it can undo. */
@@ -994,21 +1126,26 @@ export class ReviewActions {
     const { ui, log } = this.deps;
     const t = this.deps.t;
     const language = this.deps.language ?? 'en';
-    // The note names the files the discard wrote; one that already was as before needs none.
-    const written = done.filter((each) => each.step !== undefined);
-    const note = discardNote(
-      written.map((each) => each.path),
-      written.filter((each) => each.altered).map((each) => each.path),
-      [...new Set(done.filter((each) => each.also).map((each) => each.path))],
-    );
     // The message counts the files the user discarded; later turns taken out with one are in it.
-    const own = done.filter((each) => !each.also);
+    // A file once, however many sources of a task row changed it (#303); one left is not counted.
+    const leftPaths = new Set(left);
+    const firstOf = new Map<string, Discarded>();
+    for (const each of done) {
+      if (each.also || leftPaths.has(each.path) || firstOf.has(each.path)) continue;
+      firstOf.set(each.path, each);
+    }
+    const own = [...firstOf.values()];
     const [saved, told] = await Promise.all([
       this.setStates(
         sessionID,
-        done.map(({ turn, path }) => ({ turn, path, state: 'discarded' as const })),
+        done.map(({ session, turn, path }) => ({
+          ...(session === undefined ? {} : { session }),
+          turn,
+          path,
+          state: 'discarded' as const,
+        })),
       ),
-      this.tell(sessionID, note),
+      this.tellAll(sessionID, done, discardNote),
     ]);
     log.info(`Discarded ${String(own.length)} files of a session`);
     if (!saved) {
@@ -1050,7 +1187,7 @@ export class ReviewActions {
       return;
     }
     const undo = t('Undo');
-    const signature = this.signature(sessionID);
+    const signature = this.signatureOf(sessionID, done);
     // Not awaited: the message stays while the user works on.
     void Promise.resolve(ui.info(message, undo)).then(async (chosen) => {
       if (chosen === undo) await this.undo(sessionID, done, signature);
@@ -1083,15 +1220,16 @@ export class ReviewActions {
         problems.push(refused);
         return;
       }
-      if (signature !== this.signature(sessionID)) {
+      if (signature !== this.signatureOf(sessionID, done)) {
         problems.push(
           t('The session changed since the discard, so Undo no longer puts the files back.'),
         );
         return;
       }
-      const resolve = await this.lookup(sessionID);
-      const back: { turn: string; path: string; state: ReviewState }[] = [];
-      const restored: string[] = [];
+      // Each session's own lookup (#303: a subagent's changes of a task row).
+      const lookups = new Map<string, Lookup>();
+      const back: StateEntry[] = [];
+      const restored: Discarded[] = [];
       for (const each of [...done].reverse()) {
         const name = nameOf(each.path);
         const stop = this.refusal(sessionID, true);
@@ -1099,13 +1237,17 @@ export class ReviewActions {
           problems.push(stop);
           break;
         }
-        if (!(await source.patches(sessionID, each.turn, each.path))) {
+        const owner = ownerOf(sessionID, each);
+        const session = owner === sessionID ? {} : { session: owner };
+        if (!(await source.patches(owner, each.turn, each.path))) {
           problems.push(
             t('{0}: this change is no longer available, so Undo did not put it back.', name),
           );
           continue;
         }
         if (each.undo) {
+          if (!lookups.has(owner)) lookups.set(owner, await this.lookup(owner));
+          const resolve = lookups.get(owner);
           const found = resolve ? await resolve(each.path) : undefined;
           if (found?.file !== each.file) {
             problems.push(
@@ -1133,20 +1275,21 @@ export class ReviewActions {
           if (outcome === 'modeLost') {
             problems.push(t('{0} was written, but its permission bits could not be set.', name));
           }
-          restored.push(each.path);
+          restored.push(each);
         }
         // As they were before the discard, one by one (a task's turns and its own state).
         if (each.before) {
           for (const one of each.before)
-            back.push({ turn: one.turn, path: each.path, state: one.state });
+            back.push({ ...session, turn: one.turn, path: each.path, state: one.state });
         } else {
-          back.push({ turn: each.turn, path: each.path, state: each.state });
+          back.push({ ...session, turn: each.turn, path: each.path, state: each.state });
         }
       }
       if (back.length > 0 && !(await this.restoreStates(sessionID, back))) {
         this.deps.ui.warn(t('The review state could not be saved.'));
       }
-      if (!(await this.tell(sessionID, undoNote(restored)))) {
+      // `restored` holds what Undo wrote: each counts as written for its note.
+      if (!(await this.tellAll(sessionID, restored, (paths) => undoNote(paths)))) {
         this.deps.ui.warn(t('The agent was not told.'));
       }
       log.info(`Undid a discard of ${String(back.length)} files of a session`);

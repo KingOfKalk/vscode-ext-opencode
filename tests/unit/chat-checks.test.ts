@@ -1896,3 +1896,118 @@ describe('a task result (SPEC-CHG-10, #235): `to` names a task the summary recor
     });
   });
 });
+
+describe("a task result's subagents (SPEC-CHG-10, #303): `task`, `source`, `subagent`", () => {
+  const rows: { task?: true; source?: string }[] = [];
+  const tree = {
+    ...sender,
+    // The root lists a.ts; the subagent ses_c1 (a source of the task) lists b.ts.
+    hasChange: (
+      sessionID: string,
+      turn: string,
+      path: string,
+      to?: string,
+      row?: { task?: true; source?: string },
+    ) => {
+      if (row) rows.push(row);
+      if (sessionID !== 'ses_a' || turn !== 'msg_u1' || to !== undefined) return false;
+      if (row?.source !== undefined) return row.source === 'ses_c1' && path === 'b.ts';
+      return path === 'a.ts' || (row?.task === true && path === 'b.ts');
+    },
+    hasTurn: (sessionID: string, turn: string) => sessionID === 'ses_a' && turn === 'msg_u1',
+    hasSubagent: (sessionID: string, turn: string, to: string | undefined, child: string) =>
+      sessionID === 'ses_a' && turn === 'msg_u1' && to === undefined && child === 'ses_c1',
+  };
+  const check = (extra: Record<string, unknown>) =>
+    checkWebviewMessage({ type: 'command', sessionID: 'ses_a', ...extra }, tree);
+
+  it('a task row names `task`: the host checks every source; only `true` passes', () => {
+    const change = { turn: 'msg_u1', path: 'b.ts', task: true };
+    for (const name of [COMMANDS.reviewOpenDiff, COMMANDS.reviewAccept, COMMANDS.reviewDiscard]) {
+      expect(check({ command: name, change })).toEqual({
+        ok: true,
+        message: { type: 'command', sessionID: 'ses_a', command: name, change },
+      });
+    }
+    expect(rows.at(-1)).toEqual({ task: true });
+    // Without `task`, the subagent's path is no row of the root.
+    expect(
+      check({ command: COMMANDS.reviewAccept, change: { ...change, task: undefined } }).ok,
+    ).toBe(false);
+    for (const task of [false, 'true', 1, {}]) {
+      expect(check({ command: COMMANDS.reviewAccept, change: { ...change, task } }).ok).toBe(false);
+    }
+    // Open all of a task result takes `task` with its turn, never alone.
+    expect(check({ command: COMMANDS.reviewOpenAll, turn: 'msg_u1', task: true }).ok).toBe(true);
+    expect(check({ command: COMMANDS.reviewOpenAll, task: true }).ok).toBe(false);
+    expect(check({ command: COMMANDS.reviewOpenAll, turn: 'msg_u1', task: 'yes' }).ok).toBe(false);
+  });
+
+  it("a diff query names a subagent's diff by `source`: only a source of the task, only a path it lists", () => {
+    const query = (extra: Record<string, unknown>) =>
+      checkWebviewMessage(
+        {
+          type: 'diffQuery',
+          sessionID: 'ses_a',
+          turn: 'msg_u1',
+          path: 'b.ts',
+          view: 'compact',
+          seq: 1,
+          ...extra,
+        },
+        tree,
+      );
+    expect(query({ source: 'ses_c1' })).toEqual({
+      ok: true,
+      message: {
+        type: 'diffQuery',
+        sessionID: 'ses_a',
+        turn: 'msg_u1',
+        path: 'b.ts',
+        view: 'compact',
+        seq: 1,
+        source: 'ses_c1',
+      },
+    });
+    // Another session (not a source), a path the source does not list: answered `gone`.
+    expect(query({ source: 'ses_other' })).toMatchObject({ ok: false, reason: 'unknown-change' });
+    expect(query({ source: 'ses_c1', path: 'a.ts' })).toMatchObject({
+      ok: false,
+      reason: 'unknown-change',
+    });
+    for (const source of ['', 7, null, 'x'.repeat(5000)]) expect(query({ source }).ok).toBe(false);
+    expect(
+      query({ source: 'ses_c1', call: { messageID: 'msg_a', callID: 'call_1', index: 0 } }).ok,
+    ).toBe(false);
+  });
+
+  it("Open of a subagent's line: only with its action, only a source of a recorded task", () => {
+    const subagent = { turn: 'msg_u1', child: 'ses_c1' };
+    expect(check({ command: COMMANDS.reviewOpenSubagent, subagent })).toEqual({
+      ok: true,
+      message: {
+        type: 'command',
+        sessionID: 'ses_a',
+        command: COMMANDS.reviewOpenSubagent,
+        subagent,
+      },
+    });
+    expect(
+      check({ command: COMMANDS.reviewOpenSubagent, subagent: { ...subagent, child: 'ses_x' } }),
+    ).toEqual({ ok: false, reason: 'unknown-change' });
+    expect(
+      check({ command: COMMANDS.reviewOpenSubagent, subagent: { ...subagent, to: 'msg_u3' } }).ok,
+    ).toBe(false);
+    for (const bad of [
+      { turn: 'msg_u1' },
+      { child: 'ses_c1' },
+      'ses_c1',
+      { turn: 7, child: 'ses_c1' },
+    ]) {
+      expect(check({ command: COMMANDS.reviewOpenSubagent, subagent: bad }).ok).toBe(false);
+    }
+    // No other command takes a subagent.
+    expect(check({ command: COMMANDS.reviewOpenAll, turn: 'msg_u1', subagent }).ok).toBe(false);
+    expect(check({ command: COMMANDS.subagentOpen, subagent }).ok).toBe(false);
+  });
+});

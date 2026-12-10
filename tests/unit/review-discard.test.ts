@@ -610,6 +610,9 @@ interface Setup {
   /** The session's messages and its staged revert (Undo's check that nothing happened since). */
   messages: { id: string }[];
   revert: { value?: { messageID: string } };
+  /** The session of a turn other than `ses_a`'s (#303: a subagent's), and the state writes by session. */
+  turnSessions: Map<string, string>;
+  stateWrites: { sessionID: string; turn: string }[];
 }
 
 function setup(): Setup {
@@ -625,9 +628,14 @@ function setup(): Setup {
   const running = new Set<string>();
   const messages: { id: string }[] = [{ id: 'msg_u1' }, { id: 'msg_u2' }];
   const revert: Setup['revert'] = {};
+  const turnSessions = new Map<string, string>();
+  const stateWrites: Setup['stateWrites'] = [];
+  const sessionOf = (turn: string) => turnSessions.get(turn) ?? 'ses_a';
   const source: DiscardSource = {
-    patches: (_sessionID, turn, path) => Promise.resolve(patches.get(`${turn} ${path}`)),
-    setStates: (_sessionID, turn, changed) => {
+    patches: (sessionID, turn, path) =>
+      Promise.resolve(sessionOf(turn) === sessionID ? patches.get(`${turn} ${path}`) : undefined),
+    setStates: (sessionID, turn, changed) => {
+      stateWrites.push({ sessionID, turn });
       states.push({ turn, files: new Map(changed) });
       for (const [path, state] of changed) stateOf.set(`${turn} ${path}`, state);
       return Promise.resolve();
@@ -635,12 +643,14 @@ function setup(): Setup {
     stateOf: (_sessionID, turn, path) => stateOf.get(`${turn} ${path}`) ?? 'unreviewed',
     running: (_sessionID, turn) => running.has(turn),
     // The turns after `turn` that changed `path`: those with patches of it (IDs ascend with time).
-    laterTurns: (_sessionID, turn, path) =>
+    laterTurns: (sessionID, turn, path) =>
       [...patches.keys()]
         .flatMap((key) => {
           const space = key.indexOf(' ');
           const each = key.slice(0, space);
-          return each > turn && key.slice(space + 1) === path ? [each] : [];
+          return each > turn && key.slice(space + 1) === path && sessionOf(each) === sessionID
+            ? [each]
+            : [];
         })
         .sort(),
   };
@@ -680,6 +690,8 @@ function setup(): Setup {
     running,
     messages,
     revert,
+    turnSessions,
+    stateWrites,
   };
 }
 
@@ -724,6 +736,82 @@ describe('ReviewActions.discard (SPEC-CHG-05)', () => {
         text: 'The user undid the discard of your changes to "src/a.ts"; the file has your change again.',
         resume: false,
       },
+    ]);
+  });
+
+  it('a task row of the main session and a subagent (#303): newest first across sessions, a note and states for each; Undo puts both back', async () => {
+    const s = setup();
+    // The main session changed the file first, the subagent after it (a later message ID).
+    s.turnSessions.set('msg_v1', 'ses_c1');
+    s.patches.set('msg_u1 src/a.ts', patchesOf('src/a.ts', 'old\n', 'mid\n'));
+    s.patches.set('msg_v1 src/a.ts', patchesOf('src/a.ts', 'mid\n', 'agent\n'));
+    s.files.disk.set('/ws/src/a.ts', 'agent\n');
+    await s.actions.discard('ses_a', [
+      { turn: 'msg_u1', path: 'src/a.ts' },
+      { session: 'ses_c1', turn: 'msg_v1', path: 'src/a.ts' },
+    ]);
+    expect(s.files.disk.get('/ws/src/a.ts')).toBe('old\n');
+    // The subagent's change came out first: each reverse apply met the text it made.
+    expect(s.files.writes.map((write) => write.step.kind)).toEqual(['edit', 'edit']);
+    expect(s.stateWrites).toEqual(
+      expect.arrayContaining([
+        { sessionID: 'ses_a', turn: 'msg_u1' },
+        { sessionID: 'ses_c1', turn: 'msg_v1' },
+      ]),
+    );
+    expect(s.stateWrites).toHaveLength(2);
+    // Both agents hear of it, neither resumes.
+    expect(s.notes.map((note) => [note.sessionID, note.body.resume])).toEqual([
+      ['ses_a', false],
+      ['ses_c1', false],
+    ]);
+    // The file counts once.
+    expect(s.ui.infos[0]?.message).toBe(
+      'Discarded the changes to a.ts. Undo, or Ctrl+Z in its editor, puts them back.',
+    );
+    s.ui.infos[0]?.answer('Undo');
+    await flush();
+    expect(s.files.disk.get('/ws/src/a.ts')).toBe('agent\n');
+    expect(s.stateOf.get('msg_v1 src/a.ts')).toBe('unreviewed');
+    expect(s.stateOf.get('msg_u1 src/a.ts')).toBe('unreviewed');
+    expect(s.notes.slice(2).map((note) => note.sessionID)).toEqual(['ses_a', 'ses_c1']);
+  });
+
+  it("Discard all with a conflict in a subagent's change (#303): the file is not discarded, the others are", async () => {
+    const s = setup();
+    s.turnSessions.set('msg_v1', 'ses_c1');
+    modified(s, 'src/a.ts');
+    s.patches.set('msg_v1 src/b.ts', patchesOf('src/b.ts', 'old\n', 'agent\n'));
+    // The user changed the subagent's line: a conflict, skipped.
+    s.files.disk.set('/ws/src/b.ts', 'mine\n');
+    await s.actions.discard(
+      'ses_a',
+      [
+        { turn: 'msg_u1', path: 'src/a.ts' },
+        { session: 'ses_c1', turn: 'msg_v1', path: 'src/b.ts' },
+      ],
+      { batch: { skipped: [] } },
+    );
+    expect(s.files.disk.get('/ws/src/a.ts')).toBe('old\n');
+    expect(s.files.disk.get('/ws/src/b.ts')).toBe('mine\n');
+    expect(s.ui.confirms).toEqual([]);
+    expect(s.ui.infos[0]?.message).toBe(
+      '1 file discarded, 1 not discarded: b.ts. Undo puts them back.',
+    );
+    // Only the main session's change was taken out: only its agent hears of it.
+    expect(s.notes.map((note) => note.sessionID)).toEqual(['ses_a']);
+  });
+
+  it("Accept of a task row (#303): each session's change in its own session", async () => {
+    const s = setup();
+    s.turnSessions.set('msg_v1', 'ses_c1');
+    await s.actions.accept('ses_a', [
+      { turn: 'msg_u1', path: 'src/a.ts' },
+      { session: 'ses_c1', turn: 'msg_v1', path: 'src/a.ts' },
+    ]);
+    expect(s.stateWrites).toEqual([
+      { sessionID: 'ses_a', turn: 'msg_u1' },
+      { sessionID: 'ses_c1', turn: 'msg_v1' },
     ]);
   });
 

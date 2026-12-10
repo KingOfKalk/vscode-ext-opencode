@@ -51,6 +51,10 @@
 //   write; it counts as resolved when its entry under `from` is set, or every such turn has one
 //   (`stateOf`). Paths no diff lists (`tasks.unlisted`: root turns a subagent's result started after
 //   the last user turn) take states under `from`.
+// - A subagent's part of a task (#303) is an entry under the subagent's own session: its first user
+//   turn in the task, or the range to its last (`tasks.has` of its session), read when the summary
+//   asks for it (a few at a time, `MAX_SOURCE_READS` of summary.ts), also for a session that is
+//   neither a root nor open. Its turns count as known (`tasks.knows`) after a reload too.
 // Logs name session IDs and counts, never a path or a patch. No VS Code API here: the unit tests
 // drive it with a real store and a fake client.
 import type { DiffQuery } from '../api/client';
@@ -262,6 +266,11 @@ export interface TaskLookup {
    * subagent's result started after its last user turn (the store's index). Empty for none.
    */
   unlisted(sessionID: string, key: string): ReadonlySet<string>;
+  /**
+   * Whether a task of the root took `turn` as the first or last user turn of the subagent session
+   * `sessionID` (#303): a turn the manager knows, also without the index or the history.
+   */
+  knows?(sessionID: string, turn: string): boolean;
 }
 
 /** A turn of a task's range, with what says which paths it changed. */
@@ -1159,7 +1168,12 @@ export class ReviewManager {
     } = {
       synthetic: indexed?.synthetic === true || history?.synthetic === true,
       running,
-      known: indexed !== undefined || history !== undefined,
+      // A subagent's turn a task took (#303): after a reload its index and history are empty.
+      known:
+        indexed !== undefined ||
+        history !== undefined ||
+        (store.session(sessionID)?.parentID !== undefined &&
+          this.tasks?.knows?.(sessionID, turn) === true),
     };
     const at = indexed?.at ?? history?.at;
     if (at !== undefined) info.at = at;

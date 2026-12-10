@@ -821,5 +821,12 @@
   "The main session of this subagent was deleted.": "The main session of this subagent was deleted.",
   "from subagent {0} (under {1})": "from subagent {0} (under {1})",
   "Open the chat of subagent {0}": "Open the chat of subagent {0}",
-  "No subagent of this chat has this request pending.": "No subagent of this chat has this request pending."
+  "No subagent of this chat has this request pending.": "No subagent of this chat has this request pending.",
+  "{0} by a subagent": "{0} by a subagent",
+  "{0} by subagents": "{0} by subagents",
+  "{0}: {1} file": "{0}: {1} file",
+  "{0}: {1} files": "{0}: {1} files",
+  "{0} (deleted)": "{0} (deleted)",
+  "main session": "main session",
+  "Changed by {0}": "Changed by {0}"
 }

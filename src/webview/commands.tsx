@@ -15,9 +15,11 @@ export function postCommand(
     path?: string;
     item?: string;
     card?: string;
-    change?: { turn: string; path: string; to?: string };
+    change?: { turn: string; path: string; to?: string; task?: true };
     turn?: string;
     to?: string;
+    task?: true;
+    subagent?: { turn: string; to?: string; child: string };
   } = {},
 ): void {
   api.postMessage({ type: 'command', command: action.command, sessionID, ...args });

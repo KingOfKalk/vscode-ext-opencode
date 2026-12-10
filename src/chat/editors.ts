@@ -423,12 +423,44 @@ export interface TaskResultSource {
   onDidChange(listener: (sessionID: string, key?: string) => void): { dispose(): void };
   /** A chat editor of the session closed: what its task results showed may go (review 2). */
   forget?(sessionID: string): void;
+  /**
+   * The changes behind a task row (#303): each source of the task (the root, its subagents) whose
+   * set has the path; `listedOnly`: only those a diff lists. Empty for no such task.
+   */
+  rowRefs?(
+    rootID: string,
+    key: string,
+    path: string,
+    options?: { listedOnly?: boolean },
+  ): Promise<readonly { session?: string; turn: string; path: string }[]>;
+  /** Whether a task row of the root names the path (#303), its own or a subagent's. */
+  hasRow?(
+    rootID: string,
+    key: string,
+    path: string,
+    hasChange: (sessionID: string, key: string, path: string) => boolean,
+  ): boolean;
+  /** The sources of a task by its rows' key, the root first (#303: Open all). */
+  sources?(rootID: string, key: string): readonly { sessionID: string; key: string }[];
+  /** The source of the task `key` whose session is `childID` (#303), if the task has it. */
+  sourceOf?(
+    rootID: string,
+    key: string,
+    childID: string,
+  ): { sessionID: string; key: string } | undefined;
 }
 
 /** What the chat editors need for Accept and Discard (`ReviewActions` has both; #233). */
 export interface ChangeReview {
-  accept(sessionID: string, changes: readonly { turn: string; path: string }[]): Promise<void>;
-  discard(sessionID: string, changes: readonly { turn: string; path: string }[]): Promise<void>;
+  /** `session` (#303): a subagent's change of a task row, in its own session. */
+  accept(
+    sessionID: string,
+    changes: readonly { session?: string; turn: string; path: string }[],
+  ): Promise<void>;
+  discard(
+    sessionID: string,
+    changes: readonly { session?: string; turn: string; path: string }[],
+  ): Promise<void>;
 }
 
 /** What the chat editors need for Open diff and Open all (`DiffOpener` has both; #232). */
@@ -439,7 +471,12 @@ export interface DiffOpening {
     path: string,
     viewColumn?: vscode.ViewColumn,
   ): Promise<void>;
-  openAll(sessionID: string, turn: string): Promise<void>;
+  /** `more` (#303): the sets of a task's subagents, each in its own session, opened along. */
+  openAll(
+    sessionID: string,
+    turn: string,
+    more?: readonly { sessionID: string; key: string }[],
+  ): Promise<void>;
 }
 
 /** What the chat editors need of the review manager (`ReviewManager` has all of it; #228). */
@@ -828,6 +865,11 @@ export class ChatEditors implements vscode.Disposable {
       // SPEC-CHG-10, FR-CHG-11 (#235): Accept all and Discard all of the task `{turn, to}` of a
       // session, else of the focused task result of the active chat editor. Only a task the summary
       // recorded (review/summary.ts).
+      // SPEC-CHG-10 (#303): the chat editor of a subagent of a task, from its line in the result.
+      vscode.commands.registerCommand(
+        COMMANDS.reviewOpenSubagent,
+        (sessionID?: unknown, args?: unknown) => this.openTaskSubagent(sessionID, args),
+      ),
       vscode.commands.registerCommand(
         COMMANDS.reviewAcceptAll,
         (sessionID?: unknown, args?: unknown) => this.taskAll('acceptAll', sessionID, args),
@@ -1553,15 +1595,24 @@ export class ChatEditors implements vscode.Disposable {
       const [row, query] = next;
       chat.diffsWaiting.delete(row);
       chat.diffsRunning.add(row);
-      const { turn, path, view, seq, call, to } = query;
+      const { turn, path, view, seq, call, to, source } = query;
       // A tool call's diff comes from the call's part in the store (#234), the others from the review
       // manager; only a change the manager lists is read. A task result's row (#235) reads the
       // task's combined set; its answer names the row as the query did.
-      const named = to === undefined ? {} : { to };
+      // A task row's subagent (#303): that source's set, looked up again in the summary.
+      const named = {
+        ...(to === undefined ? {} : { to }),
+        ...(source === undefined ? {} : { source }),
+      };
+      const owner =
+        source === undefined
+          ? { sessionID: chat.sessionID, key: rangeKey(turn, to) }
+          : this.deps.tasks?.sourceOf?.(chat.sessionID, rangeKey(turn, to), source);
       const read = call
         ? Promise.resolve(this.toolDiff(chat.sessionID, query, call))
-        : (review?.diff(chat.sessionID, rangeKey(turn, to), path, view) ??
-          Promise.resolve(undefined));
+        : owner
+          ? (review?.diff(owner.sessionID, owner.key, path, view) ?? Promise.resolve(undefined))
+          : Promise.resolve(undefined);
       void read
         .then(
           (answer) =>
@@ -1877,11 +1928,7 @@ export class ChatEditors implements vscode.Disposable {
         error: t('This file is not in a workspace folder, or it no longer exists.'),
       });
     };
-    if (
-      change === undefined ||
-      change === 'focused' ||
-      this.deps.review?.hasChange(change.sessionID, change.turn, change.path) !== true
-    ) {
+    if (change === undefined || change === 'focused' || !this.listsRow(change)) {
       notOpened('no change of a task result');
       return;
     }
@@ -1900,6 +1947,23 @@ export class ChatEditors implements vscode.Disposable {
       return;
     }
     this.postResult(chat, 'openFile', { ok: true });
+  }
+
+  /** Whether the review manager lists the row's change; of a task row (#303), any source's. */
+  private listsRow(change: {
+    sessionID: string;
+    turn: string;
+    path: string;
+    task?: true;
+  }): boolean {
+    const { review, tasks } = this.deps;
+    if (!review) return false;
+    if (change.task === true && tasks?.hasRow) {
+      return tasks.hasRow(change.sessionID, change.turn, change.path, (id, key, path) =>
+        review.hasChange(id, key, path),
+      );
+    }
+    return review.hasChange(change.sessionID, change.turn, change.path);
   }
 
   /**
@@ -2037,7 +2101,7 @@ export class ChatEditors implements vscode.Disposable {
   private changeOf(
     sessionID: unknown,
     args: unknown,
-  ): { sessionID: string; turn: string; path: string } | 'focused' | undefined {
+  ): { sessionID: string; turn: string; path: string; task?: true } | 'focused' | undefined {
     const turn = isRecord(args) ? args.turn : undefined;
     const path = isRecord(args) ? args.path : undefined;
     if (turn === undefined && path === undefined) return 'focused';
@@ -2050,7 +2114,32 @@ export class ChatEditors implements vscode.Disposable {
       return undefined;
     }
     const key = this.taskKey(sessionID, turn, isRecord(args) ? args.to : undefined);
-    return key === undefined ? undefined : { sessionID, turn: key, path };
+    if (key === undefined) return undefined;
+    // A task row (#303): its actions take the changes of every source of the task.
+    return isRecord(args) && args.task === true
+      ? { sessionID, turn: key, path, task: true }
+      : { sessionID, turn: key, path };
+  }
+
+  /**
+   * The changes a row's action takes (#303): of a task row (`task`), each source's of the task
+   * that has the path (the summary looks them up in its store), else the row's own; a subagent's
+   * named by its session. `listedOnly`: only changes a diff lists (Discard, Open diff).
+   */
+  private async refsOf(
+    change: { sessionID: string; turn: string; path: string; task?: true },
+    listedOnly: boolean,
+  ): Promise<{ session?: string; turn: string; path: string }[]> {
+    const own = [{ turn: change.turn, path: change.path }];
+    const { tasks } = this.deps;
+    if (change.task !== true || !tasks?.rowRefs) return own;
+    const found = await tasks.rowRefs(change.sessionID, change.turn, change.path, { listedOnly });
+    if (found.length === 0) return own;
+    return found.map(({ session, turn, path }) =>
+      session === undefined || session === change.sessionID
+        ? { turn, path }
+        : { session, turn, path },
+    );
   }
 
   /**
@@ -2083,9 +2172,11 @@ export class ChatEditors implements vscode.Disposable {
     const { diffs } = this.deps;
     if (!diffs || !change) return;
     const chat = this.panels.get(change.sessionID);
+    // A task row (#303): the diff of its first source, the main session's if it changed the file.
+    const [first] = await this.refsOf(change, true);
     await diffs.openDiff(
-      change.sessionID,
-      change.turn,
+      first?.session ?? change.sessionID,
+      first?.turn ?? change.turn,
       change.path,
       chat ? this.fileColumn(chat) : undefined,
     );
@@ -2118,7 +2209,8 @@ export class ChatEditors implements vscode.Disposable {
       }
       if (answer === 'cancel') return;
     }
-    await reviewActions[action](change.sessionID, [{ turn: change.turn, path: change.path }]);
+    // A task row (#303): every source's change; Discard only what a diff lists.
+    await reviewActions[action](change.sessionID, await this.refsOf(change, action === 'discard'));
   }
 
   /**
@@ -2134,7 +2226,44 @@ export class ChatEditors implements vscode.Disposable {
     const { diffs } = this.deps;
     if (!diffs || typeof sessionID !== 'string') return;
     const key = this.taskKey(sessionID, turn, isRecord(args) ? args.to : undefined);
-    if (key !== undefined) await diffs.openAll(sessionID, key);
+    if (key === undefined) return;
+    // A task result (#303): its subagents' sets too, each in its own session.
+    const more =
+      isRecord(args) && args.task === true
+        ? (this.deps.tasks?.sources?.(sessionID, key) ?? []).filter(
+            (source) => source.sessionID !== sessionID,
+          )
+        : [];
+    if (more.length > 0) await diffs.openAll(sessionID, key, more);
+    else await diffs.openAll(sessionID, key);
+  }
+
+  /**
+   * `opencode.review.openSubagent` (SPEC-CHG-10, #303): opens the chat editor of a subagent from
+   * its line in a task result, `{turn, to?, child}`: only a subagent that is a source of that task
+   * of the session in the summary's store, through `opencode.subagent.open` (which checks the
+   * tree again). Any other ID opens nothing. Resolves to whether the chat editor opened.
+   */
+  private async openTaskSubagent(sessionID: unknown, args: unknown): Promise<boolean> {
+    const child = isRecord(args) ? args.child : undefined;
+    const key =
+      typeof sessionID === 'string' && isRecord(args)
+        ? this.taskKey(sessionID, args.turn, args.to)
+        : undefined;
+    const found =
+      typeof sessionID === 'string' && key !== undefined && isId(child)
+        ? this.deps.tasks?.sourceOf?.(sessionID, key, child)
+        : undefined;
+    if (typeof sessionID !== 'string' || !found) {
+      this.deps.logger.debug('A subagent chat was not opened: it is no source of that task.');
+      void vscode.window.showWarningMessage(t('This subagent session is not part of this chat.'));
+      return false;
+    }
+    const opened: unknown = await vscode.commands.executeCommand(COMMANDS.subagentOpen, {
+      sessionID,
+      childID: found.sessionID,
+    });
+    return opened === true;
   }
 
   /**
@@ -3176,10 +3305,26 @@ export class ChatEditors implements vscode.Disposable {
         queuedItems(this.deps.store.inbox(id)).some((item) => item.id === inboxID),
       // SPEC-CHG-03 (#228): only a change the review manager lists, of a turn the chat editor
       // shows (#249: a page cannot make the manager read any turn it knows).
-      hasChange: (id, turn, path, to) =>
+      // A task row (#303, `task`): any source's change; a subagent's diff (`source`): that
+      // source's, a source of the task in the summary's store.
+      hasChange: (id, turn, path, to, row) => {
+        const review = this.deps.review;
+        if (!review || !chat.turns.has(turn)) return false;
+        if (to !== undefined && this.deps.tasks?.has(id, turn, to) !== true) return false;
+        const key = rangeKey(turn, to);
+        if (row?.source !== undefined) {
+          const found = this.deps.tasks?.sourceOf?.(id, key, row.source);
+          return found !== undefined && review.hasChange(found.sessionID, found.key, path);
+        }
+        if (row?.task === true)
+          return this.listsRow({ sessionID: id, turn: key, path, task: true });
+        return review.hasChange(id, key, path);
+      },
+      // #303: Open of a subagent's line, a source of a task the summary recorded.
+      hasSubagent: (id, turn, to, child) =>
         chat.turns.has(turn) &&
         (to === undefined || this.deps.tasks?.has(id, turn, to) === true) &&
-        (this.deps.review?.hasChange(id, rangeKey(turn, to), path) ?? false),
+        this.deps.tasks?.sourceOf?.(id, rangeKey(turn, to), child) !== undefined,
       // SPEC-CHG-04 (#232): Open all of a turn of an answer the chat editor shows; of a task (#235),
       // only one the summary recorded.
       hasTurn: (id, turn, to) =>
@@ -3199,7 +3344,7 @@ export class ChatEditors implements vscode.Disposable {
       // diff..." for good. Nothing is read for it.
       const { query } = checked;
       if (query && this.deps.review && chat.ready) {
-        const { turn, path, view, seq, to } = query;
+        const { turn, path, view, seq, to, source } = query;
         chat.post({
           type: 'diff',
           protocol: PROTOCOL,
@@ -3208,6 +3353,7 @@ export class ChatEditors implements vscode.Disposable {
           path,
           view,
           ...(to === undefined ? {} : { to }),
+          ...(source === undefined ? {} : { source }),
           reason: 'gone',
         });
       }
@@ -3363,11 +3509,20 @@ export class ChatEditors implements vscode.Disposable {
             turn: message.change.turn,
             path: message.change.path,
             ...(message.change.to === undefined ? {} : { to: message.change.to }),
+            ...(message.change.task === true ? { task: true } : {}),
+          });
+        else if (message.subagent !== undefined)
+          // #303: checked above (`hasSubagent`); the host looks the subagent up again.
+          await vscode.commands.executeCommand(command, sessionID, {
+            turn: message.subagent.turn,
+            ...(message.subagent.to === undefined ? {} : { to: message.subagent.to }),
+            child: message.subagent.child,
           });
         else if (message.turn !== undefined)
           await vscode.commands.executeCommand(command, sessionID, {
             turn: message.turn,
             ...(message.to === undefined ? {} : { to: message.to }),
+            ...(message.task === true ? { task: true } : {}),
           });
         else await vscode.commands.executeCommand(command, sessionID);
         return;
@@ -3464,7 +3619,7 @@ export class ChatEditors implements vscode.Disposable {
         if (!this.deps.review && call === undefined) return;
         const row = JSON.stringify(
           call === undefined
-            ? [message.turn, message.path, message.to ?? null]
+            ? [message.turn, message.path, message.to ?? null, message.source ?? null]
             : ['call', call.messageID, call.callID, call.index],
         );
         chat.diffsWaiting.delete(row);
@@ -3472,7 +3627,7 @@ export class ChatEditors implements vscode.Disposable {
         for (const [oldest, query] of chat.diffsWaiting) {
           if (chat.diffsWaiting.size <= MAX_DIFF_QUERIES_WAITING) break;
           chat.diffsWaiting.delete(oldest);
-          const { turn, path, view, seq, to } = query;
+          const { turn, path, view, seq, to, source } = query;
           if (chat.ready) {
             chat.post({
               type: 'diff',
@@ -3481,6 +3636,7 @@ export class ChatEditors implements vscode.Disposable {
               turn,
               path,
               ...(to === undefined ? {} : { to }),
+              ...(source === undefined ? {} : { source }),
               view,
               reason: 'failed',
             });

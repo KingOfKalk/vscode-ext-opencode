@@ -1942,6 +1942,66 @@ export const TASK_RESULT: Step[] = [
 ];
 
 /**
+ * A task whose subagents changed files (SPEC-CHG-10, #303): "(3 by subagents)" in the heading, a
+ * line per subagent (one deleted since, without Open), who changed each row, and a row of the main
+ * session and a subagent open on both diffs.
+ */
+export const TASK_RESULT_SUBAGENTS: Step[] = [
+  send(
+    'a task whose subagents explore and general changed files, general deleted since',
+    init({
+      messages: taskTurns({
+        files: [
+          {
+            ...changedFile('src/build/config.ts'),
+            sources: [{}, { child: 'ses_explore', name: 'explore' }],
+          },
+          {
+            ...changedFile('src/build/steps.ts', { added: 12, removed: 3 }),
+            sources: [{ child: 'ses_explore', name: 'explore' }],
+          },
+        ],
+        unlisted: [
+          {
+            path: 'generated/schema.ts',
+            state: 'unreviewed',
+            sources: [{ child: 'ses_general', name: 'general', deleted: true }],
+          },
+        ],
+        subagents: [
+          { id: 'ses_explore', name: 'explore', files: 2 },
+          { id: 'ses_general', name: 'general', files: 1, deleted: true },
+        ],
+        bySubagents: 3,
+        unresolved: 3,
+      }),
+    }),
+  ),
+  { label: 'the config row opened', act: (page) => expand(page, 'chat.change-toggle', 0) },
+  send("the main session's diff", {
+    type: 'diff',
+    protocol: PROTOCOL,
+    seq: 0,
+    turn: 'msg_t1',
+    to: 'msg_t3',
+    path: 'src/build/config.ts',
+    view: 'compact',
+    patch: CONFIG_DIFF,
+  }),
+  send("the subagent's diff", {
+    type: 'diff',
+    protocol: PROTOCOL,
+    seq: 1,
+    turn: 'msg_t1',
+    to: 'msg_t3',
+    source: 'ses_explore',
+    path: 'src/build/config.ts',
+    view: 'compact',
+    patch: CONFIG_DIFF,
+  }),
+];
+
+/**
  * A subagent's chat editor (SPEC-SUB-06, #299): "Subagent explore of Fix the failing build › … ›
  * Read the config" under the title (a subagent three levels down: the chain keeps the first name and
  * the last two), the text box read-only while it works, Queue and `+` and `/` inert, Stop, its

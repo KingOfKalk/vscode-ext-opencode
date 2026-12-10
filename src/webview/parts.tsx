@@ -60,9 +60,11 @@ export interface PartsContext {
     args?: {
       block?: string;
       message?: string;
-      change?: { turn: string; path: string; to?: string };
+      change?: { turn: string; path: string; to?: string; task?: true };
       turn?: string;
       to?: string;
+      task?: true;
+      subagent?: { turn: string; to?: string; child: string };
       path?: string;
     },
   ) => void;

@@ -6,17 +6,21 @@
 // no diff lists get a row of their own: Open file and Accept only, Discard disabled with a note
 // (Revert does it). A task a staged revert took back is dimmed and offers no review. A task that
 // changed no file says so. A row whose path changed again after the task (issue 286) is marked,
-// its Discard says it takes out only the task's changes, and a note counts them.
+// its Discard says it takes out only the task's changes, and a note counts them. A task whose
+// subagents changed files (issue 303) takes their changes in: the heading adds "M by subagents",
+// one line per subagent names its files with Open (its chat), and each row names who changed it;
+// its actions act on every source's change (the host looks them up).
 import {
   type TaskResultStrings,
   rangeKey,
   SHOWN_CHANGES,
   type ViewTaskResult,
+  type ViewTaskSubagent,
   type ViewUnlistedChange,
   WEBVIEW_ACTIONS,
 } from '../chat/protocol';
 import { blockKey, domId } from './blocks';
-import { ChangeRow, splitPath, TURN_OF } from './changes';
+import { ChangeRow, changedBy, splitPath, TURN_OF } from './changes';
 import { Codicon } from './codicon';
 import { elementProps } from './elements';
 import * as fmt from './format';
@@ -52,13 +56,17 @@ function UnlistedRow({
   const state = changes.states[row.state];
   const reviews = task.reverted !== true && changes.accept !== undefined;
   const accepted = row.state === 'accepted';
-  const change = { ...taskArgs(task), path: row.path };
+  const change =
+    row.sources === undefined
+      ? { ...taskArgs(task), path: row.path }
+      : { ...taskArgs(task), path: row.path, task: true as const };
+  const by = changedBy(row.sources, changes, context.language);
   return (
     <li {...elementProps('chat.task-unlisted')} class="oc-change">
       <div {...elementProps('chat.change-line')} class="oc-change-line">
         <div {...elementProps('chat.change-row')} class="oc-change-row oc-change-static">
           <span {...elementProps('chat.change-spoken')} class="oc-visually-hidden">
-            {[visibleText(row.path), state].join(', ')}
+            {[visibleText(row.path), state, by].filter((piece) => piece !== undefined).join(', ')}
           </span>
           <span {...elementProps('chat.change-shown')} class="oc-change-shown" aria-hidden="true">
             <span
@@ -80,6 +88,11 @@ function UnlistedRow({
               <span {...elementProps('chat.change-state', row.state)} class="oc-change-state">
                 {state}
               </span>
+              {by !== undefined && (
+                <span {...elementProps('chat.change-sources')} class="oc-change-note">
+                  {by}
+                </span>
+              )}
             </span>
           </span>
         </div>
@@ -127,6 +140,61 @@ function UnlistedRow({
   );
 }
 
+/**
+ * A subagent of the task (issue 303): "explore: 3 files" and Open, its chat editor through the host
+ * (`opencode.review.openSubagent`), which checks it is a source of the task. A deleted one has no
+ * Open.
+ */
+function SubagentLine({
+  subagent,
+  task,
+  context,
+  strings,
+}: {
+  subagent: ViewTaskSubagent;
+  task: ViewTaskResult;
+  context: PartsContext;
+  strings: TaskResultStrings;
+}) {
+  const { language } = context;
+  const plain = visibleText(subagent.name ?? strings.subagent ?? '');
+  const name =
+    subagent.deleted === true && strings.subagentDeleted !== undefined
+      ? format(strings.subagentDeleted, plain)
+      : plain;
+  const files = strings.subagentFiles;
+  if (!files) return null;
+  return (
+    <li
+      {...elementProps('chat.task-subagent', subagent.deleted === true ? 'deleted' : undefined)}
+      class="oc-task-subagent"
+    >
+      <span {...elementProps('chat.task-subagent-files')}>
+        {fmt.counted(files, subagent.files, language, name, fmt.exact(subagent.files, language))}
+      </span>
+      {subagent.deleted !== true && strings.openSubagent !== undefined && (
+        <button
+          {...elementProps('chat.task-subagent-open')}
+          class="oc-link-button"
+          type="button"
+          aria-label={
+            strings.openSubagentLabel === undefined
+              ? undefined
+              : format(strings.openSubagentLabel, name)
+          }
+          onClick={() =>
+            context.command(WEBVIEW_ACTIONS.openTaskSubagent, {
+              subagent: { ...taskArgs(task), child: subagent.id },
+            })
+          }
+        >
+          {strings.openSubagent}
+        </button>
+      )}
+    </li>
+  );
+}
+
 /** The task result under the last answer of a task (SPEC-CHG-10). */
 export function TaskResultBlock({
   messageID,
@@ -161,6 +229,17 @@ export function TaskResultBlock({
   const reviews = !reverted && changes.accept !== undefined && total > 0;
   const nothing = task.state !== 'loading' && task.state !== 'failed' && total === 0;
   const busy = context.treeBusy;
+  // Issue 303: "(M by subagents)" after the count, one line per subagent below the bar.
+  const subagents = task.subagents ?? [];
+  const bySubagents =
+    task.bySubagents !== undefined && task.bySubagents > 0 && strings.bySubagents !== undefined
+      ? fmt.counted(
+          strings.bySubagents,
+          task.bySubagents,
+          language,
+          fmt.exact(task.bySubagents, language),
+        )
+      : undefined;
   return (
     <section
       ref={(element) => {
@@ -189,6 +268,7 @@ export function TaskResultBlock({
               ? // Nothing read yet: no count to give (review 1).
                 strings.title
               : format(strings.heading, files, fmt.exact(task.unresolved, language))}
+          {bySubagents !== undefined && ` (${bySubagents})`}
         </h3>
         {reviews && (
           <>
@@ -228,13 +308,31 @@ export function TaskResultBlock({
             {...elementProps('chat.task-open-all')}
             class="oc-icon-button oc-diff-toggle"
             type="button"
-            onClick={() => context.command(WEBVIEW_ACTIONS.openAll, taskArgs(task))}
+            onClick={() =>
+              context.command(
+                WEBVIEW_ACTIONS.openAll,
+                subagents.length > 0 ? { ...taskArgs(task), task: true } : taskArgs(task),
+              )
+            }
           >
             <Codicon id="chat.task-open-all-icon" name="diff-multiple" />
             {changes.openAll}
           </button>
         )}
       </div>
+      {subagents.length > 0 && strings.subagentFiles !== undefined && (
+        <ul {...elementProps('chat.task-subagents')} class="oc-task-subagents">
+          {subagents.map((subagent) => (
+            <SubagentLine
+              key={subagent.id}
+              subagent={subagent}
+              task={task}
+              context={context}
+              strings={strings}
+            />
+          ))}
+        </ul>
+      )}
       {nothing && (
         <p {...elementProps('chat.task-note', 'none')} class="oc-note">
           {strings.none}
