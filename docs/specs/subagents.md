@@ -43,6 +43,7 @@ The contract tests `probes-subagents`, `probes-subagents-results`, `probes-subag
 - The store keeps `children(sessionID)` from `parentID` of all sessions (the session list has a `parentID` filter in 2.4.1–2.4.3, overview §4, but the store still filters client-side, SPEC-API-05) and updates it on `session.created` and `session.deleted`.
 - Child events are routed like any session's (SPEC-API-07); each child has its own messages, status, usage, changes and pending prompts.
 - Depth is not limited by the extension (OpenCode's `experimental.subagent_depth` defaults to 1, and a child gets the `subagent` tool only with a `subagent` permission rule too, so deeper trees exist only by configuration); all functions work recursively. A grandchild's requests belong to the grandchild and are answered on its own routes (see "Settled by the probes").
+- **The tree in the Sessions view (v0.6.0, #298):** the children are rows below their parent, collapsed at first, expanded by themselves while one of them waits for the user, with Open and Rename only in their menu: [SPEC-SES-01](sessions-statusbar.md#spec-ses-01-view-container-and-sessions-view), "How v0.6.0 builds it".
 
 ## SPEC-SUB-02 Subagent block in the parent stream
 

@@ -947,7 +947,7 @@ Rendered by VS Code: Command Palette, menus and buttons (SPEC-SES-06).
 | `command.opencode.instance.restart` | OpenCode: Restart Server | Command Palette | stops the server as Stop Server does, then starts it again; the chat editors stay open | – |
 | `command.opencode.auth.login` | OpenCode: Log In to a Model Provider | Command Palette, welcome content | opens the login terminal | – |
 | `command.opencode.session.new` | OpenCode: New Session | Command Palette, Sessions view title bar, welcome content | creates a session and opens its chat editor | – |
-| `command.opencode.session.open` | OpenCode: Open Session | Command Palette, Sessions view row, Enter in the Sessions view | opens the chat editor of a session; a click on a row keeps the focus in the list, Enter, a double click and the Command Palette focus the input box (SPEC-SES-01) | – |
+| `command.opencode.session.open` | OpenCode: Open Session | Command Palette, Sessions view row and its context menu, Enter in the Sessions view | opens the chat editor of a session; a click on a row keeps the focus in the list, Enter, a double click and the Command Palette focus the input box (SPEC-SES-01) | – |
 | `command.opencode.session.quickPick` | OpenCode: Show Sessions | Command Palette, Status Bar item | a Quick Pick of the sessions, waiting for you first; opens the chosen one, with what waits focused (SPEC-SES-04) | – |
 | `command.opencode.guide.open` | OpenCode: Open User Guide | welcome content only | opens a section of the user guide | – |
 | `command.opencode.chat.close` | OpenCode: Close Chat Editor | Command Palette in a chat editor, deleted notice | closes a chat editor | – |
@@ -1020,6 +1020,7 @@ Rendered by VS Code: Command Palette, menus and buttons (SPEC-SES-06).
 | `context.opencode.sessions.welcome` | Sessions welcome | `when` clauses of the welcome content | which welcome content shows | `untrusted`, `notFound`, `tooOld`, `unusable`, `disconnected`, `connecting`, `noProvider`, `empty`, `none` |
 | `context.opencode.chat.inputFocused` | Chat input focused | `when` clauses of the Enter and Escape keybindings | the input box of the active chat editor has the focus | – |
 | `context.opencode.chat.pageFocused` | Chat page focused | `when` clauses of the F2 and Delete keybindings of a chat editor | the page of the active chat editor has the focus outside its fields and lists (#202) | – |
+| `context.opencode.sessions.selectedChild` | Subagent row selected | `when` clause of the Delete keybinding of the Sessions view | the selected row of the Sessions view is a subagent's, so Delete does not apply (#298) | `true`, `false` |
 
 ## Notifications
 
