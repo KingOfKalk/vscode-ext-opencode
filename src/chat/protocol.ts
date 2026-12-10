@@ -270,6 +270,13 @@ export type ViewConnectionState = ConnectionState | 'restricted';
  * Discard and Open diff of a row act on the root's change alone (no `task` sent). A `source` or a
  * `subagent` names a subagent the host looks up among the task's own sources in its store (a
  * descendant of the chat's session), never taken as it is. Saved state is unchanged.
+ * 5 (v0.6.0, #322): a reverted task result keeps its subagents' changes reviewable
+ * (`ViewTaskResult.reviewSubagents`; SPEC-CHG-10, FR-CHG-11): with it, the rows a subagent changed
+ * keep Accept and Discard, and the bar Accept all and Discard all, while the root's own rows stay
+ * dimmed with none; `unresolved` then counts the subagents' changes alone. Optional: an older
+ * webview shows the whole reverted result without review, as before; a host of 4 sends none, so a
+ * webview of 5 does too. The actions name the task's row as before; the host looks up the
+ * subagents' changes in its store and leaves the root's out. Saved state is unchanged.
  * 5 (v0.6.0, issue 300): the subagent block (`ViewTool.subagentBlock`, `ViewSubagentBlock`,
  * `ViewSubagentResult`, `ChatStrings.subagentBlock`, `SubagentBlockStrings`, `CommandMessage.call`,
  * the action `openSubagentCall`; SPEC-SUB-02, SPEC-CHAT-04, FR-SUB-01, -02): a `subagent` call is
@@ -2257,6 +2264,13 @@ export interface ViewTaskResult {
   changedAgain?: number;
   /** A staged revert took the task's first turn back (SPEC-CHG-07): shown dimmed, no review. */
   reverted?: true;
+  /**
+   * A reverted task whose subagents changed files (#322): the revert of the root does not take
+   * their changes back, so the rows a subagent changed keep Accept, Discard and Open diff, and the
+   * bar Accept all and Discard all, all acting on the subagents' changes alone; `unresolved`
+   * counts those. The root's own rows stay dimmed without review. Only with `reverted`.
+   */
+  reviewSubagents?: true;
   /**
    * The subagents whose changes the task took (#303), in the order they started, with the files
    * each changed; at most `MAX_TASK_SUBAGENTS` of review/states.ts. Never set for none.

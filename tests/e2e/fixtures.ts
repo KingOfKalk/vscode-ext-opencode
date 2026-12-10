@@ -4105,6 +4105,37 @@ const taskResult: Fixture = {
         );
       },
     },
+    {
+      label:
+        "a staged revert took back a task whose subagents changed files (#322): their rows and the bar keep review, the main session's rows none",
+      message: init({
+        messages: taskTurns({
+          reverted: true,
+          reviewSubagents: true,
+          files: CHANGED_FILES.map((file, index) =>
+            index === 0
+              ? { ...file, sources: [{}, { child: 'ses_explore', name: 'explore' }] }
+              : index === 1
+                ? { ...file, sources: [{ child: 'ses_explore', name: 'explore' }] }
+                : { ...file, sources: [{}] },
+          ),
+          unlisted: [{ path: 'generated/schema.ts', state: 'unreviewed', sources: [{ more: 2 }] }],
+          subagents: [{ id: 'ses_explore', name: 'explore', files: 2 }],
+          bySubagents: 3,
+          unresolved: 3,
+        }),
+      }),
+      shows: async (page) => {
+        await expect(page.locator('[data-oc-id="chat.task-result"]')).toHaveAttribute(
+          'data-oc-state',
+          'reverted',
+        );
+        await expect(page.locator('[data-oc-id="chat.task-accept-all"]')).toBeVisible();
+        await expect(page.locator('[data-oc-id="chat.task-discard-all"]')).toBeVisible();
+        // The rows a subagent changed (two listed, one of "2 more subagents"), not the others.
+        await expect(page.locator('[data-oc-id="chat.change-accept"]')).toHaveCount(3);
+      },
+    },
   ],
 };
 

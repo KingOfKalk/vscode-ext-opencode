@@ -1192,4 +1192,55 @@ describe('the subagent sources of a task record (#303, review 1 M8, M9, N5)', ()
     expect(written(cleared)?.moreSubagents).toBeUndefined();
     expect(reviewOf(cleared).tasks.u1?.moreFiles).toBeUndefined();
   });
+
+  it('#322: `dropped` is read, written, kept by a write that does not name it; only `true` counts', async () => {
+    expect(read(record(sources(1), { dropped: true }))?.dropped).toBe(true);
+    // Another value is kept as it came, and the task's root turns count (over-mark).
+    const other = read(record(sources(1), { dropped: 'yes' }));
+    expect(other?.dropped).toBeUndefined();
+    expect(other?.rest).toEqual({ dropped: 'yes' });
+    const otherDone = withStates(
+      record(sources(1), { dropped: 'yes' }),
+      new Map(),
+      1,
+      new Map([['u1', { at: 1, done: true as const }]]),
+    );
+    expect(written(otherDone)).toMatchObject({ dropped: 'yes', done: true });
+    // A commit writes it; a `done` write (another window, a stale record) keeps it.
+    const dropped = withStates(
+      record(sources(2)),
+      new Map(),
+      1,
+      new Map([['u1', { at: 1, dropped: true as const, subagents: sources(1) }]]),
+    );
+    expect(written(dropped)).toEqual({ at: 1, dropped: true, subagents: sources(1) });
+    const done = withStates(
+      dropped ?? {},
+      new Map(),
+      1,
+      new Map([['u1', { at: 1, mergeAgain: true as const, done: true as const }]]),
+    );
+    expect(written(done)).toEqual({ at: 1, done: true, dropped: true, subagents: sources(1) });
+    // The same record again is no write.
+    expect(
+      withStates(dropped ?? {}, new Map(), 1, new Map([['u1', { at: 1, dropped: true as const }]])),
+    ).toBeUndefined();
+    // Two writes of one burst: a `done` after the commit's write keeps it.
+    const opencode = fakeOpenCode(record(sources(2)));
+    const states = new ReviewStates(new MetadataWriter(() => opencode.client));
+    await Promise.all([
+      states.setTasks(
+        'ses_a',
+        new Map([['u1', { at: 1, dropped: true as const, subagents: sources(1) }]]),
+      ),
+      states.setTasks('ses_a', new Map([['u1', { at: 1, done: true as const }]])),
+    ]);
+    expect(opencode.writes).toHaveLength(1);
+    expect(reviewOf(opencode.metadata()).tasks.u1).toEqual({
+      at: 1,
+      done: true,
+      dropped: true,
+      subagents: sources(1),
+    });
+  });
 });
