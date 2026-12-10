@@ -447,7 +447,9 @@ function ToolbarPrimary({
     <button
       {...elementProps(queueing ? 'chat.queue-button' : 'chat.send')}
       ref={buttonRef}
-      class="oc-button oc-toolbar-button"
+      class={
+        queueing ? 'oc-button oc-toolbar-button oc-queue-button' : 'oc-button oc-toolbar-button'
+      }
       type="button"
       aria-label={text}
       title={queueing ? toolbar?.queueTitle : toolbar?.sendTitle}
