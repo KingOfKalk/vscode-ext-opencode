@@ -39,7 +39,14 @@ import {
   visibleFields,
 } from './formModel';
 import { heldKeys } from './held-keys';
-import { OPENS_STEP_ATTRIBUTE, REQUEST_ATTRIBUTE, STEP_ATTRIBUTE, useSettling } from './permission';
+import {
+  OPENS_STEP_ATTRIBUTE,
+  REQUEST_ATTRIBUTE,
+  Requester,
+  requesterText,
+  STEP_ATTRIBUTE,
+  useSettling,
+} from './permission';
 import { format, type FormError, type WebviewApi } from './state';
 
 interface FormCardProps {
@@ -62,9 +69,7 @@ interface FormCardProps {
 /** "Question waiting: Pick?", ", from subagent explore": the name of a card and its announcement. */
 export function formName(item: ViewPending, strings: ChatStrings): string {
   const name = format(strings.pendingQuestion, item.text);
-  return item.subagent === undefined
-    ? name
-    : `${name}, ${format(strings.permission.fromSubagent, item.subagent)}`;
+  return item.subagent === undefined ? name : `${name}, ${requesterText(item, strings.permission)}`;
 }
 
 interface FieldProps {
@@ -595,7 +600,13 @@ export function FormCard({
         </span>
         {item.subagent !== undefined && (
           <span {...elementProps('chat.form-subagent')} class="oc-card-meta">
-            {format(strings.permission.fromSubagent, item.subagent)}
+            <Requester
+              id="chat.form-subagent-link"
+              item={item}
+              strings={strings}
+              sessionID={sessionID}
+              api={api}
+            />
           </span>
         )}
       </p>

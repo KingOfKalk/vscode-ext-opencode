@@ -13,6 +13,7 @@ import { format } from '../unit/l10n-format';
 import { cleanUp } from './harness';
 import { afterTool, both, fromUser, notAfterTool, type ToolCall } from './mock-llm';
 import { closeStacks, connect, idle, newSession, type Setup, until } from './stack';
+import { deepConfig } from './subagents';
 import { TARGETS } from './versions';
 
 afterEach(async () => {
@@ -262,6 +263,70 @@ describe.each(TARGETS)('OpenCode $version: form cards', ({ binary, version }) =>
     dispose();
     // Two turns and a subagent: more than the default.
   }, 120_000);
+
+  it("SPEC-SUB-03 at depth 2 (#304): a grandchild's questions are answered from the root's chat editor, on the grandchild's own route; its card names the chain, and every chat editor's card goes", async () => {
+    const setup = await connect(binary, version, { config: deepConfig(2) });
+    const { store, mock } = setup;
+    const root = await newSession(setup);
+    store.registerOpenSessions(() => [root]);
+    const { actions, broker, dispose } = editorOf(setup);
+    mock.script(
+      {
+        kind: 'tools',
+        when: both(fromUser('PARENT'), notAfterTool),
+        calls: [subagentCall('LVL1X')],
+      },
+      {
+        kind: 'tools',
+        when: both(fromUser('LVL1X'), notAfterTool),
+        calls: [subagentCall('LVL2X')],
+      },
+      { kind: 'tools', when: both(fromUser('LVL2X'), notAfterTool), calls: [ask] },
+      { kind: 'text', when: both(fromUser('LVL2X'), afterTool), text: 'Grandchild done.' },
+      { kind: 'text', when: both(fromUser('LVL1X'), afterTool), text: 'Child done.' },
+    );
+    await actions.send(root, 'PARENT');
+    const form = await asked(setup);
+    const child = store.descendants(root).find((d) => store.session(d.id)?.parentID === root)?.id;
+    expect(store.session(form.sessionID)?.parentID).toBe(child);
+    // In the root's pending area, naming the subagent and where it sits.
+    const [card] = pendingOf(setup, broker, root);
+    expect(card).toEqual(
+      expect.objectContaining({
+        id: form.id,
+        kind: 'question',
+        subagent: 'general',
+        under: ['general'],
+      }),
+    );
+    // The subagent's chat editor has it as its direct child's, the grandchild's own as its own.
+    const [middle] = pendingOf(setup, broker, child ?? '');
+    expect(middle?.id).toBe(form.id);
+    expect(middle?.subagent).toBe('general');
+    expect(middle?.under).toBeUndefined();
+    const [own] = pendingOf(setup, broker, form.sessionID);
+    expect(own?.id).toBe(form.id);
+    expect(own?.subagent).toBeUndefined();
+    // A form of another tree is not answered from here.
+    expect(broker.pendingIn('ses_other', form.id)).toBeUndefined();
+
+    expect(await broker.submit(root, form.id, { q0: 'C' })).toEqual({ ok: true });
+    expect(
+      setup.lines.some((line) =>
+        line.includes(`POST /api/session/${form.sessionID}/form/${form.id}/reply`),
+      ),
+    ).toBe(true);
+    await until('the grandchild went on', () =>
+      mock.turns().some(both(fromUser('LVL2X'), afterTool)),
+    );
+    await until('the grandchild is idle', () => store.serverStatus(form.sessionID) === 'idle');
+    expect(store.forms()).toEqual([]);
+    for (const id of [root, child ?? '', form.sessionID]) {
+      expect(pendingOf(setup, broker, id), id).toEqual([]);
+    }
+    dispose();
+    // Three turns and two subagents: more than the default.
+  }, 180_000);
 
   it('SPEC-PERM-05, SPEC-SUB-05: Stop while questions wait: the card goes, the call says "Withdrawn", and the turn ends', async () => {
     const setup = await connect(binary, version);

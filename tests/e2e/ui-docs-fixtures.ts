@@ -644,6 +644,7 @@ export const PERMISSION_CARD: Step[] = [
         card(1, {
           text: 'shell npm test, npm run lint -- --fix',
           subagent: 'Explore the config',
+          under: ['Plan the change'],
           targets: ['npm test', 'npm run lint -- --fix'],
           commands: [hostCommand(['npm test', 'npm run lint -- --fix'])],
           commandsMissing: 1,

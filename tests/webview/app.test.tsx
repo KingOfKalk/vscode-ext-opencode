@@ -235,6 +235,8 @@ describe('chat editor webview', () => {
       const card = button.closest<HTMLElement>('[data-request]');
       posted = [];
       fireEvent.click(button);
+      // A click moves the focus out of the input box once: that is not an answer (#304).
+      posted = posted.filter((message) => (message as { type?: string }).type !== 'inputFocus');
       // Deny..., Dismiss... and Allow all of a card that does not list all its commands open a
       // step of the card (#135): nothing goes to the host. The step's own button sends the answer,
       // its Cancel closes it again and sends nothing.
@@ -267,6 +269,7 @@ describe('chat editor webview', () => {
         form,
         answer,
         reason,
+        card: cardID,
         item,
         model,
         change,
@@ -285,6 +288,7 @@ describe('chat editor webview', () => {
         form?: unknown;
         answer?: unknown;
         reason?: unknown;
+        card?: unknown;
         item?: unknown;
         model?: unknown;
         change?: unknown;
@@ -294,6 +298,8 @@ describe('chat editor webview', () => {
       };
       expect(rest).toEqual({ type: 'command', command: action?.command, sessionID: 'ses_a' });
       const arg = action && 'arg' in action ? action.arg : undefined;
+      // The link on a subagent's card names the card, no session (#304).
+      expect(typeof cardID, element).toBe(arg === 'card' ? 'string' : 'undefined');
       // Edit and Remove of a queued message name it (SPEC-CHAT-05).
       expect(typeof item, element).toBe(arg === 'item' ? 'string' : 'undefined');
       // Open diff names its change, Open all its turn (SPEC-CHG-04, issue 232); Open file of a
@@ -515,6 +521,38 @@ describe('chat editor webview', () => {
     check();
     // Only subagents work: Send, and Stop at the right end of the toolbar.
     await host(init({ session: { ...init().session, subagents: 1 }, messages: [] }));
+    check();
+    // "from subagent <name>" of a permission card and a question card is a link that names the
+    // card (SPEC-SUB-03, #304); a subagent of a subagent says where it sits.
+    await host(
+      init({
+        session: {
+          ...init().session,
+          busy: true,
+          pending: [
+            {
+              id: 'per_4',
+              kind: 'permission',
+              text: 'npm test',
+              action: 'shell',
+              targets: ['npm test'],
+              subagent: 'explore',
+            },
+            {
+              id: 'que_2',
+              kind: 'question',
+              text: 'Which file?',
+              subagent: 'general',
+              under: ['explore'],
+            },
+          ],
+        },
+        messages: [],
+      }),
+    );
+    await act(() => {
+      vi.advanceTimersByTime(GRANT_SETTLE_MS);
+    });
     check();
     // The `/` of the slash commands (SPEC-CHAT-08), from a host that sends them.
     await host(init({ commands: [{ name: 'new', source: 'client' }], messages: [] }));

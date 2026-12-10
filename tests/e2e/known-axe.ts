@@ -310,6 +310,14 @@ export const EXPECTED_ICONS: Record<string, string[]> = {
     'chat.status-icon',
     'chat.stop-icon',
   ],
+  // The cards of subagents (#304): a permission card and a question, as `many-pending` has them.
+  'child-requests': [
+    'chat.form-icon',
+    'chat.permission-icon',
+    'chat.session-actions-icon',
+    'chat.status-icon',
+    'chat.stop-icon',
+  ],
   'shell-pending': [
     'chat.permission-command-icon',
     'chat.permission-icon',

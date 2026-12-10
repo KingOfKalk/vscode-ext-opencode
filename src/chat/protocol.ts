@@ -249,6 +249,14 @@ export type ViewConnectionState = ConnectionState | 'restricted';
  * header line only where it also sent `subagent`. The host refuses a send to a working subagent
  * itself (the webview's lock is a courtesy), and takes the parent for `openParent` from the store,
  * never from the webview. Saved state is unchanged.
+ * 5 (v0.6.0, #304): the child requests across the tree (`ViewPending.under`, `underMore`,
+ * `PermissionStrings.fromSubagentUnder`, `openSubagent`, `CommandMessage.card`, the action
+ * `openRequester`; SPEC-SUB-03, FR-SUB-04): "from subagent <name>" on a card is a link, and a
+ * grandchild's card says "(under <names>)". A webview of 4 shows the plain label and no link; a host
+ * of 4 sends no `under` and no `openSubagent`, so a webview of 5 shows the plain label too. The
+ * link names the card, never a session: the host takes the subagent from its own pending request in
+ * the store and opens it with `opencode.subagent.open` for the chat's session. Saved state is
+ * unchanged.
  */
 export const PROTOCOL = 5;
 
@@ -1050,6 +1058,16 @@ export interface MetricsStrings {
 export interface PermissionStrings {
   /** "from subagent {0}" (SPEC-SUB-03). */
   fromSubagent: string;
+  /**
+   * "from subagent {0} (under {1})": a subagent of a subagent (#304), {1} the names between the
+   * chat's session and it. Optional: a host that sends none shows `fromSubagent`.
+   */
+  fromSubagentUnder?: string;
+  /**
+   * "Open the chat of subagent {0}": the tooltip of the link on a subagent's card (#304). The link
+   * shows only where the host sends it.
+   */
+  openSubagent?: string;
   /** The label of the list of targets: what the tool asks for. */
   targets: string;
   /** "Runs": the label of the whole commands of a shell card (#138). */
@@ -1623,6 +1641,15 @@ export interface ViewPending {
   broad?: string[];
   /** The subagent that asks, when it is not the session itself (SPEC-SUB-03). */
   subagent?: string;
+  /**
+   * With `subagent`, when the subagent is a subagent's (depth 2 or more): the names of the sessions
+   * between the chat's session and the subagent, the one nearest the chat's session first, at most
+   * `PARENT_CHAIN_NAMES`; each cut to `PARENT_NAME_LENGTH`. "from subagent general (under explore)".
+   * Never set means the subagent is a direct child of the chat's session (#304).
+   */
+  under?: string[];
+  /** Ancestors between the first name of `under` and the rest are left out ("…"). Never set means none. */
+  underMore?: true;
   /**
    * The other pending requests of the same step that are not on this card (another tool, SPEC-
    * PERM-08): a deny rejects them too. The confirmation names them and sends their IDs. Never set
@@ -2644,6 +2671,12 @@ export interface CommandMessage {
   /** The form to answer or dismiss (SPEC-PERM-05); it must be pending in the session tree. */
   form?: string;
   /**
+   * The card of a subagent's request whose chat to open (#304): the ID of a permission request or a
+   * form that is pending in the session tree of the chat editor. The host takes the subagent from
+   * that request in its store; the webview names no session.
+   */
+  card?: string;
+  /**
    * Submit: the answer per field key, at most `MAX_FORM_FIELDS` keys and `MAX_ANSWER_LENGTH`
    * characters in all. User content: never logged (SPEC-PLAT-04).
    */
@@ -2931,7 +2964,8 @@ export interface WebviewAction {
     | 'path'
     | 'item'
     | 'change'
-    | 'turn';
+    | 'turn'
+    | 'card';
   /**
    * The arguments the host runs the command with instead of the session ID, for commands that are
    * not about a chat editor (the user guide section, the login).
@@ -3277,6 +3311,17 @@ export const WEBVIEW_ACTIONS = {
     command: COMMANDS.sessionOpenParent,
     elements: ['chat.parent-link'],
     needsSession: true,
+  },
+  /**
+   * "from subagent <name>" on a permission or question card (SPEC-SUB-03, FR-SUB-04, #304): opens the
+   * chat editor of the subagent that asks. The message names the card; the host takes the subagent
+   * from its own pending request, never an ID from the webview.
+   */
+  openRequester: {
+    command: COMMANDS.pendingOpenRequester,
+    elements: ['chat.permission-subagent-link', 'chat.form-subagent-link'],
+    needsSession: true,
+    arg: 'card',
   },
   /**
    * A file link of an answer or a tool row (SPEC-CHAT-12): the host checks the path again and

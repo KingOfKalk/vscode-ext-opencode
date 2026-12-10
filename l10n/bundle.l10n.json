@@ -817,5 +817,8 @@
   "The subagent is working. Send your message when it is done, or stop it first.": "The subagent is working. Send your message when it is done, or stop it first.",
   "This subagent session is not part of this chat.": "This subagent session is not part of this chat.",
   "This session is not a subagent.": "This session is not a subagent.",
-  "The main session of this subagent was deleted.": "The main session of this subagent was deleted."
+  "The main session of this subagent was deleted.": "The main session of this subagent was deleted.",
+  "from subagent {0} (under {1})": "from subagent {0} (under {1})",
+  "Open the chat of subagent {0}": "Open the chat of subagent {0}",
+  "No subagent of this chat has this request pending.": "No subagent of this chat has this request pending."
 }

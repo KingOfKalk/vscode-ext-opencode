@@ -170,7 +170,7 @@ export interface ChatActions {
  */
 export interface PermissionReplies {
   /** The request if it is pending in the session tree of `rootID`, else undefined. */
-  pendingIn(rootID: string, requestID: string): unknown;
+  pendingIn(rootID: string, requestID: string): { sessionID: string } | undefined;
   reply(
     rootID: string,
     requestID: string,
@@ -203,7 +203,7 @@ export interface PermissionReplies {
  */
 export interface FormReplies {
   /** The form if it is pending in the session tree of `rootID`, else undefined. */
-  pendingIn(rootID: string, formID: string): unknown;
+  pendingIn(rootID: string, formID: string): { sessionID: string } | undefined;
   submit(rootID: string, formID: string, answer: Record<string, FormValue>): Promise<FormOutcome>;
   dismiss(rootID: string, formID: string, reason?: string): Promise<FormOutcome>;
   /** An answer to the form is on its way: its card waits. */
@@ -931,6 +931,11 @@ export class ChatEditors implements vscode.Disposable {
         COMMANDS.pendingDismissForm,
         (sessionID?: unknown, args?: unknown) => this.answerForm('dismiss', sessionID, args),
       ),
+      // SPEC-SUB-03 (#304): the link on a subagent's card; the card is named, never a session.
+      vscode.commands.registerCommand(
+        COMMANDS.pendingOpenRequester,
+        (sessionID?: unknown, args?: unknown) => this.openRequester(sessionID, args),
+      ),
       // A session ID and `{mode}` are taken from any caller, as for the other session commands:
       // other extensions run in the same extension host and are inside its trust boundary (they
       // could call OpenCode themselves), and only a session with an open chat editor is set.
@@ -1072,6 +1077,36 @@ export class ChatEditors implements vscode.Disposable {
     }
     this.open(childID);
     return true;
+  }
+
+  /**
+   * `opencode.pending.openRequester` (SPEC-SUB-03, FR-SUB-04, #304): opens the chat editor of the
+   * subagent that asks, from the link on its card. `{card}` names a permission request or a form;
+   * the host takes the session from that request in its store, only while it is pending in the tree
+   * of the chat editor's session and is a subagent's, and opens it with `opencode.subagent.open`
+   * for the session of this chat. An unknown, answered or foreign ID, or a request of the session
+   * itself, opens nothing: no session or child ID of the caller is ever taken as it is. Resolves to
+   * whether the chat editor opened.
+   */
+  private async openRequester(sessionID: unknown, args: unknown): Promise<boolean> {
+    const chat = this.target(sessionID);
+    const card = isRecord(args) && typeof args.card === 'string' ? args.card : undefined;
+    if (!chat || card === undefined) return false;
+    const asking =
+      this.deps.permissions?.pendingIn(chat.sessionID, card) ??
+      this.deps.forms?.pendingIn(chat.sessionID, card);
+    if (asking === undefined || asking.sessionID === chat.sessionID) {
+      this.deps.logger.debug('A subagent chat was not opened: no subagent of this chat asks that.');
+      void vscode.window.showWarningMessage(
+        t('No subagent of this chat has this request pending.'),
+      );
+      return false;
+    }
+    const opened: unknown = await vscode.commands.executeCommand(COMMANDS.subagentOpen, {
+      sessionID: chat.sessionID,
+      childID: asking.sessionID,
+    });
+    return opened === true;
   }
 
   /**
@@ -3307,6 +3342,9 @@ export class ChatEditors implements vscode.Disposable {
             ...(answer === undefined ? {} : { answer }),
             ...(reason === undefined ? {} : { reason }),
           });
+        } else if (message.card !== undefined) {
+          // #304: the card only (checked above); the host reads the subagent from its own request.
+          await vscode.commands.executeCommand(command, sessionID, { card: message.card });
         } else if (message.path !== undefined) {
           await vscode.commands.executeCommand(command, sessionID, { path: message.path });
         } else if (message.reviewMode !== undefined) {
