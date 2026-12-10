@@ -20,8 +20,14 @@
 //   most `MAX_REVIEW_TASKS`; the oldest (by `at`) go first. A task that started at or before
 //   `acceptedBefore` counts as done. A record this version cannot read is written back as it came.
 //   `again` (#286): the paths that root turns a subagent's result started after its last user turn
-//   changed (at most `MAX_AGAIN_PATHS`), or `true` past that: every listed path of the task counts
-//   as changed again after it, also after a reload and in another window.
+//   changed (at most `MAX_AGAIN_PATHS` paths and `MAX_AGAIN_CHARS` characters in all, written
+//   sorted), or `true` past that: every listed path of the task counts as changed again after it,
+//   also after a reload and in another window. What this version writes is always `true` or 1 to
+//   `MAX_AGAIN_PATHS` paths, so a version without #295 reads it. An `again` this version cannot read
+//   (an empty list, 21 or more paths, past the character cap, another shape) reads as `true`
+//   (over-mark, never under-mark) and the raw value (`otherAgain`) is written back as it came until
+//   a write sets `again`. Task ends of several windows for one task (same `from` and `to`) union
+//   their `again` (`TaskPatch.mergeAgain`); any other write replaces it, and `again: []` clears it.
 // - Task-level states (#293): `ranges: {[from + \u0001 + to]: {at, files}}`, the shape of a turn, for a
 //   write on a task's row (Accept, Discard, Accept all): its paths, in the same write as the
 //   states of the turns that list them. A task-level state decides the task's row for the whole
@@ -52,6 +58,13 @@ export const MAX_REVIEW_TASKS = 100;
  * `again: true` (every listed path counts), so 100 records stay small.
  */
 export const MAX_AGAIN_PATHS = 20;
+
+/**
+ * The paths of an `again` list have at most this many characters in all (UTF-16 code units, the
+ * `length` of the paths summed, not bytes or the escaped JSON); past it, `again: true`, so 100
+ * records stay near 200 KB for ASCII paths (#295).
+ */
+export const MAX_AGAIN_CHARS = 2_048;
 
 /** A turn ID or a path longer than this is not kept (a path of 4,096 is the usual OS limit). */
 const MAX_KEY_LENGTH = 4_096;
@@ -109,12 +122,21 @@ export interface StoredTask {
    * most `MAX_AGAIN_PATHS`; `true`: more, or not all known (every listed path counts).
    */
   again?: true | readonly string[];
+  /**
+   * An `again` this version cannot read (#295): it reads as `again: true`, and this raw value is
+   * written back as it came until a write sets `again`.
+   */
+  otherAgain?: unknown;
   /** The record's other keys (a later version's), written back as they came. */
   rest?: Json;
 }
 
-/** A record to write: the whole of it (`rest` is kept from the one there), or null to remove it. */
-export type TaskPatch = Omit<StoredTask, 'rest'> | null;
+/**
+ * A record to write: the whole of it (`rest` is kept from the one there), or null to remove it.
+ * `mergeAgain`: a task end (#295): its `again` is joined with that of the record of the same
+ * `from` and `to` instead of replacing it, so windows that each know part of it keep all of it.
+ */
+export type TaskPatch = (Omit<StoredTask, 'rest' | 'otherAgain'> & { mergeAgain?: true }) | null;
 
 const isStored = (value: unknown): value is StoredState =>
   value === 'accepted' || value === 'discarded';
@@ -213,8 +235,7 @@ function readTasks(raw: Json, review: StoredReview): void {
       at === undefined ||
       !Number.isFinite(at) ||
       (to !== undefined && (typeof to !== 'string' || !isKey(to))) ||
-      (done !== undefined && done !== true) ||
-      (again !== undefined && again !== true && !isAgainList(again))
+      (done !== undefined && done !== true)
     ) {
       review.otherTasks ??= {};
       review.otherTasks[from] = task;
@@ -225,29 +246,89 @@ function readTasks(raw: Json, review: StoredReview): void {
     if (done === true) stored.done = true;
     if (again === true) stored.again = true;
     else if (isAgainList(again)) stored.again = [...again];
+    else if (again !== undefined) {
+      // #295: an `again` this version cannot read still marks the task: every listed path counts.
+      stored.again = true;
+      stored.otherAgain = again;
+    }
     const rest = restOf(task, ['to', 'at', 'done', 'again']);
     if (rest) stored.rest = rest;
     review.tasks[from] = stored;
   }
 }
 
-/** A task's `again` as this version reads it: 1 to `MAX_AGAIN_PATHS` paths, each a key. */
+/**
+ * A task's `again` as this version reads it: 1 to `MAX_AGAIN_PATHS` paths, each a key, at most
+ * `MAX_AGAIN_CHARS` characters in all.
+ */
 function isAgainList(value: unknown): value is string[] {
   return (
     Array.isArray(value) &&
     value.length > 0 &&
     value.length <= MAX_AGAIN_PATHS &&
-    value.every((path) => typeof path === 'string' && isKey(path))
+    value.every((path) => typeof path === 'string' && isKey(path)) &&
+    value.reduce((n: number, path: string) => n + path.length, 0) <= MAX_AGAIN_CHARS
   );
 }
 
-/** Two `again` values say the same. */
-const sameAgain = (a: StoredTask['again'], b: StoredTask['again']) =>
+/**
+ * The `again` to write for these paths (#295): none for no path, the paths once each and sorted
+ * (two windows write the same list), or `true` past `MAX_AGAIN_PATHS` paths or `MAX_AGAIN_CHARS`
+ * characters, or for a path this version would not read back (empty, too long).
+ */
+export function normalAgain(paths: Iterable<string>): true | string[] | undefined {
+  const unique = [...new Set(paths)].sort();
+  if (unique.length === 0) return undefined;
+  return isAgainList(unique) ? unique : true;
+}
+
+/** Two `again` values say the same: the same paths in any order, or both `true`, or none. */
+export const sameAgain = (
+  a: true | readonly string[] | undefined,
+  b: true | readonly string[] | undefined,
+): boolean =>
   a === b ||
   (Array.isArray(a) &&
     Array.isArray(b) &&
     a.length === b.length &&
-    a.every((path, index) => path === b[index]));
+    a.every((path) => b.includes(path)));
+
+/**
+ * What two `again` values name together (#295): `true` wins, else the union under the caps of
+ * `normalAgain`; undefined if neither names a path.
+ */
+export function joinAgain(
+  a: true | readonly string[] | undefined,
+  b: true | readonly string[] | undefined,
+): true | string[] | undefined {
+  if (a === true || b === true) return true;
+  return normalAgain([...(a ?? []), ...(b ?? [])]);
+}
+
+type Patch = Exclude<TaskPatch, null>;
+
+/**
+ * Two patches of one task in one burst (#295, M1): the later one wins, but its `done` joins the
+ * earlier one's, and its `again` joins the earlier one's when it is a task end (`mergeAgain`) or
+ * names none, so a `done` write never takes back what a task end of the same burst named.
+ */
+function combinePatches(earlier: Patch, later: Patch): Patch {
+  if (earlier.to !== later.to) return later;
+  const { again, mergeAgain, ...rest } = later;
+  const out: Patch = rest;
+  if (earlier.done === true) out.done = true;
+  if (again === undefined) {
+    if (earlier.again !== undefined) out.again = earlier.again;
+    if (earlier.mergeAgain === true) out.mergeAgain = true;
+  } else if (mergeAgain === true && earlier.again !== undefined) {
+    out.again = joinAgain(earlier.again, again) ?? [];
+    if (earlier.mergeAgain === true) out.mergeAgain = true;
+  } else {
+    out.again = again;
+    if (mergeAgain === true) out.mergeAgain = true;
+  }
+  return out;
+}
 
 /** Whether a task counts as done: its record says so, or it ended at or before `acceptedBefore`. */
 export function taskDone(review: StoredReview, task: StoredTask): boolean {
@@ -297,7 +378,9 @@ const taskJson = (task: StoredTask): Json => {
   if (task.to !== undefined) json.to = task.to;
   json.at = task.at;
   if (task.done) json.done = true;
-  if (task.again !== undefined) json.again = task.again === true ? true : [...task.again];
+  // A value this version cannot read goes back as it came (#295).
+  if (task.otherAgain !== undefined) json.again = task.otherAgain;
+  else if (task.again !== undefined) json.again = task.again === true ? true : [...task.again];
   return json;
 };
 
@@ -326,14 +409,30 @@ function patchedTasks(
     if (patch.to !== undefined) task.to = patch.to;
     // The same task recorded again (another window) stays done (review 1, M1).
     if (patch.done || (was?.done === true && was.to === patch.to)) task.done = true;
-    // #286: a list past the cap is written as `true` (every listed path counts).
-    // A path this version would not read back (empty, too long) counts as unknown too.
-    if (patch.again === true || (patch.again !== undefined && patch.again.length > 0)) {
-      task.again = patch.again === true || !isAgainList(patch.again) ? true : [...patch.again];
-    } else if (patch.again === undefined && was?.again !== undefined && was.to === patch.to) {
+    const sameTask = was !== undefined && was.to === patch.to;
+    // #286: a list past the caps is written as `true` (every listed path counts), below them
+    // sorted, once each (#295). A path this version would not read back (empty, too long) counts
+    // as unknown too.
+    const named =
+      patch.again === true || (patch.again !== undefined && patch.again.length > 0)
+        ? patch.again === true
+          ? true
+          : (normalAgain(patch.again) ?? true)
+        : undefined;
+    if (named !== undefined && patch.mergeAgain === true && sameTask && was.again !== undefined) {
+      // #295: a task end of another window for the same task: the union, `true` wins.
+      task.again = joinAgain(was.again, named);
+      // A raw value this version read as `true` stays as it came (the union is `true` too).
+      if (was.otherAgain !== undefined && task.again === true) task.otherAgain = was.otherAgain;
+    } else if (named !== undefined) {
+      task.again = named;
+    } else if (patch.again === undefined && was?.again !== undefined && sameTask) {
       // A write that does not name it (`done` from a window that did not see the task end) keeps
-      // it; a commit that cuts the task (a new `to`) drops it with the turns after the boundary.
+      // it, also a raw value this version cannot read; a commit that cuts the task (a new `to`)
+      // drops it with the turns after the boundary. `again: []` clears it (#295: no turn after
+      // the task is left that changed a file).
       task.again = was.again;
+      if (was.otherAgain !== undefined) task.otherAgain = was.otherAgain;
     }
     if (was?.rest) task.rest = was.rest;
     if (
@@ -341,6 +440,7 @@ function patchedTasks(
       was.at === task.at &&
       was.to === task.to &&
       was.done === task.done &&
+      Object.is(was.otherAgain, task.otherAgain) &&
       sameAgain(was.again, task.again)
     )
       continue;
@@ -570,7 +670,11 @@ export class ReviewStates {
   /** Writes task records (#235): each replaced, or removed (null). Resolves as `set`. */
   setTasks(sessionID: string, tasks: ReadonlyMap<string, TaskPatch>): Promise<void> {
     const session = this.pendingOf(sessionID);
-    for (const [from, patch] of tasks) session.tasks.set(from, patch);
+    for (const [from, patch] of tasks) {
+      // Two patches of one task in one burst join (#295, M1), as they would one after the other.
+      const earlier = session.tasks.get(from);
+      session.tasks.set(from, earlier && patch !== null ? combinePatches(earlier, patch) : patch);
+    }
     return this.write(sessionID);
   }
 

@@ -546,6 +546,42 @@ describe('review 1: the index across stops, commits and resyncs (F5, SPEC-CHG-01
       paths: new Set(['a.ts', 'b.ts']),
     });
   });
+
+  it('#295: a resync marks the turns of the index (`gapAfter`); a turn indexed after it has none', () => {
+    start('ses_a');
+    deliver('ses_a', 'msg_u1');
+    step('ses_a', ['a.ts']);
+    expect(store.reviewTurn('ses_a', 'msg_u1')?.gapAfter).toBeUndefined();
+    store.applySnapshot({
+      sessions: [{ id: 'ses_a', time: { created: 1 } }],
+      active: {},
+      permissions: [],
+      forms: [],
+      messages: new Map(),
+      inbox: new Map(),
+    });
+    expect(store.reviewTurn('ses_a', 'msg_u1')?.gapAfter).toBe(true);
+    deliver('ses_a', 'msg_u2');
+    expect(store.reviewTurn('ses_a', 'msg_u2')?.gapAfter).toBeUndefined();
+  });
+
+  it('#295 (review 2): an unnamed turn made by a step marks the turns before it; one with no turn before it marks none', () => {
+    start('ses_a');
+    step('ses_a', ['a.ts']);
+    expect(store.reviewTurn('ses_a', UNKNOWN_TURN)?.gapAfter).toBeUndefined();
+    end('ses_a');
+    start('ses_a');
+    deliver('ses_a', 'msg_u1');
+    step('ses_a', ['b.ts']);
+    end('ses_a');
+    expect(store.reviewTurn('ses_a', 'msg_u1')?.gapAfter).toBeUndefined();
+    // An execution with no delivery event: the index missed the start of its turn.
+    start('ses_a');
+    step('ses_a', ['c.ts']);
+    expect(store.runningTurn('ses_a')?.id).toBe(UNKNOWN_TURN);
+    expect(store.reviewTurn('ses_a', 'msg_u1')?.gapAfter).toBe(true);
+    expect(store.reviewTurn('ses_a', UNKNOWN_TURN)?.gapAfter).toBeUndefined();
+  });
 });
 
 describe('verification 2: the index across resyncs (F5, SPEC-CHG-01)', () => {

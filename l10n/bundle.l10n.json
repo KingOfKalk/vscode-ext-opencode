@@ -809,6 +809,7 @@
   "Accept anyway": "Accept anyway",
   "{0}: a later change to it is not in this row’s diff. Accept anyway accepts it too.": "{0}: a later change to it is not in this row’s diff. Accept anyway accepts it too.",
   "Open diff shows the file before this row’s changes against the file now, the later change included.": "Open diff shows the file before this row’s changes against the file now, the later change included.",
+  "The changes of this file could not be read. Try again.": "The changes of this file could not be read. Try again.",
   "Subagent {0} of": "Subagent {0} of",
   "(deleted)": "(deleted)",
   "The subagent is working. You can answer its requests above.": "The subagent is working. You can answer its requests above.",
