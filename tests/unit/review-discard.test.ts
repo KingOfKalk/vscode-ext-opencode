@@ -817,9 +817,10 @@ describe('ReviewActions.discard (SPEC-CHG-05)', () => {
     expect(s.notes.map((note) => note.sessionID)).toEqual(['ses_a']);
   });
 
-  describe('overlapping changes of the main session and a subagent (#303, review 1 B1, M1; probes P8)', () => {
-    // The main session's diff holds the subagent's write too: a → a r c for the main session,
-    // a r → a r c for the subagent. No order takes both out cleanly.
+  describe('changes of the main session and its subagents to one file (#303, P8; review 2 M1)', () => {
+    // The main session's diff holds a foreground subagent's write too: a → a r c for the main
+    // session, a r → a r c for the subagent. Only one reverse can take `c` out; the main session's
+    // reverse giving exactly its "before" side proves every source's change is out.
     const overlap = (s: Setup, rootTurn: string) => {
       s.turnSessions.set('msg_v1', 'ses_c1');
       s.patches.set(`${rootTurn} src/a.ts`, patchesOf('src/a.ts', 'a\n', 'a\nr\nc\n'));
@@ -830,44 +831,240 @@ describe('ReviewActions.discard (SPEC-CHG-05)', () => {
         { session: 'ses_c1', turn: 'msg_v1', path: 'src/a.ts' },
       ];
     };
+    /** The file far from the hunks: 20 lines, `r` and `c` after the first. */
+    const far = lines(20).join('');
+    const farAfter = `line 1\nr\nc\n${lines(20).slice(1).join('')}`;
+    const farChild = `line 1\nr\n${lines(20).slice(1).join('')}`;
+    const OVERLAP =
+      'a.ts is not discarded: the changes of the sessions of this task to it overlap.';
+
     // msg_u1 is older than the subagent's turn (it goes first), msg_w1 newer (the main session first).
     for (const rootTurn of ['msg_u1', 'msg_w1']) {
-      it(`row Discard, ${rootTurn === 'msg_u1' ? 'the subagent' : 'the main session'} first: nothing written, no restore offered, states as they were`, async () => {
+      const order = rootTurn === 'msg_u1' ? 'the subagent' : 'the main session';
+      it(`row Discard, ${order} first: one write back to before the task, both discarded, both told; Undo puts all back`, async () => {
         const s = setup();
         const refs = overlap(s, rootTurn);
         await s.actions.discard('ses_a', refs);
-        expect(s.files.disk.get('/ws/src/a.ts')).toBe('a\nr\nc\n');
-        expect(s.files.writes).toEqual([]);
+        expect(s.files.disk.get('/ws/src/a.ts')).toBe('a\n');
+        expect(s.files.writes.map((write) => write.step.kind)).toEqual(['edit']);
         expect(s.ui.confirms).toEqual([]);
-        expect(s.stateWrites).toEqual([]);
-        expect(s.notes).toEqual([]);
-        expect(s.ui.infos).toEqual([]);
-        expect(s.ui.warnings).toEqual([
-          'a.ts is not discarded: the changes of the main session and its subagents to it overlap.',
-        ]);
+        expect(s.ui.warnings).toEqual([]);
+        expect(s.stateOf.get(`${rootTurn} src/a.ts`)).toBe('discarded');
+        expect(s.stateOf.get('msg_v1 src/a.ts')).toBe('discarded');
+        expect(s.notes.map((note) => note.sessionID).sort()).toEqual(['ses_a', 'ses_c1']);
+        expect(s.ui.infos[0]?.message).toBe(
+          'Discarded the changes to a.ts. Undo, or Ctrl+Z in its editor, puts them back.',
+        );
+        s.ui.infos[0]?.answer('Undo');
+        await flush();
+        expect(s.files.disk.get('/ws/src/a.ts')).toBe('a\nr\nc\n');
+        expect(s.stateOf.get(`${rootTurn} src/a.ts`)).toBe('unreviewed');
+        expect(s.stateOf.get('msg_v1 src/a.ts')).toBe('unreviewed');
       });
 
-      it(`Discard all, ${rootTurn === 'msg_u1' ? 'the subagent' : 'the main session'} first: the file is not discarded, the others are, the notes name only what was written`, async () => {
+      it(`Discard all, ${order} first: the file and the others discarded, the notes name each session's own`, async () => {
         const s = setup();
         const refs = overlap(s, rootTurn);
         modified(s, 'src/b.ts');
         await s.actions.discard('ses_a', [...refs, { turn: 'msg_u1', path: 'src/b.ts' }], {
           batch: { skipped: [] },
         });
-        expect(s.files.disk.get('/ws/src/a.ts')).toBe('a\nr\nc\n');
+        expect(s.files.disk.get('/ws/src/a.ts')).toBe('a\n');
         expect(s.files.disk.get('/ws/src/b.ts')).toBe('old\n');
         expect(s.ui.confirms).toEqual([]);
-        expect(s.stateOf.get(`${rootTurn} src/a.ts`)).toBeUndefined();
-        expect(s.stateOf.get('msg_v1 src/a.ts')).toBeUndefined();
-        expect(s.ui.infos[0]?.message).toBe(
-          '1 file discarded, 1 not discarded: a.ts. Undo puts them back.',
-        );
-        // Only the main session's b.ts was taken out: the subagent hears nothing.
-        expect(s.notes.map((note) => note.sessionID)).toEqual(['ses_a']);
-        expect(s.notes[0]?.body.text).toContain('"src/b.ts"');
-        expect(s.notes[0]?.body.text).not.toContain('a.ts');
+        expect(s.stateOf.get(`${rootTurn} src/a.ts`)).toBe('discarded');
+        expect(s.stateOf.get('msg_v1 src/a.ts')).toBe('discarded');
+        expect(s.ui.infos[0]?.message).toBe('2 files discarded. Undo puts them back.');
+        const noteOf = (session: string) =>
+          s.notes.find((note) => note.sessionID === session)?.body.text ?? '';
+        expect(noteOf('ses_a')).toContain('"src/a.ts"');
+        expect(noteOf('ses_a')).toContain('"src/b.ts"');
+        expect(noteOf('ses_c1')).toContain('"src/a.ts"');
+        expect(noteOf('ses_c1')).not.toContain('b.ts');
       });
     }
+
+    it("Undo puts a subagent's state back with the file even if its change can no longer be read (N1)", async () => {
+      const s = setup();
+      const refs = overlap(s, 'msg_u1');
+      await s.actions.discard('ses_a', refs);
+      s.patches.delete('msg_v1 src/a.ts');
+      s.ui.infos[0]?.answer('Undo');
+      await flush();
+      expect(s.files.disk.get('/ws/src/a.ts')).toBe('a\nr\nc\n');
+      expect(s.stateOf.get('msg_v1 src/a.ts')).toBe('unreviewed');
+      expect(s.ui.warnings).toEqual([]);
+    });
+
+    it("a background subagent that wrote after the main session's last turn: taken out first, then all three are", async () => {
+      const s = setup();
+      const refs = overlap(s, 'msg_u1');
+      s.turnSessions.set('msg_z1', 'ses_c2');
+      s.patches.set('msg_z1 src/a.ts', patchesOf('src/a.ts', 'a\nr\nc\n', 'a\nr\nc\nb\n'));
+      s.files.disk.set('/ws/src/a.ts', 'a\nr\nc\nb\n');
+      await s.actions.discard('ses_a', [
+        ...refs,
+        { session: 'ses_c2', turn: 'msg_z1', path: 'src/a.ts' },
+      ]);
+      expect(s.files.disk.get('/ws/src/a.ts')).toBe('a\n');
+      expect(s.files.writes).toHaveLength(1);
+      for (const turn of ['msg_u1', 'msg_v1', 'msg_z1']) {
+        expect(s.stateOf.get(`${turn} src/a.ts`)).toBe('discarded');
+      }
+    });
+
+    it('"applies cleanly" is not enough: a background write far from the hunks is taken out before the main session counts as done', async () => {
+      const s = setup();
+      s.turnSessions.set('msg_v1', 'ses_c1');
+      s.turnSessions.set('msg_z1', 'ses_c2');
+      const root = patchesOf('src/a.ts', far, farAfter);
+      s.patches.set('msg_u1 src/a.ts', root);
+      s.patches.set('msg_v1 src/a.ts', patchesOf('src/a.ts', farChild, farAfter));
+      s.patches.set('msg_z1 src/a.ts', patchesOf('src/a.ts', farAfter, `${farAfter}b\n`));
+      s.files.disk.set('/ws/src/a.ts', `${farAfter}b\n`);
+      // The main session's reverse alone applies cleanly but keeps `b`.
+      expect(planDiscard(root, text(`${farAfter}b\n`))).toEqual({
+        kind: 'clean',
+        step: { kind: 'edit', expected: `${farAfter}b\n`, text: `${far}b\n` },
+      });
+      const refs = [
+        { turn: 'msg_u1', path: 'src/a.ts' },
+        { session: 'ses_c1', turn: 'msg_v1', path: 'src/a.ts' },
+        { session: 'ses_c2', turn: 'msg_z1', path: 'src/a.ts' },
+      ];
+      await s.actions.discard('ses_a', refs);
+      expect(s.files.disk.get('/ws/src/a.ts')).toBe(far);
+      for (const turn of ['msg_u1', 'msg_v1', 'msg_z1']) {
+        expect(s.stateOf.get(`${turn} src/a.ts`)).toBe('discarded');
+      }
+      // The user edited `b`: the background change cannot come out, so nothing is written.
+      const user = setup();
+      user.turnSessions.set('msg_v1', 'ses_c1');
+      user.turnSessions.set('msg_z1', 'ses_c2');
+      for (const [key, value] of s.patches) user.patches.set(key, value);
+      user.files.disk.set('/ws/src/a.ts', `${farAfter}mine\n`);
+      await user.actions.discard('ses_a', refs);
+      expect(user.files.disk.get('/ws/src/a.ts')).toBe(`${farAfter}mine\n`);
+      expect(user.files.writes).toEqual([]);
+      expect(user.stateWrites).toEqual([]);
+      expect(user.notes).toEqual([]);
+      expect(user.ui.warnings).toEqual([OVERLAP]);
+    });
+
+    it('a main session, a subagent and its grandchild that all hold the last write: one write, three states, three notes', async () => {
+      const s = setup();
+      s.parents.set('ses_c1', 'ses_a');
+      s.parents.set('ses_g1', 'ses_c1');
+      s.turnSessions.set('msg_v1', 'ses_c1');
+      s.turnSessions.set('msg_x1', 'ses_g1');
+      s.patches.set('msg_u1 src/a.ts', patchesOf('src/a.ts', 'a\n', 'a\nr\nc\ng\n'));
+      s.patches.set('msg_v1 src/a.ts', patchesOf('src/a.ts', 'a\nr\n', 'a\nr\nc\ng\n'));
+      s.patches.set('msg_x1 src/a.ts', patchesOf('src/a.ts', 'a\nr\nc\n', 'a\nr\nc\ng\n'));
+      s.files.disk.set('/ws/src/a.ts', 'a\nr\nc\ng\n');
+      await s.actions.discard('ses_a', [
+        { turn: 'msg_u1', path: 'src/a.ts' },
+        { session: 'ses_c1', turn: 'msg_v1', path: 'src/a.ts' },
+        { session: 'ses_g1', turn: 'msg_x1', path: 'src/a.ts' },
+      ]);
+      expect(s.files.disk.get('/ws/src/a.ts')).toBe('a\n');
+      expect(s.files.writes).toHaveLength(1);
+      for (const turn of ['msg_u1', 'msg_v1', 'msg_x1']) {
+        expect(s.stateOf.get(`${turn} src/a.ts`)).toBe('discarded');
+      }
+      expect(s.notes.map((note) => note.sessionID).sort()).toEqual(['ses_a', 'ses_c1', 'ses_g1']);
+    });
+
+    it('a session outside the task: its write after the task stops the discard; one before the task is kept', async () => {
+      // (a) Line X after the task, far from the hunks: never "before the task", the main
+      // session's change does not come out after the subagent's: nothing written.
+      const after = setup();
+      after.turnSessions.set('msg_v1', 'ses_c1');
+      after.patches.set('msg_u1 src/a.ts', patchesOf('src/a.ts', far, farAfter));
+      after.patches.set('msg_v1 src/a.ts', patchesOf('src/a.ts', farChild, farAfter));
+      after.files.disk.set('/ws/src/a.ts', `${farAfter}X\n`);
+      const refs = [
+        { turn: 'msg_u1', path: 'src/a.ts' },
+        { session: 'ses_c1', turn: 'msg_v1', path: 'src/a.ts' },
+      ];
+      await after.actions.discard('ses_a', refs);
+      expect(after.files.disk.get('/ws/src/a.ts')).toBe(`${farAfter}X\n`);
+      expect(after.files.writes).toEqual([]);
+      expect(after.stateWrites).toEqual([]);
+      expect(after.ui.warnings).toEqual([OVERLAP]);
+      // (b) X before the task: in the main session's "before" side, so it stays.
+      const before = setup();
+      const withX = `${far}X\n`;
+      before.turnSessions.set('msg_v1', 'ses_c1');
+      before.patches.set('msg_u1 src/a.ts', patchesOf('src/a.ts', withX, `${farAfter}X\n`));
+      before.patches.set(
+        'msg_v1 src/a.ts',
+        patchesOf('src/a.ts', `${farChild}X\n`, `${farAfter}X\n`),
+      );
+      before.files.disk.set('/ws/src/a.ts', `${farAfter}X\n`);
+      await before.actions.discard('ses_a', refs);
+      expect(before.files.disk.get('/ws/src/a.ts')).toBe(withX);
+      expect(before.stateOf.get('msg_u1 src/a.ts')).toBe('discarded');
+      expect(before.stateOf.get('msg_v1 src/a.ts')).toBe('discarded');
+    });
+
+    it('no main session in the row (two subagents, or its change already discarded): all or nothing, nothing written', async () => {
+      for (const rootDiscarded of [false, true]) {
+        const s = setup();
+        s.turnSessions.set('msg_v1', 'ses_c1');
+        s.turnSessions.set('msg_y1', 'ses_c2');
+        s.patches.set('msg_v1 src/a.ts', patchesOf('src/a.ts', 'a\n', 'a\nr\nc\n'));
+        s.patches.set('msg_y1 src/a.ts', patchesOf('src/a.ts', 'a\nr\n', 'a\nr\nc\n'));
+        s.files.disk.set('/ws/src/a.ts', 'a\nr\nc\n');
+        const refs: { session?: string; turn: string; path: string }[] = [
+          { session: 'ses_c1', turn: 'msg_v1', path: 'src/a.ts' },
+          { session: 'ses_c2', turn: 'msg_y1', path: 'src/a.ts' },
+        ];
+        if (rootDiscarded) {
+          s.patches.set('msg_u1 src/a.ts', patchesOf('src/a.ts', 'a\n', 'a\nr\nc\n'));
+          s.stateOf.set('msg_u1 src/a.ts', 'discarded');
+          refs.unshift({ turn: 'msg_u1', path: 'src/a.ts' });
+        }
+        await s.actions.discard('ses_a', refs);
+        expect(s.files.disk.get('/ws/src/a.ts')).toBe('a\nr\nc\n');
+        expect(s.files.writes).toEqual([]);
+        expect(s.stateWrites).toEqual([]);
+        expect(s.notes).toEqual([]);
+        expect(s.ui.warnings).toEqual([OVERLAP]);
+      }
+    });
+
+    it('an added file: deleted, both discarded; Undo creates it again', async () => {
+      const s = setup();
+      s.turnSessions.set('msg_v1', 'ses_c1');
+      s.patches.set('msg_u1 src/a.ts', patchesOf('src/a.ts', null, 'a\nr\nc\n'));
+      s.patches.set('msg_v1 src/a.ts', patchesOf('src/a.ts', 'a\nr\n', 'a\nr\nc\n'));
+      s.files.disk.set('/ws/src/a.ts', 'a\nr\nc\n');
+      await s.actions.discard('ses_a', [
+        { turn: 'msg_u1', path: 'src/a.ts' },
+        { session: 'ses_c1', turn: 'msg_v1', path: 'src/a.ts' },
+      ]);
+      expect(s.files.disk.has('/ws/src/a.ts')).toBe(false);
+      expect(s.files.writes.map((write) => write.step.kind)).toEqual(['delete']);
+      expect(s.stateOf.get('msg_u1 src/a.ts')).toBe('discarded');
+      expect(s.stateOf.get('msg_v1 src/a.ts')).toBe('discarded');
+      s.ui.infos[0]?.answer('Undo');
+      await flush();
+      expect(s.files.disk.get('/ws/src/a.ts')).toBe('a\nr\nc\n');
+      expect(s.stateOf.get('msg_v1 src/a.ts')).toBe('unreviewed');
+    });
+
+    it('a file that changes between the plan and the write: the check again refuses, nothing written', async () => {
+      const s = setup();
+      const refs = overlap(s, 'msg_u1');
+      s.files.afterRead = (file, reads) => {
+        if (reads === 1) s.files.disk.set(file, 'a\nr\nc\nmore\n');
+      };
+      await s.actions.discard('ses_a', refs);
+      expect(s.files.writes).toEqual([]);
+      expect(s.stateWrites).toEqual([]);
+      expect(s.notes).toEqual([]);
+      expect(s.ui.warnings).toEqual(['a.ts changed while it was discarded. Nothing was written.']);
+    });
 
     it('a subagent and its grandchild whose changes follow each other: one write, every state, Undo puts all back', async () => {
       const s = setup();
@@ -907,7 +1104,27 @@ describe('ReviewActions.discard (SPEC-CHG-05)', () => {
       s.busyTrees.add('ses_a');
       await s.actions.discard('ses_c1', [{ turn: 'msg_v1', path: 'src/a.ts' }]);
       expect(s.files.disk.get('/ws/src/a.ts')).toBe('agent\n');
+      expect(s.ui.warnings).toEqual(['Stop the main session first to discard.']);
+    });
+
+    it("names the main session only when the subagent's own sessions are idle (review 2 N3); Undo too", async () => {
+      const s = setup();
+      s.parents.set('ses_c1', 'ses_a');
+      s.turnSessions.set('msg_v1', 'ses_c1');
+      s.patches.set('msg_v1 src/a.ts', patchesOf('src/a.ts', 'old\n', 'agent\n'));
+      s.files.disk.set('/ws/src/a.ts', 'agent\n');
+      s.busyTrees.add('ses_a');
+      s.busyTrees.add('ses_c1');
+      await s.actions.discard('ses_c1', [{ turn: 'msg_v1', path: 'src/a.ts' }]);
       expect(s.ui.warnings).toEqual(['Stop the agent first to discard.']);
+      s.busyTrees.clear();
+      await s.actions.discard('ses_c1', [{ turn: 'msg_v1', path: 'src/a.ts' }]);
+      expect(s.files.disk.get('/ws/src/a.ts')).toBe('old\n');
+      s.busyTrees.add('ses_a');
+      s.ui.infos[0]?.answer('Undo');
+      await flush();
+      expect(s.ui.warnings.at(-1)).toBe('Stop the main session first to undo the discard.');
+      expect(s.files.disk.get('/ws/src/a.ts')).toBe('old\n');
     });
 
     it('tells the subagent and its main session', async () => {

@@ -200,6 +200,21 @@ describe('the task result (SPEC-CHG-10, #235)', () => {
     expect(byID('chat.task-note').map((note) => note.dataset.ocState)).toEqual(['more']);
   });
 
+  it('snapshots off: the note alone; with files counted past the rows, Accept all (review 2 of #303, M2)', async () => {
+    await show(task({ state: 'snapshotsOff', files: [], unresolved: 0 }));
+    expect(screen.queryByRole('region', { name: /^Task result/ })).toBeNull();
+    expect(byID('chat.task-note').map((note) => note.dataset.ocState)).toEqual(['snapshots-off']);
+    stop?.();
+    root.remove();
+    root = document.createElement('div');
+    document.body.append(root);
+    await show(task({ state: 'snapshotsOff', files: [], moreChanges: 1, unresolved: 1 }));
+    fireEvent.click(within(region()).getByRole('button', { name: 'Accept all' }));
+    expect(commands()).toEqual([
+      expect.objectContaining({ command: WEBVIEW_ACTIONS.acceptAll.command, turn: 'msg_1' }),
+    ]);
+  });
+
   it('nothing left to review: Accept all is disabled and posts nothing', async () => {
     await show(task({ files: [row('src/a.ts', { state: 'accepted' })], unresolved: 0 }));
     const accept = within(region()).getByRole('button', { name: 'Accept all' });

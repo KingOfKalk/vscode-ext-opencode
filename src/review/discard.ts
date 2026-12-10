@@ -522,6 +522,27 @@ interface Discarded {
   undo?: Step;
 }
 
+/**
+ * A change's "before" file from its whole-file patch (review 2 of #303): missing for an added
+ * file; undefined if it is not known.
+ */
+function beforeFile(patches: ChangePatches): DiskFile | undefined {
+  const { whole } = patches;
+  if (!whole) return undefined;
+  const parsed = parsePatch(whole.patch, DISCARD_LIMITS);
+  const file = parsed.ok && parsed.value.length === 1 ? parsed.value[0] : undefined;
+  if (!file || file.binary) return undefined;
+  if (file.isNew) return { state: 'missing' };
+  const text = beforeSide(file);
+  return text === undefined ? undefined : { state: 'text', text, dirty: false };
+}
+
+/** The same file: both missing, or both the same text. */
+function sameFile(a: DiskFile, b: DiskFile): boolean {
+  if (a.state === 'missing' || b.state === 'missing') return a.state === b.state;
+  return a.state === 'text' && b.state === 'text' && a.text === b.text;
+}
+
 /** The file a clean step leaves (#303: the next change of a shared path is planned on it). */
 function afterStep(step: Step): DiskFile {
   return step.kind === 'delete'
@@ -753,7 +774,19 @@ export class ReviewActions {
   /** Busy (any session of the root's tree, #303) or not connected: nothing is read or written. */
   private refusal(sessionID: string, undo = false): string | undefined {
     const t = this.deps.t;
-    if (this.deps.store.treeBusy(this.rootOf(sessionID))) {
+    const root = this.rootOf(sessionID);
+    // A subagent's chat whose own sessions are idle: its Stop does not stop the main session, so
+    // the message names it (review 2 of #303, N3).
+    if (
+      root !== sessionID &&
+      !this.deps.store.treeBusy(sessionID) &&
+      this.deps.store.treeBusy(root)
+    ) {
+      return undo
+        ? t('Stop the main session first to undo the discard.')
+        : t('Stop the main session first to discard.');
+    }
+    if (this.deps.store.treeBusy(root)) {
       return undo
         ? t('Stop the agent first to undo the discard.')
         : t('Stop the agent first to discard.');
@@ -934,10 +967,30 @@ export class ReviewActions {
     }
     if (file === undefined) return;
     const target = file;
+    // The main session's change of a task row: its "before" side is the file before the task, which
+    // holds no change of any of the row's sources (review 2 of #303, M1: P8).
+    const main =
+      this.rootOf(sessionID) === sessionID
+        ? planned.find((each) => each.owner === sessionID)
+        : undefined;
+    const start = main ? beforeFile(main.patches) : undefined;
     const plan = (now: DiskFile): Plan | 'overlap' => {
       const steps: Step[] = [];
       let text = now;
-      for (const each of planned) {
+      for (const each of [...planned, undefined]) {
+        // P8: once the main session's reverse gives exactly the file before the task, every
+        // source's change is out; "applies cleanly" alone is not enough (hunks apply with offsets).
+        if (main && start) {
+          const whole = planDiscard(main.patches, text);
+          if (whole.kind === 'clean') {
+            const end = whole.step ? afterStep(whole.step) : text;
+            if (sameFile(end, start)) {
+              if (whole.step) steps.push(whole.step);
+              return joinSteps(now, end, steps);
+            }
+          }
+        }
+        if (!each) break;
         const one = planDiscard(each.patches, text);
         if (one.kind === 'refused') return one;
         if (one.kind === 'conflict') return 'overlap';
@@ -952,10 +1005,7 @@ export class ReviewActions {
     const first = plan(was);
     if (first === 'overlap') {
       problems.push(
-        t(
-          '{0} is not discarded: the changes of the main session and its subagents to it overlap.',
-          name,
-        ),
+        t('{0} is not discarded: the changes of the sessions of this task to it overlap.', name),
       );
       return;
     }
@@ -1462,7 +1512,9 @@ export class ReviewActions {
         const session = owner === sessionID ? {} : { session: owner };
         // A change of a shared path (#303) goes back with the write that took it out, or not at all.
         if (each.with && !kept.has(each.with)) continue;
-        if (!(await source.patches(owner, each.turn, each.path))) {
+        // One that went with the holder's write is back with it: its state follows the file, not
+        // a read that may fail now (review 2 of #303, N1).
+        if (!each.with && !(await source.patches(owner, each.turn, each.path))) {
           problems.push(
             t('{0}: this change is no longer available, so Undo did not put it back.', name),
           );

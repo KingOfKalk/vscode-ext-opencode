@@ -360,6 +360,29 @@ function isSourceList(raw: unknown, sources: readonly StoredSource[]): boolean {
 }
 
 /**
+ * A raw list of a later version (review 2 of #303, N4) less the entries of sources this version
+ * read (`was`) and a write dropped (not in `now`); undefined if none is left. One it could not read
+ * stays.
+ */
+function withoutDropped(
+  raw: unknown,
+  was: readonly StoredSource[] | undefined,
+  now: readonly StoredSource[],
+): unknown {
+  if (!Array.isArray(raw)) return raw;
+  const kept = new Set(now.map((source) => source.session));
+  const dropped = new Set(
+    (was ?? []).flatMap((source) => (kept.has(source.session) ? [] : [source.session])),
+  );
+  const left = (raw as unknown[]).filter(
+    (entry) =>
+      !(isRecord(entry) && typeof entry.session === 'string' && dropped.has(entry.session)),
+  );
+  if (left.length === raw.length) return raw;
+  return left.length > 0 ? left : undefined;
+}
+
+/**
  * The subagent sources of two writes of one task (#303): each session once, at most
  * `MAX_TASK_SUBAGENTS`; the same source twice joins its `again`.
  */
@@ -649,6 +672,12 @@ function patchedTasks(
       // A task end keeps a raw list of a later version (review 1 of #303, N5); `taskJson` adds to
       // it the sources it does not name.
       if (merge && was.otherSubagents !== undefined) task.otherSubagents = was.otherSubagents;
+      // A write that replaces the list of the same task (Accept all, a commit) keeps it too, less
+      // the sources it read and dropped (review 2 of #303, N4).
+      if (!merge && sameTask && was.otherSubagents !== undefined) {
+        const left = withoutDropped(was.otherSubagents, was.subagents, patch.subagents);
+        if (left !== undefined) task.otherSubagents = left;
+      }
     } else if (sameTask) {
       if (was.subagents !== undefined) task.subagents = was.subagents;
       if (was.otherSubagents !== undefined) task.otherSubagents = was.otherSubagents;

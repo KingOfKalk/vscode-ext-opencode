@@ -1104,6 +1104,45 @@ describe('the subagent sources of a task record (#303, review 1 M8, M9, N5)', ()
     ]);
   });
 
+  it('a write that replaces the list of the same task (Accept all, a commit) keeps the raw list, less the sources it dropped (review 2, N4)', () => {
+    const raw = [
+      { session: 'ses_c1', from: 'm1', weight: 3 },
+      { session: 'ses_c2', from: 'm2', weight: 4 },
+      { odd: true },
+    ];
+    const replace = (subagents: { session: string; from: string }[]) =>
+      written(
+        withStates(
+          record(raw),
+          new Map(),
+          1,
+          new Map([['u1', { at: 1, done: true as const, subagents }]]),
+        ),
+      )?.subagents;
+    // The same sources: as it came.
+    expect(
+      replace([
+        { session: 'ses_c1', from: 'm1' },
+        { session: 'ses_c2', from: 'm2' },
+      ]),
+    ).toEqual(raw);
+    // ses_c2 dropped (Accept all took it): its entry goes, the one this version cannot read stays.
+    expect(replace([{ session: 'ses_c1', from: 'm1' }])).toEqual([raw[0], raw[2]]);
+    // Every source dropped: only the unreadable entry is left.
+    expect(replace([])).toEqual([raw[2]]);
+    // Nothing left of the raw list: the list goes.
+    const gone = written(
+      withStates(
+        record([{ session: 'ses_c1', from: 'm1', weight: 3 }]),
+        new Map(),
+        1,
+        new Map([['u1', { at: 1, done: true as const, subagents: [] }]]),
+      ),
+    );
+    expect(gone?.done).toBe(true);
+    expect(gone?.subagents).toBeUndefined();
+  });
+
   it('two windows that saw different ranges of one subagent: the widest, marked (M9)', () => {
     expect(
       joinSources(

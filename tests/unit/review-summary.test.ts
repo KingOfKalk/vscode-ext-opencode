@@ -2755,6 +2755,63 @@ describe('the subagents of a task (SPEC-CHG-10, #303)', () => {
     expect(flagged(store)).toBe(false);
   });
 
+  it('snapshots off with only counted files after a reload: the result is ready with Accept all, which clears them (review 2, M2)', async () => {
+    const first = setup();
+    subagent(first.store, 'ses_c1', [indexed('msg_c1', 105, ['c.ts'])]);
+    first.store.turns.set('ses_a', [indexed('msg_u1', 100, ['a.ts'])]);
+    first.review.set('ses_a', 'msg_u1', [change('a.ts')]);
+    first.review.set('ses_c1', 'msg_c1', [change('c.ts')]);
+    first.summary.ended('ses_a', 100);
+    await settle();
+    first.store.records.delete('ses_c1');
+    const { store, review, summary } = await reload(first);
+    // The project keeps no snapshots: the root lists no rows after the reload.
+    review.set('ses_a', 'msg_u1', [], 'snapshotsOff');
+    summary.refreshAll();
+    await settle();
+    const result = view(summary);
+    expect(result.state).toBe('ready');
+    expect(result.files).toEqual([]);
+    expect(result.moreChanges).toBe(1);
+    expect(result.unresolved).toBe(1);
+    expect(flagged(store)).toBe(true);
+    await summary.acceptAll('ses_a', 'msg_u1');
+    await settle();
+    expect(childTasks(store)).toBeUndefined();
+    expect(view(summary).state).toBe('snapshotsOff');
+    expect(view(summary).unresolved).toBe(0);
+    expect(flagged(store)).toBe(false);
+  });
+
+  it('a subagent whose changes OpenCode no longer has (`unavailable`): counted, open until Accept all, never cleared silently (review 2, M3)', async () => {
+    const { store, review, summary, states } = setup();
+    subagent(store, 'ses_c1', [indexed('msg_c1', 105, ['c.ts'])]);
+    store.turns.set('ses_a', [indexed('msg_u1', 100, ['a.ts'])]);
+    review.set('ses_a', 'msg_u1', [change('a.ts')]);
+    // A revert of the subagent committed from another client: its range reads as `unavailable`.
+    review.set('ses_c1', 'msg_c1', [], 'unavailable');
+    summary.ended('ses_a', 100);
+    await settle();
+    await states.set('ses_a', 'msg_u1', 1, new Map([['a.ts', 'accepted' as const]]));
+    await settle();
+    const result = view(summary);
+    expect(result.files.map((file) => file.path)).toEqual(['a.ts']);
+    expect(result.moreChanges).toBe(1);
+    expect(result.unresolved).toBe(1);
+    summary.refreshAll();
+    await settle();
+    expect(flagged(store)).toBe(true);
+    expect(tasks(store).msg_u1?.done).toBeUndefined();
+    await summary.acceptAll('ses_a', 'msg_u1');
+    await settle();
+    expect(view(summary).moreChanges).toBeUndefined();
+    expect(view(summary).unresolved).toBe(0);
+    expect(childTasks(store)).toBeUndefined();
+    summary.refreshAll();
+    await settle();
+    expect(flagged(store)).toBe(false);
+  });
+
   it('a record naming a sibling root and an unknown ID: neither is a source with actions (review 1, M4)', async () => {
     const metadata = {
       'vscodeExt.review': {

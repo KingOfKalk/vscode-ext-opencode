@@ -210,8 +210,9 @@ export function TaskResultBlock({
   if (!changes || !strings) return null;
   const { language } = context;
   const unlisted = task.unlisted ?? [];
-  // OpenCode keeps no snapshots here (F4): one note in the block's place, as for a turn.
-  if (task.state === 'snapshotsOff' && unlisted.length === 0) {
+  // OpenCode keeps no snapshots here (F4): one note in the block's place, as for a turn; files
+  // counted past the rows still get the block and Accept all (review 2 of issue 303, M2).
+  if (task.state === 'snapshotsOff' && unlisted.length === 0 && (task.moreChanges ?? 0) === 0) {
     return (
       <p {...elementProps('chat.task-note', 'snapshots-off')} class="oc-changes oc-note">
         {changes.snapshotsOff}

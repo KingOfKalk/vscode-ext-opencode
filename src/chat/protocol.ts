@@ -270,8 +270,7 @@ export type ViewConnectionState = ConnectionState | 'restricted';
  * Discard and Open diff of a row act on the root's change alone (no `task` sent). A `source` or a
  * `subagent` names a subagent the host looks up among the task's own sources in its store (a
  * descendant of the chat's session), never taken as it is. Saved state is unchanged.
- * Also 5 (v0.6.0, issue 300):
- * the subagent block (`ViewTool.subagentBlock`, `ViewSubagentBlock`,
+ * 5 (v0.6.0, issue 300): the subagent block (`ViewTool.subagentBlock`, `ViewSubagentBlock`,
  * `ViewSubagentResult`, `ChatStrings.subagentBlock`, `SubagentBlockStrings`, `CommandMessage.call`,
  * the action `openSubagentCall`; SPEC-SUB-02, SPEC-CHAT-04, FR-SUB-01, -02): a `subagent` call is
  * drawn as a block with its agent, task, status, prompt, usage and the results of its child, in

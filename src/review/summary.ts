@@ -1224,9 +1224,22 @@ export class TaskResults implements TaskLookup {
   }
 
   /**
+   * A source that adds no rows of its own but keeps its task open until Accept all (over-mark,
+   * never under-mark): a deleted subagent whose paths are not all known (review 1 of #303, M3), or
+   * one whose changes OpenCode no longer has (`unavailable`: a revert committed from another
+   * client; review 2, M3). Never once Accept all took it.
+   */
+  private pastSource(source: TaskSource): boolean {
+    if (source.cleared === true) return false;
+    if (!this.deps.store.session(source.sessionID)) return source.unknown === true;
+    const own = this.deps.review.cachedChanges(source.sessionID, source.key);
+    return own !== undefined && !own.reading && own.state === 'unavailable';
+  }
+
+  /**
    * What a task has open past its rows (review 1 of #303): the files of descendants that are no
-   * source and have no row (M2: past the paths kept, or after a reload), and each deleted subagent
-   * whose paths are not all known (M3: at least one file). 0 once Accept all took them.
+   * source and have no row (M2: past the paths kept, or after a reload), and each source that adds
+   * no rows of its own (`pastSource`, M3: at least one file). 0 once Accept all took them.
    */
   private pastRows(rootID: string, task: TaskRecord, sources: readonly TaskSource[]): number {
     const live = this.live.get(rootID)?.get(task.from);
@@ -1237,10 +1250,7 @@ export class TaskResults implements TaskLookup {
     } else if (task.moreFiles !== undefined || task.moreSubagents !== undefined) {
       open += Math.max(1, task.moreFiles ?? 0);
     }
-    for (const source of sources) {
-      if (source.unknown !== true || source.cleared === true) continue;
-      if (!this.deps.store.session(source.sessionID)) open++;
-    }
+    for (const source of sources) if (this.pastSource(source)) open++;
     return open;
   }
 
@@ -1469,7 +1479,9 @@ export class TaskResults implements TaskLookup {
       unresolved + childMore + Math.max(0, rootOpen - rootShownOpen) + pastOpen + open;
     if (changedAgain > 0) result.changedAgain = changedAgain;
     else delete result.changedAgain;
-    result.state = joinViewStates(states, files.length + unlistedRows.length);
+    // What is open past the rows counts as rows: snapshots off still offers Accept all (review 2
+    // of #303, M2).
+    result.state = joinViewStates(states, files.length + unlistedRows.length + open);
     const named = subagents.filter((head) => head.files > 0 || head.deleted === true);
     if (named.length > 0) result.subagents = named;
     if (bySubagents > 0) result.bySubagents = bySubagents;
@@ -1661,18 +1673,13 @@ export class TaskResults implements TaskLookup {
 
   /**
    * Accept all of a task with files past its rows (review 1 of #303, M2 and M3): the counts of the
-   * descendants that are no source go, and so do the deleted subagents whose paths are not known,
+   * descendants that are no source go, and so do the sources that add no rows (`pastSource`),
    * in this window and in the record.
    */
   private acceptPastRows(rootID: string, task: TaskRecord, sources: readonly TaskSource[]): void {
     const live = this.live.get(rootID)?.get(task.from);
     const mine = live !== undefined && live.to === task.to ? live : undefined;
-    const gone = sources.filter(
-      (source) =>
-        source.unknown === true &&
-        source.cleared !== true &&
-        !this.deps.store.session(source.sessionID),
-    );
+    const gone = sources.filter((source) => this.pastSource(source));
     const counted = task.moreFiles !== undefined || task.moreSubagents !== undefined;
     if (gone.length === 0 && !counted && (mine?.others === undefined || mine.others.accepted)) {
       return;
@@ -1797,7 +1804,8 @@ export class TaskResults implements TaskLookup {
     // the root's unlisted ones above).
     let unknown = false;
     for (const source of this.sourcesOf(sessionID, task)) {
-      if (!this.deps.store.session(source.sessionID)) continue;
+      // Taken by Accept all (deleted, or its changes `unavailable`; review 2 of #303, M3).
+      if (source.cleared === true || !this.deps.store.session(source.sessionID)) continue;
       const own = this.deps.review.cachedChanges(source.sessionID, source.key);
       if (!own || own.reading || (own.state !== 'ready' && own.state !== 'snapshotsOff')) {
         unknown = true;
