@@ -4857,11 +4857,11 @@ const agentsPillFixture: Fixture = {
       },
     },
     {
-      label: 'three subagents, one waits for you: the bell and "1 waiting for you" in its name',
+      label: 'three subagents, one waits for you: the bell and "1 is waiting for you" in its name',
       message: patch({ session: toolbarSession(runningOf(3, 3, 1)) }),
       act: expectToolbarAndStop,
       shows: async (page) => {
-        await expect(agentsPill(page)).toHaveAccessibleName('3 agents, 1 waiting for you');
+        await expect(agentsPill(page)).toHaveAccessibleName('3 agents, 1 is waiting for you');
         await expect(page.locator('[data-oc-id="chat.agents-bell-icon"]')).toBeVisible();
       },
     },

@@ -181,19 +181,32 @@ describe('the agents pill and the list of the running subagents (SPEC-SUB-04, is
       expect(MAX_AGENTS_SHOWN).toBe(999);
     });
 
-    it('a bell and "N waiting for you" in its name while one waits', async () => {
+    it('a bell and "N are waiting for you" in its name while one waits', async () => {
       await open(
         view({
           subagents: 3,
           ...running(3, [row(0), row(1, { status: 'waiting' }), row(2, { status: 'waiting' })], 2),
         }),
       );
-      expect(pill()?.getAttribute('aria-label')).toBe('3 agents, 2 waiting for you');
-      expect(pill()?.getAttribute('title')).toMatch(/^3 agents, 2 waiting for you\n/);
+      expect(pill()?.getAttribute('aria-label')).toBe('3 agents, 2 are waiting for you');
+      expect(pill()?.getAttribute('title')).toMatch(/^3 agents, 2 are waiting for you\n/);
       expect(byId('chat.agents-bell-icon')).toHaveLength(1);
       await patch({ subagents: 3, ...running(3, rowsOf(3)) });
       expect(pill()?.getAttribute('aria-label')).toBe('3 agents');
       expect(byId('chat.agents-bell-icon')).toHaveLength(0);
+    });
+
+    it('the waiting text has its singular too: "1 is waiting for you", German "1 wartet auf Sie"', async () => {
+      await open(view({ subagents: 3, ...running(3, rowsOf(3), 1) }));
+      expect(pill()?.getAttribute('aria-label')).toBe('3 agents, 1 is waiting for you');
+      stop?.();
+      root.replaceChildren();
+      await open(view({ subagents: 3, ...running(3, rowsOf(3), 1) }), deStrings, 'de');
+      expect(pill()?.getAttribute('aria-label')).toBe('3 Agenten, 1 wartet auf Sie');
+      await patch({ subagents: 3, ...running(3, rowsOf(3), 2) });
+      expect(pill()?.getAttribute('aria-label')).toBe('3 Agenten, 2 warten auf Sie');
+      await patch({ subagents: 1500, ...running(1500, rowsOf(2), 1000) });
+      expect(pill()?.getAttribute('aria-label')).toBe('999+ Agenten, 999+ warten auf Sie');
     });
 
     it('goes when the last one ends, and comes back with a new one', async () => {
@@ -203,6 +216,23 @@ describe('the agents pill and the list of the running subagents (SPEC-SUB-04, is
       expect(pill()).toBeNull();
       await patch({ subagents: 2, ...running(2, rowsOf(2)) });
       expect(text()).toBe('2 agents');
+    });
+
+    it('goes while it has the focus: the focus moves to the input box, not to the page', async () => {
+      await open(view({ subagents: 1, ...running(1, rowsOf(1)) }));
+      pill()?.focus();
+      expect(document.activeElement).toBe(pill());
+      await patch({ subagents: 0, runningAgents: undefined });
+      expect(pill()).toBeNull();
+      expect(document.activeElement).toBe(byId('chat.input')[0]);
+      // Not while the focus is somewhere else: it stays where it is.
+      await patch({ subagents: 1, ...running(1, rowsOf(1)) });
+      const other = document.createElement('button');
+      document.body.append(other);
+      other.focus();
+      await patch({ subagents: 0, runningAgents: undefined });
+      expect(document.activeElement).toBe(other);
+      other.remove();
     });
   });
 
@@ -223,6 +253,22 @@ describe('the agents pill and the list of the running subagents (SPEC-SUB-04, is
       expect(pill()?.getAttribute('data-oc-state')).toBe('expanded');
       expect(options()).toHaveLength(2);
       expect(active()).toBe(0);
+    });
+
+    it('marks the active row selected, as the other popups do, and no other', async () => {
+      await open(view({ subagents: 3, ...running(3, rowsOf(3)) }));
+      fireEvent.click(pill()!);
+      const marked = () =>
+        options()
+          .map((option, index) => (option.getAttribute('aria-selected') === 'true' ? index : -1))
+          .filter((index) => index >= 0);
+      expect(marked()).toEqual([0]);
+      key(list(), 'End');
+      expect(marked()).toEqual([2]);
+      // The note that none are left is no row to choose: nothing is selected.
+      await patch({ subagents: 0, runningAgents: undefined });
+      expect(options()).toHaveLength(1);
+      expect(marked()).toEqual([]);
     });
 
     it('a button: Enter and Space open it as a click does', async () => {
@@ -323,7 +369,7 @@ describe('the agents pill and the list of the running subagents (SPEC-SUB-04, is
         'Working...',
         'Waiting for you',
       ]);
-      expect(list()?.getAttribute('aria-label')).toBe('Running subagents, 1 waiting for you');
+      expect(list()?.getAttribute('aria-label')).toBe('Running subagents, 1 is waiting for you');
     });
 
     it('the running time of a row, from the start the host sent', async () => {

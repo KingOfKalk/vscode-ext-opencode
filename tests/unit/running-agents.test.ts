@@ -1,6 +1,6 @@
 // SPEC-SUB-04, FR-SUB-01, FR-SUB-02, FR-UI-01 (issue 301): the running subagents of a chat's session
 // for the "N agents" pill and its list, from a real session store: 0, 1, 5, 50 and 1,000 running
-// subagents, depth 1, 2 and 10, an agent name and a task of 260 characters, hidden characters, the
+// subagents, depth 1, 2 and 10, an agent name and a task of 260 characters, bidi controls, the
 // task from the call or from the title, and the Quick Pick of `opencode.subagents.show`.
 import { beforeEach, describe, expect, it } from 'vitest';
 import type { ApiEvent } from '../../src/api/events';
@@ -15,6 +15,7 @@ import { runningAgents } from '../../src/chat/runningAgents';
 import { MAX_PICK_ROWS, showRunningAgents } from '../../src/chat/runningAgentsPick';
 import { viewSession } from '../../src/chat/view';
 import { COMMANDS } from '../../src/ids';
+import type { Message, Part } from '../../src/store/model';
 import { SessionStore } from '../../src/store/store';
 import { format } from './l10n-format';
 import { mock } from './vscode-mock';
@@ -211,7 +212,7 @@ describe('runningAgents (SPEC-SUB-04, issue 301)', () => {
     expect(cut?.task).toBe(`${'T'.repeat(AGENT_ROW_TASK_LENGTH)}…`);
   });
 
-  it('hidden and bidirectional characters show as escapes, never as themselves', () => {
+  it('bidi controls show as escapes, never as themselves', () => {
     const row = rowsOf(flat(1, { title: 'a‮b⁦c', agent: 'x‏y' })).rows[0];
     expect(row?.task).toBe('a\\u{202E}b\\u{2066}c');
     expect(row?.agent).toBe('x\\u{200F}y');
@@ -254,6 +255,60 @@ describe('runningAgents (SPEC-SUB-04, issue 301)', () => {
     });
     // No call of its own: the title.
     expect(rows.find((row) => row.id === 'd')?.task).toBe('Title of d');
+  });
+
+  it("the parent's history is read from its end, only as far back as the calls are found (N4)", () => {
+    const store = storeOf([
+      { id: 's0' },
+      { id: 'c0', parentID: 's0', busy: true },
+      { id: 'c1', parentID: 's0', busy: true },
+    ]);
+    let read = 0;
+    const call = (child: string, task: string): Message => ({
+      kind: 'assistant',
+      id: `msg_${child}`,
+      parts: [
+        {
+          kind: 'tool',
+          id: `call_${child}`,
+          name: 'subagent',
+          status: 'running',
+          state: 'streaming',
+          input: { description: task, agent: 'general' },
+          metadata: { sessionID: child },
+          time: {},
+        },
+      ],
+      time: { created: 1 },
+      complete: true,
+      incomplete: false,
+    });
+    // 5,000 older messages that count how often they are opened, then the calls of both children.
+    const old = Array.from({ length: 5000 }, (_, index): Message => ({
+      kind: 'assistant',
+      id: `msg_${String(index)}`,
+      get parts(): Part[] {
+        read++;
+        return [];
+      },
+      time: { created: 1 },
+      complete: true,
+      incomplete: false,
+    }));
+    const messages: Message[] = [...old, call('c0', 'First task'), call('c1', 'Second task')];
+    const source = {
+      session: (id: string) => store.session(id),
+      serverStatus: (id: string) => store.serverStatus(id),
+      displayStatus: (id: string) => store.displayStatus(id),
+      messages: () => messages,
+    };
+    const found = runningAgents(source, 's0', store.descendants('s0'));
+    expect(found.rows.map((row) => row.task)).toEqual(['First task', 'Second task']);
+    expect(read).toBe(0);
+    // A child whose call is not in the history reads all of it, once, for all its siblings.
+    const lost = runningAgents({ ...source, messages: () => old }, 's0', store.descendants('s0'));
+    expect(lost.rows.map((row) => row.task)).toEqual([undefined, undefined]);
+    expect(read).toBe(5000);
   });
 
   it('the start of the run is the time the store has for it', () => {
@@ -324,7 +379,7 @@ describe('opencode.subagents.show (SPEC-SUB-04, FR-SUB-02, issue 301)', () => {
     expect(mock.executed).toEqual([]);
   });
 
-  it('an icon in a name or a task stays text, hidden characters show as escapes', async () => {
+  it('an icon in a name or a task stays text, bidi controls show as escapes', async () => {
     mock.pick = () => undefined;
     await showRunningAgents(flat(1, { agent: '$(trash) x‮', title: '$(close) y' }), 's0');
     const item = (mock.quickPicks[0]?.items as { label: string; description: string }[])[0];

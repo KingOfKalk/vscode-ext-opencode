@@ -3,7 +3,7 @@
 // lists (`runningAgents`), with more rows (the Quick Pick filters and scrolls itself); choosing one
 // opens its chat editor with `opencode.subagent.open` for the chat's session, which checks that it
 // is a descendant. The names and tasks are outside text: they go through `pickText`, so a `$(icon)`
-// in them stays text and hidden characters show as escapes.
+// in them stays text and bidi controls show as escapes.
 import * as vscode from 'vscode';
 import { COMMANDS } from '../ids';
 import { plural } from '../plural';

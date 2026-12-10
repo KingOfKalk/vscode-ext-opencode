@@ -203,13 +203,13 @@ describe('statusBarView with the session counts (SPEC-SES-03)', () => {
   it('keeps the label as it was, whatever the spacing (#146)', () => {
     const big = { ...SUMMARY, open: 1000, working: 1000, waiting: 1000, subagents: 1000 };
     expect(statusBarView(CONNECTED, format, big).label).toBe(
-      'OpenCode connected, 1000 open, 1000 working, 1000 waiting for you, 1000 subagents running',
+      'OpenCode connected, 1000 open, 1000 working, 1000 are waiting for you, 1000 subagents running',
     );
   });
 
   it('spells the counts out for screen readers', () => {
     expect(statusBarView(CONNECTED, format, { ...SUMMARY, waiting: 2 }).label).toBe(
-      'OpenCode connected, 2 open, 1 working, 2 waiting for you, 1 subagent running',
+      'OpenCode connected, 2 open, 1 working, 2 are waiting for you, 1 subagent running',
     );
     expect(statusBarView(CONNECTED, format, { ...SUMMARY, subagents: 3 }).label).toContain(
       '3 subagents running',
@@ -435,7 +435,7 @@ describe('StatusBar with sessions (SPEC-SES-03 AC-1, SPEC-API-10)', () => {
   it('shows the four numbers and lists the sessions (AC-1)', () => {
     expect(item().text).toBe(`${ICON}   $(window) 2   $(sync) 1   $(bell) 1   $(organization) 1`);
     expect(item().accessibilityInformation).toEqual({
-      label: 'OpenCode connected, 2 open, 1 working, 1 waiting for you, 1 subagent running',
+      label: 'OpenCode connected, 2 open, 1 working, 1 is waiting for you, 1 subagent running',
     });
     const tooltip = (item().tooltip as MarkdownString).value;
     expect(tooltip).toContain('| Beta \\(explore\\) | Waiting for permission | 0 |');

@@ -33,41 +33,66 @@
 /*
  * What the pill shows depends on the room, as the fixed pickers' texts do (picker.css, tiers of the
  * input box's width and of what else stands in the toolbar: Stop, which is there whenever the pill
- * is, and the session grants): the icon only; then the icon and the number ("3"); then the whole text
- * ("3 agents"). The number comes 6em after the thresholds where the fixed pickers show their texts,
- * the whole text 9em after that, so no picker is cut for it (toolbar-widths.spec.ts). While one waits,
- * the bell stands after the number, or, where the pill is its icon only, in place of its icon.
- * The name and the tooltip always have the whole text.
+ * is, and the session grants): the icon and the number ("3") at every width; from 72em of the input
+ * box (83em with the session grants) the whole text ("3 agents") instead of the number, so no picker
+ * is cut for it. While one waits, the bell stands after the number. The name and the tooltip always
+ * have the whole text.
+ *
+ * The exceptions, where the toolbar with every control and the pill at its widest ("999+" and the
+ * bell, German, wide fonts) has no room for the number: the pill is its icon only, and the bell
+ * takes the place of the icon while one waits (toolbar-widths.spec.ts measures them; the widths are
+ * those of the input box at 13px, 1em is 13px):
+ * - with the session grants below 74em,
+ * - below 23em (a window of 320 px: the toolbar has 28 px to spare and the number needs more),
+ * - from 34em to 41em (a window of 481 to 550 px: the pickers' texts come back above 480 px),
+ * - from 52em to 57em with Queue (a window of 721 to 770 px: Queue and Stop show their texts again
+ *   above 720 px).
  */
-.oc-agents-words,
-.oc-agents-short {
+.oc-agents-words {
   display: none;
 }
 
-/* Icon only: the bell replaces the icon of the pill, it has no room beside it. */
-.oc-agents-pill:has(.oc-agents-bell) .oc-agents-icon {
-  display: none;
-}
-
-@container oc-box (width >= 63em) {
-  .oc-input-toolbar:not(:has(.oc-picker-grants)) .oc-agents-short {
-    display: inline;
-  }
-
-  .oc-input-toolbar:not(:has(.oc-picker-grants))
-    .oc-agents-pill:has(.oc-agents-bell)
-    .oc-agents-icon {
-    display: inline;
-  }
-}
-
-@container oc-box (width >= 74em) {
+@container oc-box (width < 74em) {
   .oc-input-toolbar:has(.oc-picker-grants) .oc-agents-short {
-    display: inline;
+    display: none;
   }
 
   .oc-input-toolbar:has(.oc-picker-grants) .oc-agents-pill:has(.oc-agents-bell) .oc-agents-icon {
-    display: inline;
+    display: none;
+  }
+
+  /*
+   * The toolbar has no room to spare for the pill's icon there: its gaps are halved while the pill
+   * stands in it; the controls keep their 24 px.
+   */
+  .oc-input-toolbar:has(.oc-agents-pill) {
+    --oc-agents-gap: calc(var(--oc-control-gap) / 2);
+
+    gap: var(--oc-agents-gap);
+
+    & .oc-input-slot {
+      gap: var(--oc-agents-gap);
+    }
+  }
+}
+
+@container oc-box ((width < 23em) or (34em <= width < 41em)) {
+  .oc-agents-short {
+    display: none;
+  }
+
+  .oc-agents-pill:has(.oc-agents-bell) .oc-agents-icon {
+    display: none;
+  }
+}
+
+@container oc-box (52em <= width < 57em) {
+  .oc-input-toolbar:has([data-oc-id='chat.queue-button']) .oc-agents-short {
+    display: none;
+  }
+
+  .oc-input-toolbar:has([data-oc-id='chat.queue-button']) .oc-agents-pill:has(.oc-agents-bell) .oc-agents-icon {
+    display: none;
   }
 }
 
@@ -88,23 +113,6 @@
 
   .oc-input-toolbar:has(.oc-picker-grants) .oc-agents-short {
     display: none;
-  }
-}
-
-/*
- * Where the pill is its icon only (below the thresholds above, up to 74em), the toolbar has no room
- * to spare for it: at 320 px with every control it has 28 px, and the pill is a 24 px icon with its
- * gap. The gaps of the toolbar are halved while the pill stands there; the controls keep their 24 px.
- */
-@container oc-box (width < 74em) {
-  .oc-input-toolbar:has(.oc-agents-pill) {
-    --oc-agents-gap: calc(var(--oc-control-gap) / 2);
-
-    gap: var(--oc-agents-gap);
-
-    & .oc-input-slot {
-      gap: var(--oc-agents-gap);
-    }
   }
 }
 

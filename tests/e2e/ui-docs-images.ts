@@ -537,7 +537,7 @@ export const IMAGES: Shot[] = [
     scope: 'chat.input-area',
   },
   {
-    // Wide enough for the whole text of the pill (it is its icon only in a narrower toolbar).
+    // Wide enough for the whole text of the pill (a narrower toolbar shows its number).
     name: 'agents-pill',
     width: 1100,
     state: 'three subagents work, one waits for the user; the pill before the usage',
@@ -545,7 +545,7 @@ export const IMAGES: Shot[] = [
     scope: 'chat.input-area',
   },
   {
-    // A medium width: the pill is its icon and its number, without its words.
+    // A medium width: the pill is its icon and its number, without its words (as in every narrower one).
     name: 'agents-pill-short',
     width: 900,
     state: 'the same in a medium window: the icon and the number',

@@ -793,7 +793,7 @@ stateDiagram-v2
 | `error` | `$(opencode-icon)   error` | "OpenCode error", the reason, "Retry" | error |
 | restricted (`error` with the reason `untrusted`) | `$(opencode-icon) restricted` | "OpenCode in restricted mode", the trust text, "Manage Workspace Trust" | – |
 
-Screen readers get the label of the item: the state and the counts in words ("OpenCode connected, 2 open, 1 working, 2 waiting for you, 1 subagent running"). A click runs the Quick Pick of sessions (SPEC-SES-04); the badge of the Sessions view counts the waiting sessions (SPEC-SES-05); Notifications for a finished task, a failed turn and a session that needs the user are in SPEC-PERM-07. The counts, the order of the Quick Pick and the signals are in `src/ui/sessionOverview.ts` and `src/notify/`.
+Screen readers get the label of the item: the state and the counts in words ("OpenCode connected, 2 open, 1 working, 2 are waiting for you, 1 subagent running"). A click runs the Quick Pick of sessions (SPEC-SES-04); the badge of the Sessions view counts the waiting sessions (SPEC-SES-05); Notifications for a finished task, a failed turn and a session that needs the user are in SPEC-PERM-07. The counts, the order of the Quick Pick and the signals are in `src/ui/sessionOverview.ts` and `src/notify/`.
 
 ## 18. Review of a change
 

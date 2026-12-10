@@ -44,11 +44,14 @@ export interface RunningAgents {
 }
 
 /**
- * The newest `subagent` call of each child in these messages, by the child's ID: a child that ran
- * again has several calls, and the newest one has the task it works on now.
+ * The newest `subagent` call of each of the `wanted` children in these messages, by the child's ID:
+ * a child that ran again has several calls, and the newest one has the task it works on now. The scan
+ * goes from the newest message back and stops once every wanted child has its call, so a long history
+ * is not read through for calls that stand near its end.
  */
-function callsOf(messages: readonly Message[]): Map<string, ToolPart> {
+function callsOf(messages: readonly Message[], wanted: ReadonlySet<string>): Map<string, ToolPart> {
   const calls = new Map<string, ToolPart>();
+  if (wanted.size === 0) return calls;
   for (let index = messages.length - 1; index >= 0; index--) {
     const message = messages[index];
     if (message?.kind !== 'assistant') continue;
@@ -56,7 +59,9 @@ function callsOf(messages: readonly Message[]): Map<string, ToolPart> {
       const found = message.parts[part];
       if (found?.kind !== 'tool') continue;
       const child = subagentChild(found);
-      if (child !== undefined && !calls.has(child)) calls.set(child, found);
+      if (child === undefined || !wanted.has(child) || calls.has(child)) continue;
+      calls.set(child, found);
+      if (calls.size === wanted.size) return calls;
     }
   }
   return calls;
@@ -100,7 +105,10 @@ export function runningAgents(
   const callOf = (parent: string, child: string): ToolPart | undefined => {
     let known = calls.get(parent);
     if (!known) {
-      known = callsOf(source.messages(parent));
+      const running = (children.get(parent) ?? []).filter(
+        (id) => source.serverStatus(id) !== 'idle',
+      );
+      known = callsOf(source.messages(parent), new Set(running));
       calls.set(parent, known);
     }
     return known.get(child);

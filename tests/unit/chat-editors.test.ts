@@ -4062,6 +4062,27 @@ describe('ChatEditors', () => {
         expect(opened()).toEqual([]);
       });
 
+      it('the command with a foreign, own or main ID, past the webview check: the open command refuses it', async () => {
+        const open = (args: unknown) => mock.commands.get(COMMANDS.subagentOpen)?.(args);
+        const before = mock.panels.length;
+        // Another tree's subagent, a main session, the chat's own session, an unknown ID.
+        for (const child of ['ses_x', 'ses_b', 'ses_a', 'ses_unknown']) {
+          mock.executed.length = 0;
+          expect(await openChild('ses_a', { child }), child).toBe(false);
+          // The command passes the chat's own session and the ID on, nothing else...
+          expect(opened(), child).toEqual([
+            [COMMANDS.subagentOpen, { sessionID: 'ses_a', childID: child }],
+          ]);
+          // ...and the open command (the mock does not run it) checks the tree itself.
+          expect(await open(opened()[0]?.[1]), child).toBe(false);
+        }
+        expect(mock.panels).toHaveLength(before);
+        // A chat editor that is not open names nothing.
+        mock.executed.length = 0;
+        expect(await openChild('ses_unknown', { child: 'ses_c' })).toBe(false);
+        expect(opened()).toEqual([]);
+      });
+
       it('a subagent that is deleted before the click opens nothing', async () => {
         store.applyEvent(ev('session.deleted', { sessionID: 'ses_g' }));
         panel().receive({

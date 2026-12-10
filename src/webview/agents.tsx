@@ -3,9 +3,10 @@
 // "N subagents are working" line: Stop stays in the toolbar (owner decision 4 of #17).
 //
 // - The pill stands in `chat.input-status`, before the usage: the `organization` icon (as in the
-//   Status Bar) and "1 agent" or "N agents" ("999+" over 999); a bell and "N waiting for you" in its
-//   name while one waits for the user. No pill at 0. At 480 px and less it shows the icon and the
-//   number only (the whole text stays its accessible name and tooltip). The count is
+//   Status Bar) and "1 agent" or "N agents" ("999+" over 999); a bell and "N are waiting for you" in its
+//   name while one waits for the user. No pill at 0. In a narrow input box it shows the icon and the
+//   number only (the whole text stays its accessible name and tooltip); the one exception is the case
+//   with the session grants below 74em, where the pill is its icon only (agents.css). The count is
 //   `ViewSession.subagents`, the rows `ViewSession.runningAgents`: the host's, so they are always those the
 //   Status Bar counts.
 // - A click, Enter or Space opens a list above the toolbar, as the model list does (issue 204): a button
@@ -62,8 +63,8 @@ type Entry =
 const keyOf = (entry: Entry): string => (entry.kind === 'agent' ? `a:${entry.row.id}` : entry.kind);
 
 /** The DOM `id` of an entry (a session ID is no safe `id`: the place stands for it). */
-const optionId = (entry: Entry, entries: readonly Entry[]): string =>
-  `oc-agents-option-${String(entries.indexOf(entry))}`;
+const optionId = (places: ReadonlyMap<Entry, number>, entry: Entry): string =>
+  `oc-agents-option-${String(places.get(entry) ?? 0)}`;
 
 /** The pill's number: "7", or "999+" over 999. */
 export const shortCount = (count: number): string =>
@@ -121,6 +122,8 @@ export function AgentsPill({ state, api, session, strings, input }: Props) {
   const found = activeKey === undefined ? -1 : entries.findIndex((e) => keyOf(e) === activeKey);
   const at = found >= 0 ? found : Math.min(lastAt.current, entries.length - 1);
   lastAt.current = at;
+  /** Where each entry stands, for the option IDs: one pass instead of a search per option. */
+  const places = new Map(entries.map((entry, index) => [entry, index]));
   const ticking = open && rows.some((row) => row.since !== undefined);
   // The list takes the focus when it opens.
   useLayoutEffect(() => {
@@ -149,7 +152,15 @@ export function AgentsPill({ state, api, session, strings, input }: Props) {
   useEffect(() => {
     if (open && (!known || texts === undefined)) setOpen(false);
   }, [open, known, texts]);
-  if (texts === undefined || !known || (count === 0 && !open)) return null;
+  const shown = texts !== undefined && known && (count > 0 || open);
+  // The pill goes while the focus is on it (the last subagent ended): the focus moves to the input
+  // box, else it falls to the page, where F2 and Delete would act on the session. Read before the
+  // commit removes the button; the effect runs after it, also when this renders nothing.
+  const lostFocus = !shown && button.current !== null && document.activeElement === button.current;
+  useEffect(() => {
+    if (lostFocus) input.focus();
+  }, [lostFocus, input]);
+  if (!shown) return null;
 
   const show = () => {
     setActiveKey(undefined);
@@ -183,7 +194,10 @@ export function AgentsPill({ state, api, session, strings, input }: Props) {
   };
   const waiting = agents?.waiting ?? 0;
   const text = agentsText(count, texts, language);
-  const name = waiting > 0 ? `${text}, ${format(texts.waiting, shortCount(waiting))}` : text;
+  const waitingText = counted(texts.waiting, waiting, language, shortCount(waiting));
+  const name = waiting > 0 ? `${text}, ${waitingText}` : text;
+  /** The active row of the list; the note that none are left has none. */
+  const activeAt = entries[at]?.kind === 'none' ? -1 : at;
   const spoken = (status: ViewRunningAgent['status']) =>
     status === 'waiting' ? texts.waitingStatus : texts.working;
   return (
@@ -221,16 +235,12 @@ export function AgentsPill({ state, api, session, strings, input }: Props) {
         <Listbox<Entry>
           ids={{ list: 'chat.agents-list', option: 'chat.agents-option' }}
           id={LIST_ID}
-          label={
-            waiting > 0
-              ? `${texts.list}, ${format(texts.waiting, shortCount(waiting))}`
-              : texts.list
-          }
+          label={waiting > 0 ? `${texts.list}, ${waitingText}` : texts.list}
           listClass="oc-dropdown oc-listbox oc-picker-list oc-agents-list"
           optionClass="oc-listbox-option oc-agents-option"
           groups={[{ key: 'agents', options: entries }]}
-          active={entries[at]?.kind === 'none' ? -1 : at}
-          optionId={(entry) => optionId(entry, entries)}
+          active={activeAt}
+          optionId={(entry) => optionId(places, entry)}
           keyOf={keyOf}
           optionElement={(entry) =>
             entry.kind === 'none'
@@ -240,7 +250,7 @@ export function AgentsPill({ state, api, session, strings, input }: Props) {
                 : 'chat.agents-option'
           }
           optionDisabled={(entry) => entry.kind === 'none'}
-          selected={() => false}
+          selected={(_, index) => index === activeAt}
           onHover={(index) => {
             const entry = entries[index];
             if (entry) setActiveKey(keyOf(entry));

@@ -599,8 +599,8 @@ export interface SubagentBlockStrings {
 export interface AgentsStrings {
   /** "{0} agent" and "{0} agents": the pill's text and accessible name; {0} is a number, or "999+" over 999. */
   count: Plural;
-  /** "{0} waiting for you": added to the pill's name and tooltip while subagents wait; {0} is a number. */
-  waiting: string;
+  /** "{0} is waiting for you" and "{0} are waiting for you": added to the pill's name and tooltip while subagents wait; {0} is a number. */
+  waiting: Plural;
   /** What the pill does: its tooltip and accessible description. */
   hint: string;
   /** "Running subagents": the accessible name of the list. */

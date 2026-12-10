@@ -402,7 +402,10 @@ export function chatStrings(t: Translate): ChatStrings {
         one: t('{0} agent', '{0}'),
         other: t('{0} agents', '{0}'),
       },
-      waiting: t('{0} waiting for you', '{0}'),
+      waiting: {
+        one: t('{0} is waiting for you', '{0}'),
+        other: t('{0} are waiting for you', '{0}'),
+      },
       hint: t('Show the running subagents of this chat'),
       list: t('Running subagents'),
       none: t('No subagents are working'),
