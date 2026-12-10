@@ -292,6 +292,7 @@ The block of a `subagent` call in its parent's stream (SPEC-SUB-02, FR-SUB-01, F
 | `chat.subagent-result-text` | Result text | result | the answer as Markdown, its first ten lines (and at most 1,000 characters) until it is expanded | – |
 | `chat.subagent-result-empty` | No result text | result without text | "No result text": the child ended without a text response | – |
 | `chat.subagent-result-more` | More result lines | expanded result | "N more lines": what the host's cut left out | – |
+| `chat.subagent-result-trimmed` | Result cut to fit | result the block cut | "Open the subagent’s chat for the whole result": all results of a block together keep to 1 Mi characters, the older ones are cut first; the note takes the place of the button for the rest of the text | – |
 | `chat.subagent-result-toggle` | Result button | result of more than ten lines or a cut one | "Show the whole result" and "Show less": runs `opencode.chat.toggleBlock` | `expanded` |
 | `chat.subagent-earlier` | Earlier results button | subagent block, once the child ran again | "Earlier results (N)": opens the older results: runs `opencode.chat.toggleBlock` | `expanded` |
 | `chat.subagent-earlier-list` | Earlier results | expanded earlier results button | the older results, oldest first, one box each (`chat.subagent-result`) | – |

@@ -839,5 +839,6 @@
   "Used by this subagent and its subagents": "Verbrauch dieses Subagenten und seiner Subagenten",
   "Subagent {0}: {1}": "Subagent {0}: {1}",
   "Subagent: {0}": "Subagent: {0}",
+  "Open the subagent’s chat for the whole result": "Das ganze Ergebnis steht im Chat des Subagenten: Öffnen Sie ihn.",
   "This call has no subagent chat to open.": "Dieser Aufruf hat keinen Subagenten-Chat zum Öffnen."
 }

@@ -892,6 +892,7 @@
         "chat.subagent-result-more",
         "chat.subagent-result-text",
         "chat.subagent-result-toggle",
+        "chat.subagent-result-trimmed",
         "chat.subagent-row",
         "chat.subagent-status",
         "chat.subagent-status-icon",

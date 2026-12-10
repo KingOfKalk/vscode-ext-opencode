@@ -263,6 +263,11 @@ describe('the texts of the block', () => {
     const late = cutEscaped(`${'a'.repeat(MAX_SUBAGENT_LENGTH)}‮`);
     expect(late.text).toBe('a'.repeat(MAX_SUBAGENT_LENGTH));
     expect(late.more).toBe(1);
+    // A line both cuts went through is one line left out, not two.
+    const oneLine = cutEscaped('\u202E'.repeat(MAX_SUBAGENT_LENGTH + 1));
+    expect(oneLine.more).toBe(1);
+    const lines = cutEscaped(`a\nb\n${'\u202E'.repeat(MAX_SUBAGENT_LENGTH + 1)}\nc`);
+    expect(lines.more).toBe(2);
     // Short text with none stays as it is, and one with a control shows it.
     expect(cutEscaped('plain\ntext')).toEqual({ text: 'plain\ntext', more: 0 });
     expect(cutEscaped('a‮b').text).toBe('a\\u{202E}b');
@@ -857,14 +862,39 @@ describe('calls and results: 0, 1, n and very large', () => {
     expect(results).toHaveLength(MAX_SUBAGENT_RESULTS);
     // The newest keeps its text whole; the older ones are cut to their preview, with the cut counted.
     expect(results.at(-1)?.text).toHaveLength(MAX_SUBAGENT_LENGTH);
+    expect(results.at(-1)?.trimmed).toBeUndefined();
     for (const older of results.slice(0, -1)) {
       expect(older.text).toHaveLength(SUBAGENT_PREVIEW_LENGTH);
       expect(older.more).toBeGreaterThan(0);
+      // The block's budget cut it: the page says where the rest is.
+      expect(older.trimmed).toBe(true);
     }
     // A later usage event builds it again at the same size, and the newest view is not made again.
     usage(0.2);
     expect(posted().length).toBeLessThan(bound);
-    expect(blockOf(store)?.results?.at(-1)).toBe(results.at(-1));
+    const again = blockOf(store)?.results ?? [];
+    expect(again.at(-1)).toBe(results.at(-1));
+    // The older ones are cut once, not again at every usage event of the child.
+    expect(again[0]).toBe(results[0]);
+    expect(again[20]).toBe(results[20]);
+  });
+
+  it('an older result that is cut inside a line twice counts that line once', () => {
+    const store = storeWith(
+      [DONE],
+      [
+        callsRaw('msg_c', 1000, [['call_a', 'ses_c']]),
+        resultRaw('msg_r1', 'ses_c', `x\nx\n${'y'.repeat(MAX_SUBAGENT_LENGTH + 5)}`, {
+          created: 2000,
+        }),
+        resultRaw('msg_r2', 'ses_c', 'z'.repeat(MAX_SUBAGENT_LENGTH), { created: 2001 }),
+      ],
+    );
+    const [older, newest] = blockOf(store)?.results ?? [];
+    expect(newest?.trimmed).toBeUndefined();
+    expect(older).toMatchObject({ trimmed: true, more: 1 });
+    expect(older?.text).toHaveLength(SUBAGENT_PREVIEW_LENGTH);
+    expect(older?.text.startsWith('x\nx\ny')).toBe(true);
   });
 
   it('three results of a little over half of 1 Mi characters: the newest whole, the middle one cut to what is left, the oldest to its preview', () => {
@@ -935,6 +965,102 @@ describe('a child in a tree of depth 2', () => {
     expect(store.messageVersion('ses_c', 'msg_cc')).not.toBe(child);
     expect(blockOf(store)?.usage?.cost).toBeCloseTo(0.4);
     expect(blockOf(store, 'msg_cc', 0, 'ses_c')?.usage?.cost).toBeCloseTo(0.4);
+  });
+});
+
+describe('which block of a child is current: the edge cases', () => {
+  const calls = (...ids: (string | undefined)[]): Json[] =>
+    ids.flatMap((child, index) => [
+      callsRaw(`msg_c${String(index + 1)}`, 1000 + index * 1000, [
+        [`call_${String(index + 1)}`, child],
+      ]),
+      resultRaw(`msg_r${String(index + 1)}`, 'ses_c', `Run ${String(index + 1)}`, {
+        created: 1500 + index * 1000,
+        state: index === 1 ? 'error' : 'completed',
+      }),
+    ]);
+
+  it('a deleted child: the newest block keeps `current` and the state of its last result, an earlier one its own', () => {
+    const blocks = blocksOf(storeWith([], calls('ses_c', 'ses_c')));
+    expect(blocks).toHaveLength(2);
+    expect(blocks[0]).toMatchObject({ deleted: true, status: 'done' });
+    expect(blocks[0]?.current).toBeUndefined();
+    expect(blocks[0]?.results?.map((result) => result.id)).toEqual(['msg_r1']);
+    expect(blocks[1]).toMatchObject({ deleted: true, status: 'failed', current: true });
+    expect(blocks[1]?.results?.map((result) => result.id)).toEqual(['msg_r2']);
+    expect(blocks.some((block) => block.since !== undefined)).toBe(false);
+  });
+
+  it('a child of another tree is no child of any call: no `current`, no live time, no results', () => {
+    const store = storeWith([{ ...DONE, parentID: 'ses_x' }], calls('ses_c', 'ses_c'));
+    for (const block of blocksOf(store)) {
+      expect(block.current).toBeUndefined();
+      expect(block.since).toBeUndefined();
+      expect(block.results).toBeUndefined();
+      expect(block.open).toBeUndefined();
+    }
+  });
+
+  it('a newer call that has no child yet leaves the earlier call current', () => {
+    const blocks = blocksOf(
+      workingStore([
+        ...calls('ses_c').slice(0, 2),
+        callsRaw('msg_c2', 3000, [['call_2', undefined]]),
+      ]),
+    );
+    expect(blocks.map((block) => block.current)).toEqual([true, undefined]);
+    expect(blocks[0]?.since).toBeGreaterThan(0);
+    expect(blocks[1]?.since).toBeUndefined();
+  });
+
+  it('the event that makes a later call name the child moves `current` to it, and builds the earlier block again', () => {
+    const store = workingStore([
+      ...calls('ses_c').slice(0, 2),
+      callsRaw('msg_c2', 3000, [['call_2', undefined]]),
+    ]);
+    expect(blockOf(store, 'msg_c1')).toMatchObject({ current: true });
+    expect(blockOf(store, 'msg_c1')?.since).toBeGreaterThan(0);
+    const before = store.messageVersion('ses_p', 'msg_c1');
+    store.applyEvent(
+      ev('session.tool.progress', {
+        sessionID: 'ses_p',
+        assistantMessageID: 'msg_c2',
+        id: 'call_2',
+        metadata: { sessionID: 'ses_c' },
+      }),
+    );
+    expect(store.messageVersion('ses_p', 'msg_c1')).not.toBe(before);
+    expect(blockOf(store, 'msg_c1')?.current).toBeUndefined();
+    expect(blockOf(store, 'msg_c1')?.since).toBeUndefined();
+    expect(blockOf(store, 'msg_c2')).toMatchObject({ current: true });
+    expect(blockOf(store, 'msg_c2')?.since).toBeGreaterThan(0);
+    // The same child named again (the success event) changes nothing more.
+    const after = store.messageVersion('ses_p', 'msg_c1');
+    store.applyEvent(
+      ev('session.tool.success', {
+        sessionID: 'ses_p',
+        assistantMessageID: 'msg_c2',
+        id: 'call_2',
+        content: [],
+        metadata: { sessionID: 'ses_c' },
+      }),
+    );
+    expect(store.messageVersion('ses_p', 'msg_c1')).toBe(after);
+  });
+
+  it('an earlier block of a child that works has neither a live time nor a duration', () => {
+    const store = workingStore(calls('ses_c', 'ses_c').slice(0, 3));
+    const message = store.messages('ses_p').find((each) => each.id === 'msg_c1');
+    const part = message && viewMessage(message, format, store)?.parts?.[0];
+    expect(part).toMatchObject({ kind: 'tool', subagent: 'working' });
+    expect(part?.kind === 'tool' && part.duration).toBeFalsy();
+    expect(part?.kind === 'tool' && part.subagentBlock?.since).toBeUndefined();
+  });
+
+  it('an own agent of "" is no agent, a name of the call wins', () => {
+    const call = [callsRaw('msg_c', 1000, [['call_a', 'ses_c', { prompt: 'p' }]])];
+    expect(blockOf(storeWith([{ ...DONE, agent: '' }], call))?.agent).toBeUndefined();
+    expect(blockOf(storeWith([{ ...DONE, agent: 'explore' }], call))?.agent).toBe('explore');
   });
 });
 

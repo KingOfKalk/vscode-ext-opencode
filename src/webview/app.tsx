@@ -235,6 +235,26 @@ function finished(strings: ChatStrings, turn: readonly ViewMessage[], language: 
  */
 function Announcer({ state }: { state: ChatState }) {
   const [said, setSaid] = useState({ text: '', count: 0 });
+  // What the effects below say in one patch is one announcement, in the order they said it: the later
+  // writer appends, it never replaces what the screen reader has not read yet.
+  // The effects of one patch run one after the other, before any microtask: a flag that a microtask
+  // clears says that a writer already said something in this patch.
+  const patch = useRef(false);
+  const say = (texts: string[]) => {
+    if (texts.length === 0) return;
+    const text = texts.join(' ');
+    const appended = patch.current;
+    if (!appended) {
+      patch.current = true;
+      queueMicrotask(() => {
+        patch.current = false;
+      });
+    }
+    setSaid((previous) => ({
+      text: appended && previous.text !== '' ? `${previous.text} ${text}` : text,
+      count: previous.count + 1,
+    }));
+  };
   const last = useRef<DisplayStatus | undefined>(undefined);
   const stopping = useRef(false);
   const compacting = useRef<boolean | undefined>(undefined);
@@ -289,10 +309,7 @@ function Announcer({ state }: { state: ChatState }) {
       texts.push(text);
     }
     texts.push(...compactionTexts);
-    if (texts.length > 0) {
-      const announced = texts.join(' ');
-      setSaid((previous) => ({ text: announced, count: previous.count + 1 }));
-    }
+    say([texts.join(' ')].filter((text) => text !== ''));
   });
   // SPEC-CHAT-18: the input box says which message the arrow keys recalled ("Message 2 of 5"),
   // and SPEC-CHAT-02 what its popup shows ("12 suggestions"), once the keys rest: a key held down
@@ -358,9 +375,7 @@ function Announcer({ state }: { state: ChatState }) {
     // What the history had when the editor opened is not new.
     notes.current = before === undefined && messages.length === 0 ? undefined : now;
     blocks.current = blocksBefore === undefined && messages.length === 0 ? undefined : blocksNow;
-    if (fresh.length === 0) return;
-    const announced = fresh.join('. ');
-    setSaid((previous) => ({ text: announced, count: previous.count + 1 }));
+    say(fresh.length === 0 ? [] : [fresh.join('. ')]);
   });
   return (
     <div

@@ -563,6 +563,8 @@ export interface SubagentBlockStrings {
   ended: string;
   /** "Subagent: {0}": the same for a call without an agent name, {0} the status. */
   endedUnnamed: string;
+  /** "Open the subagent’s chat for the whole result": the note of a result the block cut to fit. */
+  trimmed: string;
 }
 
 /**
@@ -1959,6 +1961,12 @@ export interface ViewSubagentResult {
   more?: number;
   /** The child ended without a text response: the block says "No result text". */
   empty?: true;
+  /**
+   * The block's budget cut this result to fewer characters than the host made of it (all the results
+   * of a block together stay within `MAX_SUBAGENT_LENGTH`): the block says the whole result is in the
+   * subagent's chat. Never set means the text is what the host has.
+   */
+  trimmed?: true;
 }
 
 /**

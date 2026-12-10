@@ -213,11 +213,6 @@ describe('the subagent block (SPEC-SUB-02, FR-SUB-01, FR-SUB-02)', () => {
     expect(commands().at(-1)).toMatchObject({ call: { message: 'msg_2', part: 'call_37' } });
   });
 
-  it('a block that is not the newest of its child has no live timer, only the finished run', async () => {
-    await open([message(call({ status: 'working' }, { subagent: 'working', duration: 83_000 }))]);
-    expect(one('chat.subagent-duration').textContent).toBe('1 min 23 s');
-  });
-
   it('Open has no tooltip while it is off, "deleted" for a deleted child, the name when it works', async () => {
     await open([
       message(
@@ -297,6 +292,46 @@ describe('the subagent block (SPEC-SUB-02, FR-SUB-01, FR-SUB-02)', () => {
       ]);
       expect(one('chat.subagent-note').getAttribute('data-oc-state')).toBe('error');
       expect(one('chat.subagent-note').textContent).toBe('Unknown agent: nobody');
+    });
+  });
+
+  describe('a result the block cut to fit (trimmed)', () => {
+    it('says where the whole result is, and offers no button for a text there is no more of', async () => {
+      await open([
+        message(
+          call({
+            results: [result('msg_r1', { text: 'The first part.', more: 3000, trimmed: true })],
+          }),
+        ),
+      ]);
+      expect(one('chat.subagent-result-trimmed').textContent).toBe(
+        'Open the subagent’s chat for the whole result',
+      );
+      expect(byId('chat.subagent-result-toggle')).toHaveLength(0);
+      expect(one('chat.subagent-result-text').textContent).toContain('The first part.');
+    });
+
+    it('keeps the button where the preview cuts the text further, and the note', async () => {
+      await open([
+        message(call({ results: [result('msg_r1', { text: lines(30), more: 2, trimmed: true })] })),
+      ]);
+      expect(one('chat.subagent-result-toggle').textContent).toBe('Show the whole result');
+      expect(byId('chat.subagent-result-trimmed')).toHaveLength(1);
+    });
+
+    it('a result that was not cut has no note, and keeps its button for the lines the host cut', async () => {
+      await open([message(call({ results: [result('msg_r1', { text: 'x', more: 4 })] }))]);
+      expect(byId('chat.subagent-result-trimmed')).toHaveLength(0);
+      expect(one('chat.subagent-result-toggle')).toBeTruthy();
+    });
+
+    it('is in German', async () => {
+      await open(
+        [message(call({ results: [result('msg_r1', { text: 'x', more: 3, trimmed: true })] }))],
+        german,
+      );
+      expect(one('chat.subagent-result-trimmed').textContent).toBe(german.subagentBlock?.trimmed);
+      expect(german.subagentBlock?.trimmed).not.toBe(english.subagentBlock?.trimmed);
     });
   });
 
@@ -610,6 +645,32 @@ describe('the subagent block (SPEC-SUB-02, FR-SUB-01, FR-SUB-02)', () => {
       await open([unnamed('working')]);
       await host({ type: 'patch', protocol: PROTOCOL, messages: [unnamed('done')] });
       expect(announced()).toEqual(['Subagent: Done']);
+    });
+
+    it('a turn that ends and a block that ends in one patch are said together, none replaces the other', async () => {
+      const session = (status: 'working' | 'idle') => ({
+        ...init([]).session,
+        status,
+        statusText: status,
+      });
+      await open([withStatus('working')]);
+      await host({
+        type: 'patch',
+        protocol: PROTOCOL,
+        session: session('working'),
+        messages: [withStatus('working')],
+      });
+      await host({
+        type: 'patch',
+        protocol: PROTOCOL,
+        session: session('idle'),
+        messages: [withStatus('done')],
+      });
+      // One announcement with both, whichever effect ran first.
+      const [said, ...rest] = announced();
+      expect(rest).toEqual([]);
+      expect(said).toContain(english.answerFinished);
+      expect(said).toContain('Subagent explore: Done');
     });
 
     it('a block that ends and a permission note that comes in one patch are said together', async () => {

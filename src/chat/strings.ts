@@ -394,6 +394,7 @@ export function chatStrings(t: Translate): ChatStrings {
       usage: t('Used by this subagent and its subagents'),
       ended: t('Subagent {0}: {1}', '{0}', '{1}'),
       endedUnnamed: t('Subagent: {0}', '{0}'),
+      trimmed: t('Open the subagent’s chat for the whole result'),
     },
     // The changed files under an answer and their diffs (SPEC-CHG-02, -03; #228).
     changes: {

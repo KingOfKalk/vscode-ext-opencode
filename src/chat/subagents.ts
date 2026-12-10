@@ -86,6 +86,16 @@ export function cutText(
   maxLines = MAX_SUBAGENT_LINES,
   maxLength = MAX_SUBAGENT_LENGTH,
 ): { text: string; more: number } {
+  const { text: shown, more } = cutLines(text, maxLines, maxLength);
+  return { text: shown, more };
+}
+
+/** `cutText`, and whether the cut went through a line (that line is part of `more`, and is not whole). */
+function cutLines(
+  text: string,
+  maxLines: number,
+  maxLength: number,
+): { text: string; more: number; partial: boolean } {
   // The end of the last line that stays: the break that ends line number `maxLines`, if any.
   let end = text.length;
   let position = 0;
@@ -100,13 +110,14 @@ export function cutText(
     const last = text.charCodeAt(end - 1);
     if (last >= 0xd800 && last <= 0xdbff) end--;
   }
-  if (end >= text.length) return { text, more: 0 };
+  if (end >= text.length) return { text, more: 0, partial: false };
   // Lines of the rest: the breaks after `end`, one more for the line `end` is inside of.
-  let rest = text[end] === '\n' ? 0 : 1;
+  const partial = text[end] !== '\n';
+  let rest = partial ? 1 : 0;
   for (let index = text.indexOf('\n', end); index !== -1; index = text.indexOf('\n', index + 1)) {
     if (index < text.length - 1) rest++;
   }
-  return { text: text.slice(0, end), more: rest };
+  return { text: text.slice(0, end), more: rest, partial };
 }
 
 /**
@@ -115,11 +126,19 @@ export function cutText(
  * can make it longer.
  */
 export function cutEscaped(text: string): { text: string; more: number } {
-  const first = cutText(text);
+  const { text: shown, more } = cutEscapedLines(text);
+  return { text: shown, more };
+}
+
+function cutEscapedLines(text: string): { text: string; more: number; partial: boolean } {
+  const first = cutLines(text, MAX_SUBAGENT_LINES, MAX_SUBAGENT_LENGTH);
   const escaped = escapeBidi(first.text);
   if (escaped.length === first.text.length) return first;
-  const second = cutText(escaped);
-  return { text: second.text, more: first.more + second.more };
+  const second = cutLines(escaped, MAX_SUBAGENT_LINES, MAX_SUBAGENT_LENGTH);
+  if (second.more === 0) return { text: second.text, more: first.more, partial: first.partial };
+  // The line the first cut went through is in both counts: once is enough.
+  const more = first.more + second.more - (first.partial ? 1 : 0);
+  return { text: second.text, more, partial: second.partial };
 }
 
 /** The empty answer of OpenCode (2.4.1–2.4.3, `probes-subagents-results`): no text to show. */
@@ -150,33 +169,57 @@ export function resultBody(
 }
 
 /** The views of the results seen so far: a delivered result never changes, so its view is made once. */
-const VIEWS = new WeakMap<SubagentResult, ViewSubagentResult>();
+const VIEWS = new WeakMap<SubagentResult, { view: ViewSubagentResult; partial: boolean }>();
+
+function madeOf(result: SubagentResult): { view: ViewSubagentResult; partial: boolean } {
+  const known = VIEWS.get(result);
+  if (known) return known;
+  const body = resultBody(result.text, result.childID, result.state, result.description);
+  const empty = body.trim() === '' || (result.state === 'completed' && body.trim() === NO_TEXT);
+  const view: ViewSubagentResult = { id: result.id, state: result.state, text: '' };
+  let partial = false;
+  if (empty) view.empty = true;
+  else {
+    const cut = cutEscapedLines(body);
+    view.text = cut.text;
+    partial = cut.partial;
+    if (cut.more > 0) view.more = cut.more;
+  }
+  const made = { view, partial };
+  VIEWS.set(result, made);
+  return made;
+}
 
 /**
  * One result as the block shows it, cut to `MAX_SUBAGENT_LENGTH` (a block keeps its results within
  * that together, `viewSubagentBlock`). Made once per result: the view is shared, never changed.
  */
 export function viewSubagentResult(result: SubagentResult): ViewSubagentResult {
-  const known = VIEWS.get(result);
-  if (known) return known;
-  const body = resultBody(result.text, result.childID, result.state, result.description);
-  const empty = body.trim() === '' || (result.state === 'completed' && body.trim() === NO_TEXT);
-  const view: ViewSubagentResult = { id: result.id, state: result.state, text: '' };
-  if (empty) view.empty = true;
-  else {
-    const cut = cutEscaped(body);
-    view.text = cut.text;
-    if (cut.more > 0) view.more = cut.more;
-  }
-  VIEWS.set(result, view);
-  return view;
+  return madeOf(result).view;
+}
+
+/** The cut views made so far, one per view: its cut to `max` characters, made again for another `max`. */
+const TRIMMED = new WeakMap<ViewSubagentResult, { max: number; shown: ViewSubagentResult }>();
+
+/** A view cut to `max` characters for the block's budget, with `trimmed`; made once per view and `max`. */
+function trimmedView(view: ViewSubagentResult, partial: boolean, max: number): ViewSubagentResult {
+  const known = TRIMMED.get(view);
+  if (known?.max === max) return known.shown;
+  const cut = cutLines(view.text, MAX_SUBAGENT_LINES, max);
+  // The line the first cut went through is in both counts: once is enough.
+  const more = (view.more ?? 0) + cut.more - (partial && cut.more > 0 ? 1 : 0);
+  const shown: ViewSubagentResult = { ...view, text: cut.text, trimmed: true };
+  if (more > 0) shown.more = more;
+  else delete shown.more;
+  TRIMMED.set(view, { max, shown });
+  return shown;
 }
 
 /**
  * The results of a block, newest last, with all their text together within `MAX_SUBAGENT_LENGTH`:
  * the newest keep their text, the older ones are cut to what is left, but to the length of the
  * collapsed preview at least, with the lines the cut left out counted, so a block stays small
- * whatever its child sent.
+ * whatever its child sent. A result the budget cut says so (`trimmed`).
  */
 function viewResults(results: readonly SubagentResult[]): ViewSubagentResult[] {
   let left = MAX_SUBAGENT_LENGTH;
@@ -184,17 +227,10 @@ function viewResults(results: readonly SubagentResult[]): ViewSubagentResult[] {
   for (let index = results.length - 1; index >= 0; index--) {
     const result = results[index];
     if (!result) continue;
-    const view = viewSubagentResult(result);
-    if (view.text.length <= left) {
-      left -= view.text.length;
-      views.unshift(view);
-      continue;
-    }
-    const cut = cutText(view.text, MAX_SUBAGENT_LINES, Math.max(left, SUBAGENT_PREVIEW_LENGTH));
-    const more = (view.more ?? 0) + cut.more;
-    const shown: ViewSubagentResult = { ...view, text: cut.text };
-    if (more > 0) shown.more = more;
-    left = Math.max(0, left - cut.text.length);
+    const { view, partial } = madeOf(result);
+    const max = Math.max(left, SUBAGENT_PREVIEW_LENGTH);
+    const shown = view.text.length <= max ? view : trimmedView(view, partial, max);
+    left = Math.max(0, left - shown.text.length);
     views.unshift(shown);
   }
   return views;
@@ -304,8 +340,8 @@ export function viewSubagentBlock(
   const child = known && source ? viewSubagent(source, childID) : undefined;
   const results = !foreign && held ? held.results : [];
   // Only the newest call of a child owns its run: an earlier block of a resumed child shows its own
-  // results and no live time. Without a source that knows, the block is the child's.
-  const current = held === undefined || held.current;
+  // results and no live time. One value says it for the mark and the live time.
+  const current = held !== undefined && !foreign && held.current;
 
   let status: ViewSubagentBlockStatus;
   if (child) status = child.status;
@@ -319,7 +355,7 @@ export function viewSubagentBlock(
 
   const block: ViewSubagentBlock = { status };
   if (agent !== undefined) block.agent = agent;
-  else if (ownAgent !== undefined)
+  else if (ownAgent !== undefined && ownAgent !== '')
     block.agent = cutName(escapeBidi(ownAgent), SUBAGENT_AGENT_LENGTH);
   if (task !== undefined) block.task = task;
   if (prompt !== undefined) {
@@ -329,7 +365,7 @@ export function viewSubagentBlock(
   }
   if (known) block.open = true;
   if (deleted) block.deleted = true;
-  if (held?.current === true && !foreign) block.current = true;
+  if (current) block.current = true;
   // The live duration of a run that goes on: it began at the child's busy time.
   const since = record?.time.busy;
   if (

@@ -159,6 +159,7 @@ export const ELEMENT_STATES = {
   'chat.subagent-result-text': [],
   'chat.subagent-result-empty': [],
   'chat.subagent-result-more': [],
+  'chat.subagent-result-trimmed': [],
   'chat.subagent-result-toggle': ['expanded'],
   'chat.subagent-earlier': ['expanded'],
   'chat.subagent-earlier-list': [],

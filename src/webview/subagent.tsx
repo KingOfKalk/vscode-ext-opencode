@@ -191,7 +191,10 @@ function Result({
   const { strings } = context;
   const open = context.expanded.get(keyOf) ?? false;
   const shown = preview(result.text);
-  const collapsible = result.empty !== true && (shown.cut || result.more !== undefined);
+  // A result the block cut to fit has no more to show here: a note says where the rest is.
+  const trimmed = result.trimmed === true && result.empty !== true;
+  const collapsible =
+    result.empty !== true && (shown.cut || (!trimmed && result.more !== undefined));
   const label = `${texts.result}: ${strings.subagentStatus[RESULT_STATUS[result.state]]}`;
   return (
     <div
@@ -222,6 +225,11 @@ function Result({
       {open && result.more !== undefined && result.more > 0 && (
         <p {...elementProps('chat.subagent-result-more')} class="oc-note">
           {fmt.counted(texts.moreLines, result.more, context.language)}
+        </p>
+      )}
+      {trimmed && (
+        <p {...elementProps('chat.subagent-result-trimmed')} class="oc-note">
+          {texts.trimmed}
         </p>
       )}
       {collapsible && (

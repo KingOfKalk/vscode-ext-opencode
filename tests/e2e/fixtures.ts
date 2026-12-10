@@ -4688,6 +4688,15 @@ export const SUBAGENT_BLOCK_MESSAGES: { label: string; messages: ViewMessage[] }
             open: true,
             results: [{ id: 'msg_r3', state: 'completed', text: resultLines(200), more: 4800 }],
           }),
+          subagentCall('sb_trimmed', {
+            status: 'done',
+            agent: 'explore',
+            task: 'Older results cut to fit',
+            open: true,
+            results: [
+              { id: 'msg_r5', state: 'completed', text: resultLines(5), more: 3000, trimmed: true },
+            ],
+          }),
           subagentCall('sb_wide', {
             status: 'failed',
             agent: 'explore',

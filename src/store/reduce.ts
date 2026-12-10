@@ -17,6 +17,7 @@ import {
   parsePermission,
   parseRevert,
   type SessionRecord,
+  subagentChild,
   subagentResultOf,
   tokensOf,
   type TurnOutcome,
@@ -189,9 +190,9 @@ function textEvent(kind: 'text' | 'reasoning', stage: 'started' | 'delta' | 'end
 }
 
 function toolEvent(
-  apply: (context: Context, part: ReturnType<StoreState['toolPart']>) => void,
+  apply: (context: Context, part: ReturnType<StoreState['toolPart']>, sessionID: string) => void,
 ): Reducer {
-  return ofMessage((context, message) => {
+  return ofMessage((context, message, sessionID) => {
     const id = need(context, 'id', str(context.data.id));
     apply(
       context,
@@ -201,8 +202,26 @@ function toolEvent(
         str(context.data.name),
         context.event.type === 'session.tool.input.delta',
       ),
+      sessionID,
     );
   });
+}
+
+/**
+ * The metadata of a tool call. A `subagent` call that first names its child (or another one) makes
+ * every call of that child build its block again: the newest call of a child is the one that owns its
+ * live run, so the earlier ones lose that when a later call names the child (SPEC-SUB-02, issue 300).
+ */
+function setMetadata(
+  context: Context,
+  part: ReturnType<StoreState['toolPart']>,
+  sessionID: string,
+): void {
+  if (!isRecord(context.data.metadata)) return;
+  const before = subagentChild(part);
+  part.metadata = context.data.metadata;
+  const child = subagentChild(part);
+  if (child !== undefined && child !== before) context.state.touchCalls(sessionID, child);
 }
 
 /** The durable `synthetic` message a delivered inbox item becomes (same ID), as the history has it. */
@@ -472,15 +491,15 @@ const REDUCERS: Record<string, Reducer> = {
     part.state = 'streaming';
     part.time.ran = context.now;
   }),
-  'session.tool.progress': toolEvent((context, part) => {
-    if (isRecord(context.data.metadata)) part.metadata = context.data.metadata;
+  'session.tool.progress': toolEvent((context, part, sessionID) => {
+    setMetadata(context, part, sessionID);
   }),
-  'session.tool.success': toolEvent((context, part) => {
+  'session.tool.success': toolEvent((context, part, sessionID) => {
     part.status = 'completed';
     part.state = 'done';
     part.time.completed = context.now;
     part.content = context.data.content;
-    if (isRecord(context.data.metadata)) part.metadata = context.data.metadata;
+    setMetadata(context, part, sessionID);
   }),
   'session.tool.failed': toolEvent((context, part) => {
     part.status = 'error';

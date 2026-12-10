@@ -192,6 +192,7 @@ const SUBAGENT_BLOCKS: ViewMessage = assistant('msg_sub', {
         usage: BLOCK_USAGE,
         omitted: 2,
         results: [
+          { id: 'msg_r0', state: 'completed', text: 'The first part.', more: 3000, trimmed: true },
           { id: 'msg_r1', state: 'error', text: 'It failed.' },
           { id: 'msg_r2', state: 'cancelled', text: '', empty: true },
           { id: 'msg_r3', state: 'completed', text: LONG, more: 5 },
