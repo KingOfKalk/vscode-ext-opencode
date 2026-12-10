@@ -1,11 +1,13 @@
 // What the input box holds besides the text (SPEC-CHAT-02): the toolbar's controls, in the order
 // `[+] [/] Agent Model Approval Review Grants` (decision B.2; the grants button is issue 177, the
 // review mode SPEC-CHG-11), the status before
-// Send (usage, running subagents), the chips row above the text, and the completion sources of the
+// Send (the running subagents' pill, the usage), the chips row above the text, and the completion sources of the
 // text. Each feature of v0.4.0 fills its own slot here, not the input box: an empty slot renders
 // nothing.
 import type { ComponentChildren } from 'preact';
 import type { ChatStrings, ViewSession } from '../../chat/protocol';
+import { AgentsPill } from '../agents';
+import { elementProps } from '../elements';
 import { ApprovalPicker } from '../approval';
 import { ReviewPicker } from '../reviewMode';
 import { AgentPicker, ModelPicker } from '../pickers';
@@ -56,7 +58,7 @@ export type ToolbarSlot = (typeof TOOLBAR_SLOTS)[number];
 export interface InputSlots {
   /** The toolbar's controls: `+` context, `/` commands, the agent, the model, the approval mode. */
   toolbar: Partial<Record<ToolbarSlot, ComponentChildren>>;
-  /** Before Send or Stop: the usage (SPEC-CHAT-14), the running subagents (v0.6.0). */
+  /** Before Send or Stop: the usage (SPEC-CHAT-14), the running subagents' pill (issue 301, v0.6.0). */
   status?: ComponentChildren;
   /** Above the text: the context chips (SPEC-CHAT-09). */
   chips?: ComponentChildren;
@@ -71,8 +73,16 @@ export type SlotsFactory = (context: SlotContext) => InputSlots;
  * session grants button, and the usage indicator (SPEC-CHAT-14) before Send.
  */
 export const inputSlots: SlotsFactory = ({ state, session, strings, api, input }) => ({
-  status: session?.usage && strings.metrics && (
-    <UsageIndicator usage={session.usage} strings={strings} language={state.language.value} />
+  status: (
+    <>
+      {/* The "N agents" pill and the list of the running subagents (issue 301), before the usage. */}
+      <AgentsPill state={state} api={api} session={session} strings={strings} input={input} />
+      {session?.usage && strings.metrics && (
+        <span {...elementProps('chat.usage-slot')} class="oc-usage-slot">
+          <UsageIndicator usage={session.usage} strings={strings} language={state.language.value} />
+        </span>
+      )}
+    </>
   ),
   toolbar: {
     // SPEC-CHAT-09: the Quick Pick of what to add, for a known session.

@@ -88,6 +88,7 @@ import {
   type WebviewRunAction,
 } from './protocol';
 import { queuedItems } from './queue';
+import { showRunningAgents } from './runningAgentsPick';
 import { toolDiff } from './toolDiffs';
 import { toolFile } from './tools';
 import { type ClientCommand, slashCall, viewCommands } from './slash';
@@ -941,6 +942,16 @@ export class ChatEditors implements vscode.Disposable {
         COMMANDS.subagentOpenCall,
         (sessionID?: unknown, args?: unknown) => this.openCall(sessionID, args),
       ),
+      // SPEC-SUB-04 (issue 301): a row of the list of the running subagents names its child by ID;
+      // the host checks it is a descendant of the chat's session before it opens anything.
+      vscode.commands.registerCommand(
+        COMMANDS.subagentOpenChild,
+        (sessionID?: unknown, args?: unknown) => this.openChild(sessionID, args),
+      ),
+      // SPEC-SUB-04 (issue 301): the Quick Pick of the running subagents of a chat.
+      vscode.commands.registerCommand(COMMANDS.subagentsShow, (sessionID?: unknown) =>
+        this.showAgents(sessionID),
+      ),
       // A session ID and `{mode}` are taken from any caller, as for the other session commands:
       // other extensions run in the same extension host and are inside its trust boundary (they
       // could call OpenCode themselves), and only a session with an open chat editor is set.
@@ -1144,6 +1155,36 @@ export class ChatEditors implements vscode.Disposable {
       childID,
     });
     return opened === true;
+  }
+
+  /**
+   * `opencode.subagent.openChild` (SPEC-SUB-04, FR-SUB-02, issue 301): opens the chat editor of a
+   * running subagent, from a row of the pill's list. `{child}` is its session ID, which the webview
+   * names: it is never taken as it is. The chat's session is the one named (else the active chat
+   * editor's), and `opencode.subagent.open` opens the child only if the store holds it as a
+   * descendant of that session; a forged, unknown or foreign ID, a main session and the chat's own
+   * session are refused with a message and open nothing. Resolves to whether the chat editor opened.
+   */
+  private async openChild(sessionID: unknown, args: unknown): Promise<boolean> {
+    const chat = this.target(sessionID);
+    const childID = isRecord(args) && typeof args.child === 'string' ? args.child : undefined;
+    if (!chat || childID === undefined) return false;
+    const opened: unknown = await vscode.commands.executeCommand(COMMANDS.subagentOpen, {
+      sessionID: chat.sessionID,
+      childID,
+    });
+    return opened === true;
+  }
+
+  /**
+   * `opencode.subagents.show` (SPEC-SUB-04, issue 301): a Quick Pick of the running subagents of
+   * the chat editor named (else the active one), from the Command Palette; choosing one opens its
+   * chat editor. Says so when none work.
+   */
+  private async showAgents(sessionID: unknown): Promise<boolean> {
+    const chat = this.target(sessionID);
+    if (!chat) return false;
+    return showRunningAgents(this.deps.store, chat.sessionID);
   }
 
   /** The `subagent` call `partID` of message `messageID` in the session's own history, if there is one. */
@@ -3221,6 +3262,9 @@ export class ChatEditors implements vscode.Disposable {
         queuedItems(this.deps.store.inbox(id)).some((item) => item.id === inboxID),
       hasSubagentCall: (id, messageID, partID) =>
         this.subagentCall(id, messageID, partID) !== undefined,
+      // Issue 301: a row of the running subagents' list names a descendant of the chat's session.
+      hasSubagent: (id, childID) =>
+        this.deps.store.descendants(id).some((descendant) => descendant.id === childID),
       // SPEC-CHG-03 (#228): only a change the review manager lists, of a turn the chat editor
       // shows (#249: a page cannot make the manager read any turn it knows).
       hasChange: (id, turn, path, to) =>
@@ -3392,6 +3436,9 @@ export class ChatEditors implements vscode.Disposable {
         } else if (message.card !== undefined) {
           // #304: the card only (checked above); the host reads the subagent from its own request.
           await vscode.commands.executeCommand(command, sessionID, { card: message.card });
+        } else if (message.child !== undefined) {
+          // Issue 301: the subagent's session ID only (checked above: a descendant of this chat's session).
+          await vscode.commands.executeCommand(command, sessionID, { child: message.child });
         } else if (message.call !== undefined) {
           // issue 300: the call only (checked above); the host reads the child from the stored part.
           await vscode.commands.executeCommand(command, sessionID, {

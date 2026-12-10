@@ -248,6 +248,8 @@ describe('commands', () => {
       ['opencode.session.openParent', 'Open Main Session of Subagent', 'OpenCode'],
       ['opencode.pending.openRequester', 'Open Chat of the Subagent that Asks', 'OpenCode'],
       ['opencode.subagent.openCall', 'Open Chat of the Subagent of a Call', 'OpenCode'],
+      ['opencode.subagent.openChild', 'Open Chat of a Running Subagent', 'OpenCode'],
+      ['opencode.subagents.show', 'Show Running Subagents', 'OpenCode'],
     ]);
   });
 
@@ -312,6 +314,9 @@ describe('commands', () => {
       // The link of a subagent's card (#304): it takes the card's ID from the chat editor, so no Palette entry.
       { command: COMMANDS.pendingOpenRequester, when: 'false' },
       { command: COMMANDS.subagentOpenCall, when: 'false' },
+      // A row of the running subagents' list (issue 301) names its child; the Quick Pick of them is for a chat editor.
+      { command: COMMANDS.subagentOpenChild, when: 'false' },
+      { command: COMMANDS.subagentsShow, when: inChat },
     ]);
   });
 

@@ -10,6 +10,7 @@ import type {
   ViewMessage,
   ViewPart,
   ViewPending,
+  ViewRunningAgents,
   ViewSubagentBlock,
   ViewSession,
   ViewTool,
@@ -1296,19 +1297,129 @@ export const NOTES: Step[] = [
   },
 ];
 
-/** Only subagents work: the activity row says so, Send stays, and Stop is at the right end of the toolbar (#219). */
+/** The session works a tool call: the activity row says what (issue 301: with subagents the pill says it). */
 export const ACTIVITY: Step[] = [
   send(
-    'two subagents work',
+    'the session reads a file',
     init({
-      session: session({ ...WORKING, busy: undefined, subagents: 2 }),
+      session: session(WORKING),
       messages: [
         user('msg_1', 'Check the callers'),
-        assistant('msg_2', [text('Started two helpers.')]),
+        assistant('msg_2', [
+          tool({
+            id: 'call_a',
+            name: 'read',
+            status: 'running',
+            icon: 'file',
+            target: 'src/a.ts',
+            input: '{"path": "src/a.ts"}',
+          }),
+        ]),
       ],
     }),
   ),
 ];
+
+/** Three levels of running subagents, one of them waits for the user (SPEC-SUB-04, issue 301). */
+const RUNNING_AGENTS: ViewRunningAgents = {
+  rows: [
+    {
+      id: 'ses_c1',
+      agent: 'explore',
+      task: 'Find the callers of the build script',
+      status: 'working',
+      level: 1,
+      since: Date.now() - 67_000,
+    },
+    {
+      id: 'ses_c2',
+      agent: 'general',
+      task: 'Read the package manifests',
+      status: 'waiting',
+      level: 2,
+      since: Date.now() - 12_000,
+    },
+    {
+      id: 'ses_c3',
+      agent: 'explore',
+      task: 'List every script of the workspace and what it runs, with the files that call it',
+      status: 'working',
+      level: 3,
+    },
+  ],
+  waiting: 1,
+};
+
+const withAgents = (extra: Partial<ViewSession> = {}): ViewSession =>
+  session({
+    ...WORKING,
+    busy: undefined,
+    subagents: 3,
+    runningAgents: RUNNING_AGENTS,
+    ...extra,
+  });
+
+/** Subagents work, one waits: the pill "3 agents" with its bell before the usage. */
+export const AGENTS_PILL: Step[] = [
+  send(
+    'three subagents work, one waits for the user',
+    init({
+      session: withAgents({
+        usage: {
+          tokens: { input: 10_000, output: 2000, reasoning: 600, cacheRead: 0, cacheWrite: 0 },
+          cost: 0.0116,
+          context: { used: 34_000, limit: 100_000 },
+        },
+      }),
+      messages: [
+        user('msg_1', 'Check the callers'),
+        assistant('msg_2', [text('Started three helpers.')]),
+      ],
+    }),
+  ),
+];
+
+/** The same in a window of a medium width: the pill is its icon and its number. */
+export const AGENTS_PILL_SHORT: Step[] = AGENTS_PILL;
+
+/** The list of the running subagents open: three levels, one waits, a long task, "and 3 more". */
+export const AGENTS_LIST: Step[] = [
+  ...AGENTS_PILL,
+  send(
+    'more run than the list holds',
+    patch({
+      session: withAgents({
+        subagents: 6,
+        runningAgents: { ...RUNNING_AGENTS, rows: RUNNING_AGENTS.rows, more: 3 },
+      }),
+    }),
+  ),
+  {
+    label: 'the list open, the keyboard on the second row',
+    act: async (page) => {
+      await page.locator('[data-oc-id="chat.agents-button"]').click();
+      await expect(page.locator('[data-oc-id="chat.agents-list"]')).toBeFocused();
+      await page.keyboard.press('ArrowDown');
+    },
+  },
+];
+
+/** Every subagent ended while the list was open: the note, no choice. */
+export const AGENTS_LIST_EMPTY: Step[] = [
+  ...AGENTS_PILL,
+  {
+    label: 'the list open',
+    act: async (page) => {
+      await page.locator('[data-oc-id="chat.agents-button"]').click();
+      await expect(page.locator('[data-oc-id="chat.agents-list"]')).toBeFocused();
+    },
+  },
+  send('every subagent ended', patch({ session: session({ ...DONE }) })),
+];
+
+/** Shows the hidden "Level 2" words of the rows in the picture of the list. */
+export const REVEAL_LEVEL =
+  '[data-oc-id="chat.agents-option-level"] { position: static !important; width: auto !important; height: auto !important; clip-path: none !important; overflow: visible !important; margin-left: 4px; }';
 
 /** The session compacts (Compact of the `...` menu): the activity row says so. */
 export const COMPACTING: Step[] = [

@@ -491,15 +491,15 @@ Below the history; the next areas are its parts, top to bottom.
 
 ### Activity row
 
-While the session or a subagent works. It has no button: Stop is in the input toolbar (#219).
+While the session works (while only subagents work, the pill of the input toolbar says it, issue 301). It has no button: Stop is in the input toolbar (#219).
 
-![The input area while two subagents work: the activity row says so, and Send and Stop stand at the right end of the toolbar](ui/activity.png)
+![The input area while the session reads a file: the activity row says so](ui/activity.png)
 
 ![The input area while the session compacts: the activity row says "Compacting..."](ui/compacting.png)
 
 | ID | Name | Where | What for | States |
 | --- | --- | --- | --- | --- |
-| `chat.activity` | Activity row | input area, top, while the session or a subagent works | "Working: read src/a.ts" while a tool call runs, the waiting status while the session waits, "N subagents are working" while only subagents work (Stop stays in the input toolbar, #219), "Compacting..." while the session compacts (SPEC-SES-02), else "OpenCode is answering"; no live region (the announcers speak) | – |
+| `chat.activity` | Activity row | input area, top, while the session or a subagent works | "Working: read src/a.ts" while a tool call runs, the waiting status while the session waits, "N subagents are working" while only subagents work and the host sends no texts for the pill (with them the pill in the input toolbar says it and this row stays away; Stop stays in the toolbar, #219), "Compacting..." while the session compacts (SPEC-SES-02), else "OpenCode is answering"; no live region (the announcers speak) | – |
 | `chat.activity-dot` | Activity dot | activity row | the running dot, hidden from screen readers | – |
 | `chat.activity-text` | Activity text | activity row | what happens, in words | – |
 
@@ -751,7 +751,7 @@ The draft, the approval mode picker, the key hint and Send.
 | `chat.input-toolbar` | Input toolbar | input row, below the input box | the controls, the status slot, and, at the right, Stop (while the session or a subagent works) as the last button with Queue (the session itself works) or Send left of it, else Send alone (#219); one line, nothing wraps, no control lies over another, down to 320 px. The narrow layout (#216, SPEC-CHAT-02): every picker keeps at least its icon and chevron, its text is cut first, then the usage gives way; at 720 px and less Send, Queue and Stop show their icon only; at 480 px and less the pickers and the session grants show their icon only too, and the usage its context fill only. A control that shows its icon only keeps its whole text as its accessible name and tooltip | – |
 | `chat.input-controls` | Input controls | input toolbar, left | the slots of the controls in the order `[+] [/] Agent Model Approval` (SPEC-CHAT-02), light buttons with an icon and the value only, more space between them (#202); an empty slot renders nothing, so this version shows the `+`, the `/` and the agent, model and approval mode pickers of a known session only. Its controls are items of the toolbar's own row (no box of its own, #216), so each keeps its smallest width | – |
 | `chat.key-hint` | Key hint | input toolbar, for screen readers only | "Enter to send · Shift+Enter for a new line", while the session works "Enter to queue · Shift+Enter for a new line": the default keys (Send can be rebound); visually hidden since #202, it is the accessible description of the input box | – |
-| `chat.input-status` | Input status | input toolbar, before Send, Queue or Stop | a slot: the usage of the session and its subagents once it has an answer (SPEC-CHAT-14; the cost only above 0, #202), later the running subagents (v0.6.0); empty before | – |
+| `chat.input-status` | Input status | input toolbar, before Send, Queue or Stop | a slot: the pill of the running subagents while any work (`chat.agents`, SPEC-SUB-04, issue 301), then the usage of the session and its subagents once it has an answer (SPEC-CHAT-14; the cost only above 0, #202); empty before | – |
 | `chat.send` | Send | input toolbar, left of Stop while only subagents work or a Stop is under way; at the right end while nothing works; not while the session itself works (Queue stands there) | sends the draft: runs `opencode.chat.send` (SPEC-CHAT-05); the tooltip is "Send (Enter)"; while messages are held the queue asks first whether they go first (SPEC-CHAT-07). While the session works, Enter and the command put the draft in the queue. The same element as Queue, so the focus stays when the one turns into the other (#219). "Send" is its accessible name; at 720 px and less it shows its icon only (#216) In a subagent's chat editor while the subagent works it is inert (`aria-disabled`): the host would refuse the message anyway (SPEC-SUB-06) | – |
 | `chat.send-icon` | Send icon | Send | the paper plane (`send`); hidden from screen readers | – |
 | `chat.send-text` | Send text | Send | "Send"; hidden at 720 px and less (#216) | – |
@@ -834,6 +834,7 @@ What this session used (SPEC-CHAT-14): in the status slot of the input toolbar, 
 
 | ID | Name | Where | What for | States |
 | --- | --- | --- | --- | --- |
+| `chat.usage-slot` | Usage slot | input status slot, after the agents pill, once the session has an answer | the room of the usage beside the pill: the usage gives way here before the pill does | – |
 | `chat.usage` | Usage | input status slot | the usage of the session (`role="group"`) | – |
 | `chat.usage-tokens` | Usage tokens | usage | all tokens of the session as OpenCode counts them: "12.6k tokens" | – |
 | `chat.usage-cost` | Usage cost | usage | the cost of the session in US dollars: "$0.0116"; not drawn at 0 (the tooltip and the usage detail still say "Cost: $0.00") | – |
@@ -842,6 +843,40 @@ What this session used (SPEC-CHAT-14): in the status slot of the input toolbar, 
 | `chat.usage-context-value` | Usage context value | usage context | the fill as a whole percent, ">999 %" beyond | – |
 | `chat.usage-separator` | Usage separator | usage | " · ", hidden from screen readers | – |
 | `chat.usage-detail` | Usage detail | usage | every token kind and the figures in full, visually hidden, read once (no `aria-describedby`); with subagents also "This session: …" and "Subagents (n): …" | – |
+
+### Running subagents
+
+The "N agents" pill and the list of the running subagents (SPEC-SUB-04, FR-SUB-01, FR-SUB-02, issue 301): in the status slot of the input toolbar, before the usage. It replaces the activity row's "N subagents are working" line; Stop stays in the toolbar. A row of the list only opens the subagent's chat: no Stop per row. The host sends the rows (`ViewSession.runningAgents`: at most 200, in the order of the tree); the agent and the task of a row are outside text, cut by the host (100 and 300 characters) with the bidi controls shown as escapes, and drawn as text nodes. A row's Open names the subagent by its session ID; the host checks that it is below this chat's session in its own store before it opens anything, so a forged, unknown or foreign ID opens nothing.
+
+![The input toolbar with the pill "3 agents" and a bell while one waits](ui/agents-pill.png)
+
+![The same in a medium window: the pill is its icon and its number](ui/agents-pill-short.png)
+
+![The list of the running subagents: three levels, a waiting one, a long task, "and 3 more"](ui/agents-list.png)
+
+![The list when no subagent is left](ui/agents-list-empty.png)
+
+| ID | Name | Where | What for | States |
+| --- | --- | --- | --- | --- |
+| `chat.agents` | Running subagents | input status slot, before the usage, while at least one subagent works (or while its list is open) and the host sends the texts | the pill and its list; nothing at 0 subagents, nothing for a host without the texts (the activity row says "N subagents are working" then) | – |
+| `chat.agents-button` | Agents pill | running subagents | "1 agent" or "N agents" (DE "1 Agent", "N Agenten"; from 1,000 "999+ agents") with the `organization` icon; its accessible name and the first line of its tooltip are that text, with ", N waiting for you" while subagents wait; a button that opens the list (`aria-haspopup="listbox"`, `aria-expanded`): a click, Enter or Space; Down and Up open it too. What it shows depends on the room, as the fixed pickers do (SPEC-CHAT-02): the whole text from 72em of the input box's width (83em with the session grants), the icon and the number from 63em (74em), else the icon only, the bell in its place while one waits; the toolbar's gaps are halved below 74em. State: the list is open | `expanded` |
+| `chat.agents-icon` | Agents icon | agents pill | the `organization` icon, as in the Status Bar; hidden from screen readers | – |
+| `chat.agents-text` | Agents text | agents pill | "3 agents"; shown only where there is room for the whole text (see the pill) | – |
+| `chat.agents-count` | Agents count | agents pill | the number alone ("3", "999+"); shown in the middle width only (see the pill) | – |
+| `chat.agents-bell-icon` | Waiting mark | agents pill, last, while a subagent waits for you | the bell (`bell`); hidden from screen readers (the name says "N waiting for you"); where the pill is its icon only, it takes the place of the icon | – |
+| `chat.agents-list` | Subagent list | above the toolbar, while open | a listbox named "Running subagents" with the focus while open: Up, Down, Home and End move, Enter and Space open the active subagent's chat, Escape and Shift+Tab close it and the focus goes back to the pill (to the input box when no subagent is left); Tab moves the focus on and the list closes as the focus leaves it; a click outside closes it. It updates live: a subagent that ends leaves it, one that starts joins it, the active row stays on its subagent. It scrolls when it is taller than 40 % of the window | – |
+| `chat.agents-option` | Subagent row | subagent list, one per running subagent, in the order of the tree | indented by its depth below this chat, three levels at most; a click or Enter runs `opencode.subagent.openChild` with the subagent's session ID, which opens its chat. State: the keyboard or the mouse is on it | `active` |
+| `chat.agents-option-row` | Row content | subagent row | the row's icon, texts, and status and time in one line; indented by the level | – |
+| `chat.agents-option-icon` | Row icon | subagent row, first | a spinner while it works, a bell while it waits for you; hidden from screen readers | – |
+| `chat.agents-option-text` | Row text | subagent row | the agent and the task | – |
+| `chat.agents-option-agent` | Row agent | row text | the agent (cut at 100 characters; "Subagent" while it has none), in strong weight; its tooltip is "Open the chat of subagent X" | – |
+| `chat.agents-option-level` | Row level | row text, from the second level, for screen readers only | "Level 2" | – |
+| `chat.agents-option-task` | Row task | row text | the task: the call's `description` where this chat's messages are loaded, else the session's title; cut at 300 characters, two lines are shown | – |
+| `chat.agents-option-meta` | Row meta | end of the subagent row | the status and the time, stacked, at the right end | – |
+| `chat.agents-option-status` | Row status | end of the subagent row | "Working..." or "Waiting for you" | – |
+| `chat.agents-option-time` | Row time | end of the subagent row, once the run's start is known | how long its run has lasted, counted up every second while the list is open ("1 min 7 s") | – |
+| `chat.agents-empty` | No subagents | subagent list, when none are left | "No subagents are working": a note in the list (`aria-disabled`), not a choice | – |
+| `chat.agents-more` | More subagents | subagent list, last, past 200 rows | "and N more": opens the Status Bar's Quick Pick of the sessions (`opencode.session.quickPick`), where every session is. State: the keyboard or the mouse is on it | `active` |
 
 ### Approval mode
 
@@ -1066,6 +1101,8 @@ Rendered by VS Code: Command Palette, menus and buttons (SPEC-SES-06).
 | `command.opencode.slashCommands.resetAllowed` | OpenCode: Reset Allowed Slash Commands | Command Palette | after a modal that names the count, forgets every Run of an OpenCode command kept in this workspace, so each asks again before it runs; with none kept it says so (SPEC-CHAT-08) | – |
 | `command.opencode.subagent.open` | OpenCode: Open Subagent Chat | not in the Command Palette; the subagent block, the list of running subagents and the child requests call it (SPEC-SUB-06) | opens the chat editor of a subagent: the argument is `{sessionID, childID}`, and the child opens only if the store knows `sessionID` and holds `childID` below it, at any depth; another tree, an unknown ID, a main session or anything that is no string opens nothing and says "This subagent session is not part of this chat." | – |
 | `command.opencode.subagent.openCall` | OpenCode: Open Chat of the Subagent of a Call | not in the Command Palette; Open and the agent link of a subagent block | opens the chat editor of the subagent of a `subagent` call: the argument is `{message, part}`, the IDs of the call in this chat's own history. The host reads the child from that stored tool part and runs `opencode.subagent.open` for this chat's session, which checks that the child is below it; an unknown message or part, a part that is no `subagent` call, a call without a child ("This call has no subagent chat to open.") and a child that is gone ("The subagent's session was deleted.") open nothing (SPEC-SUB-02, FR-SUB-02) | – |
+| `command.opencode.subagent.openChild` | OpenCode: Open Chat of a Running Subagent | not in the Command Palette; a row of the pill's list of running subagents | opens the chat editor of a running subagent: the argument is the child's session ID alone. The host checks first that the child is below this chat's session in its own store, at any depth; a forged, unknown or foreign ID opens nothing and the webview message is dropped. It then runs `opencode.subagent.open` for this chat's session (SPEC-SUB-04, SPEC-SUB-06, issue 301) | – |
+| `command.opencode.subagents.show` | OpenCode: Show Running Subagents | Command Palette in a chat editor | a Quick Pick of the running subagents of the active chat editor's session (up to 1,000 rows, with the agent, the task and the status; the bell marks one that waits for you); the one picked opens in its chat editor; with none it says "No subagents are working" (SPEC-SUB-04, FR-SUB-02, issue 301) | – |
 | `command.opencode.session.openParent` | OpenCode: Open Main Session of Subagent | Command Palette in a chat editor, the parent link of a subagent's chat editor | opens the chat editor of the parent of the subagent's chat editor, read from the store; a chat that is no subagent's, or whose parent is gone, says so (SPEC-SUB-06) | – |
 
 ## Settings

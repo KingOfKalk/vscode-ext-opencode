@@ -38,6 +38,18 @@ export const COMMANDS = {
    */
   subagentOpenCall: 'opencode.subagent.openCall',
   /**
+   * SPEC-SUB-04, FR-SUB-02 (issue 301): the Open of a row of the "N agents" pill's list (arguments: the
+   * chat's session ID and `{child}`, the subagent's session ID). The child opens only if the store has
+   * it as a descendant of that session, through `opencode.subagent.open`; a forged, unknown or
+   * foreign ID opens nothing.
+   */
+  subagentOpenChild: 'opencode.subagent.openChild',
+  /**
+   * SPEC-SUB-04, FR-UI-01 (issue 301): a Quick Pick of the running subagents of a chat (argument: the
+   * session ID of a chat editor, else the active one); choosing one opens its chat editor.
+   */
+  subagentsShow: 'opencode.subagents.show',
+  /**
    * SPEC-SUB-06 (FR-SUB-03, #299): opens the chat editor of the parent of a subagent's chat
    * (argument: the session ID of the subagent's chat editor, else the active one). The parent is
    * read from the store, never taken from the caller.

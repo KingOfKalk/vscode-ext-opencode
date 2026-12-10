@@ -841,5 +841,12 @@
   "Subagent {0}: {1}": "Subagent {0}: {1}",
   "Subagent: {0}": "Subagent: {0}",
   "Open the subagent’s chat for the whole result": "Das ganze Ergebnis steht im Chat des Subagenten: Öffnen Sie ihn.",
-  "This call has no subagent chat to open.": "Dieser Aufruf hat keinen Subagenten-Chat zum Öffnen."
+  "This call has no subagent chat to open.": "Dieser Aufruf hat keinen Subagenten-Chat zum Öffnen.",
+  "{0} agent": "{0} Agent",
+  "{0} agents": "{0} Agenten",
+  "Show the running subagents of this chat": "Laufende Subagenten dieses Chats anzeigen",
+  "Running subagents": "Laufende Subagenten",
+  "No subagents are working": "Es arbeitet kein Subagent",
+  "Level {0}": "Ebene {0}",
+  "Select a subagent to open": "Subagent zum Öffnen auswählen"
 }

@@ -296,7 +296,7 @@ stateDiagram-v2
 | 8 | `done` | `check`, green | "Done" | – |
 | 9 | `idle` | `circle-outline` | "Idle" | – |
 
-Whatever the session's own status, while only its subagents work the activity row says "1 subagent is working" or "N subagents are working", and Stop stays in the input toolbar (section 11). The Sessions view lists working and waiting sessions first.
+Whatever the session's own status, while only its subagents work the pill "1 agent" or "N agents" stands in the input toolbar (a click lists the running subagents, SPEC-SUB-04), and Stop stays there too (section 11); a host without the pill's texts shows the activity row's line "1 subagent is working" or "N subagents are working" instead. The Sessions view lists working and waiting sessions first.
 
 ### Interrupted sessions
 
@@ -533,7 +533,7 @@ stateDiagram-v2
 | --- | --- |
 | Send | "Send" at the right of the input box; Enter sends. Not connected: "Not connected to OpenCode. Your message is kept." above the input. Too long: "The message is too long: 262,144 characters at most." |
 | Send, message on its way | "Send", but Enter and Send do nothing until the result. Success: the sent text leaves the draft and the history jumps to the latest. Failure: "The message was not sent. OpenCode reported: …" (or "A message to this session is already on its way.", "OpenCode is still working on this session. Wait for it or stop it."), the draft is kept |
-| Send and Stop | "Send", and "Stop" at the right end of the toolbar; above the input the activity row "1 subagent is working" or "N subagents are working", with no button |
+| Send and Stop | "Send", and "Stop" at the right end of the toolbar; the pill "1 agent" or "N agents" before the usage in the toolbar (SPEC-SUB-04); without its texts the activity row says "1 subagent is working" or "N subagents are working", with no button |
 | Queue and Stop | "Queue" (Send turned into it) and "Stop" at the right end; Escape in the input box stops too (as in "Send and Stop"). The activity row says what happens |
 | Subagent working (child's chat editor) | The input box is read-only with "The subagent is working. You can answer its requests above."; Enter, Send, Queue, **+** and the slash button do nothing; Stop and the cards work. The draft stays. When the child is idle again the input box is enabled and sends to the child |
 | Send and Stopping... | "Send", and "Stopping..." (inert) at the right end, as long as the Stop is under way after nothing works any more (the cancel's 2 s watch); it ends without a Stop button. It is never started by an idle session |

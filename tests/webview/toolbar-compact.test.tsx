@@ -389,10 +389,11 @@ describe('the compact input toolbar (issue 202, issue 193)', () => {
         await open({ subagents });
         expect(buttons()).toEqual(['chat.send', 'chat.stop']);
         expect([...toolbar().children].at(-1)?.getAttribute('data-oc-id')).toBe('chat.stop');
-        expect(byId('chat.activity')[0]?.querySelector('button')).toBeNull();
+        expect(byId('chat.activity')).toHaveLength(0);
         expect(byId('chat.activity-stop')).toHaveLength(0);
-        expect(byId('chat.activity-text')[0]?.textContent).toBe(
-          subagents === 1 ? '1 subagent is working' : `${String(subagents)} subagents are working`,
+        // The pill of the input bar says it (issue 301), not the activity row.
+        expect(byId('chat.agents-text')[0]?.textContent).toBe(
+          subagents === 1 ? '1 agent' : `${subagents > 999 ? '999+' : String(subagents)} agents`,
         );
       },
     );
@@ -420,7 +421,8 @@ describe('the compact input toolbar (issue 202, issue 193)', () => {
       expect(byId('chat.stop')[0]).toBe(stopButton);
       expect(byId('chat.send')[0]).toBe(primary);
       expect(document.activeElement).toBe(stopButton);
-      expect(byId('chat.activity-text')[0]?.textContent).toBe('2 subagents are working');
+      expect(byId('chat.activity')).toHaveLength(0);
+      expect(byId('chat.agents-text')[0]?.textContent).toBe('2 agents');
       // The last subagent ends: Stop goes, the focus it had goes to Send.
       await patch({});
       expect(buttons()).toEqual(['chat.send']);

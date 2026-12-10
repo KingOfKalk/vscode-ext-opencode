@@ -427,9 +427,13 @@ describe('chat editor webview', () => {
         // So do the agent and model pickers and the header's agent and model: the option of the list
         // runs the command (issue 204).
         if (
-          ['chat.agent-picker', 'chat.agent', 'chat.model-picker', 'chat.model'].includes(
-            button.getAttribute('data-oc-id') ?? '',
-          )
+          [
+            'chat.agents-button',
+            'chat.agent-picker',
+            'chat.agent',
+            'chat.model-picker',
+            'chat.model',
+          ].includes(button.getAttribute('data-oc-id') ?? '')
         ) {
           continue;
         }
@@ -696,6 +700,42 @@ describe('chat editor webview', () => {
       },
     ]);
     seen.add(WEBVIEW_ACTIONS.selectAgent.command);
+    // The pill's list (SPEC-SUB-04, issue 301): a row runs the command with the subagent's session ID,
+    // its only argument; "and N more" runs the Status Bar's Quick Pick of the sessions, with none.
+    await host(
+      init({
+        session: {
+          ...init().session,
+          subagents: 3,
+          runningAgents: {
+            rows: [
+              { id: 'ses_kid', agent: 'explore', task: 'Find it', status: 'working', level: 1 },
+            ],
+            more: 2,
+          },
+        },
+        messages: [],
+      }),
+    );
+    fireEvent.click(screen.getByRole('button', { name: /^3 agents/ }));
+    posted = [];
+    fireEvent.click(screen.getByRole('option', { name: /explore/ }));
+    expect(posted).toEqual([
+      {
+        type: 'command',
+        command: WEBVIEW_ACTIONS.openAgent.command,
+        sessionID: 'ses_a',
+        child: 'ses_kid',
+      },
+    ]);
+    seen.add(WEBVIEW_ACTIONS.openAgent.command);
+    fireEvent.click(screen.getByRole('button', { name: /^3 agents/ }));
+    posted = [];
+    fireEvent.click(screen.getByRole('option', { name: /2 more/ }));
+    expect(posted).toEqual([
+      { type: 'command', command: WEBVIEW_ACTIONS.showSessions.command, sessionID: 'ses_a' },
+    ]);
+    seen.add(WEBVIEW_ACTIONS.showSessions.command);
     // File links (SPEC-CHAT-12) are links, not buttons: each runs the command with its path, its
     // only argument, as the text has it.
     await host(
@@ -912,9 +952,9 @@ describe('chat editor webview', () => {
     expect(screen.queryByRole('button', { name: 'Queue' })).toBeNull();
     expect(screen.getByRole('button', { name: 'Send' })).toBeTruthy();
     expect(screen.getAllByRole('button', { name: 'Stop' })).toHaveLength(1);
-    expect(root.querySelector('[data-oc-id="chat.activity-text"]')?.textContent).toBe(
-      '1 subagent is working',
-    );
+    // The pill of the input bar says it (issue 301), the activity row has nothing to add.
+    expect(root.querySelector('[data-oc-id="chat.activity"]')).toBeNull();
+    expect(root.querySelector('[data-oc-id="chat.agents-text"]')?.textContent).toBe('1 agent');
   });
 
   it('SPEC-SES-02: the header has a `...` button that runs the session actions command; the activity row says "Compacting..."', async () => {
@@ -1633,9 +1673,9 @@ describe('chat editor webview', () => {
         protocol: PROTOCOL,
         session: { ...init().session, status: 'done', subagents: 2 },
       });
-      const activity = root.querySelector<HTMLElement>('[data-oc-id="chat.activity"]');
-      expect(activity?.textContent).toContain('2 subagents are working');
-      expect(within(activity as HTMLElement).queryByRole('button')).toBeNull();
+      // The pill of the input bar says it (issue 301); the activity row has nothing to add.
+      expect(root.querySelector('[data-oc-id="chat.activity"]')).toBeNull();
+      expect(root.querySelector('[data-oc-id="chat.agents-text"]')?.textContent).toBe('2 agents');
       const stop = screen.getByRole('button', { name: 'Stop' });
       expect(stop.getAttribute('data-oc-id')).toBe('chat.stop');
       expect(stop.closest('[data-oc-id="chat.input-toolbar"]')).not.toBeNull();
@@ -1656,9 +1696,7 @@ describe('chat editor webview', () => {
         protocol: PROTOCOL,
         session: { ...init().session, status: 'done', subagents: 1 },
       });
-      expect(root.querySelector('[data-oc-id="chat.activity-text"]')?.textContent).toBe(
-        '1 subagent is working',
-      );
+      expect(root.querySelector('[data-oc-id="chat.agents-text"]')?.textContent).toBe('1 agent');
     });
 
     it('SPEC-CHAT-07: a Stop under way says "Stopping...", does nothing, and is announced once', async () => {

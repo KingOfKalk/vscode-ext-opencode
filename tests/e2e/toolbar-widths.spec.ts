@@ -72,7 +72,14 @@ test.describe('the toolbar with every control fits in every width (#229)', () =>
                 init({
                   language,
                   strings: language === 'de' ? deStrings : enStrings,
-                  session: toolbarSession({ grants, ...working }),
+                  session: toolbarSession({
+                    grants,
+                    ...working,
+                    // Every control at once: with 12 grants also 1,000 running subagents, one waits (issue 301).
+                    ...(grants > 0
+                      ? { subagents: 1000, runningAgents: { rows: [], more: 1000, waiting: 1 } }
+                      : {}),
+                  }),
                   messages: [user('msg_1', 'Hello')],
                   commands: CLIENT_SLASH_COMMANDS,
                 }),
@@ -152,7 +159,8 @@ test.describe('the toolbar with every control fits in every width (#229)', () =>
                 },
                 {
                   narrow: width <= 480,
-                  agentIcon: state === 'working' && grants > 0 && width < 561,
+                  // Stop is there whenever subagents work, and the pill (with 12 grants) needs them: the agent gives way.
+                  agentIcon: grants > 0 && width < 561,
                 },
               );
               expect(problems, `the toolbar at ${String(width)} px`).toEqual([]);

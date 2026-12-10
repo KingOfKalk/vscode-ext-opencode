@@ -1,0 +1,173 @@
+/*
+ * The "N agents" pill of the input bar and the list of the running subagents (agents.tsx, issue 301).
+ * The pill is a light toolbar button of the status slot, before the usage (picker.css has its look);
+ * its list opens above the toolbar from its left edge, as the model list does, and scrolls: it holds
+ * up to 200 rows. A row shows its agent in strong weight, its task (the host cuts it at 300
+ * characters; here it shows two lines), the status and the running time
+ * at the right, and is indented by its depth below the chat's session, three levels at most.
+ */
+
+/*
+ * The usage, in a slot of its own beside the pill: the container whose room decides what of it
+ * shows (metrics.css), as the whole status slot was before the pill.
+ */
+.oc-usage-slot {
+  display: flex;
+  flex: 1 1 0;
+  justify-content: flex-end;
+  min-width: 0;
+  container: oc-status / inline-size;
+}
+
+/* The pill keeps its size, the usage gives way: at the least the pill is its icon (below). */
+.oc-input-slot > .oc-agents-pill {
+  flex: none;
+  min-width: 0;
+}
+
+/* The first of the status slot, not of the controls: its text stands where the usage's did. */
+.oc-agents-pill > .oc-agents-button {
+  margin-left: 0;
+}
+
+/*
+ * What the pill shows depends on the room, as the fixed pickers' texts do (picker.css, tiers of the
+ * input box's width and of what else stands in the toolbar: Stop, which is there whenever the pill
+ * is, and the session grants): the icon only; then the icon and the number ("3"); then the whole text
+ * ("3 agents"). The number comes 6em after the thresholds where the fixed pickers show their texts,
+ * the whole text 9em after that, so no picker is cut for it (toolbar-widths.spec.ts). While one waits,
+ * the bell stands after the number, or, where the pill is its icon only, in place of its icon.
+ * The name and the tooltip always have the whole text.
+ */
+.oc-agents-words,
+.oc-agents-short {
+  display: none;
+}
+
+/* Icon only: the bell replaces the icon of the pill, it has no room beside it. */
+.oc-agents-pill:has(.oc-agents-bell) .oc-agents-icon {
+  display: none;
+}
+
+@container oc-box (width >= 63em) {
+  .oc-input-toolbar:not(:has(.oc-picker-grants)) .oc-agents-short {
+    display: inline;
+  }
+
+  .oc-input-toolbar:not(:has(.oc-picker-grants))
+    .oc-agents-pill:has(.oc-agents-bell)
+    .oc-agents-icon {
+    display: inline;
+  }
+}
+
+@container oc-box (width >= 74em) {
+  .oc-input-toolbar:has(.oc-picker-grants) .oc-agents-short {
+    display: inline;
+  }
+
+  .oc-input-toolbar:has(.oc-picker-grants) .oc-agents-pill:has(.oc-agents-bell) .oc-agents-icon {
+    display: inline;
+  }
+}
+
+@container oc-box (width >= 72em) {
+  .oc-input-toolbar:not(:has(.oc-picker-grants)) .oc-agents-words {
+    display: inline;
+  }
+
+  .oc-input-toolbar:not(:has(.oc-picker-grants)) .oc-agents-short {
+    display: none;
+  }
+}
+
+@container oc-box (width >= 83em) {
+  .oc-input-toolbar:has(.oc-picker-grants) .oc-agents-words {
+    display: inline;
+  }
+
+  .oc-input-toolbar:has(.oc-picker-grants) .oc-agents-short {
+    display: none;
+  }
+}
+
+/*
+ * Where the pill is its icon only (below the thresholds above, up to 74em), the toolbar has no room
+ * to spare for it: at 320 px with every control it has 28 px, and the pill is a 24 px icon with its
+ * gap. The gaps of the toolbar are halved while the pill stands there; the controls keep their 24 px.
+ */
+@container oc-box (width < 74em) {
+  .oc-input-toolbar:has(.oc-agents-pill) {
+    --oc-agents-gap: calc(var(--oc-control-gap) / 2);
+
+    gap: var(--oc-agents-gap);
+
+    & .oc-input-slot {
+      gap: var(--oc-agents-gap);
+    }
+  }
+}
+
+/* The usage beside the pill takes no gap of its own: with no room it is 0 wide and would waste one. */
+.oc-agents-pill + .oc-usage-slot {
+  margin-left: calc(-1 * var(--oc-agents-gap, var(--oc-control-gap)));
+}
+
+/* A row: its icon, its texts, and the status and time at the right end. */
+.oc-agents-row {
+  display: flex;
+  flex: 1;
+  gap: var(--oc-control-gap);
+  align-items: flex-start;
+  min-width: 0;
+}
+
+/* The depth below the chat's session: one unit of the grid for each level. */
+.oc-agents-level-2 {
+  padding-left: var(--oc-indent);
+}
+
+.oc-agents-level-3 {
+  padding-left: calc(2 * var(--oc-indent));
+}
+
+.oc-agents-name {
+  font-weight: var(--oc-font-weight-strong);
+  overflow-wrap: anywhere;
+}
+
+/* The task of 300 characters shows two lines at most. */
+.oc-agents-task {
+  display: -webkit-box;
+  overflow: hidden;
+  -webkit-box-orient: vertical;
+  -webkit-line-clamp: 2;
+
+  /* On the selection colours the task takes their text colour, readable on them (picker.css). */
+  [data-oc-state='active'] > * > * > & {
+    color: inherit;
+  }
+}
+
+.oc-agents-meta {
+  display: flex;
+  flex: none;
+  flex-direction: column;
+  align-items: flex-end;
+  margin-left: auto;
+  color: var(--vscode-descriptionForeground);
+  font-size: var(--oc-font-size-small);
+  white-space: nowrap;
+  font-variant-numeric: tabular-nums;
+
+  /* On the selection colours the meta takes their text colour, readable on them. */
+  [data-oc-state='active'] > * > & {
+    color: inherit;
+  }
+}
+
+/* "No subagents are working": a note in the list, not a choice. */
+.oc-agents-option[aria-disabled='true'] {
+  color: var(--vscode-descriptionForeground);
+  cursor: default;
+}
