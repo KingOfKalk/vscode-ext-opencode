@@ -23,6 +23,7 @@ import {
   type StoredReview,
 } from '../../src/review/states';
 import {
+  MAX_KEPT_DELETED,
   MAX_PENDING_TASKS,
   MAX_SEEN_TASKS,
   placementOf,
@@ -3116,7 +3117,8 @@ describe('a subagent deleted before the task end (#323, SPEC-CHG-10)', () => {
     expect(result.unresolved).toBe(1);
   });
 
-  it('with the real store: a step of the subagent, its delete (the index goes with it), then the task end', async () => {
+  /** The real store drives the index, the deletes and the resync; the summary reads it (#323). */
+  function realSetup() {
     const real = new SessionStore({ debug: () => undefined, warn: () => undefined });
     let counter = 0;
     const ev = (type: string, data: Json): ApiEvent => {
@@ -3171,20 +3173,32 @@ describe('a subagent deleted before the task end (#323, SPEC-CHG-10)', () => {
       defer: (run) => queueMicrotask(run),
     });
     results = summary;
-    apply(ev('session.created', { sessionID: 'ses_a', location: { directory: '/work' } }));
-    apply(ev('session.execution.started', { sessionID: 'ses_a' }));
-    deliver('ses_a', 'msg_u1');
-    step('ses_a', 'msg_a1', ['a.ts']);
-    apply(
-      ev('session.created', {
-        sessionID: 'ses_c1',
-        parentID: 'ses_a',
-        agent: 'explore',
-        location: { directory: '/work' },
-      }),
-    );
-    apply(ev('session.execution.started', { sessionID: 'ses_c1' }));
-    deliver('ses_c1', 'msg_c1');
+    /** The main session's turn `msg_u1` (`a.ts`), then the subagent `ses_c1` with its turn `msg_c1`. */
+    const begin = () => {
+      apply(ev('session.created', { sessionID: 'ses_a', location: { directory: '/work' } }));
+      apply(ev('session.execution.started', { sessionID: 'ses_a' }));
+      deliver('ses_a', 'msg_u1');
+      step('ses_a', 'msg_a1', ['a.ts']);
+      apply(
+        ev('session.created', {
+          sessionID: 'ses_c1',
+          parentID: 'ses_a',
+          agent: 'explore',
+          location: { directory: '/work' },
+        }),
+      );
+      apply(ev('session.execution.started', { sessionID: 'ses_c1' }));
+      deliver('ses_c1', 'msg_c1');
+    };
+    const record = () =>
+      (reviewOf(real.session('ses_a')?.metadata ?? {}).tasks.msg_u1 as { subagents?: unknown })
+        .subagents;
+    return { real, ev, apply, deliver, step, review, summary, begin, record };
+  }
+
+  it('with the real store: a step of the subagent, its delete (the index goes with it), then the task end', async () => {
+    const { real, ev, apply, step, review, summary, begin, record } = realSetup();
+    begin();
     step('ses_c1', 'msg_ca1', ['c.ts']);
     step('ses_c1', 'msg_ca2', ['d.ts']);
     apply(ev('session.deleted', { sessionID: 'ses_c1' }));
@@ -3193,15 +3207,271 @@ describe('a subagent deleted before the task end (#323, SPEC-CHG-10)', () => {
     review.set('ses_a', 'msg_u1', [change('a.ts')]);
     expect(summary.ended('ses_a', 0)).toBe(true);
     await settle();
-    expect(
-      (reviewOf(real.session('ses_a')?.metadata ?? {}).tasks.msg_u1 as { subagents?: unknown })
-        .subagents,
-    ).toEqual([{ session: 'ses_c1', from: 'msg_c1' }]);
+    expect(record()).toEqual([{ session: 'ses_c1', from: 'msg_c1' }]);
     const result = summary.view('ses_a', { task: { from: 'msg_u1', at: 1 }, key: 'msg_u1' });
     expect(result.subagents).toEqual([{ id: 'ses_c1', name: 'explore', files: 2, deleted: true }]);
     expect(result.unlisted?.map((row) => row.path)).toEqual(['c.ts', 'd.ts']);
     expect(result.unresolved).toBe(3);
     expect(real.hasFlag('ses_a', 'review')).toBe(true);
+  });
+
+  it('M1 with the real store: a new turn, a step and the delete in the batch of a resync count one file more', async () => {
+    const { real, ev, apply, deliver, step, review, summary, begin, record } = realSetup();
+    begin();
+    step('ses_c1', 'msg_ca1', ['c.ts']);
+    // The stream was down: the resync's snapshot still has the subagent, and its buffered events
+    // (a new turn, a step, the delete) run in the same batch, so no change shows the new turn.
+    real.batch(() => {
+      real.applySnapshot({
+        sessions: [
+          { id: 'ses_a', time: { created: 1 } },
+          { id: 'ses_c1', parentID: 'ses_a', agent: 'explore', time: { created: 1 } },
+        ],
+        active: {},
+        permissions: [],
+        forms: [],
+        messages: new Map(),
+        inbox: new Map(),
+      });
+      deliver('ses_c1', 'msg_c2');
+      step('ses_c1', 'msg_ca2', ['unseen.ts']);
+      apply(ev('session.deleted', { sessionID: 'ses_c1' }));
+    });
+    review.set('ses_a', 'msg_u1', [change('a.ts')]);
+    expect(summary.ended('ses_a', 0)).toBe(true);
+    await settle();
+    expect(record()).toEqual([{ session: 'ses_c1', from: 'msg_c1' }]);
+    const result = summary.view('ses_a', { task: { from: 'msg_u1', at: 1 }, key: 'msg_u1' });
+    // c.ts is a row; what it changed unseen counts as one more file, open until Accept all.
+    expect(result.unlisted?.map((row) => row.path)).toEqual(['c.ts']);
+    expect(result.moreChanges).toBe(1);
+    expect(result.unresolved).toBe(3);
+    // The task end took it: nothing of it is kept any more.
+    expect(summary.keptDeleted()).toEqual({ kept: 0, folded: 0 });
+    expect(real.hasFlag('ses_a', 'review')).toBe(true);
+  });
+
+  /** A resync of the fake store: the sessions it no longer has are gone. */
+  const resync = (store: FakeStore) => {
+    const change = {
+      kinds: new Set(['sessions']),
+      sessionIDs: new Set<string>(),
+      reset: true,
+      withdrawn: { permissions: [], forms: [] },
+      settled: [],
+      settledForms: [],
+      filesystem: [],
+      committed: [],
+    } as unknown as StoreChange;
+    for (const listener of [...store.listeners]) listener(change);
+  };
+
+  it('M1: a subagent deleted while the stream was down (gone from the resync) counts one file more', async () => {
+    const { store, review, summary } = setup();
+    seen(store, 'ses_c1', [indexed('msg_c1', 105, ['c.ts'])]);
+    // Not in the resync's snapshot: no `session.deleted` came.
+    store.records.delete('ses_c1');
+    store.turns.delete('ses_c1');
+    resync(store);
+    store.turns.set('ses_a', [indexed('msg_u1', 100, ['a.ts'])]);
+    review.set('ses_a', 'msg_u1', [change('a.ts')]);
+    summary.ended('ses_a', 100);
+    await settle();
+    const result = view(summary);
+    expect(result.unlisted?.map((row) => row.path)).toEqual(['c.ts']);
+    expect(result.moreChanges).toBe(1);
+    expect(result.unresolved).toBe(3);
+    // A gone one with no turn of its own in the task still counts: one file of "1 more subagent".
+    const other = setup();
+    other.store.add('ses_c2', { parentID: 'ses_a' });
+    other.store.emit(['ses_c2']);
+    other.store.records.delete('ses_c2');
+    resync(other.store);
+    other.store.turns.set('ses_a', [indexed('msg_u1', 100)]);
+    other.review.set('ses_a', 'msg_u1', []);
+    expect(other.summary.ended('ses_a', 100)).toBe(true);
+    await settle();
+    expect(tasks(other.store).msg_u1).toMatchObject({ moreSubagents: 1, moreFiles: 1 });
+    expect(view(other.summary).unresolved).toBe(1);
+  });
+
+  describe('what is kept of deleted subagents, and when it goes (review 1 of #323, M4, N2)', () => {
+    it('a task end takes it once: it goes, and the next task end does not take it again', async () => {
+      const { store, review, summary, tick } = setup();
+      seen(store, 'ses_c1', [indexed('msg_c1', 105, ['c.ts'])]);
+      gone(store, 'ses_c1');
+      expect(summary.keptDeleted()).toEqual({ kept: 1, folded: 0 });
+      store.turns.set('ses_a', [indexed('msg_u1', 100, ['a.ts'])]);
+      review.set('ses_a', 'msg_u1', [change('a.ts')]);
+      summary.ended('ses_a', 100);
+      await settle();
+      expect(summary.keptDeleted()).toEqual({ kept: 0, folded: 0 });
+      tick(1_000);
+      store.turns.set('ses_a', [
+        indexed('msg_u1', 100, ['a.ts']),
+        indexed('msg_u2', 1_000_500, ['b.ts']),
+      ]);
+      review.set('ses_a', 'msg_u2', [change('b.ts')]);
+      summary.ended('ses_a', 1_000_500);
+      await settle();
+      expect((tasks(store).msg_u2 as { subagents?: unknown }).subagents).toBeUndefined();
+    });
+
+    it('kept while a task end of the root waits for the names of its turns; that task end takes it', async () => {
+      const { store, review, summary, tick } = setup();
+      seen(store, 'ses_c1', [indexed('msg_c1', 105, ['c.ts'])]);
+      gone(store, 'ses_c1');
+      store.turns.set('ses_a', [indexed('msg_u1', 100, ['a.ts']), indexed(UNKNOWN_TURN, 101)]);
+      review.set('ses_a', 'msg_u1', [change('a.ts')]);
+      expect(summary.ended('ses_a', 100)).toBe(true);
+      await settle();
+      expect(tasks(store)).toEqual({});
+      // Another task end records meanwhile: the waiting one still needs it.
+      tick(1_000);
+      store.turns.set('ses_a', [
+        indexed('msg_u1', 100, ['a.ts']),
+        indexed(UNKNOWN_TURN, 101),
+        indexed('msg_u2', 1_000_500, ['b.ts']),
+      ]);
+      review.set('ses_a', 'msg_u2', [change('b.ts')]);
+      summary.ended('ses_a', 1_000_500);
+      await settle();
+      expect((tasks(store).msg_u2 as { subagents?: unknown }).subagents).toBeUndefined();
+      expect(summary.keptDeleted()).toEqual({ kept: 1, folded: 0 });
+      // The names come: the waiting task end records, with the deleted subagent.
+      store.turns.set('ses_a', [
+        indexed('msg_u1', 100, ['a.ts']),
+        indexed('msg_x1', 101),
+        indexed('msg_u2', 1_000_500, ['b.ts']),
+      ]);
+      store.emit(['ses_a']);
+      await settle();
+      expect(childTasks(store)).toEqual([{ session: 'ses_c1', from: 'msg_c1' }]);
+      expect(summary.keptDeleted()).toEqual({ kept: 0, folded: 0 });
+    });
+
+    it("the root's delete takes along what was kept of its subagents, in either order", () => {
+      for (const rootFirst of [false, true]) {
+        const { store, summary } = setup();
+        seen(store, 'ses_c1', [indexed('msg_c1', 105, ['c.ts'])]);
+        seen(store, 'ses_c2', [indexed('msg_c2', 106, ['d.ts'])]);
+        gone(store, 'ses_c1');
+        expect(summary.keptDeleted().kept).toBe(1);
+        if (rootFirst) {
+          gone(store, 'ses_a', 'ses_c2');
+        } else {
+          gone(store, 'ses_c2', 'ses_a');
+        }
+        expect(summary.keptDeleted()).toEqual({ kept: 0, folded: 0 });
+        results?.dispose();
+      }
+    });
+
+    it('nothing is kept of a delete that named no file, or whose turns all came by the last task end', async () => {
+      const { store, review, summary } = setup();
+      seen(store, 'ses_c0', [indexed('msg_c0', 105)]);
+      gone(store, 'ses_c0');
+      expect(summary.keptDeleted().kept).toBe(0);
+      // A subagent the task end took alive, deleted after it: the task's own rows keep it (#303).
+      seen(store, 'ses_c1', [indexed('msg_c1', 105, ['c.ts'])]);
+      store.turns.set('ses_a', [indexed('msg_u1', 100)]);
+      review.set('ses_a', 'msg_u1', []);
+      review.set('ses_c1', 'msg_c1', [change('c.ts')]);
+      summary.ended('ses_a', 100);
+      await settle();
+      gone(store, 'ses_c1');
+      expect(summary.keptDeleted().kept).toBe(0);
+      expect(view(summary).unlisted?.map((row) => row.path)).toEqual(['c.ts']);
+    });
+
+    it(`10,000 subagents over 100 tasks: never more kept than one task's, none after each task end`, async () => {
+      const { store, review, summary, tick } = setup();
+      const rootTurns: IndexedTurn[] = [];
+      let most = 0;
+      for (let task = 0; task < 100; task++) {
+        tick(10_000);
+        const start = 1_000_000 + 10_000 * (task + 1) - 5_000;
+        const user = `msg_u${String(task).padStart(3, '0')}`;
+        rootTurns.push(indexed(user, start));
+        store.turns.set('ses_a', [...rootTurns]);
+        review.set('ses_a', user, []);
+        for (let i = 0; i < 100; i++) {
+          const id = `ses_c${String(task).padStart(3, '0')}_${String(i).padStart(3, '0')}`;
+          seen(store, id, [indexed(`msg_${id}`, start + 1 + i, [`${id}.ts`])]);
+          gone(store, id);
+          most = Math.max(most, summary.keptDeleted().kept);
+        }
+        expect(summary.ended('ses_a', start)).toBe(true);
+        await settle();
+        expect(summary.keptDeleted()).toEqual({ kept: 0, folded: 0 });
+      }
+      expect(most).toBe(100);
+      expect(tasks(store).msg_u099).toMatchObject({ moreSubagents: 50, moreFiles: 50 });
+    });
+
+    it(`${String(MAX_KEPT_DELETED + 100)} deleted in one task: ${String(MAX_KEPT_DELETED)} kept, the rest folded and counted, open until Accept all`, async () => {
+      const { store, review, summary } = setup();
+      const count = MAX_KEPT_DELETED + 100;
+      for (let i = 0; i < count; i++) {
+        const id = `ses_c${String(i).padStart(4, '0')}`;
+        seen(store, id, [
+          indexed(`msg_c${String(i).padStart(4, '0')}`, 101 + i, [`s${String(i)}.ts`]),
+        ]);
+        gone(store, id);
+      }
+      expect(summary.keptDeleted()).toEqual({ kept: MAX_KEPT_DELETED, folded: 100 });
+      store.turns.set('ses_a', [indexed('msg_u1', 100, ['a.ts'])]);
+      review.set('ses_a', 'msg_u1', [change('a.ts')]);
+      summary.ended('ses_a', 100);
+      await settle();
+      expect(summary.keptDeleted()).toEqual({ kept: 0, folded: 0 });
+      expect(tasks(store).msg_u1).toMatchObject({
+        moreSubagents: count - MAX_TASK_SUBAGENTS,
+        moreFiles: count - MAX_TASK_SUBAGENTS,
+      });
+      const result = view(summary);
+      expect(result.subagents).toHaveLength(MAX_TASK_SUBAGENTS);
+      // The folded ones have no rows: counted only.
+      expect(result.files.length + (result.unlisted?.length ?? 0)).toBe(1 + MAX_KEPT_DELETED);
+      expect(result.unresolved).toBe(1 + count);
+      await summary.acceptAll('ses_a', 'msg_u1');
+      await settle();
+      expect(view(summary).unresolved).toBe(0);
+      expect(flagged(store)).toBe(false);
+    });
+  });
+
+  it(`${String(MAX_TASK_SUBAGENTS + 5)} deleted ones and 3 live ones: the live ones get source slots first (N3)`, async () => {
+    const { store, review, summary } = setup();
+    for (let i = 0; i < MAX_TASK_SUBAGENTS + 5; i++) {
+      const id = `ses_d${String(i).padStart(3, '0')}`;
+      seen(store, id, [
+        indexed(`msg_d${String(i).padStart(3, '0')}`, 101 + i, [`d${String(i)}.ts`]),
+      ]);
+      gone(store, id);
+    }
+    for (let i = 0; i < 3; i++) {
+      const id = `ses_l${String(i)}`;
+      seen(store, id, [indexed(`msg_l${String(i)}`, 500 + i, [`l${String(i)}.ts`])]);
+      review.set(id, `msg_l${String(i)}`, [change(`l${String(i)}.ts`)]);
+    }
+    store.turns.set('ses_a', [indexed('msg_u1', 100)]);
+    review.set('ses_a', 'msg_u1', []);
+    summary.ended('ses_a', 100);
+    await settle();
+    const result = view(summary);
+    const heads = result.subagents ?? [];
+    expect(heads).toHaveLength(MAX_TASK_SUBAGENTS);
+    // By start: the 47 first deleted ones, then the live ones, which keep their diff and actions.
+    expect(heads.slice(-3).map((head) => [head.id, head.deleted])).toEqual([
+      ['ses_l0', undefined],
+      ['ses_l1', undefined],
+      ['ses_l2', undefined],
+    ]);
+    expect(heads.filter((head) => head.deleted === true)).toHaveLength(MAX_TASK_SUBAGENTS - 3);
+    // The 8 deleted ones past the cap: rows of "8 more subagents".
+    expect(tasks(store).msg_u1).toMatchObject({ moreSubagents: 8, moreFiles: 8 });
+    expect(result.unresolved).toBe(MAX_TASK_SUBAGENTS + 5 + 3);
   });
 });
 

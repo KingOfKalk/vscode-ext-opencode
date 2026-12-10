@@ -146,13 +146,34 @@ interface Subagents {
 
 /**
  * A descendant session as this window last saw it (#323): its root, its index turns (the store's
- * live objects, which a delete leaves as they were) and its name. Kept after its delete, so that a
- * task end after it still takes its turns.
+ * turn objects, which a delete leaves as they were; the array is the one of its last change) and
+ * its name. Kept after its delete, so that a task end after it still takes its turns.
  */
 interface SeenSubagent {
   rootID: string;
   turns: readonly IndexedTurn[];
   name?: string;
+  /** Gone from the store: deleted (or gone from a resync's snapshot). */
+  gone?: true;
+  /**
+   * Gone with a resync (review 1 of #323, M1): it may have changed files while the stream was down,
+   * or in the events the resync ran in one batch, that no change showed: when the resync came. A
+   * task end whose window holds this time counts it as one more file (over-mark).
+   */
+  gapAt?: number;
+}
+
+/**
+ * At most this many deleted subagents are kept per root (review 1 of #323, N2). Past it the oldest
+ * one is folded into a count (`Lost`): the next task end of the root counts its files without rows,
+ * open until Accept all (over-mark, never under-mark).
+ */
+export const MAX_KEPT_DELETED = 200;
+
+/** Deleted subagents of a root folded past `MAX_KEPT_DELETED`: their sessions and files (#323). */
+interface Lost {
+  sessions: number;
+  files: number;
 }
 
 /**
@@ -377,11 +398,18 @@ export class TaskResults implements TaskLookup {
   /** The root of each subagent session a task took (#303): its root after a delete, too. */
   private readonly sourceRoots = new Map<string, string>();
   /**
-   * Every descendant session as this window last saw it, by session ID (#323): updated with each
-   * change of it while it is in the store, kept after its delete until a task end of its root took
-   * its turns (`record`), its root went, or it named no file.
+   * Every descendant session as this window last saw it, by root, then session ID (#323): updated
+   * with each change of it while it is in the store, kept after its delete until a task end of its
+   * root took its turns (`record`), unless it named no file, its turns all started by the root's
+   * last task end, or its root went (`track`). At most `MAX_KEPT_DELETED` deleted ones per root.
    */
-  private readonly subtree = new Map<string, SeenSubagent>();
+  private readonly subtree = new Map<string, Map<string, SeenSubagent>>();
+  /** The root each session of `subtree` is kept under (#323). */
+  private readonly subtreeRoot = new Map<string, string>();
+  /** Deleted subagents folded past `MAX_KEPT_DELETED`, by root (review 1 of #323, N2). */
+  private readonly lost = new Map<string, Lost>();
+  /** When the last task end of each root that this window recorded ended (#323, N2). */
+  private readonly lastEnd = new Map<string, number>();
   /** Reads of subagents' sets waiting, and how many run (`MAX_SOURCE_READS`; #303). */
   private readonly toRead: { sessionID: string; key: string }[] = [];
   private readonly readQueued = new Set<string>();
@@ -631,29 +659,44 @@ export class TaskResults implements TaskLookup {
    * root's rows no diff lists, counted as `others` (review 1 of #303, M2; over-mark, never
    * under-mark). A descendant whose index has a gap (`gapAfter`, a resync) in the window counts
    * as one with changes (review 1 of #303, N1). A descendant deleted before the task end counts
-   * with the turns this window last saw of it (#323): a deleted source, whose paths are its rows.
+   * with the turns this window last saw of it (#323): a deleted source, whose paths are its rows;
+   * one gone with a resync in the window also counts one file more (`gapAt`, review 1 of #323, M1).
+   * Deleted ones get a source slot only after the live ones (N3: they have no actions), and those
+   * folded past `MAX_KEPT_DELETED` count as files of descendants that are no source (N2).
    */
   private subagentsOf(rootID: string, lo: number, hi: number): Subagents {
     const { store } = this.deps;
-    const candidates: { id: string; turns: readonly IndexedTurn[]; name?: string }[] = [];
-    for (const { id } of store.descendants?.(rootID) ?? []) {
+    interface Candidate {
+      id: string;
+      turns: readonly IndexedTurn[];
+      name?: string;
+      deleted: boolean;
+      gap: boolean;
+    }
+    const candidates: Candidate[] = [];
+    const add = (id: string, deleted: boolean, seen?: SeenSubagent) => {
       const session = store.session(id);
-      const name = session?.agent ?? session?.title;
+      const name = deleted ? seen?.name : (session?.agent ?? session?.title);
+      const gapAt = deleted ? seen?.gapAt : undefined;
       candidates.push({
         id,
-        turns: store.reviewTurns(id),
+        turns: deleted ? (seen?.turns ?? []) : store.reviewTurns(id),
         ...(name === undefined ? {} : { name }),
+        deleted,
+        gap: gapAt !== undefined && gapAt >= lo && gapAt <= hi,
       });
+    };
+    const listed = new Set<string>();
+    for (const { id } of store.descendants?.(rootID) ?? []) {
+      listed.add(id);
+      add(id, false);
     }
-    for (const [id, seen] of this.subtree) {
-      if (seen.rootID !== rootID || store.session(id) !== undefined) continue;
-      candidates.push({
-        id,
-        turns: seen.turns,
-        ...(seen.name === undefined ? {} : { name: seen.name }),
-      });
+    // Kept ones the store's tree does not reach: deleted, or still there below a parent deleted
+    // first (the deletes of a tree come in no fixed order; review 1 of #323, N4).
+    for (const [id, seen] of this.subtree.get(rootID) ?? []) {
+      if (!listed.has(id)) add(id, store.session(id) === undefined, seen);
     }
-    const found: { at: number; source: TaskSource }[] = [];
+    const found: { at: number; deleted: boolean; source: TaskSource }[] = [];
     const orphans = new Set<string>();
     let sessions = 0;
     let files = 0;
@@ -669,16 +712,19 @@ export class TaskResults implements TaskLookup {
     for (const candidate of candidates) {
       const { id } = candidate;
       const turns = candidate.turns.filter((turn) => turn.at >= lo && turn.at <= hi);
-      if (!turns.some(namesFiles)) continue;
+      const { gap } = candidate;
+      if (!gap && !turns.some(namesFiles)) continue;
       const user = turns.filter((turn) => turn.synthetic !== true && !isUnnamed(turn.id));
       const first = user[0];
       const last = user.at(-1);
       const more = turns.reduce((sum, turn) => sum + turn.more, 0);
       if (!first || !last) {
-        // A gap alone names no file: one counts, so that the task waits (over-mark).
+        // A gap alone names no file: one counts, so that the task waits (over-mark). So does what
+        // a subagent gone with a resync may have changed unseen (#323, M1).
+        const named = more > 0 || turns.some((turn) => turn.paths.size > 0);
         orphan(
           turns.flatMap((turn) => [...turn.paths]),
-          more > 0 || turns.some((turn) => turn.paths.size > 0) ? more : 1,
+          more + (gap || !named ? 1 : 0),
         );
         continue;
       }
@@ -694,7 +740,7 @@ export class TaskResults implements TaskLookup {
         }
       }
       const paths = new Set<string>();
-      let cut = more > 0 || turns.some((turn) => turn.gapAfter === true);
+      let cut = gap || more > 0 || turns.some((turn) => turn.gapAfter === true);
       for (const turn of turns) {
         for (const path of turn.paths) {
           if (paths.has(path)) continue;
@@ -717,13 +763,28 @@ export class TaskResults implements TaskLookup {
       const again = after.laterUnknown ? true : normalAgain(after.later);
       if (again !== undefined) source.again = again;
       if (candidate.name !== undefined && candidate.name !== '') source.name = candidate.name;
-      found.push({ at: first.at, source });
+      found.push({ at: first.at, deleted: candidate.deleted, source });
     }
-    found.sort((a, b) => a.at - b.at || (a.source.sessionID < b.source.sessionID ? -1 : 1));
-    const sources = found.slice(0, MAX_TASK_SUBAGENTS).map((one) => one.source);
+    const byStart = (a: (typeof found)[number], b: (typeof found)[number]) =>
+      a.at - b.at || (a.source.sessionID < b.source.sessionID ? -1 : 1);
+    // The cap's slots go to the live ones first (review 1 of #323, N3), then by start.
+    const ranked = [...found].sort(
+      (a, b) => Number(a.deleted) - Number(b.deleted) || byStart(a, b),
+    );
+    const kept = new Set(ranked.slice(0, MAX_TASK_SUBAGENTS));
+    const sources = found
+      .filter((one) => kept.has(one))
+      .sort(byStart)
+      .map((one) => one.source);
     // Past the cap: their paths still get rows (Accept and Open file).
-    for (const { source } of found.slice(MAX_TASK_SUBAGENTS)) {
+    for (const { source } of ranked.slice(MAX_TASK_SUBAGENTS)) {
       orphan(source.paths, source.unknown === true ? 1 : 0);
+    }
+    // Deleted ones folded past what is kept (N2): counted, no rows.
+    const lost = this.lost.get(rootID);
+    if (lost) {
+      sessions += lost.sessions;
+      files += lost.files;
     }
     for (const source of sources) this.sourceRoots.set(source.sessionID, rootID);
     return sessions > 0
@@ -749,22 +810,46 @@ export class TaskResults implements TaskLookup {
   /**
    * Keeps what this window sees of the descendant sessions `ids` (#323): OpenCode's delete takes a
    * session's data along (P6), and the store its index, before anyone hears of it. So each change
-   * of a descendant keeps its index turns (the store's live objects: a later step still adds to
-   * them) and its name, under its root. A deleted one stays while it named a file and its root is
-   * there; a root that went takes along what was kept of its subagents.
+   * of a descendant keeps its index turns (the store's turn objects: a later step still adds to
+   * them; a new turn comes with the next change) and its name, under its root. What happens to a
+   * deleted one:
+   * - Gone with a resync (`reset`): it may have changed files no change showed (the stream was
+   *   down, or the events the resync ran in its batch), so it gets `gapAt` (review 1 of #323, M1).
+   * - Forgotten at once if it named no file (and no gap), if its root is gone, or if every turn of
+   *   it started by the root's last task end here while no task end of the root waits for names:
+   *   that task end took them, or they were in no task (N2).
+   * - Past `MAX_KEPT_DELETED` deleted ones of the root, the oldest is folded into `lost` (N2).
+   * A root that went takes along what was kept of its subagents.
    */
-  private track(ids: Iterable<string>): void {
+  private track(ids: Iterable<string>, reset = false): void {
     const { store } = this.deps;
     for (const id of ids) {
       const session = store.session(id);
-      const seen = this.subtree.get(id);
+      const kept = this.subtreeRoot.get(id);
+      const seen = kept === undefined ? undefined : this.subtree.get(kept)?.get(id);
       if (!session) {
         if (seen === undefined) {
-          for (const [child, one] of this.subtree)
-            if (one.rootID === id) this.subtree.delete(child);
-        } else if (!store.session(seen.rootID) || !seen.turns.some(namesFiles)) {
-          this.subtree.delete(id);
+          if (this.subtree.has(id) || this.lost.has(id)) this.forgetRoot(id);
+          continue;
         }
+        if (seen.gone === true) continue;
+        seen.gone = true;
+        if (reset) seen.gapAt = this.now();
+        const end = this.lastEnd.get(seen.rootID);
+        const taken =
+          seen.gapAt === undefined &&
+          end !== undefined &&
+          !this.pending.has(seen.rootID) &&
+          seen.turns.every((turn) => turn.at <= end);
+        if (
+          !store.session(seen.rootID) ||
+          taken ||
+          (seen.gapAt === undefined && !seen.turns.some(namesFiles))
+        ) {
+          this.untrack(id);
+          continue;
+        }
+        this.capDeleted(seen.rootID);
         continue;
       }
       if (session.parentID === undefined) continue;
@@ -774,35 +859,107 @@ export class TaskResults implements TaskLookup {
       const top = root === id ? undefined : store.session(root);
       const rootID = top !== undefined && top.parentID === undefined ? root : seen?.rootID;
       if (rootID === undefined) continue;
+      if (kept !== undefined && kept !== rootID) this.untrack(id);
+      let tree = this.subtree.get(rootID);
+      if (!tree) {
+        tree = new Map();
+        this.subtree.set(rootID, tree);
+      }
       const name = session.agent ?? session.title;
-      this.subtree.set(id, {
+      tree.set(id, {
         rootID,
         turns: store.reviewTurns(id),
         ...(name === undefined ? {} : { name }),
       });
+      this.subtreeRoot.set(id, rootID);
     }
   }
 
   /** `track` for every session of the store and every one kept (at start, after a resync). */
-  private trackAll(): void {
+  private trackAll(reset = false): void {
     const ids = this.deps.store
       .sessions()
       .filter((session) => session.parentID !== undefined)
       .map((session) => session.id);
-    this.track([...ids, ...this.subtree.keys()]);
+    this.track([...ids, ...this.subtreeRoot.keys()], reset);
+    for (const rootID of new Set([...this.subtree.keys(), ...this.lost.keys()])) {
+      if (!this.deps.store.session(rootID)) this.forgetRoot(rootID);
+    }
+  }
+
+  /** Drops what is kept of one session (#323). */
+  private untrack(id: string): void {
+    const rootID = this.subtreeRoot.get(id);
+    if (rootID === undefined) return;
+    this.subtreeRoot.delete(id);
+    const tree = this.subtree.get(rootID);
+    tree?.delete(id);
+    if (tree?.size === 0) this.subtree.delete(rootID);
+  }
+
+  /** A root went: what was kept of its subagents goes with it (#323). */
+  private forgetRoot(rootID: string): void {
+    for (const id of this.subtree.get(rootID)?.keys() ?? []) this.subtreeRoot.delete(id);
+    this.subtree.delete(rootID);
+    this.lost.delete(rootID);
+    this.lastEnd.delete(rootID);
+  }
+
+  /**
+   * Past `MAX_KEPT_DELETED` deleted subagents of the root, the oldest kept are folded into `lost`
+   * (review 1 of #323, N2): their sessions and files (paths and more of all their turns, a gap one
+   * more, at least one) count at the next task end of the root, without rows.
+   */
+  private capDeleted(rootID: string): void {
+    const tree = this.subtree.get(rootID);
+    if (!tree) return;
+    let deleted = 0;
+    for (const seen of tree.values()) if (seen.gone === true) deleted++;
+    for (const [id, seen] of tree) {
+      if (deleted <= MAX_KEPT_DELETED) break;
+      if (seen.gone !== true) continue;
+      const paths = new Set<string>();
+      let more = seen.gapAt === undefined ? 0 : 1;
+      for (const turn of seen.turns) {
+        for (const path of turn.paths) paths.add(path);
+        more += turn.more;
+      }
+      const lost = this.lost.get(rootID) ?? { sessions: 0, files: 0 };
+      lost.sessions++;
+      lost.files += Math.max(1, paths.size + more);
+      this.lost.set(rootID, lost);
+      this.untrack(id);
+      deleted--;
+    }
   }
 
   /**
    * A task end of the root took the turns of its subagents deleted before it (#323): what was kept
-   * of those whose turns all started by then goes. Not while another task end of the root waits for
-   * the names of its turns: it takes them yet.
+   * of those whose turns (and gap) all started by then goes, and so does the count of those folded
+   * past the cap, which it counted. Kept while another task end of the root waits for the names of
+   * its turns: it takes them yet.
    */
   private forgetDeleted(rootID: string, at: number): void {
+    this.lastEnd.set(rootID, Math.max(this.lastEnd.get(rootID) ?? at, at));
+    this.lost.delete(rootID);
     if (this.pending.has(rootID)) return;
-    for (const [id, seen] of this.subtree) {
-      if (seen.rootID !== rootID || this.deps.store.session(id) !== undefined) continue;
-      if (seen.turns.every((turn) => turn.at <= at)) this.subtree.delete(id);
+    for (const [id, seen] of this.subtree.get(rootID) ?? []) {
+      if (seen.gone !== true) continue;
+      if ((seen.gapAt ?? -Infinity) <= at && seen.turns.every((turn) => turn.at <= at)) {
+        this.untrack(id);
+      }
     }
+  }
+
+  /** How many deleted subagents are kept, and how many were folded past the cap (for tests). */
+  keptDeleted(): { kept: number; folded: number } {
+    let kept = 0;
+    for (const tree of this.subtree.values()) {
+      for (const seen of tree.values()) if (seen.gone === true) kept++;
+    }
+    let folded = 0;
+    for (const lost of this.lost.values()) folded += lost.sessions;
+    return { kept, folded };
   }
 
   /**
@@ -2065,7 +2222,7 @@ export class TaskResults implements TaskLookup {
   private storeChanged(change: StoreChange): void {
     if (this.disposed) return;
     // #323: what each subagent's index names, before a delete takes it along.
-    if (change.reset) this.trackAll();
+    if (change.reset) this.trackAll(true);
     else if (change.kinds.has('changes') || change.kinds.has('sessions')) {
       this.track(change.sessionIDs);
     }
@@ -2098,6 +2255,7 @@ export class TaskResults implements TaskLookup {
         this.pending.delete(id);
         this.told.delete(id);
         this.metadataSeen.delete(id);
+        this.forgetRoot(id);
         this.forget(id);
         continue;
       }
