@@ -472,8 +472,17 @@ export class StoreState {
    */
   private touchSubagentRows(childID: string): void {
     const parentID = this.sessions.get(childID)?.parentID;
-    const log = parentID === undefined ? undefined : this.messages.get(parentID);
-    if (parentID === undefined || !log) return;
+    if (parentID !== undefined) this.touchCalls(parentID, childID);
+  }
+
+  /**
+   * The messages of `parentID` that have a `subagent` call naming `childID` change (their version
+   * moves), so a view builds their blocks again: a result arrived, or the child's usage moved
+   * (SPEC-SUB-02, issue 300). The parent's messages are kept only while it has an open chat editor.
+   */
+  touchCalls(parentID: string, childID: string): void {
+    const log = this.messages.get(parentID);
+    if (!log) return;
     for (const message of log.list()) {
       if (
         message.kind === 'assistant' &&
@@ -483,6 +492,21 @@ export class StoreState {
         this.kinds.add('messages');
         this.touched.add(parentID);
       }
+    }
+  }
+
+  /**
+   * The usage of a session moved: the block of every call along its way up shows the usage of its
+   * child's tree, so the blocks of the session's own call, and of each ancestor's call below the
+   * root, are built again (SPEC-SUB-02, issue 300). A loop of parents ends the walk.
+   */
+  touchUsageRows(sessionID: string): void {
+    const seen = new Set<string>();
+    let current: string | undefined = sessionID;
+    while (current !== undefined && !seen.has(current)) {
+      seen.add(current);
+      this.touchSubagentRows(current);
+      current = this.sessions.get(current)?.parentID;
     }
   }
 

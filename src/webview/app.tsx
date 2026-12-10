@@ -19,6 +19,7 @@ import {
   type ViewMessage,
   type ViewPending,
   type ViewRetry,
+  type ViewSubagentBlockStatus,
   type ViewTool,
   type ViewTurnChanges,
   WEBVIEW_ACTIONS,
@@ -64,7 +65,7 @@ import {
   revealFocus,
 } from './permission';
 import { QueueCard, queueCount } from './queue';
-import { ParentLine } from './subagent';
+import { endedText, hasEnded, ParentLine } from './subagent';
 import { counted } from './format';
 import { ChatState, format, restoredState, type WebviewApi } from './state';
 
@@ -234,6 +235,26 @@ function finished(strings: ChatStrings, turn: readonly ViewMessage[], language: 
  */
 function Announcer({ state }: { state: ChatState }) {
   const [said, setSaid] = useState({ text: '', count: 0 });
+  // What the effects below say in one patch is one announcement, in the order they said it: the later
+  // writer appends, it never replaces what the screen reader has not read yet.
+  // The effects of one patch run one after the other, before any microtask: a flag that a microtask
+  // clears says that a writer already said something in this patch.
+  const patch = useRef(false);
+  const say = (texts: string[]) => {
+    if (texts.length === 0) return;
+    const text = texts.join(' ');
+    const appended = patch.current;
+    if (!appended) {
+      patch.current = true;
+      queueMicrotask(() => {
+        patch.current = false;
+      });
+    }
+    setSaid((previous) => ({
+      text: appended && previous.text !== '' ? `${previous.text} ${text}` : text,
+      count: previous.count + 1,
+    }));
+  };
   const last = useRef<DisplayStatus | undefined>(undefined);
   const stopping = useRef(false);
   const compacting = useRef<boolean | undefined>(undefined);
@@ -288,10 +309,7 @@ function Announcer({ state }: { state: ChatState }) {
       texts.push(text);
     }
     texts.push(...compactionTexts);
-    if (texts.length > 0) {
-      const announced = texts.join(' ');
-      setSaid((previous) => ({ text: announced, count: previous.count + 1 }));
-    }
+    say([texts.join(' ')].filter((text) => text !== ''));
   });
   // SPEC-CHAT-18: the input box says which message the arrow keys recalled ("Message 2 of 5"),
   // and SPEC-CHAT-02 what its popup shows ("12 suggestions"), once the keys rest: a key held down
@@ -308,17 +326,33 @@ function Announcer({ state }: { state: ChatState }) {
     return () => clearTimeout(timer);
   });
   // SPEC-PERM-08, SPEC-SUB-03: a request that went without an answer from here leaves a note on
-  // its tool call (or its subagent's row): said once, as its card went silently.
+  // its tool call (or its subagent's row): said once, as its card went silently. SPEC-SUB-02 (issue 300):
+  // the block of a subagent that ends says so once, "Subagent explore: Done"; only the block that
+  // owns the child's newest run (`current`), so a resumed child is not said once per call; not for a
+  // block that was already over when the editor opened. One effect, so that two things that
+  // happen in one patch are said together and the later does not replace the earlier.
   const notes = useRef<Set<string> | undefined>(undefined);
+  const blocks = useRef<Map<string, ViewSubagentBlockStatus> | undefined>(undefined);
   useSignalEffect(() => {
     const messages = state.messages.value;
     const strings = state.strings.value;
     if (!strings) return;
     const before = notes.current;
     const now = new Set<string>();
+    const blocksBefore = blocks.current;
+    const blocksNow = new Map<string, ViewSubagentBlockStatus>();
     const fresh: string[] = [];
     for (const message of messages) {
       for (const part of message.parts ?? []) {
+        if (part.kind === 'tool' && part.subagentBlock?.current === true && strings.subagentBlock) {
+          const block = part.subagentBlock;
+          const key = `${message.id}/${part.id}`;
+          blocksNow.set(key, block.status);
+          const was = blocksBefore?.get(key);
+          if (was !== undefined && !hasEnded(was) && hasEnded(block.status)) {
+            fresh.push(endedText(block, strings, strings.subagentBlock));
+          }
+        }
         // An automatic approval (unattended, or a session grant, #86) is no news: the user chose
         // it, and a burst would flood the region.
         if (part.kind !== 'tool' || part.permissionNote === undefined) continue;
@@ -340,9 +374,8 @@ function Announcer({ state }: { state: ChatState }) {
     }
     // What the history had when the editor opened is not new.
     notes.current = before === undefined && messages.length === 0 ? undefined : now;
-    if (fresh.length === 0) return;
-    const announced = fresh.join('. ');
-    setSaid((previous) => ({ text: announced, count: previous.count + 1 }));
+    blocks.current = blocksBefore === undefined && messages.length === 0 ? undefined : blocksNow;
+    say(fresh.length === 0 ? [] : [fresh.join('. ')]);
   });
   return (
     <div

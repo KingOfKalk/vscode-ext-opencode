@@ -9,6 +9,7 @@ import {
   errorOf,
   INVALID_REQUEST,
   type InboxItem,
+  type Message,
   modelOf,
   NO_TOKENS,
   parseForm,
@@ -16,6 +17,8 @@ import {
   parsePermission,
   parseRevert,
   type SessionRecord,
+  subagentChild,
+  subagentResultOf,
   tokensOf,
   type TurnOutcome,
 } from './model';
@@ -187,9 +190,9 @@ function textEvent(kind: 'text' | 'reasoning', stage: 'started' | 'delta' | 'end
 }
 
 function toolEvent(
-  apply: (context: Context, part: ReturnType<StoreState['toolPart']>) => void,
+  apply: (context: Context, part: ReturnType<StoreState['toolPart']>, sessionID: string) => void,
 ): Reducer {
-  return ofMessage((context, message) => {
+  return ofMessage((context, message, sessionID) => {
     const id = need(context, 'id', str(context.data.id));
     apply(
       context,
@@ -199,8 +202,35 @@ function toolEvent(
         str(context.data.name),
         context.event.type === 'session.tool.input.delta',
       ),
+      sessionID,
     );
   });
+}
+
+/**
+ * The metadata of a tool call. A `subagent` call that first names its child (or another one) makes
+ * every call of that child build its block again: the newest call of a child is the one that owns its
+ * live run, so the earlier ones lose that when a later call names the child (SPEC-SUB-02, issue 300).
+ */
+function setMetadata(
+  context: Context,
+  part: ReturnType<StoreState['toolPart']>,
+  sessionID: string,
+): void {
+  if (!isRecord(context.data.metadata)) return;
+  const before = subagentChild(part);
+  part.metadata = context.data.metadata;
+  const child = subagentChild(part);
+  if (child !== undefined && child !== before) context.state.touchCalls(sessionID, child);
+}
+
+/** The durable `synthetic` message a delivered inbox item becomes (same ID), as the history has it. */
+function syntheticMessage(item: InboxItem, id: string, now: number): Message | undefined {
+  if (item.text === undefined) return undefined;
+  const raw: Json = { id, type: 'synthetic', time: { created: now }, text: item.text };
+  if (item.description !== undefined) raw.description = item.description;
+  if (item.metadata !== undefined) raw.metadata = item.metadata;
+  return { kind: 'other', id, type: 'synthetic', time: { created: now }, raw };
 }
 
 function inboxEvent(
@@ -342,6 +372,8 @@ const REDUCERS: Record<string, Reducer> = {
     session.cost = num(context.data.cost) ?? session.cost;
     session.tokens = tokensOf(context.data.tokens) ?? session.tokens;
     touchSession(context, session);
+    // SPEC-SUB-02: the subagent block of this session, and of each ancestor, shows the usage.
+    context.state.touchUsageRows(session.id);
   }),
 
   'session.execution.started': ofSession((context, session, sessionID) => {
@@ -459,15 +491,15 @@ const REDUCERS: Record<string, Reducer> = {
     part.state = 'streaming';
     part.time.ran = context.now;
   }),
-  'session.tool.progress': toolEvent((context, part) => {
-    if (isRecord(context.data.metadata)) part.metadata = context.data.metadata;
+  'session.tool.progress': toolEvent((context, part, sessionID) => {
+    setMetadata(context, part, sessionID);
   }),
-  'session.tool.success': toolEvent((context, part) => {
+  'session.tool.success': toolEvent((context, part, sessionID) => {
     part.status = 'completed';
     part.state = 'done';
     part.time.completed = context.now;
     part.content = context.data.content;
-    if (isRecord(context.data.metadata)) part.metadata = context.data.metadata;
+    setMetadata(context, part, sessionID);
   }),
   'session.tool.failed': toolEvent((context, part) => {
     part.status = 'error';
@@ -514,6 +546,17 @@ const REDUCERS: Record<string, Reducer> = {
         ...(agents ? { agents } : {}),
       });
       context.state.touch('messages', sessionID);
+    } else if (item.type === 'synthetic' && item.text !== undefined) {
+      // SPEC-SUB-02 (issue 300): a subagent's result is a `synthetic` message with the same ID as its
+      // inbox item. The history has it as it is; live it is built from the item, so the block of
+      // its call shows it at once. Any other synthetic item (a note) is not kept: nothing shows it.
+      const message = syntheticMessage(item, inboxID, context.now);
+      if (message && subagentResultOf(message)) {
+        context.state.messageLog(sessionID).set(message);
+        const childID = subagentResultOf(message)?.childID;
+        if (childID !== undefined) context.state.touchCalls(sessionID, childID);
+        context.state.touch('messages', sessionID);
+      }
     }
   }),
   'session.inbox.cancelled': inboxEvent((context, sessionID, inboxID) => {

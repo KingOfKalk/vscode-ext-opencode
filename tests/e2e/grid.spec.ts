@@ -137,6 +137,10 @@ const PLACES: Place[] = [
   { id: 'chat.row-meta', parent: 'chat.answer-status', right: { box: 'text' } },
   { id: 'chat.row-meta', parent: 'chat.reasoning-toggle', right: { box: 'text' } },
   { id: 'chat.row-meta', parent: 'chat.reasoning-row', right: { box: 'text' } },
+  // The block of a subagent call (issue 300): a step like a tool call, its row's end on the right text column.
+  { id: 'chat.subagent', left: { box: 'text' }, right: { box: 'text' } },
+  { id: 'chat.subagent-row', left: { box: 'text' }, right: { box: 'text' } },
+  { id: 'chat.row-meta', parent: 'chat.subagent-row', right: { box: 'text' } },
   { id: 'chat.metrics-details', left: { box: 'text' }, right: { box: 'text' } },
   // The changed files under an answer (#228): the block and its diffs boxes on the text column, a
   // row's content on it as a tool row's; Discard (issue 233), the last of the row's buttons, at
@@ -282,6 +286,7 @@ const STACKS: { id: string; ends?: false }[] = [
   { id: 'chat.md-blockquote' },
   { id: 'chat.code-block' },
   { id: 'chat.tool-part' },
+  { id: 'chat.subagent' },
   { id: 'chat.tool-details' },
   { id: 'chat.question-list' },
   { id: 'chat.error-block' },
@@ -636,6 +641,10 @@ function measureGrid(spec: {
     // "from subagent <name>" of a card (#304): a link in the heading, as text.
     'chat.permission-subagent-link',
     'chat.form-subagent-link',
+    // The block of a subagent call (issue 300): Open, the agent's name and "Show the whole result".
+    'chat.subagent-open',
+    'chat.subagent-agent',
+    'chat.subagent-result-toggle',
     // The model and the agent of the header: buttons that look like text, as the others.
     'chat.model',
     'chat.agent',
@@ -785,6 +794,12 @@ const CASES: Case[] = [
   ]),
   fixture('steps', ['chat.assistant-message (stack)', 'chat.tool-part', 'chat.error-block'], 9000),
   fixture('history', ['chat.assistant-message', 'chat.error-block']),
+  fixture('subagent-block', [
+    'chat.subagent',
+    'chat.subagent-row',
+    'chat.row-meta in chat.subagent-row',
+    'chat.subagent (stack)',
+  ]),
   fixture('changes', [
     'chat.changes',
     'chat.change-line (inside)',

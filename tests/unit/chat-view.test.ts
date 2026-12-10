@@ -1902,13 +1902,16 @@ describe('subagent rows (SPEC-SUB-02, the status line of v0.2.0)', () => {
     store.applyEvent(at('session.execution.started', { sessionID: 'ses_other' }, 1300));
     tracker.patch(head(store), source(store, built));
     expect(built).toEqual([]);
-    // Nor does a change of the child that the row does not show: its usage, its title.
-    store.applyEvent(
-      at('session.usage.updated', { sessionID: 'ses_c', cost: 0.01, tokens: {} }, 1310),
-    );
+    // Nor does a change of the child that the row does not show: its title.
     store.applyEvent(at('session.renamed', { sessionID: 'ses_c', title: 'Renamed' }, 1320));
     tracker.patch(head(store), source(store, built));
     expect(built).toEqual([]);
+    // Its usage is the block's (issue 300): the call's message is built again, once.
+    store.applyEvent(
+      at('session.usage.updated', { sessionID: 'ses_c', cost: 0.01, tokens: {} }, 1310),
+    );
+    tracker.patch(head(store), source(store, built));
+    expect(built).toEqual(['msg_p']);
 
     store.applyEvent(
       at('session.execution.interrupted', { sessionID: 'ses_c', reason: 'user' }, 4210),

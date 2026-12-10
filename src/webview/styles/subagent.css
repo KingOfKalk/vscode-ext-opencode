@@ -1,0 +1,89 @@
+/*
+ * The block of a `subagent` call (SPEC-SUB-02, issue 300): one row (icon, agent, task, Open, status,
+ * run time, usage), the prompt behind a button, and the results of the child below, each a box on
+ * the text column like the panel of a tool call (tool.css). On the grid (#132): what opens below
+ * the row is one unit lower.
+ */
+
+.oc-subagent-row {
+  min-height: max(var(--oc-row-height), 1lh + 2 * var(--oc-line));
+  color: var(--vscode-descriptionForeground);
+}
+
+/* The agent: a name in strong weight, a link while its chat editor can be opened. */
+.oc-subagent-name {
+  flex: none;
+  max-width: 40%;
+  overflow: hidden;
+  color: var(--vscode-foreground);
+  font-weight: var(--oc-font-weight-strong);
+  white-space: nowrap;
+  text-overflow: ellipsis;
+}
+
+.oc-subagent-open {
+  flex: none;
+}
+
+/* A subagent that cannot be opened (deleted, not in this chat's tree): the button stays, dimmed. */
+.oc-subagent-open[aria-disabled='true'] {
+  opacity: 0.6;
+  cursor: default;
+}
+
+.oc-subagent > .oc-note,
+.oc-subagent > .oc-disclosure,
+.oc-subagent > .oc-tool-details,
+.oc-subagent > .oc-subagent-result,
+.oc-subagent > .oc-subagent-earlier {
+  margin-top: var(--oc-inner-gap);
+}
+
+.oc-subagent > .oc-disclosure {
+  margin-top: 0;
+}
+
+.oc-subagent-cut {
+  margin: 0;
+  padding: var(--oc-box-padding-in-border);
+}
+
+/* A result: a box with its label on top, the answer as Markdown, then "Show the whole result". */
+.oc-subagent-result {
+  min-width: 0;
+  overflow: hidden;
+  border: 1px solid var(--vscode-panel-border, var(--vscode-contrastBorder, transparent));
+  border-radius: var(--oc-radius);
+
+  & > .oc-detail-label {
+    padding: var(--oc-box-padding-in-border);
+    font-size: var(--oc-font-size-mono-small);
+  }
+
+  & > .oc-note,
+  & > .oc-subagent-markdown {
+    margin: 0;
+    padding: 0 var(--oc-box-padding-in-border) var(--oc-box-padding-in-border);
+  }
+}
+
+.oc-subagent-result[data-oc-state='error'] {
+  border-color: var(--vscode-list-errorForeground, var(--vscode-errorForeground));
+}
+
+.oc-subagent-markdown {
+  min-width: 0;
+  overflow-wrap: anywhere;
+}
+
+.oc-subagent-toggle {
+  margin: 0 var(--oc-box-padding-in-border) var(--oc-box-padding-in-border);
+}
+
+/* The older results of a resumed subagent: boxes one under the other, one unit apart. */
+.oc-subagent-earlier {
+  display: flex;
+  flex-direction: column;
+  gap: var(--oc-inner-gap);
+  min-width: 0;
+}

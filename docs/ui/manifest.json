@@ -844,6 +844,85 @@
         "chat.tool-toggle"
       ]
     },
+    "subagent-block.png": {
+      "state": "subagent blocks: starting, working, waiting, done, failed, cancelled, interrupted",
+      "ids": [
+        "chat.assistant-message",
+        "chat.message-heading",
+        "chat.row-meta",
+        "chat.step-dot",
+        "chat.subagent",
+        "chat.subagent-agent",
+        "chat.subagent-duration",
+        "chat.subagent-icon",
+        "chat.subagent-name",
+        "chat.subagent-open",
+        "chat.subagent-row",
+        "chat.subagent-status",
+        "chat.subagent-status-icon",
+        "chat.subagent-task",
+        "chat.subagent-usage"
+      ]
+    },
+    "subagent-block-open.png": {
+      "state": "a resumed subagent with the prompt, the latest result and the earlier results opened",
+      "ids": [
+        "chat.assistant-message",
+        "chat.disclosure-icon",
+        "chat.md-paragraph",
+        "chat.message-heading",
+        "chat.row-meta",
+        "chat.step-dot",
+        "chat.subagent",
+        "chat.subagent-agent",
+        "chat.subagent-details",
+        "chat.subagent-duration",
+        "chat.subagent-earlier",
+        "chat.subagent-earlier-list",
+        "chat.subagent-icon",
+        "chat.subagent-omitted",
+        "chat.subagent-open",
+        "chat.subagent-prompt",
+        "chat.subagent-prompt-label",
+        "chat.subagent-prompt-more",
+        "chat.subagent-prompt-toggle",
+        "chat.subagent-result",
+        "chat.subagent-result-empty",
+        "chat.subagent-result-label",
+        "chat.subagent-result-more",
+        "chat.subagent-result-text",
+        "chat.subagent-result-toggle",
+        "chat.subagent-result-trimmed",
+        "chat.subagent-row",
+        "chat.subagent-status",
+        "chat.subagent-status-icon",
+        "chat.subagent-task",
+        "chat.subagent-usage"
+      ]
+    },
+    "subagent-block-notes.png": {
+      "state": "a subagent whose session was deleted, with an empty prompt, and a call that failed",
+      "ids": [
+        "chat.assistant-message",
+        "chat.disclosure-icon",
+        "chat.message-heading",
+        "chat.row-meta",
+        "chat.step-dot",
+        "chat.subagent",
+        "chat.subagent-details",
+        "chat.subagent-icon",
+        "chat.subagent-name",
+        "chat.subagent-note",
+        "chat.subagent-open",
+        "chat.subagent-prompt-empty",
+        "chat.subagent-prompt-label",
+        "chat.subagent-prompt-toggle",
+        "chat.subagent-row",
+        "chat.subagent-status",
+        "chat.subagent-status-icon",
+        "chat.subagent-task"
+      ]
+    },
     "tools-many.png": {
       "state": "30 tool calls in one answer",
       "ids": [
