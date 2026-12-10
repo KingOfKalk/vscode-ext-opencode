@@ -113,16 +113,20 @@ export function SlashButton({
   api,
   input,
   strings,
+  locked = false,
 }: {
   state: ChatState;
   api: WebviewApi;
   input: InputHandle;
   strings: SlashStrings;
+  /** A subagent that works takes no message (SPEC-SUB-06): the button and its list do nothing. */
+  locked?: boolean;
 }) {
   useSignalEffect(() => {
     const request = state.slashRequest.value;
     if (request <= state.slashHandled) return;
     state.slashHandled = request;
+    if (locked) return;
     openSlashList(state, input);
   });
   return (
@@ -132,9 +136,11 @@ export function SlashButton({
       type="button"
       aria-label={strings.button}
       title={strings.button}
+      aria-disabled={locked ? 'true' : undefined}
       onClick={() => {
         const sessionID = state.sessionID.peek();
-        if (sessionID !== undefined) postCommand(api, sessionID, WEBVIEW_ACTIONS.slashCommands);
+        if (!locked && sessionID !== undefined)
+          postCommand(api, sessionID, WEBVIEW_ACTIONS.slashCommands);
       }}
     >
       <span {...elementProps('chat.commands-button-label')}>/</span>

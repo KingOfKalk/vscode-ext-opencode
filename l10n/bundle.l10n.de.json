@@ -809,5 +809,14 @@
   "Accept anyway": "Trotzdem annehmen",
   "{0}: a later change to it is not in this row’s diff. Accept anyway accepts it too.": "{0}: Eine spätere Änderung daran ist nicht im Diff dieser Zeile. „Trotzdem annehmen“ nimmt sie mit an.",
   "Open diff shows the file before this row’s changes against the file now, the later change included.": "„Diff öffnen“ zeigt die Datei vor den Änderungen dieser Zeile im Vergleich zur Datei jetzt, die spätere Änderung eingeschlossen.",
-  "The changes of this file could not be read. Try again.": "Die Änderungen dieser Datei konnten nicht gelesen werden. Versuchen Sie es erneut."
+  "The changes of this file could not be read. Try again.": "Die Änderungen dieser Datei konnten nicht gelesen werden. Versuchen Sie es erneut.",
+  "Subagent {0} of": "Subagent {0} von",
+  "(deleted)": "(gelöscht)",
+  "The subagent is working. You can answer its requests above.": "Der Subagent arbeitet. Sie können seine Anfragen oben beantworten.",
+  "Messages go to this subagent. When it is done, its main session gets the answer too.": "Nachrichten gehen an diesen Subagenten. Wenn er fertig ist, erhält auch seine Hauptsitzung die Antwort.",
+  "Set by the main session; a change here applies to this subagent and its subagents.": "Von der Hauptsitzung festgelegt; eine Änderung hier gilt für diesen Subagenten und seine Subagenten.",
+  "The subagent is working. Send your message when it is done, or stop it first.": "Der Subagent arbeitet. Senden Sie Ihre Nachricht, wenn er fertig ist, oder stoppen Sie ihn zuerst.",
+  "This subagent session is not part of this chat.": "Diese Subagent-Sitzung gehört nicht zu diesem Chat.",
+  "This session is not a subagent.": "Diese Sitzung ist kein Subagent.",
+  "The main session of this subagent was deleted.": "Die Hauptsitzung dieses Subagenten wurde gelöscht."
 }

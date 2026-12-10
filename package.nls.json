@@ -80,5 +80,7 @@
   "config.reviewMode.default.perTask.label": "Per task",
   "config.reviewMode.default.none.label": "No review",
   "config.reviewMode.default.perTask": "The changes of a task are offered for review when the task ends.",
-  "config.reviewMode.default.none": "No review step: the changes are not offered for review."
+  "config.reviewMode.default.none": "No review step: the changes are not offered for review.",
+  "command.subagent.open.title": "Open Subagent Chat",
+  "command.session.openParent.title": "Open Main Session of Subagent"
 }

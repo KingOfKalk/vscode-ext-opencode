@@ -25,7 +25,7 @@ import { Codicon } from '../codicon';
 import { postCommand } from '../commands';
 import { elementProps } from '../elements';
 import { counted } from '../format';
-import type { ChatState, WebviewApi } from '../state';
+import { type ChatState, subagentLocked, type WebviewApi } from '../state';
 import {
   type CompletionSource,
   findToken,
@@ -169,6 +169,11 @@ export function InputBox({ state, api, changed, sources, slots: fill }: InputBox
   useEffect(() => {
     if (stale) open(undefined);
   }, [stale]);
+  // A subagent that starts to work locks the text box (SPEC-SUB-06): no popup stays open on it.
+  const lockedNow = subagentLocked(session);
+  useEffect(() => {
+    if (lockedNow) open(undefined);
+  }, [lockedNow]);
   // The recall stands back while the popup takes the arrow keys (SPEC-CHAT-18).
   useLayoutEffect(() => {
     state.listOpen = popup !== 'closed';
@@ -208,8 +213,21 @@ export function InputBox({ state, api, changed, sources, slots: fill }: InputBox
   // issue 202: the hint of the text box follows the state: idle, the session works, messages are held.
   // It is the placeholder, and in the two queueing states the accessible name too.
   const toolbar = strings.toolbar;
-  const hint =
-    session?.held === true ? toolbar?.hintHeld : session?.busy ? toolbar?.hintWorking : undefined;
+  // SPEC-SUB-06: a subagent's chat editor has hints of its own. While it works the text box is
+  // read-only and says so (its name too); while it is idle it says where a message goes, unless
+  // messages are held.
+  const locked = subagentLocked(session);
+  const child = session?.parent !== undefined ? strings.subagent : undefined;
+  const hint = locked
+    ? (child?.working ?? toolbar?.hintWorking)
+    : session?.held === true
+      ? toolbar?.hintHeld
+      : session?.busy
+        ? toolbar?.hintWorking
+        : child?.idle;
+  // The name of the text box is the hint only where it says what Enter does (queueing) or why
+  // typing is impossible; the idle subagent's hint is a placeholder only.
+  const named = locked || session?.held === true || session?.busy === true ? hint : undefined;
   const busy = session?.busy === true;
   /** Queue stands in place of Send while the session itself works. */
   const queueing = busy && toolbar !== undefined;
@@ -222,6 +240,7 @@ export function InputBox({ state, api, changed, sources, slots: fill }: InputBox
     busy || (session?.subagents ?? 0) > 0 || (session?.stopping === true && stopShown.current);
   stopShown.current = working;
   const send = () => {
+    if (locked) return;
     const sessionID = state.sessionID.peek();
     if (sessionID !== undefined) postCommand(api, sessionID, WEBVIEW_ACTIONS.send);
   };
@@ -276,7 +295,9 @@ export function InputBox({ state, api, changed, sources, slots: fill }: InputBox
         class="oc-input"
         // One line; the style sheet grows it with its content up to ten lines, at most 30% of the window (field-sizing).
         rows={1}
-        aria-label={hint ?? strings.input}
+        readOnly={locked}
+        aria-readonly={locked ? 'true' : undefined}
+        aria-label={named ?? strings.input}
         aria-describedby={KEY_HINT}
         placeholder={hint ?? strings.placeholder}
         value={draft}
@@ -371,6 +392,7 @@ export function InputBox({ state, api, changed, sources, slots: fill }: InputBox
             Stop hands the focus to it when it goes. */}
         <ToolbarPrimary
           queueing={queueing}
+          inert={locked}
           strings={strings}
           toolbar={toolbar}
           connected={connected}
@@ -404,6 +426,7 @@ export function InputBox({ state, api, changed, sources, slots: fill }: InputBox
  */
 function ToolbarPrimary({
   queueing,
+  inert,
   strings,
   toolbar,
   connected,
@@ -411,6 +434,8 @@ function ToolbarPrimary({
   buttonRef,
 }: {
   queueing: boolean;
+  /** A subagent that works takes no message (SPEC-SUB-06): the button does nothing. */
+  inert: boolean;
   strings: ChatStrings;
   toolbar: ToolbarStrings | undefined;
   connected: boolean;
@@ -426,9 +451,9 @@ function ToolbarPrimary({
       type="button"
       aria-label={text}
       title={queueing ? toolbar?.queueTitle : toolbar?.sendTitle}
-      aria-disabled={queueing && !connected ? 'true' : undefined}
+      aria-disabled={inert || (queueing && !connected) ? 'true' : undefined}
       onClick={() => {
-        if (!queueing || connected) onSend();
+        if (!inert && (!queueing || connected)) onSend();
       }}
     >
       <Codicon

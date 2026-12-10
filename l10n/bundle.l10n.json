@@ -809,5 +809,14 @@
   "Accept anyway": "Accept anyway",
   "{0}: a later change to it is not in this row’s diff. Accept anyway accepts it too.": "{0}: a later change to it is not in this row’s diff. Accept anyway accepts it too.",
   "Open diff shows the file before this row’s changes against the file now, the later change included.": "Open diff shows the file before this row’s changes against the file now, the later change included.",
-  "The changes of this file could not be read. Try again.": "The changes of this file could not be read. Try again."
+  "The changes of this file could not be read. Try again.": "The changes of this file could not be read. Try again.",
+  "Subagent {0} of": "Subagent {0} of",
+  "(deleted)": "(deleted)",
+  "The subagent is working. You can answer its requests above.": "The subagent is working. You can answer its requests above.",
+  "Messages go to this subagent. When it is done, its main session gets the answer too.": "Messages go to this subagent. When it is done, its main session gets the answer too.",
+  "Set by the main session; a change here applies to this subagent and its subagents.": "Set by the main session; a change here applies to this subagent and its subagents.",
+  "The subagent is working. Send your message when it is done, or stop it first.": "The subagent is working. Send your message when it is done, or stop it first.",
+  "This subagent session is not part of this chat.": "This subagent session is not part of this chat.",
+  "This session is not a subagent.": "This session is not a subagent.",
+  "The main session of this subagent was deleted.": "The main session of this subagent was deleted."
 }
