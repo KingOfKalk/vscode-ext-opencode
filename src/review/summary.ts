@@ -101,6 +101,8 @@ export interface SummaryReview {
   changes(sessionID: string, turn: string): TurnChanges | undefined;
   cachedChanges(sessionID: string, turn: string): TurnChanges | undefined;
   statesOf(sessionID: string, turn: string, review?: StoredReview): (path: string) => ReviewState;
+  /** Whether `turn`'s Accept of `path` resolves the row of the task `key` (the rule of `statesOf`, #293). */
+  resolvesTask(sessionID: string, key: string, turn: string, path: string): boolean;
   viewChanges(
     sessionID: string,
     turn: string,
@@ -599,6 +601,8 @@ export class TaskResults implements TaskLookup {
    * The change the row Accept of `path` under `turn` would accept with a later change unseen:
    * `turn` is the key of a task of the session (seen ending here, or recorded), or a user turn
    * inside one; the path changed again after it, the turn's list has it, and it is not reviewed.
+   * A user turn's row asks only when its Accept resolves the task's file (#293: a turn of the task
+   * that changed it and is still unreviewed leaves it open, so nothing later is accepted yet).
    */
   private async changedAgainFor(
     sessionID: string,
@@ -609,8 +613,10 @@ export class TaskResults implements TaskLookup {
     const tasks = this.tasksOf(sessionID).filter((task) => {
       if (!this.againOf(sessionID, task)(path)) return false;
       if (to !== undefined) return task.from === first && task.to === to;
-      // A user turn of the task: its own row's state resolves the task's path too.
-      return !isBefore(first, task.from) && !isBefore(task.to ?? task.from, first);
+      // A user turn of the task, whose own row's state resolves the task's path too, if no other
+      // turn that changed it is left.
+      if (isBefore(first, task.from) || isBefore(task.to ?? task.from, first)) return false;
+      return this.deps.review.resolvesTask(sessionID, rangeKey(task.from, task.to), turn, path);
     });
     if (tasks.length === 0) return undefined;
     if (this.deps.review.statesOf(sessionID, turn)(path) !== 'unreviewed') return undefined;
