@@ -493,7 +493,7 @@ stateDiagram-v2
 ```
 
 - A result (a `synthetic` message with `metadata.childID`) comes when the child goes idle: one per run. It lands in the block of the latest call naming that child, until a later call names it again; the block then shows the latest result, the older ones behind "Earlier results".
-- A status that ends is announced once ("Subagent explore: Done"); a child that runs again and ends again is announced again.
+- A status that ends is announced once ("Subagent explore: Done"), by the block of the newest call of the child only (`current`): the earlier blocks of a resumed child end in the same patch but say nothing; a child that runs again and ends again is announced again.
 - A deleted child ends the block with the status of its last result, else `cancelled`; the results stay.
 
 ## 11. Send and Stop

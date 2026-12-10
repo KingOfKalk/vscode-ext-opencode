@@ -193,6 +193,45 @@ describe('the subagent block (SPEC-SUB-02, FR-SUB-01, FR-SUB-02)', () => {
     expect(one('chat.subagent-duration').textContent).toBe('1 min 5 s');
   });
 
+  it('50 blocks in one answer are 50 blocks with their own Open, and one result each', async () => {
+    const calls = Array.from({ length: 50 }, (_, index) =>
+      call(
+        {
+          current: true,
+          results: [result(`msg_r${String(index)}`, { text: `Answer ${String(index)}` })],
+        },
+        {},
+        `call_${String(index)}`,
+      ),
+    );
+    await open([message(...calls)]);
+    expect(byId('chat.subagent')).toHaveLength(50);
+    expect(byId('chat.subagent-open')).toHaveLength(50);
+    expect(byId('chat.subagent-result')).toHaveLength(50);
+    expect(byId('chat.subagent-result-text')[49]?.textContent).toContain('Answer 49');
+    fireEvent.click(byId('chat.subagent-open')[37] as HTMLElement);
+    expect(commands().at(-1)).toMatchObject({ call: { message: 'msg_2', part: 'call_37' } });
+  });
+
+  it('a block that is not the newest of its child has no live timer, only the finished run', async () => {
+    await open([message(call({ status: 'working' }, { subagent: 'working', duration: 83_000 }))]);
+    expect(one('chat.subagent-duration').textContent).toBe('1 min 23 s');
+  });
+
+  it('Open has no tooltip while it is off, "deleted" for a deleted child, the name when it works', async () => {
+    await open([
+      message(
+        call({ open: undefined, status: 'starting' }, {}, 'call_1'),
+        call({ open: undefined, deleted: true, status: 'cancelled' }, {}, 'call_2'),
+        call({}, {}, 'call_3'),
+      ),
+    ]);
+    const buttons = byId('chat.subagent-open');
+    expect(buttons[0]?.hasAttribute('title')).toBe(false);
+    expect(buttons[1]?.getAttribute('title')).toBe(english.subagentBlock?.deleted);
+    expect(buttons[2]?.getAttribute('title')).toBe('Open the chat of subagent explore');
+  });
+
   it('1 and 0 and n and very large: the agent and task of any length are one line each with a tooltip name', async () => {
     const agent = 'a'.repeat(201);
     await open([message(call({ agent, task: 'b'.repeat(1001) }))]);
@@ -479,6 +518,8 @@ describe('the subagent block (SPEC-SUB-02, FR-SUB-01, FR-SUB-02)', () => {
       ['1: a line', 'one', 'one', false],
       ['ten lines', lines(10), lines(10), false],
       ['a final break', `${lines(10)}\n`, lines(10), false],
+      ['white space after the tenth line', `${lines(10)}\n  \n\t\n`, lines(10), false],
+      ['text after a long white space', `${lines(10)}\n${' '.repeat(100_000)}x`, lines(10), true],
       ['eleven lines', lines(11), lines(10), true],
     ])('%s', (_name, text, shown, cut) => {
       expect(preview(text)).toEqual({ text: shown, cut });
@@ -494,7 +535,9 @@ describe('the subagent block (SPEC-SUB-02, FR-SUB-01, FR-SUB-02)', () => {
   describe('the announcement of an end', () => {
     const announced = () => byId('chat.announcement').map((each) => each.textContent ?? '');
     const withStatus = (status: ViewSubagentBlock['status']): ViewMessage =>
-      message(call({ status }, { subagent: status === 'starting' ? undefined : status }));
+      message(
+        call({ status, current: true }, { subagent: status === 'starting' ? undefined : status }),
+      );
 
     it('says "Subagent explore: Done" once when the child ends, not for a block that was over on open', async () => {
       await open([withStatus('working')]);
@@ -528,6 +571,70 @@ describe('the subagent block (SPEC-SUB-02, FR-SUB-01, FR-SUB-02)', () => {
       await host({ type: 'patch', protocol: PROTOCOL, messages: [withStatus('working')] });
       await host({ type: 'patch', protocol: PROTOCOL, messages: [withStatus('failed')] });
       expect(announced()).toEqual(['Subagent explore: Failed']);
+    });
+
+    const viewed = (status: ViewSubagentBlock['status']) =>
+      status === 'starting' ? undefined : status;
+    // The blocks of one child, as the host builds them: only the last one is `current`.
+    const ofOneChild = (n: number, status: ViewSubagentBlock['status']): ViewMessage =>
+      message(
+        ...Array.from({ length: n }, (_, index) =>
+          call(
+            { status, ...(index === n - 1 ? { current: true as const } : {}) },
+            { subagent: viewed(status) },
+            `call_${String(index)}`,
+          ),
+        ),
+      );
+
+    it.each([2, 10])(
+      '%i blocks of one resumed child that end in one patch are announced once',
+      async (n) => {
+        await open([ofOneChild(n, 'working')]);
+        await host({ type: 'patch', protocol: PROTOCOL, messages: [ofOneChild(n, 'done')] });
+        expect(announced()).toEqual(['Subagent explore: Done']);
+      },
+    );
+
+    it('a block that is not current says nothing, also when it is the only one that ends', async () => {
+      const blocks = (status: ViewSubagentBlock['status']): ViewMessage =>
+        message(call({ status }, { subagent: viewed(status) }));
+      await open([blocks('working')]);
+      await host({ type: 'patch', protocol: PROTOCOL, messages: [blocks('done')] });
+      expect(announced()).toEqual([]);
+    });
+
+    it('a call without an agent name says "Subagent: Done", never "Subagent : Done"', async () => {
+      const unnamed = (status: ViewSubagentBlock['status']): ViewMessage =>
+        message(call({ status, agent: undefined, current: true }, { subagent: viewed(status) }));
+      await open([unnamed('working')]);
+      await host({ type: 'patch', protocol: PROTOCOL, messages: [unnamed('done')] });
+      expect(announced()).toEqual(['Subagent: Done']);
+    });
+
+    it('a block that ends and a permission note that comes in one patch are said together', async () => {
+      const both = (status: ViewSubagentBlock['status'], note?: 'withdrawn'): ViewMessage => ({
+        id: 'msg_2',
+        role: 'assistant',
+        parts: [
+          call({ status, current: true }, { subagent: viewed(status) }),
+          {
+            kind: 'tool',
+            id: 'call_b',
+            name: 'bash',
+            status: 'error',
+            icon: 'terminal',
+            input: '',
+            target: 'ls',
+            ...(note ? { permissionNote: note } : {}),
+          },
+        ],
+      });
+      await open([both('working')]);
+      await host({ type: 'patch', protocol: PROTOCOL, messages: [both('done', 'withdrawn')] });
+      const said = announced().join(' ');
+      expect(said).toContain('Subagent explore: Done');
+      expect(said).toContain('ls');
     });
   });
 

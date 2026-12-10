@@ -309,17 +309,33 @@ function Announcer({ state }: { state: ChatState }) {
     return () => clearTimeout(timer);
   });
   // SPEC-PERM-08, SPEC-SUB-03: a request that went without an answer from here leaves a note on
-  // its tool call (or its subagent's row): said once, as its card went silently.
+  // its tool call (or its subagent's row): said once, as its card went silently. SPEC-SUB-02 (issue 300):
+  // the block of a subagent that ends says so once, "Subagent explore: Done"; only the block that
+  // owns the child's newest run (`current`), so a resumed child is not said once per call; not for a
+  // block that was already over when the editor opened. One effect, so that two things that
+  // happen in one patch are said together and the later does not replace the earlier.
   const notes = useRef<Set<string> | undefined>(undefined);
+  const blocks = useRef<Map<string, ViewSubagentBlockStatus> | undefined>(undefined);
   useSignalEffect(() => {
     const messages = state.messages.value;
     const strings = state.strings.value;
     if (!strings) return;
     const before = notes.current;
     const now = new Set<string>();
+    const blocksBefore = blocks.current;
+    const blocksNow = new Map<string, ViewSubagentBlockStatus>();
     const fresh: string[] = [];
     for (const message of messages) {
       for (const part of message.parts ?? []) {
+        if (part.kind === 'tool' && part.subagentBlock?.current === true && strings.subagentBlock) {
+          const block = part.subagentBlock;
+          const key = `${message.id}/${part.id}`;
+          blocksNow.set(key, block.status);
+          const was = blocksBefore?.get(key);
+          if (was !== undefined && !hasEnded(was) && hasEnded(block.status)) {
+            fresh.push(endedText(block, strings, strings.subagentBlock));
+          }
+        }
         // An automatic approval (unattended, or a session grant, #86) is no news: the user chose
         // it, and a burst would flood the region.
         if (part.kind !== 'tool' || part.permissionNote === undefined) continue;
@@ -341,34 +357,7 @@ function Announcer({ state }: { state: ChatState }) {
     }
     // What the history had when the editor opened is not new.
     notes.current = before === undefined && messages.length === 0 ? undefined : now;
-    if (fresh.length === 0) return;
-    const announced = fresh.join('. ');
-    setSaid((previous) => ({ text: announced, count: previous.count + 1 }));
-  });
-  // SPEC-SUB-02 (issue 300): a subagent block that ends says so once, "Subagent explore: Done". Not for
-  // a block that was already over when the editor opened, and not for one that never ran here.
-  const subagents = useRef<Map<string, ViewSubagentBlockStatus> | undefined>(undefined);
-  useSignalEffect(() => {
-    const messages = state.messages.value;
-    const strings = state.strings.value;
-    const texts = strings?.subagentBlock;
-    if (!strings || !texts) return;
-    const before = subagents.current;
-    const now = new Map<string, ViewSubagentBlockStatus>();
-    const fresh: string[] = [];
-    for (const message of messages) {
-      for (const part of message.parts ?? []) {
-        if (part.kind !== 'tool' || part.subagentBlock === undefined) continue;
-        const key = `${message.id}/${part.id}`;
-        const block = part.subagentBlock;
-        now.set(key, block.status);
-        const was = before?.get(key);
-        if (was !== undefined && !hasEnded(was) && hasEnded(block.status)) {
-          fresh.push(endedText(block, strings, texts));
-        }
-      }
-    }
-    subagents.current = before === undefined && messages.length === 0 ? undefined : now;
+    blocks.current = blocksBefore === undefined && messages.length === 0 ? undefined : blocksNow;
     if (fresh.length === 0) return;
     const announced = fresh.join('. ');
     setSaid((previous) => ({ text: announced, count: previous.count + 1 }));

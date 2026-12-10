@@ -317,17 +317,26 @@ export interface SubagentResult {
   text: string;
   /** The call's `description`, as the wrapper's attribute of the same name has it. */
   description?: string;
-  /** When the message was created (epoch ms); 0 for unknown. */
-  at: number;
 }
+
+const RESULTS = new WeakMap<Message, SubagentResult | undefined>();
 
 /**
  * The subagent result a durable message is: a `synthetic` message whose `metadata` says
  * `source: "subagent"`, names a `childID` and has a `state` of `completed`, `error` or `cancelled`
  * (probe P3 of #297). Undefined for any other message, and for one that lacks any of that: the
  * result is matched to its child by `metadata.childID` only, the text is never parsed for an ID.
+ * A delivered message never changes, so what is read from it is kept per message object.
  */
 export function subagentResultOf(message: Message): SubagentResult | undefined {
+  if (message.kind !== 'other') return undefined;
+  if (RESULTS.has(message)) return RESULTS.get(message);
+  const result = readResult(message);
+  RESULTS.set(message, result);
+  return result;
+}
+
+function readResult(message: Message): SubagentResult | undefined {
   if (message.kind !== 'other' || message.type !== 'synthetic') return undefined;
   const { metadata } = message.raw;
   if (!isRecord(metadata) || metadata.source !== 'subagent') return undefined;
@@ -340,7 +349,6 @@ export function subagentResultOf(message: Message): SubagentResult | undefined {
     childID,
     state,
     text: str(message.raw.text) ?? '',
-    at: message.time.created,
   };
   const description = str(message.raw.description);
   if (description !== undefined) result.description = description;

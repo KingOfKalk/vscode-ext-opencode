@@ -10,10 +10,12 @@ import {
   MAX_SUBAGENT_LINES,
   MAX_SUBAGENT_RESULTS,
   SUBAGENT_AGENT_LENGTH,
+  SUBAGENT_PREVIEW_LENGTH,
   SUBAGENT_TASK_LENGTH,
   type ViewSubagentBlock,
 } from '../../src/chat/protocol';
 import {
+  cutEscaped,
   cutName,
   cutText,
   escapeBidi,
@@ -88,11 +90,9 @@ interface Child {
   cost?: number;
 }
 
-/** A store whose session `ses_p` is open, with these children and messages. */
-function storeWith(children: Child[], messages: Json[]): SessionStore {
-  const store = new SessionStore({ debug: () => undefined, warn: () => undefined });
-  store.registerOpenSessions(() => ['ses_p']);
-  store.applySnapshot({
+/** A snapshot of `ses_p`, these children (default parent `ses_p`) and these logs (oldest first). */
+function snapshotOf(children: Child[], logs: Record<string, Json[]>) {
+  return {
     sessions: [
       { id: 'ses_p', time: { created: 1, updated: 2 } },
       ...children.map(({ id, parentID, ...rest }) => ({
@@ -105,10 +105,28 @@ function storeWith(children: Child[], messages: Json[]): SessionStore {
     active: {},
     permissions: [],
     forms: [],
-    messages: new Map([['ses_p', [...messages].reverse()]]),
+    messages: new Map(
+      Object.entries(logs).map(([id, messages]) => [id, [...messages].reverse()] as const),
+    ),
     inbox: new Map(),
-  });
+  };
+}
+
+/** A store whose sessions `open` have a log; `logs` has the messages of each, oldest first. */
+function storeWithLogs(
+  children: Child[],
+  logs: Record<string, Json[]>,
+  open: string[] = ['ses_p'],
+): SessionStore {
+  const store = new SessionStore({ debug: () => undefined, warn: () => undefined });
+  store.registerOpenSessions(() => open);
+  store.applySnapshot(snapshotOf(children, logs));
   return store;
+}
+
+/** A store whose session `ses_p` is open, with these children and messages. */
+function storeWith(children: Child[], messages: Json[]): SessionStore {
+  return storeWithLogs(children, { ses_p: messages });
 }
 
 /** The block of the first call of `msg_c`. */
@@ -116,11 +134,23 @@ function blockOf(
   store: SessionStore,
   messageID = 'msg_c',
   index = 0,
+  sessionID = 'ses_p',
 ): ViewSubagentBlock | undefined {
-  const message = store.messages('ses_p').find((each) => each.id === messageID);
+  const message = store.messages(sessionID).find((each) => each.id === messageID);
   const view = message && viewMessage(message, format, store);
   const part = view?.parts?.[index];
   return part?.kind === 'tool' ? part.subagentBlock : undefined;
+}
+
+/** The blocks of every message of `ses_p`, oldest first; the number of them says how many calls. */
+function blocksOf(store: SessionStore, sessionID = 'ses_p'): ViewSubagentBlock[] {
+  const blocks: ViewSubagentBlock[] = [];
+  for (const message of store.messages(sessionID)) {
+    for (const part of viewMessage(message, format, store)?.parts ?? []) {
+      if (part.kind === 'tool' && part.subagentBlock) blocks.push(part.subagentBlock);
+    }
+  }
+  return blocks;
 }
 
 const DONE: Child = {
@@ -204,9 +234,8 @@ describe('the texts of the block', () => {
         state,
         text: wrapped('ses_c', state, 'd', body),
         description: 'd',
-        at: 7,
       });
-    expect(view('Found.')).toEqual({ id: 'msg_r', state: 'completed', text: 'Found.', at: 7 });
+    expect(view('Found.')).toEqual({ id: 'msg_r', state: 'completed', text: 'Found.' });
     expect(view('')).toMatchObject({ empty: true, text: '' });
     expect(view('  \n ')).toMatchObject({ empty: true });
     expect(view('Subagent completed without a text response.')).toMatchObject({ empty: true });
@@ -216,10 +245,39 @@ describe('the texts of the block', () => {
     const big = view(Array.from({ length: 6000 }, () => 'l').join('\n'));
     expect(big.text.split('\n')).toHaveLength(MAX_SUBAGENT_LINES);
     expect(big.more).toBe(1000);
-    // An unknown time is not sent.
-    expect(
-      viewSubagentResult({ id: 'm', childID: 'c', state: 'cancelled', text: 't', at: 0 }),
-    ).toEqual({ id: 'm', state: 'cancelled', text: 't' });
+    // A result has no time: nothing in the view changes with when it came.
+    expect(viewSubagentResult({ id: 'm', childID: 'c', state: 'cancelled', text: 't' })).toEqual({
+      id: 'm',
+      state: 'cancelled',
+      text: 't',
+    });
+  });
+
+  it('cuts before the bidi escapes are made and again after them, so no text is longer than the cut', () => {
+    // Every character becomes eight: the first cut keeps 1 Mi characters, the second cuts the escapes.
+    const controls = cutEscaped('‮'.repeat(MAX_SUBAGENT_LENGTH));
+    expect(controls.text.length).toBeLessThanOrEqual(MAX_SUBAGENT_LENGTH);
+    expect(controls.text.startsWith('\\u{202E}\\u{202E}')).toBe(true);
+    expect(controls.more).toBeGreaterThan(0);
+    // Past the cut they are never looked at.
+    const late = cutEscaped(`${'a'.repeat(MAX_SUBAGENT_LENGTH)}‮`);
+    expect(late.text).toBe('a'.repeat(MAX_SUBAGENT_LENGTH));
+    expect(late.more).toBe(1);
+    // Short text with none stays as it is, and one with a control shows it.
+    expect(cutEscaped('plain\ntext')).toEqual({ text: 'plain\ntext', more: 0 });
+    expect(cutEscaped('a‮b').text).toBe('a\\u{202E}b');
+  });
+
+  it('a result is made once: the same result gives the same view', () => {
+    const result = {
+      id: 'm',
+      childID: 'ses_c',
+      state: 'completed' as const,
+      text: wrapped('ses_c', 'completed', 'd', 'x'),
+      description: 'd',
+    };
+    expect(viewSubagentResult(result)).toBe(viewSubagentResult(result));
+    expect(viewSubagentResult({ ...result })).not.toBe(viewSubagentResult(result));
   });
 
   it('HTML, a code fence and a link in a result stay source text', () => {
@@ -230,7 +288,6 @@ describe('the texts of the block', () => {
       state: 'completed',
       text: wrapped('ses_c', 'completed', 'd', body),
       description: 'd',
-      at: 1,
     });
     expect(view.text).toBe(body);
   });
@@ -345,7 +402,6 @@ describe('which result belongs to which call (resultsOfCall)', () => {
       childID: 'ses_c',
       state: 'cancelled',
       description: 'D',
-      at: 2077,
     });
   });
 });
@@ -470,6 +526,20 @@ describe('the block of a call', () => {
     expect(blockOf(storeWith([DONE], [empty]))?.prompt).toBe('');
   });
 
+  it('the agent, the task and the error show bidi controls as escapes too', () => {
+    const raw = callsRaw('msg_c', 1000, [
+      ['call_a', undefined, { agent: 'ex‮plore', description: 'ta⁦sk', prompt: 'p' }],
+    ]) as { content: { state: Record<string, unknown> }[] };
+    expect(blockOf(storeWith([], [raw]))).toMatchObject({
+      agent: 'ex\\u{202E}plore',
+      task: 'ta\\u{2066}sk',
+    });
+    const state = raw.content[0]?.state ?? {};
+    state.status = 'error';
+    state.error = { type: 'unknown', message: 'bad‮' };
+    expect(blockOf(storeWith([], [raw]))?.error).toBe('bad\\u{202E}');
+  });
+
   it('the prompt escapes bidi controls and stays text', () => {
     const raw = callsRaw('msg_c', 1000, [['call_a', 'ses_c', { prompt: '<b>x</b>‮' }]]);
     expect(blockOf(storeWith([DONE], [raw]))?.prompt).toBe('<b>x</b>\\u{202E}');
@@ -478,9 +548,7 @@ describe('the block of a call', () => {
   it('0, 1 and n results; older ones past the limit are counted, not sent', () => {
     expect(blockOf(storeWith([DONE], call))?.results).toBeUndefined();
     const one = storeWith([DONE], [...call, resultRaw('msg_r1', 'ses_c', 'Found.')]);
-    expect(blockOf(one)?.results).toEqual([
-      { id: 'msg_r1', state: 'completed', text: 'Found.', at: 2000 },
-    ]);
+    expect(blockOf(one)?.results).toEqual([{ id: 'msg_r1', state: 'completed', text: 'Found.' }]);
     expect(blockOf(one)?.omitted).toBeUndefined();
     const many = storeWith(
       [DONE],
@@ -574,10 +642,59 @@ describe('a result that comes live', () => {
     expect(store.messages('ses_p').map((message) => message.id)).toEqual(['msg_c']);
   });
 
-  it('a held synthetic item is no result until it is delivered', () => {
+  it('a held synthetic item (what a staged revert of the parent holds in its inbox) is no result until it is delivered', () => {
     const store = storeWith([DONE], call);
     enqueue(store, 'msg_h', item('x'));
     expect(blockOf(store)?.results).toBeUndefined();
+  });
+
+  it('5 results at once land in their block in the order they are delivered, one rebuild each', () => {
+    const store = storeWith([DONE], call);
+    const ids = ['msg_l1', 'msg_l2', 'msg_l3', 'msg_l4', 'msg_l5'];
+    // All five are held first, as when five children end at once; the bodies name the order.
+    ids.forEach((id, index) => enqueue(store, id, item(`Run ${String(index + 1)}`)));
+    expect(blockOf(store)?.results).toBeUndefined();
+    let version = store.messageVersion('ses_p', 'msg_c');
+    ids.forEach((id, index) => {
+      store.applyEvent(ev('session.inbox.delivered', { sessionID: 'ses_p', inboxID: id }));
+      const next = store.messageVersion('ses_p', 'msg_c');
+      expect(next, id).not.toBe(version);
+      version = next;
+      expect(blockOf(store)?.results?.map((result) => result.id)).toEqual(ids.slice(0, index + 1));
+    });
+    expect(blockOf(store)?.results?.map((result) => result.text)).toEqual([
+      'Run 1',
+      'Run 2',
+      'Run 3',
+      'Run 4',
+      'Run 5',
+    ]);
+  });
+
+  it('a resync replaces the result built live by the durable one: no duplicate, the same block', () => {
+    const store = storeWith([DONE], [...call, callsRaw('msg_c2', 5000, [['call_b', 'ses_c']])]);
+    deliver(store, 'msg_live', item('Found live.'));
+    // The live result is after both calls: the block of the newest call has it.
+    expect(blockOf(store, 'msg_c2')?.results?.map((result) => result.id)).toEqual(['msg_live']);
+    store.applySnapshot(
+      snapshotOf([DONE], {
+        ses_p: [
+          ...call,
+          resultRaw('msg_live', 'ses_c', 'Found durable.', { created: 2500 }),
+          callsRaw('msg_c2', 5000, [['call_b', 'ses_c']]),
+        ],
+      }),
+    );
+    // The durable message is dated before the second call: it moved to the block of the first.
+    expect(store.messages('ses_p').map((message) => message.id)).toEqual([
+      'msg_c',
+      'msg_live',
+      'msg_c2',
+    ]);
+    expect(blockOf(store)?.results).toEqual([
+      expect.objectContaining({ id: 'msg_live', text: 'Found durable.' }),
+    ]);
+    expect(blockOf(store, 'msg_c2')?.results).toBeUndefined();
   });
 
   it('the usage of the child moves the block of its call', () => {
@@ -592,6 +709,232 @@ describe('a result that comes live', () => {
     );
     expect(store.messageVersion('ses_p', 'msg_c')).not.toBe(before);
     expect(blockOf(store)?.usage?.cost).toBeCloseTo(0.3);
+  });
+});
+
+/** A child that ended well, with its own ID. */
+const childOf = (id: string): Child => ({
+  id,
+  outcome: 'succeeded',
+  agent: 'explore',
+  time: { created: 1500, updated: 4210, busy: 1010, idle: 4210 },
+});
+
+/** A store whose child `ses_c` works, with these messages. */
+function workingStore(messages: Json[]): SessionStore {
+  const store = storeWith([], messages);
+  store.applyEvent(ev('session.created', { sessionID: 'ses_c', parentID: 'ses_p' }));
+  store.applyEvent(ev('session.execution.started', { sessionID: 'ses_c' }));
+  return store;
+}
+
+const pad = (index: number): string => String(index).padStart(3, '0');
+
+describe('calls and results: 0, 1, n and very large', () => {
+  it.each([0, 1, 5, 50])(
+    '%i calls of different children in one answer: one block each, its own results',
+    (n) => {
+      const ids = Array.from({ length: n }, (_, index) => `ses_k${pad(index)}`);
+      const store = storeWith(ids.map(childOf), [
+        callsRaw(
+          'msg_c',
+          1000,
+          ids.map((id, index) => [`call_${pad(index)}`, id] as [string, string]),
+        ),
+        ...ids.map((id, index) =>
+          resultRaw(`msg_r${pad(index)}`, id, `Result ${String(index)}`, { created: 2000 + index }),
+        ),
+      ]);
+      const blocks = blocksOf(store);
+      expect(blocks).toHaveLength(n);
+      blocks.forEach((block, index) => {
+        expect(block, String(index)).toMatchObject({ status: 'done', open: true, current: true });
+        expect(block.since).toBeUndefined();
+        expect(block.results?.map((result) => result.id)).toEqual([`msg_r${pad(index)}`]);
+      });
+    },
+  );
+
+  it.each([2, 10])(
+    'a child called %i times in one answer: the last call owns the results, the live time and the current mark',
+    (n) => {
+      const calls = Array.from(
+        { length: n },
+        (_, index) => [`call_${pad(index)}`, 'ses_c'] as [string, string],
+      );
+      const store = workingStore([
+        callsRaw('msg_c', 1000, calls),
+        resultRaw('msg_r1', 'ses_c', 'first run', { created: 2000 }),
+      ]);
+      const blocks = blocksOf(store);
+      expect(blocks).toHaveLength(n);
+      expect(blocks.filter((block) => block.current === true)).toHaveLength(1);
+      expect(blocks.filter((block) => block.since !== undefined)).toHaveLength(1);
+      expect(blocks.at(-1)).toMatchObject({ current: true, status: 'working' });
+      expect(blocks.at(-1)?.since).toBeGreaterThan(0);
+      expect(blocks.at(-1)?.results).toHaveLength(1);
+      // The v0.2.0 rule for the status stays: every block naming the child shows it.
+      for (const block of blocks) expect(block.status).toBe('working');
+      for (const block of blocks.slice(0, -1)) {
+        expect(block.current).toBeUndefined();
+        expect(block.results).toBeUndefined();
+      }
+    },
+  );
+
+  it.each([2, 10])(
+    'a child resumed over %i runs, a call each: one live timer, one current block, each block its own result',
+    (n) => {
+      const messages: Json[] = [];
+      for (let run = 1; run <= n; run++) {
+        messages.push(callsRaw(`msg_c${pad(run)}`, run * 1000, [[`call_${pad(run)}`, 'ses_c']]));
+        // The last run goes on: it has no result yet.
+        if (run < n) {
+          messages.push(
+            resultRaw(`msg_r${pad(run)}`, 'ses_c', `Run ${String(run)}`, {
+              created: run * 1000 + 500,
+            }),
+          );
+        }
+      }
+      const blocks = blocksOf(workingStore(messages));
+      expect(blocks).toHaveLength(n);
+      expect(blocks.filter((block) => block.current === true)).toHaveLength(1);
+      expect(blocks.filter((block) => block.since !== undefined)).toHaveLength(1);
+      expect(blocks.at(-1)).toMatchObject({ current: true, status: 'working' });
+      blocks.slice(0, -1).forEach((block, index) => {
+        expect(block.current).toBeUndefined();
+        expect(block.since).toBeUndefined();
+        expect(block.status).toBe('working');
+        expect(block.results?.map((result) => result.id)).toEqual([`msg_r${pad(index + 1)}`]);
+      });
+    },
+  );
+
+  it('the call that ends the list is current once the child is done, and the earlier ones are not', () => {
+    const store = storeWith(
+      [DONE],
+      [
+        callsRaw('msg_c1', 1000, [['call_a', 'ses_c']]),
+        resultRaw('msg_r1', 'ses_c', 'one', { created: 1500 }),
+        callsRaw('msg_c2', 2000, [['call_b', 'ses_c']]),
+        resultRaw('msg_r2', 'ses_c', 'two', { created: 2500 }),
+      ],
+    );
+    expect(blocksOf(store).map((block) => block.current)).toEqual([undefined, true]);
+  });
+
+  it('50 results of 1 Mi characters and a usage event: the message stays under a fixed bound', () => {
+    const big = 'x'.repeat(MAX_SUBAGENT_LENGTH);
+    const store = storeWith(
+      [DONE],
+      [
+        callsRaw('msg_c', 1000, [['call_a', 'ses_c']]),
+        ...Array.from({ length: MAX_SUBAGENT_RESULTS }, (_, index) =>
+          resultRaw(`msg_r${pad(index)}`, 'ses_c', big, { created: 2000 + index }),
+        ),
+      ],
+    );
+    const posted = (): string => {
+      const message = store.messages('ses_p')[0];
+      return JSON.stringify(message && viewMessage(message, format, store));
+    };
+    const usage = (cost: number) =>
+      store.applyEvent(
+        ev('session.usage.updated', {
+          sessionID: 'ses_c',
+          cost,
+          tokens: { input: 10, output: 5, reasoning: 0, cache: { read: 0, write: 0 } },
+        }),
+      );
+    usage(0.1);
+    const first = blockOf(store);
+    const json = posted();
+    // All texts together: 1 Mi, and each older result its preview at least.
+    const bound = MAX_SUBAGENT_LENGTH + MAX_SUBAGENT_RESULTS * 2000;
+    expect(json.length).toBeLessThan(bound);
+    const results = first?.results ?? [];
+    expect(results).toHaveLength(MAX_SUBAGENT_RESULTS);
+    // The newest keeps its text whole; the older ones are cut to their preview, with the cut counted.
+    expect(results.at(-1)?.text).toHaveLength(MAX_SUBAGENT_LENGTH);
+    for (const older of results.slice(0, -1)) {
+      expect(older.text).toHaveLength(SUBAGENT_PREVIEW_LENGTH);
+      expect(older.more).toBeGreaterThan(0);
+    }
+    // A later usage event builds it again at the same size, and the newest view is not made again.
+    usage(0.2);
+    expect(posted().length).toBeLessThan(bound);
+    expect(blockOf(store)?.results?.at(-1)).toBe(results.at(-1));
+  });
+
+  it('three results of a little over half of 1 Mi characters: the newest whole, the middle one cut to what is left, the oldest to its preview', () => {
+    const half = 'y'.repeat(MAX_SUBAGENT_LENGTH / 2 + 10);
+    const store = storeWith(
+      [DONE],
+      [
+        callsRaw('msg_c', 1000, [['call_a', 'ses_c']]),
+        resultRaw('msg_r1', 'ses_c', half, { created: 2000 }),
+        resultRaw('msg_r2', 'ses_c', half, { created: 2001 }),
+        resultRaw('msg_r3', 'ses_c', half, { created: 2002 }),
+      ],
+    );
+    const lengths = blockOf(store)?.results?.map((result) => result.text.length);
+    expect(lengths).toEqual([
+      SUBAGENT_PREVIEW_LENGTH,
+      MAX_SUBAGENT_LENGTH - (MAX_SUBAGENT_LENGTH / 2 + 10),
+      MAX_SUBAGENT_LENGTH / 2 + 10,
+    ]);
+  });
+});
+
+describe('a child in a tree of depth 2', () => {
+  const grandchild: Child = { ...childOf('ses_g'), parentID: 'ses_c' };
+  const logs = {
+    ses_p: [callsRaw('msg_c', 1000, [['call_a', 'ses_c']])],
+    ses_c: [
+      callsRaw('msg_cc', 1100, [['call_g', 'ses_g']]),
+      resultRaw('msg_rg', 'ses_g', 'deep', { created: 1500 }),
+    ],
+  };
+
+  it("the block in a child's own chat shows its own child: status, Open, results", () => {
+    const store = storeWithLogs([DONE, grandchild], logs, ['ses_p', 'ses_c']);
+    expect(blockOf(store, 'msg_cc', 0, 'ses_c')).toMatchObject({
+      status: 'done',
+      open: true,
+      current: true,
+      results: [expect.objectContaining({ id: 'msg_rg', text: 'deep' })],
+    });
+    // The root's block says nothing of the grandchild's result.
+    expect(blockOf(store)?.results).toBeUndefined();
+  });
+
+  it("a grandchild whose parent is not the chat's session is no child of this call", () => {
+    const store = storeWithLogs([DONE, { ...grandchild, parentID: 'ses_p' }], logs, [
+      'ses_p',
+      'ses_c',
+    ]);
+    const block = blockOf(store, 'msg_cc', 0, 'ses_c');
+    expect(block?.open).toBeUndefined();
+    expect(block?.results).toBeUndefined();
+  });
+
+  it("the usage of a grandchild moves the root's block and the child's, and counts in both", () => {
+    const store = storeWithLogs([DONE, grandchild], logs, ['ses_p', 'ses_c']);
+    const root = store.messageVersion('ses_p', 'msg_c');
+    const child = store.messageVersion('ses_c', 'msg_cc');
+    expect(blockOf(store)?.usage).toBeUndefined();
+    store.applyEvent(
+      ev('session.usage.updated', {
+        sessionID: 'ses_g',
+        cost: 0.4,
+        tokens: { input: 10, output: 5, reasoning: 0, cache: { read: 0, write: 0 } },
+      }),
+    );
+    expect(store.messageVersion('ses_p', 'msg_c')).not.toBe(root);
+    expect(store.messageVersion('ses_c', 'msg_cc')).not.toBe(child);
+    expect(blockOf(store)?.usage?.cost).toBeCloseTo(0.4);
+    expect(blockOf(store, 'msg_cc', 0, 'ses_c')?.usage?.cost).toBeCloseTo(0.4);
   });
 });
 

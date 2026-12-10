@@ -259,7 +259,7 @@ Closed calls in each state, calls open, file links in a tool row and in text (SP
 
 ### Subagent block
 
-The block of a `subagent` call in its parent's stream (SPEC-SUB-02, FR-SUB-01, FR-SUB-02, issue 300): it takes the place of the generic tool row for a call, when the host sends the block and its texts. The host never sends the child's ID: Open names the call by its message and part, and the host reads the child from its stored tool part. The prompt and the results are outside text: the prompt is plain text, a result is drawn only through the Markdown renderer (no HTML, http(s) links only), both cut by the host after 5,000 lines or 1 MB; a result shows its first ten lines or 1,000 characters, the rest behind "Show the whole result". The state of the block is the status of its child: `starting` while the call has none yet.
+The block of a `subagent` call in its parent's stream (SPEC-SUB-02, FR-SUB-01, FR-SUB-02, issue 300): it takes the place of the generic tool row for a call, when the host sends the block and its texts. The host never sends the child's ID: Open names the call by its message and part, and the host reads the child from its stored tool part. The prompt and the results are outside text: the prompt is plain text, a result is drawn only through the Markdown renderer (no HTML, http(s) links only), both cut by the host after 5,000 lines or 1 Mi characters (the results of a block together keep to 1 Mi characters); a result shows its first ten lines or 1,000 characters, the rest behind "Show the whole result". The state of the block is the status of its child: `starting` while the call has none yet.
 
 ![The block of a subagent call in every status](ui/subagent-block.png)
 

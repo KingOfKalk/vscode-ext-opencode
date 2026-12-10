@@ -18,6 +18,7 @@ import {
   MAX_SUBAGENT_LINES,
   MAX_SUBAGENT_RESULTS,
   SUBAGENT_AGENT_LENGTH,
+  SUBAGENT_PREVIEW_LENGTH,
   SUBAGENT_TASK_LENGTH,
   type ViewSubagentBlock,
   type ViewSubagentBlockStatus,
@@ -44,14 +45,14 @@ export interface SubagentBlockSource {
   /** Every session below `id`, at any depth (`SessionStore.descendants`). */
   descendants?(id: string): { id: string }[];
   /**
-   * The results of a call and the session that holds its message (`SessionStore.subagentResults`);
-   * undefined while no open session holds the message.
+   * The results of a call, the session that holds its message, and whether the call is the newest of
+   * its child (`SessionStore.subagentResults`); undefined while no open session holds the message.
    */
   subagentResults?(
     messageID: string,
     partID: string,
     childID: string,
-  ): { parentID: string; results: SubagentResult[] } | undefined;
+  ): { parentID: string; results: SubagentResult[]; current: boolean } | undefined;
 }
 
 /** The bidi controls: they can reorder the text round a block, so they show as escapes. */
@@ -108,6 +109,19 @@ export function cutText(
   return { text: text.slice(0, end), more: rest };
 }
 
+/**
+ * A text cut like `cutText` and with its bidi controls shown as escapes. It is cut before the
+ * escapes are made, so no copy of a text longer than the cut is made, and again after them, which
+ * can make it longer.
+ */
+export function cutEscaped(text: string): { text: string; more: number } {
+  const first = cutText(text);
+  const escaped = escapeBidi(first.text);
+  if (escaped.length === first.text.length) return first;
+  const second = cutText(escaped);
+  return { text: second.text, more: first.more + second.more };
+}
+
 /** The empty answer of OpenCode (2.4.1–2.4.3, `probes-subagents-results`): no text to show. */
 const NO_TEXT = 'Subagent completed without a text response.';
 
@@ -135,19 +149,55 @@ export function resultBody(
   return body.endsWith(close) ? body.slice(0, -close.length) : body;
 }
 
-/** One result as the block shows it. */
+/** The views of the results seen so far: a delivered result never changes, so its view is made once. */
+const VIEWS = new WeakMap<SubagentResult, ViewSubagentResult>();
+
+/**
+ * One result as the block shows it, cut to `MAX_SUBAGENT_LENGTH` (a block keeps its results within
+ * that together, `viewSubagentBlock`). Made once per result: the view is shared, never changed.
+ */
 export function viewSubagentResult(result: SubagentResult): ViewSubagentResult {
+  const known = VIEWS.get(result);
+  if (known) return known;
   const body = resultBody(result.text, result.childID, result.state, result.description);
   const empty = body.trim() === '' || (result.state === 'completed' && body.trim() === NO_TEXT);
   const view: ViewSubagentResult = { id: result.id, state: result.state, text: '' };
   if (empty) view.empty = true;
   else {
-    const cut = cutText(escapeBidi(body));
+    const cut = cutEscaped(body);
     view.text = cut.text;
     if (cut.more > 0) view.more = cut.more;
   }
-  if (result.at > 0) view.at = result.at;
+  VIEWS.set(result, view);
   return view;
+}
+
+/**
+ * The results of a block, newest last, with all their text together within `MAX_SUBAGENT_LENGTH`:
+ * the newest keep their text, the older ones are cut to what is left, but to the length of the
+ * collapsed preview at least, with the lines the cut left out counted, so a block stays small
+ * whatever its child sent.
+ */
+function viewResults(results: readonly SubagentResult[]): ViewSubagentResult[] {
+  let left = MAX_SUBAGENT_LENGTH;
+  const views: ViewSubagentResult[] = [];
+  for (let index = results.length - 1; index >= 0; index--) {
+    const result = results[index];
+    if (!result) continue;
+    const view = viewSubagentResult(result);
+    if (view.text.length <= left) {
+      left -= view.text.length;
+      views.unshift(view);
+      continue;
+    }
+    const cut = cutText(view.text, MAX_SUBAGENT_LINES, Math.max(left, SUBAGENT_PREVIEW_LENGTH));
+    const more = (view.more ?? 0) + cut.more;
+    const shown: ViewSubagentResult = { ...view, text: cut.text };
+    if (more > 0) shown.more = more;
+    left = Math.max(0, left - cut.text.length);
+    views.unshift(shown);
+  }
+  return views;
 }
 
 /** The fields of a call's input the block shows: its agent, task and prompt. */
@@ -159,9 +209,11 @@ export function subagentInput(input: unknown): {
   if (!isRecord(input)) return {};
   const found: { agent?: string; task?: string; prompt?: string } = {};
   const agent = str(input.agent);
-  if (agent !== undefined && agent !== '') found.agent = cutName(agent, SUBAGENT_AGENT_LENGTH);
+  if (agent !== undefined && agent !== '')
+    found.agent = cutName(escapeBidi(agent), SUBAGENT_AGENT_LENGTH);
   const task = str(input.description);
-  if (task !== undefined && task !== '') found.task = cutName(task, SUBAGENT_TASK_LENGTH);
+  if (task !== undefined && task !== '')
+    found.task = cutName(escapeBidi(task), SUBAGENT_TASK_LENGTH);
   const prompt = str(input.prompt);
   if (prompt !== undefined) found.prompt = prompt;
   return found;
@@ -251,6 +303,9 @@ export function viewSubagentBlock(
   const deleted = childID !== undefined && record === undefined;
   const child = known && source ? viewSubagent(source, childID) : undefined;
   const results = !foreign && held ? held.results : [];
+  // Only the newest call of a child owns its run: an earlier block of a resumed child shows its own
+  // results and no live time. Without a source that knows, the block is the child's.
+  const current = held === undefined || held.current;
 
   let status: ViewSubagentBlockStatus;
   if (child) status = child.status;
@@ -264,18 +319,24 @@ export function viewSubagentBlock(
 
   const block: ViewSubagentBlock = { status };
   if (agent !== undefined) block.agent = agent;
-  else if (ownAgent !== undefined) block.agent = cutName(ownAgent, SUBAGENT_AGENT_LENGTH);
+  else if (ownAgent !== undefined)
+    block.agent = cutName(escapeBidi(ownAgent), SUBAGENT_AGENT_LENGTH);
   if (task !== undefined) block.task = task;
   if (prompt !== undefined) {
-    const cut = cutText(escapeBidi(prompt));
+    const cut = cutEscaped(prompt);
     block.prompt = cut.text;
     if (cut.more > 0) block.promptMore = cut.more;
   }
   if (known) block.open = true;
   if (deleted) block.deleted = true;
+  if (held?.current === true && !foreign) block.current = true;
   // The live duration of a run that goes on: it began at the child's busy time.
   const since = record?.time.busy;
-  if ((child?.status === 'working' || child?.status === 'waiting') && since !== undefined) {
+  if (
+    current &&
+    (child?.status === 'working' || child?.status === 'waiting') &&
+    since !== undefined
+  ) {
     block.since = since;
   }
   if (known && source) {
@@ -292,11 +353,11 @@ export function viewSubagentBlock(
     if (total.cost > 0 || sum > 0) block.usage = total;
   }
   if (part.status === 'error' && !known && part.error) {
-    block.error = cutName(part.error.message || part.error.type, SUBAGENT_TASK_LENGTH);
+    block.error = cutName(escapeBidi(part.error.message || part.error.type), SUBAGENT_TASK_LENGTH);
   }
   if (results.length > 0) {
     const shown = results.slice(-MAX_SUBAGENT_RESULTS);
-    block.results = shown.map((result) => viewSubagentResult(result));
+    block.results = viewResults(shown);
     if (results.length > shown.length) block.omitted = results.length - shown.length;
   }
   return block;

@@ -643,6 +643,9 @@ export function checkWebviewMessage(raw: unknown, sender: SenderContext): Checke
         // The call of a subagent block goes with its Open only (SPEC-SUB-02, issue 300).
         const call = message.call !== undefined;
         if (
+          // These two actions are of one call or one card: without it there is nothing to do.
+          (action.arg === 'call' && !call) ||
+          (action.arg === 'card' && !card) ||
           (call && action.arg !== 'call') ||
           (change && action.arg !== 'change' && action !== WEBVIEW_ACTIONS.openFile) ||
           (turn && action.arg !== 'turn') ||

@@ -838,5 +838,6 @@
   "{0} older results are not shown.": "{0} older results are not shown.",
   "Used by this subagent and its subagents": "Used by this subagent and its subagents",
   "Subagent {0}: {1}": "Subagent {0}: {1}",
+  "Subagent: {0}": "Subagent: {0}",
   "This call has no subagent chat to open.": "This call has no subagent chat to open."
 }

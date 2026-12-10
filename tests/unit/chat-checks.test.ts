@@ -143,8 +143,12 @@ describe('untrusted sender (overview §3.4)', () => {
         reason: 'command-not-allowed',
       });
     }
-    for (const { command } of Object.values(WEBVIEW_ACTIONS)) {
-      expect(check({ type: 'command', sessionID: 'ses_a', command }).ok, command).toBe(true);
+    for (const action of Object.values(WEBVIEW_ACTIONS)) {
+      // The actions of one call or one card are no commands without it (the rule below).
+      const arg = 'arg' in action ? action.arg : undefined;
+      const ok = arg !== 'call' && arg !== 'card';
+      const { command } = action;
+      expect(check({ type: 'command', sessionID: 'ses_a', command }).ok, command).toBe(ok);
     }
   });
 
@@ -634,6 +638,8 @@ describe('untrusted sender (overview §3.4)', () => {
       },
     });
     expect(open({ card: 'frm_1' })).toMatchObject({ ok: true });
+    // The link without a card is no command either.
+    expect(open({})).toEqual({ ok: false, reason: 'argument-not-allowed' });
     // Another tree's card, an unknown one, a session ID, and no way to tell.
     for (const card of ['per_b', 'frm_9', 'ses_b', 'ses_a']) {
       expect(open({ card }), card).toEqual({ ok: false, reason: 'unknown-request' });
@@ -713,6 +719,8 @@ describe('untrusted sender (overview §3.4)', () => {
         call,
       },
     });
+    // Open without a call is no command: there is nothing to open.
+    expect(open({})).toEqual({ ok: false, reason: 'argument-not-allowed' });
     // A call the history does not have, and a sender that cannot tell.
     expect(open({ call: { message: 'msg_1', part: 'call_2' } })).toEqual({
       ok: false,

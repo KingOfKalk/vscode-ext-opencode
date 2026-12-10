@@ -16,6 +16,7 @@
 import { useEffect, useState } from 'preact/hooks';
 import {
   type ChatStrings,
+  SUBAGENT_PREVIEW_LENGTH,
   SUBAGENT_PREVIEW_LINES,
   type SubagentBlockStrings,
   type ViewSession,
@@ -109,9 +110,6 @@ const ICONS: Record<ViewSubagentBlockStatus, string> = {
 /** The status of a result: how its child ended. */
 const RESULT_STATUS = { completed: 'done', error: 'failed', cancelled: 'cancelled' } as const;
 
-/** A collapsed result shows at most this many characters, whatever the length of its lines. */
-const PREVIEW_CHARS = 1_000;
-
 /** The words of a status: "Starting..." before there is a child, else the status of the call's row. */
 export function blockStatusText(
   status: ViewSubagentBlockStatus,
@@ -127,16 +125,22 @@ export function endedText(
   strings: ChatStrings,
   texts: SubagentBlockStrings,
 ): string {
-  return format(texts.ended, block.agent ?? '', blockStatusText(block.status, strings, texts));
+  const status = blockStatusText(block.status, strings, texts);
+  return block.agent === undefined
+    ? format(texts.endedUnnamed, status)
+    : format(texts.ended, block.agent, status);
 }
 
 /** Whether a status is an end: the child works no more. */
 export const hasEnded = (status: ViewSubagentBlockStatus): boolean =>
   status !== 'starting' && status !== 'working' && status !== 'waiting';
 
+/** A non-blank character, searched from `lastIndex` on. */
+const NOT_BLANK = /\S/g;
+
 /**
  * The text of a result as far as it is shown collapsed: its first `SUBAGENT_PREVIEW_LINES` lines,
- * and at most `PREVIEW_CHARS` characters; `cut` says whether there is more.
+ * and at most `SUBAGENT_PREVIEW_LENGTH` characters; `cut` says whether there is more.
  */
 export function preview(text: string): { text: string; cut: boolean } {
   let end = text.length;
@@ -147,9 +151,11 @@ export function preview(text: string): { text: string; cut: boolean } {
     if (line === SUBAGENT_PREVIEW_LINES - 1) end = next;
     position = next + 1;
   }
-  let cut = end < text.length && text.slice(end).trim() !== '';
-  if (end > PREVIEW_CHARS) {
-    end = PREVIEW_CHARS;
+  // Whether anything but white space follows, found without a copy of the rest.
+  NOT_BLANK.lastIndex = end;
+  let cut = end < text.length && NOT_BLANK.test(text);
+  if (end > SUBAGENT_PREVIEW_LENGTH) {
+    end = SUBAGENT_PREVIEW_LENGTH;
     const last = text.charCodeAt(end - 1);
     if (last >= 0xd800 && last <= 0xdbff) end--;
     cut = true;
@@ -327,7 +333,9 @@ export function SubagentBlock({
           {...elementProps('chat.subagent-open')}
           class="oc-link-button oc-subagent-open"
           type="button"
-          title={block.deleted === true ? texts.deleted : openTitle}
+          title={
+            block.deleted === true ? texts.deleted : block.open === true ? openTitle : undefined
+          }
           aria-label={agent === undefined ? texts.open : `${texts.open}: ${agent}`}
           aria-disabled={block.open === true ? undefined : 'true'}
           onClick={block.open === true ? open : undefined}

@@ -34,7 +34,7 @@ import {
   type ToolPart,
 } from './model';
 import { reduce } from './reduce';
-import { resultsOfCall } from './subagentResults';
+import { isNewestCall, resultsOfCall } from './subagentResults';
 import { type DisplayStatus, displayStatus, WAITING_STATUSES } from './status';
 import {
   type Asker,
@@ -294,19 +294,22 @@ export class SessionStore {
   /**
    * The results of the `subagent` call `partID` of message `messageID` that started `childID`, and
    * the session whose message it is (SPEC-SUB-02, issue 300): the session that holds the message in its
-   * log, found by the message's ID. Undefined while no open session has the message. The log of a
+   * log, found by the message's ID. `current` says whether the call is the newest of its child, the
+   * one that owns its live run and its newest results. Undefined while no open session has the message. The log of a
    * session is kept only while it has an open chat editor.
    */
   subagentResults(
     messageID: string,
     partID: string,
     childID: string,
-  ): { parentID: string; results: SubagentResult[] } | undefined {
+  ): { parentID: string; results: SubagentResult[]; current: boolean } | undefined {
     for (const [sessionID, log] of this.state.messages) {
       if (!log.get(messageID)) continue;
+      const messages = log.list();
       return {
         parentID: sessionID,
-        results: resultsOfCall(log.list(), messageID, partID, childID),
+        results: resultsOfCall(messages, messageID, partID, childID),
+        current: isNewestCall(messages, messageID, partID, childID),
       };
     }
     return undefined;

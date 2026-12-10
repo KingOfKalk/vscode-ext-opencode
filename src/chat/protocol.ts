@@ -274,11 +274,16 @@ export const PROTOCOL = 5;
 
 /**
  * The prompt and the text of a result of a subagent block reach the page cut after this many
- * lines or this many characters (UTF-16 units, 1 MB), whichever comes first, with "N more lines"
- * (SPEC-SUB-02, issue 300): a result of 1 MB or 1,000,000 lines does not make the page draw them all.
+ * lines or this many characters (UTF-16 units, 1 Mi), whichever comes first, with "N more lines"
+ * (SPEC-SUB-02, issue 300): a result of 1 Mi characters or 1,000,000 lines does not make the page draw
+ * them all. All the results of one block together stay within `MAX_SUBAGENT_LENGTH` too: the older
+ * ones are cut to what the newer leave, but to `SUBAGENT_PREVIEW_LENGTH` at least.
  */
 export const MAX_SUBAGENT_LINES = 5000;
 export const MAX_SUBAGENT_LENGTH = 1_048_576;
+
+/** A collapsed result shows this many characters at most (and `SUBAGENT_PREVIEW_LINES` lines). */
+export const SUBAGENT_PREVIEW_LENGTH = 1000;
 
 /** A block holds this many results at most (the latest ones); the older are counted (`omitted`). */
 export const MAX_SUBAGENT_RESULTS = 50;
@@ -556,6 +561,8 @@ export interface SubagentBlockStrings {
   usage: string;
   /** "Subagent {0}: {1}": the polite announcement of an end, {0} the agent, {1} the status. */
   ended: string;
+  /** "Subagent: {0}": the same for a call without an agent name, {0} the status. */
+  endedUnnamed: string;
 }
 
 /**
@@ -1952,8 +1959,6 @@ export interface ViewSubagentResult {
   more?: number;
   /** The child ended without a text response: the block says "No result text". */
   empty?: true;
-  /** When the message came (epoch ms); never set means unknown. */
-  at?: number;
 }
 
 /**
@@ -1984,6 +1989,12 @@ export interface ViewSubagentBlock {
    * live duration; the finished duration is `ViewTool.duration`.
    */
   since?: number;
+  /**
+   * The block owns the child's newest results: no later call names the child. Only this block of a
+   * resumed child has the live time (`since`) and is announced when it ends; the earlier blocks show
+   * their own results and the finished duration.
+   */
+  current?: true;
   /** The usage of the child's tree (`treeUsage`, SPEC-CHAT-14), once it is above 0. */
   usage?: ViewUsagePart;
   /** The call failed without a child (an unknown agent, a bad input): its message, cut. */
