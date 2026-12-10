@@ -412,6 +412,18 @@ export const EXPECTED_ICONS: Record<string, string[]> = {
     'chat.tool-status-icon',
     'chat.unattended-icon',
   ],
+  // A subagent's chat editor (SPEC-SUB-06, issue 299): the toolbar's controls, Stop while it works,
+  // a request to answer; the `+` is inert while it works and active while it is idle.
+  'subagent-chat': [
+    'chat.approval-icon',
+    'chat.context-add-icon',
+    'chat.grants-icon',
+    'chat.permission-icon',
+    'chat.review-icon',
+    'chat.session-actions-icon',
+    'chat.status-icon',
+    'chat.stop-icon',
+  ],
   // The input bar foundation (#164): the toolbar's approval mode, the icons of the popup's entries.
   completion: [
     'chat.approval-chevron-icon',

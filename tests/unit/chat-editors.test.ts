@@ -3770,6 +3770,158 @@ describe('ChatEditors', () => {
     });
   });
 
+  describe("a subagent's chat editor (SPEC-SUB-06, FR-SUB-02, -03, #299)", () => {
+    /** ses_a > ses_c > ses_g, ses_b a main session of another tree, ses_x its subagent. */
+    beforeEach(() => {
+      store.applyEvent(
+        ev('session.created', {
+          sessionID: 'ses_c',
+          parentID: 'ses_a',
+          title: 'Look around',
+          agent: 'explore',
+        }),
+      );
+      store.applyEvent(
+        ev('session.created', { sessionID: 'ses_g', parentID: 'ses_c', title: 'Deeper' }),
+      );
+      store.applyEvent(
+        ev('session.created', { sessionID: 'ses_x', parentID: 'ses_b', title: 'Other tree' }),
+      );
+    });
+    const open = (args: unknown) => mock.commands.get(COMMANDS.subagentOpen)?.(args);
+    const warnings = () =>
+      mock.notifications.filter((each) => each.kind === 'warning').map((each) => each.message);
+
+    it('opens a direct subagent and a deeper one of the session it names, focusing the input box', async () => {
+      expect(await open({ sessionID: 'ses_a', childID: 'ses_c' })).toBe(true);
+      expect(mock.panels).toHaveLength(1);
+      expect(editors.sessionIDs).toEqual(['ses_c']);
+      expect(await open({ sessionID: 'ses_a', childID: 'ses_g' })).toBe(true);
+      expect(editors.sessionIDs).toEqual(['ses_c', 'ses_g']);
+      // Again: the open chat editor comes to the front, no second one.
+      expect(await open({ sessionID: 'ses_c', childID: 'ses_g' })).toBe(true);
+      expect(mock.panels).toHaveLength(2);
+      expect(warnings()).toEqual([]);
+    });
+
+    it('refuses an ID of another tree, an unknown ID, a main session, the session itself and anything that is no ID', async () => {
+      const refusals: unknown[] = [
+        { sessionID: 'ses_a', childID: 'ses_x' },
+        { sessionID: 'ses_b', childID: 'ses_c' },
+        { sessionID: 'ses_a', childID: 'ses_unknown' },
+        { sessionID: 'ses_unknown', childID: 'ses_c' },
+        { sessionID: 'ses_c', childID: 'ses_a' },
+        { sessionID: 'ses_a', childID: 'ses_b' },
+        { sessionID: 'ses_a', childID: 'ses_a' },
+        { sessionID: 'ses_c', childID: 'ses_c' },
+        { sessionID: 'ses_g', childID: 'ses_c' },
+        { sessionID: 'ses_a', childID: '' },
+        { sessionID: '', childID: '' },
+        { sessionID: 'ses_a' },
+        { childID: 'ses_c' },
+        { sessionID: 1, childID: 'ses_c' },
+        { sessionID: 'ses_a', childID: ['ses_c'] },
+        { sessionID: 'ses_a', childID: { id: 'ses_c' } },
+        'ses_c',
+        ['ses_a', 'ses_c'],
+        undefined,
+        null,
+        42,
+      ];
+      for (const args of refusals) expect(await open(args), JSON.stringify(args)).toBe(false);
+      expect(mock.panels).toHaveLength(0);
+      expect(warnings()).toEqual(
+        refusals.map(() => 'This subagent session is not part of this chat.'),
+      );
+      // The refused IDs are never logged.
+      expect(JSON.stringify(debug.mock.calls)).not.toContain('ses_');
+    });
+
+    it('a deleted subagent is no longer opened', async () => {
+      store.applyEvent(ev('session.deleted', { sessionID: 'ses_c' }));
+      expect(await open({ sessionID: 'ses_a', childID: 'ses_c' })).toBe(false);
+      expect(mock.panels).toHaveLength(0);
+    });
+
+    it('is restored after a reload like any chat editor, with its header', async () => {
+      const restored = await mock.restorePanel('opencode.chat', {
+        protocol: PROTOCOL,
+        sessionID: 'ses_g',
+        draft: 'half a thought',
+        contextItems: [],
+      });
+      restored.receive({ type: 'ready' });
+      expect(inits(restored)[0]?.session).toMatchObject({
+        id: 'ses_g',
+        parent: { agent: 'Deeper', chain: ['Fix the build', 'Look around'] },
+      });
+    });
+
+    it('the header names the subagent and its parent; a main session has none', async () => {
+      await open({ sessionID: 'ses_a', childID: 'ses_c' });
+      await openers.open('ses_a');
+      panel(0).receive({ type: 'ready' });
+      panel(1).receive({ type: 'ready' });
+      expect(inits(panel(0))[0]?.session.parent).toEqual({
+        agent: 'explore',
+        chain: ['Fix the build'],
+      });
+      expect(inits(panel(1))[0]?.session).not.toHaveProperty('parent');
+      expect(inits(panel(0))[0]?.strings.subagent?.of).toBe('Subagent {0} of');
+    });
+
+    it('a rename of the parent, and its deletion, reach the open chat editor of the subagent', async () => {
+      await open({ sessionID: 'ses_a', childID: 'ses_g' });
+      panel(0).receive({ type: 'ready' });
+      const parentOf = () => patches(panel(0)).at(-1)?.session?.parent;
+      store.applyEvent(ev('session.renamed', { sessionID: 'ses_a', title: 'Renamed' }));
+      vi.advanceTimersByTime(PATCH_INTERVAL_MS);
+      expect(parentOf()).toEqual({ agent: 'Deeper', chain: ['Renamed', 'Look around'] });
+      store.applyEvent(ev('session.deleted', { sessionID: 'ses_c' }));
+      vi.advanceTimersByTime(PATCH_INTERVAL_MS);
+      expect(parentOf()).toEqual({ agent: 'Deeper', chain: [], deleted: true });
+    });
+
+    describe('the parent link (opencode.session.openParent)', () => {
+      const openParent = (id?: unknown) => mock.commands.get(COMMANDS.sessionOpenParent)?.(id);
+
+      it('opens the chat editor of the parent from the store, with the webview posting the action', async () => {
+        await open({ sessionID: 'ses_a', childID: 'ses_c' });
+        panel(0).receive({ type: 'ready' });
+        panel(0).receive({
+          type: 'command',
+          command: COMMANDS.sessionOpenParent,
+          sessionID: 'ses_c',
+        });
+        await settle();
+        expect(mock.executed).toContainEqual([COMMANDS.sessionOpenParent, 'ses_c']);
+        expect(await openParent('ses_c')).toBe(true);
+        expect(editors.sessionIDs).toEqual(['ses_c', 'ses_a']);
+        // The parent of the parent: from the second chat editor to a third.
+        await open({ sessionID: 'ses_a', childID: 'ses_g' });
+        expect(await openParent('ses_g')).toBe(true);
+        expect(editors.sessionIDs).toEqual(['ses_c', 'ses_a', 'ses_g']);
+      });
+
+      it('says so for a main session, for a chat editor that is not open and for a parent that is gone', async () => {
+        await openers.open('ses_a');
+        expect(await openParent('ses_a')).toBe(false);
+        expect(mock.notifications.map((each) => each.message)).toEqual([
+          'This session is not a subagent.',
+        ]);
+        mock.notifications.length = 0;
+        expect(await openParent('ses_c')).toBe(false);
+        expect(await openParent('ses_unknown')).toBe(false);
+        expect(mock.notifications).toEqual([]);
+        await open({ sessionID: 'ses_a', childID: 'ses_c' });
+        store.applyEvent(ev('session.deleted', { sessionID: 'ses_a' }));
+        expect(await openParent('ses_c')).toBe(false);
+        expect(warnings()).toEqual(['The main session of this subagent was deleted.']);
+        expect(editors.sessionIDs).toEqual(['ses_a', 'ses_c']);
+      });
+    });
+  });
+
   describe('the usage over the session tree is live (SPEC-CHAT-14, FR-CHAT-08, #302)', () => {
     const usage = (id: string, cost: number, input: number) =>
       store.applyEvent(

@@ -12,7 +12,7 @@ import { AgentPicker, ModelPicker } from '../pickers';
 import { UsageIndicator } from '../metrics';
 import { AddContextButton, ContextChips } from './chips';
 import { GrantsButton } from '../grants';
-import type { ChatState, WebviewApi } from '../state';
+import { type ChatState, subagentLocked, type WebviewApi } from '../state';
 import type { CompletionSource } from './completion';
 import { mentionSource } from './mentions';
 import { SlashButton, slashSource } from './slash';
@@ -77,13 +77,24 @@ export const inputSlots: SlotsFactory = ({ state, session, strings, api, input }
   toolbar: {
     // SPEC-CHAT-09: the Quick Pick of what to add, for a known session.
     context: session?.presence === 'known' && strings.context && (
-      <AddContextButton state={state} api={api} strings={strings.context} />
+      <AddContextButton
+        state={state}
+        api={api}
+        strings={strings.context}
+        locked={subagentLocked(session)}
+      />
     ),
     // SPEC-CHAT-08: the `/` of the slash commands, for a known session of a host that has them.
     commands: session?.presence === 'known' &&
       strings.slash &&
       state.commands.value !== undefined && (
-        <SlashButton state={state} api={api} input={input} strings={strings.slash} />
+        <SlashButton
+          state={state}
+          api={api}
+          input={input}
+          strings={strings.slash}
+          locked={subagentLocked(session)}
+        />
       ),
     // SPEC-CFG-07: the agent and the model of a known session (each only with the host's strings).
     agent: session?.presence === 'known' && (

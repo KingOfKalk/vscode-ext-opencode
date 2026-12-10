@@ -376,6 +376,16 @@
         "command": "opencode.slashCommands.resetAllowed",
         "title": "%command.slashCommands.resetAllowed.title%",
         "category": "OpenCode"
+      },
+      {
+        "command": "opencode.subagent.open",
+        "title": "%command.subagent.open.title%",
+        "category": "OpenCode"
+      },
+      {
+        "command": "opencode.session.openParent",
+        "title": "%command.session.openParent.title%",
+        "category": "OpenCode"
       }
     ],
     "keybindings": [
@@ -755,6 +765,14 @@
         },
         {
           "command": "opencode.chat.slashCommands",
+          "when": "activeWebviewPanelId == 'opencode.chat'"
+        },
+        {
+          "command": "opencode.subagent.open",
+          "when": "false"
+        },
+        {
+          "command": "opencode.session.openParent",
           "when": "activeWebviewPanelId == 'opencode.chat'"
         }
       ],

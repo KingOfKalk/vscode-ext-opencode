@@ -1939,3 +1939,49 @@ export const TASK_RESULT: Step[] = [
     }),
   ),
 ];
+
+/**
+ * A subagent's chat editor (SPEC-SUB-06, #299): "Subagent explore of Fix the failing build › … ›
+ * Read the config" under the title (a subagent three levels down: the chain keeps the first name and
+ * the last two), the text box read-only while it works, Queue and `+` and `/` inert, Stop, its
+ * permission request to answer, and the mode pickers.
+ */
+export const SUBAGENT: Step[] = [
+  send(
+    'a subagent three levels down that works, its input locked, a permission request to answer',
+    init({
+      session: session({
+        ...WORKING,
+        title: 'Find where the config is loaded',
+        agent: 'explore',
+        approval: 'asConfigured',
+        review: 'perTask',
+        parent: {
+          agent: 'explore',
+          chain: ['Fix the failing build', 'Check the build scripts', 'Read the config'],
+          more: true,
+        },
+        pending: [readCard(1)],
+      }),
+      messages: [
+        user('msg_1', 'Find where the config is loaded'),
+        assistant('msg_2', [text('Looking at the loader.', 'streaming')], { streaming: true }),
+      ],
+    }),
+  ),
+];
+
+/** The header of a subagent whose main session was deleted: "(deleted)" instead of the link. */
+export const SUBAGENT_ORPHAN: Step[] = [
+  send(
+    'an idle subagent whose parent is deleted',
+    init({
+      session: session({
+        ...DONE,
+        title: 'Find where the config is loaded',
+        agent: 'explore',
+        parent: { agent: 'explore', chain: [], deleted: true },
+      }),
+    }),
+  ),
+];
