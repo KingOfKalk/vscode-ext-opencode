@@ -42,9 +42,11 @@ import {
   type ViewUnlistedChange,
 } from '../chat/protocol';
 import { plural } from '../plural';
+import { exact } from '../webview/format';
 import type { ReviewMode } from '../permissions/modes';
 import { type HistoryTurn, type Message, type SessionRecord, turnsOf } from '../store/model';
 import {
+  type CommittedRevert,
   type Flag,
   type IndexedTurn,
   isBefore,
@@ -54,10 +56,12 @@ import {
 } from '../store/state';
 import type { Change, TaskLookup, TurnChanges } from './manager';
 import {
-  MAX_AGAIN_PATHS,
+  joinAgain,
   MAX_REVIEW_TASKS,
+  normalAgain,
   type ReviewState,
   reviewOf,
+  sameAgain,
   type StoredReview,
   type StoredTask,
   type TaskPatch,
@@ -410,19 +414,7 @@ export class TaskResults implements TaskLookup {
     // them (P4), so their paths are rows of their own.
     // A path the range lists among them changed again after the task (#286, P13): no range can end
     // at such a turn, so the row is marked and Accept asks first.
-    const unlisted = new Set<string>();
-    const later = new Set<string>();
-    let laterUnknown = false;
-    for (const turn of turns.slice(turns.indexOf(last) + 1)) {
-      if (turn.synthetic !== true) continue;
-      if (turn.more > 0) laterUnknown = true;
-      for (const path of turn.paths) {
-        // Bounded (review 1, M1): past the cap, every listed path counts as changed again.
-        if (later.size < MAX_INDEXED_PATHS) later.add(path);
-        else if (!later.has(path)) laterUnknown = true;
-        if (unlisted.size < MAX_VIEW_CHANGES) unlisted.add(path);
-      }
-    }
+    const { unlisted, later, laterUnknown } = laterAfter(turns.slice(turns.indexOf(last) + 1));
     const at = this.now();
     const named = turns.some((turn) => turn.paths.size > 0 || turn.more > 0);
     const task: LiveTask = { from: first.id, at, unlisted };
@@ -435,7 +427,8 @@ export class TaskResults implements TaskLookup {
     this.keepLive(rootID, task);
     // Written in both modes. `again` (#286, review 1, I1): what changed again, so that a reload or
     // another window still marks the rows and asks; past `MAX_AGAIN_PATHS` paths, `true`.
-    const patch: TaskPatch = { at };
+    // `mergeAgain` (#295): another window that saw the same task end joins its paths with these.
+    const patch: Exclude<TaskPatch, null> = { at, mergeAgain: true };
     if (to !== undefined) patch.to = to;
     if (!named) patch.done = true;
     const again = againRecord(task);
@@ -535,19 +528,22 @@ export class TaskResults implements TaskLookup {
     return this.againOf(sessionID, { from: turn, ...(to === undefined ? {} : { to }) });
   }
 
-  /** What changed again after the task `{from, to}`: its live task, else its record. */
+  /**
+   * What changed again after the task `{from, to}`: what its live task says or what its record
+   * says (#295: both; the record of another window may know more, and the other way round).
+   */
   private againOf(
     sessionID: string,
     task: { from: string; to?: string },
   ): (path: string) => boolean {
     const live = this.live.get(sessionID)?.get(task.from);
-    if (live && live.to === task.to) return laterOf(live);
+    const seen = live && live.to === task.to ? laterOf(live) : () => false;
     const stored = this.reviewOf(sessionID).tasks[task.from];
-    if (!stored || stored.to !== task.to || stored.again === undefined) return () => false;
+    if (!stored || stored.to !== task.to || stored.again === undefined) return seen;
     const again = stored.again;
     if (again === true) return () => true;
     const paths = new Set(again);
-    return (path) => paths.has(path);
+    return (path) => paths.has(path) || seen(path);
   }
 
   /**
@@ -562,15 +558,23 @@ export class TaskResults implements TaskLookup {
     if (this.deps.review.running?.(sessionID, turn) === true) return 'accept';
     const change = await this.changedAgainFor(sessionID, turn, path);
     if (!change) return 'accept';
+    if (change === 'unknown') {
+      // #295: a later change may be there and the list cannot be read: nothing is accepted. Accept
+      // would fail on the same read anyway; this keeps it from passing on a transient one.
+      this.deps.info?.(t('The changes of this file could not be read. Try again.'));
+      return 'cancel';
+    }
     if (!choose) return 'cancel';
     const name = path.slice(path.lastIndexOf('/') + 1);
     const openDiff = t('Open diff');
     const anyway = t('Accept anyway');
     // Open diff only where the diff editor has both sides (review 1, M3): the whole read knows
     // `noBefore`; the compact list does not.
-    const whole = (await this.deps.review.wholeChanges(sessionID, turn))?.find(
-      (one) => one.path === path,
-    );
+    // A row known to be binary or truncated has no diff to open: no whole read for it (#295).
+    const whole =
+      change.binary || change.truncated || change.noBefore === true
+        ? undefined
+        : (await this.deps.review.wholeChanges(sessionID, turn))?.find((one) => one.path === path);
     const diffs = [change, whole].every(
       (one) => one === undefined || (!one.binary && one.noBefore !== true && !one.truncated),
     );
@@ -608,7 +612,7 @@ export class TaskResults implements TaskLookup {
     sessionID: string,
     turn: string,
     path: string,
-  ): Promise<Change | undefined> {
+  ): Promise<Change | 'unknown' | undefined> {
     const { turn: first, to } = splitRange(turn);
     const tasks = this.tasksOf(sessionID).filter((task) => {
       if (!this.againOf(sessionID, task)(path)) return false;
@@ -618,10 +622,35 @@ export class TaskResults implements TaskLookup {
       if (isBefore(first, task.from) || isBefore(task.to ?? task.from, first)) return false;
       return this.deps.review.resolvesTask(sessionID, rangeKey(task.from, task.to), turn, path);
     });
-    if (tasks.length === 0) return undefined;
+    if (tasks.length === 0 && !this.pendingAgain(sessionID, turn, path)) return undefined;
     if (this.deps.review.statesOf(sessionID, turn)(path) !== 'unreviewed') return undefined;
     const list = await this.deps.review.listed(sessionID, turn);
-    return list?.find((change) => change.path === path);
+    // #295: the path is marked but its list cannot be read now: unknown, never "no change".
+    return list === undefined ? 'unknown' : list.find((change) => change.path === path);
+  }
+
+  /**
+   * Whether a task end that waits for the names of its turns (#295; no record yet, so no mark)
+   * has a turn after the user turn `turn` that may have changed `path` again: a result turn or an
+   * unnamed one of its window that names it or changed more than the index keeps. Over-asks, never
+   * under: a user turn's row inside such a window asks without knowing the rest of its task.
+   */
+  private pendingAgain(sessionID: string, turn: string, path: string): boolean {
+    const windows = this.pending.get(sessionID);
+    if (!windows || windows.length === 0) return false;
+    const turns = this.deps.store.reviewTurns(sessionID);
+    const index = turns.findIndex((one) => one.id === turn);
+    const user = turns[index];
+    if (!user || user.synthetic === true) return false;
+    const inside = windows.filter((window) => user.at >= window.lo && user.at <= window.hi);
+    return turns
+      .slice(index + 1)
+      .some(
+        (one) =>
+          (one.synthetic === true || isUnnamed(one.id)) &&
+          inside.some((window) => one.at >= window.lo && one.at <= window.hi) &&
+          (one.more > 0 || one.paths.has(path)),
+      );
   }
 
   /**
@@ -767,8 +796,9 @@ export class TaskResults implements TaskLookup {
     if (skipped.length > 0) {
       const { t } = this.deps;
       const language = this.deps.language ?? 'en';
-      // Formatted like the note's count (review 1, nit): 1,000 in English, 1.000 in German.
-      const count = skipped.length.toLocaleString(language);
+      // Formatted like the note's count (review 1, nit): 1,000 in English, 1.000 in German; a
+      // language `Intl` rejects gives the number as the default language writes it (#295).
+      const count = exact(skipped.length, language);
       this.deps.info?.(
         plural(
           skipped.length,
@@ -1064,7 +1094,7 @@ export class TaskResults implements TaskLookup {
 
   private storeChanged(change: StoreChange): void {
     if (this.disposed) return;
-    for (const commit of change.committed) this.committed(commit.sessionID, commit.to);
+    for (const commit of change.committed) this.committed(commit);
     if (change.reset) {
       this.later(...this.roots());
       return;
@@ -1092,8 +1122,10 @@ export class TaskResults implements TaskLookup {
    * boundary becomes its `to`, or it has none left after `from`; the turns a subagent's result
    * started after it are gone with the commit.
    */
-  private committed(sessionID: string, to: string): void {
+  private committed(commit: CommittedRevert): void {
+    const { sessionID, to } = commit;
     const patches = new Map<string, TaskPatch>();
+    const touched: string[] = [];
     const live = this.live.get(sessionID);
     const users = this.deps.store
       .reviewTurns(sessionID)
@@ -1105,7 +1137,21 @@ export class TaskResults implements TaskLookup {
         this.seen.delete(`${sessionID}\u0000${rangeKey(task.from, task.to)}`);
         continue;
       }
-      if (task.to === undefined || isBefore(task.to, to)) continue;
+      if (task.to === undefined || isBefore(task.to, to)) {
+        // The boundary is after the task's last user turn, so it may cut the result turns after it.
+        const lastUser = task.to ?? task.from;
+        const shrunk = this.shrinkLater(sessionID, task, {
+          // No user turn of the index between the task's last one and the boundary: the commit cut
+          // this task's result turns, if any (IDs ascend), not those of an earlier task only.
+          cut: !users.some((turn) => isBefore(lastUser, turn.id)),
+          // The boundary is a step of that user turn: every later turn is gone, whatever the index.
+          all: commit.known === true && commit.holder === lastUser,
+        });
+        if (shrunk === undefined) continue;
+        touched.push(rangeKey(task.from, task.to));
+        if (shrunk !== null) patches.set(task.from, shrunk);
+        continue;
+      }
       // Its rows' key changes with its `to`: the rows seen under the old one go (review 2).
       this.seen.delete(`${sessionID}\u0000${rangeKey(task.from, task.to)}`);
       const last = users.filter((turn) => isBefore(task.from, turn.id)).at(-1)?.id;
@@ -1121,9 +1167,86 @@ export class TaskResults implements TaskLookup {
         live?.set(task.from, kept);
       }
     }
-    if (patches.size === 0) return;
-    void this.deps.states.setTasks(sessionID, patches).catch(() => undefined);
+    for (const key of touched) this.emit(sessionID, key);
+    if (patches.size === 0 && touched.length === 0) return;
+    if (patches.size > 0) {
+      void this.deps.states.setTasks(sessionID, patches).catch(() => undefined);
+    }
     this.later(sessionID);
+  }
+
+  /**
+   * A commit after the task's last user turn (#295): the result turns after it that the commit
+   * took away no longer mark paths. Over-mark, never under-mark:
+   * - This window's own task (`later`, `laterUnknown`, `unlisted`, from its index) shrinks to what
+   *   the turns left in the index name, unless an unnamed turn comes after the last user turn (its
+   *   place is not known) or the index has no such user turn.
+   * - The record's `again` (another window may know more than this index) is written only where
+   *   it is proven: every later turn is gone (`all`: the boundary is a step of the last user
+   *   turn), or the commit cut this task (`cut`) and the index has had no gap since its last user
+   *   turn (`IndexedTurn.gapAfter`: a resync). Then it shrinks to what the turns left name (a
+   *   `true` is computed again); with `again: []` for none. Otherwise the record stays.
+   * Undefined if nothing changed; else null (this window's task changed, the record did not) or
+   * the record to write.
+   */
+  private shrinkLater(
+    sessionID: string,
+    task: TaskRecord,
+    commit: { cut: boolean; all: boolean },
+  ): Exclude<TaskPatch, null> | null | undefined {
+    const turns = this.deps.store.reviewTurns(sessionID);
+    const at = turns.findIndex((turn) => turn.id === (task.to ?? task.from));
+    if (at < 0) return undefined;
+    // A turn whose user message the index did not see may be one of the task's result turns.
+    if (turns.slice(at + 1).some((turn) => isUnnamed(turn.id))) return undefined;
+    // The result turns right after the last user turn, up to the next turn that is not one.
+    let after = turns.slice(at + 1);
+    const end = after.findIndex((turn) => turn.synthetic !== true);
+    if (end >= 0) after = after.slice(0, end);
+    const left = laterAfter(after);
+    let touched = false;
+    const live = this.live.get(sessionID);
+    const seen = live?.get(task.from);
+    const mine = seen !== undefined && seen.to === task.to ? seen : undefined;
+    if (mine !== undefined) {
+      // `left` covers every result turn up to the next user turn, also one that ended after the
+      // task's end: it can over-show unlisted rows of such a result, never under-mark.
+      const kept: LiveTask = { from: mine.from, at: mine.at, unlisted: left.unlisted };
+      const later = new Set([...(mine.later ?? [])].filter((path) => left.later.has(path)));
+      if (later.size > 0) kept.later = later;
+      if (mine.laterUnknown === true && left.laterUnknown) kept.laterUnknown = true;
+      if (mine.to !== undefined) kept.to = mine.to;
+      if (mine.done) kept.done = true;
+      touched =
+        !sameSet(kept.unlisted, mine.unlisted) ||
+        later.size !== (mine.later?.size ?? 0) ||
+        kept.laterUnknown !== mine.laterUnknown;
+      if (touched) live?.set(task.from, kept);
+    }
+    const proven = commit.all || (commit.cut && turns[at]?.gapAfter !== true);
+    const stored = this.reviewOf(sessionID).tasks[task.from];
+    const was = stored !== undefined && stored.to === task.to ? stored.again : undefined;
+    // What this window and the record know now, before the commit.
+    const known = joinAgain(was, mine === undefined ? undefined : againRecord(mine));
+    if (!proven || known === undefined) return touched ? null : undefined;
+    // `true` is computed again from the turns left; a list keeps what they still name (it stays
+    // as it is if one of them changed more than the index keeps).
+    const next = commit.all
+      ? undefined
+      : known === true
+        ? left.laterUnknown
+          ? true
+          : normalAgain(left.later)
+        : left.laterUnknown
+          ? known
+          : normalAgain(known.filter((path) => left.later.has(path)));
+    // Against the record, not against what this window knows: a path the record lacks and the
+    // index confirms is written back.
+    if (sameAgain(next, was)) return touched ? null : undefined;
+    const patch: Exclude<TaskPatch, null> = { at: task.at, again: next ?? [] };
+    if (task.to !== undefined) patch.to = task.to;
+    if (task.done) patch.done = true;
+    return patch;
   }
 
   /** The roots with a record, a task seen, or the flag. */
@@ -1161,12 +1284,17 @@ const recordOf = (from: string, stored: StoredTask): TaskRecord => {
   const record: TaskRecord = { from, at: stored.at };
   if (stored.to !== undefined) record.to = stored.to;
   if (stored.done) record.done = true;
-  if (stored.again !== undefined) record.again = stored.again;
+  // A raw `again` this version cannot read (#295) is not named again: a write keeps it as it came.
+  if (stored.again !== undefined && stored.otherAgain === undefined) record.again = stored.again;
   return record;
 };
 
+/**
+ * The patch that writes `task` again (a `done` write): it joins the `again` of the record
+ * (`mergeAgain`, #295), so a stale one never takes back what another window named.
+ */
 const patchOf = (task: TaskRecord): Exclude<TaskPatch, null> => {
-  const patch: Exclude<TaskPatch, null> = { at: task.at };
+  const patch: Exclude<TaskPatch, null> = { at: task.at, mergeAgain: true };
   if (task.to !== undefined) patch.to = task.to;
   if (task.again !== undefined) patch.again = task.again;
   return patch;
@@ -1183,6 +1311,35 @@ const laterOf =
  * `true` past `MAX_AGAIN_PATHS` or when not all are known.
  */
 const againRecord = (task: LiveTask): true | readonly string[] | undefined => {
-  if (task.laterUnknown === true || (task.later?.size ?? 0) > MAX_AGAIN_PATHS) return true;
-  return task.later && task.later.size > 0 ? [...task.later] : undefined;
+  if (task.laterUnknown === true) return true;
+  return task.later === undefined ? undefined : normalAgain(task.later);
 };
+
+/**
+ * The root turns a subagent's result started after a task's last user turn (`turns` after it):
+ * their paths as the task's `unlisted` rows, the paths they changed (`later`, #286; bounded: past
+ * `MAX_INDEXED_PATHS` every listed path counts) and whether one changed more than the index keeps.
+ */
+function laterAfter(turns: readonly IndexedTurn[]): {
+  unlisted: Set<string>;
+  later: Set<string>;
+  laterUnknown: boolean;
+} {
+  const unlisted = new Set<string>();
+  const later = new Set<string>();
+  let laterUnknown = false;
+  for (const turn of turns) {
+    if (turn.synthetic !== true) continue;
+    if (turn.more > 0) laterUnknown = true;
+    for (const path of turn.paths) {
+      // Bounded (review 1, M1): past the cap, every listed path counts as changed again.
+      if (later.size < MAX_INDEXED_PATHS) later.add(path);
+      else if (!later.has(path)) laterUnknown = true;
+      if (unlisted.size < MAX_VIEW_CHANGES) unlisted.add(path);
+    }
+  }
+  return { unlisted, later, laterUnknown };
+}
+
+const sameSet = (a: ReadonlySet<string>, b: ReadonlySet<string>) =>
+  a.size === b.size && [...a].every((path) => b.has(path));
