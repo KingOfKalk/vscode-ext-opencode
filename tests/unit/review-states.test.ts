@@ -705,6 +705,88 @@ describe('task records (SPEC-CHG-10, #235)', () => {
     );
   });
 
+  // #295, M1: a `done` write joins the `again` of the record and of its burst.
+  it('#295, M1: a task end and a `done` write of one burst join their `again`', async () => {
+    const opencode = fakeOpenCode({});
+    const states = new ReviewStates(new MetadataWriter(() => opencode.client));
+    await Promise.all([
+      states.setTasks(
+        'ses_a',
+        new Map([['t1', { at: 5, mergeAgain: true as const, again: ['a.ts', 'b.ts'] }]]),
+      ),
+      states.setTasks(
+        'ses_a',
+        new Map([
+          ['t1', { at: 5, mergeAgain: true as const, again: ['a.ts'], done: true as const }],
+        ]),
+      ),
+    ]);
+    expect(opencode.writes).toHaveLength(1);
+    expect(reviewOf(opencode.metadata()).tasks.t1).toEqual({
+      at: 5,
+      done: true,
+      again: ['a.ts', 'b.ts'],
+    });
+  });
+
+  it('#295, M1: patches of one burst: a replace after a task end replaces, a cut task end wins, a null removes', async () => {
+    const burst = async (...patches: Parameters<ReviewStates['setTasks']>[1][]) => {
+      const opencode = fakeOpenCode({});
+      const states = new ReviewStates(new MetadataWriter(() => opencode.client));
+      await Promise.all(patches.map((patch) => states.setTasks('ses_a', patch)));
+      return reviewOf(opencode.metadata()).tasks.t1;
+    };
+    const taskEnd = (again: string[], extra = {}) =>
+      new Map([['t1', { at: 5, mergeAgain: true as const, again, ...extra }]]);
+    // A write that replaces (a commit) after a task end: it replaces.
+    expect(
+      await burst(taskEnd(['a.ts', 'b.ts']), new Map([['t1', { at: 5, again: ['c.ts'] }]])),
+    ).toEqual({
+      at: 5,
+      again: ['c.ts'],
+    });
+    // A `done` write that names no `again` keeps the one before it.
+    expect(
+      await burst(taskEnd(['a.ts']), new Map([['t1', { at: 5, done: true as const }]])),
+    ).toEqual({
+      at: 5,
+      done: true,
+      again: ['a.ts'],
+    });
+    // Another `to`: the later one is the task.
+    expect(await burst(taskEnd(['a.ts']), taskEnd(['b.ts'], { to: 't2' }))).toEqual({
+      at: 5,
+      to: 't2',
+      again: ['b.ts'],
+    });
+    // A task end after a replace: the union, as a replace.
+    expect(await burst(new Map([['t1', { at: 5, again: ['a.ts'] }]]), taskEnd(['b.ts']))).toEqual({
+      at: 5,
+      again: ['a.ts', 'b.ts'],
+    });
+    // `true` wins, and a null after them removes the record.
+    expect(
+      (
+        await burst(
+          taskEnd(['a.ts']),
+          new Map([['t1', { at: 5, mergeAgain: true as const, again: true as const }]]),
+        )
+      )?.again,
+    ).toBe(true);
+    expect(await burst(taskEnd(['a.ts']), new Map([['t1', null]]))).toBeUndefined();
+  });
+
+  it('#295, M1: a stale `done` write after another window merged does not take its paths back', () => {
+    const merged = end(end(undefined, ['a.ts']), ['b.ts']);
+    const stale = withStates(
+      merged ?? {},
+      new Map(),
+      10,
+      new Map([['t1', { at: 5, done: true as const, again: ['a.ts'], mergeAgain: true as const }]]),
+    );
+    expect(reviewOf(stale).tasks.t1).toEqual({ at: 5, done: true, again: ['a.ts', 'b.ts'] });
+  });
+
   it('a task at or before acceptedBefore counts as done', () => {
     const review = reviewOf({
       [REVIEW_KEY]: {

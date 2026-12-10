@@ -29,6 +29,7 @@ import {
 import { type Message, type SessionRecord, turnsOf } from '../../src/store/model';
 import {
   type Flag,
+  type CommittedRevert,
   type IndexedTurn,
   MAX_INDEXED_PATHS,
   type StoreChange,
@@ -82,7 +83,7 @@ class FakeStore implements SummaryStore {
     return { dispose: () => this.listeners.delete(listener) };
   }
   /** A change of the sessions `ids` (a metadata update, a revert staged), or a commit. */
-  emit(ids: string[], committed: { sessionID: string; to: string }[] = []): void {
+  emit(ids: string[], committed: CommittedRevert[] = []): void {
     const change = {
       kinds: new Set(['sessions']),
       sessionIDs: new Set(ids),
@@ -1664,9 +1665,10 @@ describe('a listed path that changed again after the task (#286, probes-review P
       env: Awaited<ReturnType<typeof task>>,
       to: string,
       left: IndexedTurn[],
+      extra: Partial<CommittedRevert> = {},
     ) => {
       env.store.turns.set('ses_a', left);
-      env.store.emit(['ses_a'], [{ sessionID: 'ses_a', to }]);
+      env.store.emit(['ses_a'], [{ sessionID: 'ses_a', to, ...extra }]);
       await settle();
     };
     const u1 = () => indexed('msg_u1', 100, ['a.ts', 'b.ts']);
@@ -1728,16 +1730,175 @@ describe('a listed path that changed again after the task (#286, probes-review P
       expect(marked(env.summary.view('ses_a', placement).files)).toEqual(['a.ts', 'b.ts']);
     });
 
-    it('a turn after the task that is not named yet: the marks stay (over-mark)', async () => {
+    it('B1: an unnamed turn after the task (as the store makes it: no `synthetic`): the marks stay', async () => {
       const env = await twoResults();
-      await commit(env, 'msg_x2', [
-        u1(),
-        s1(),
-        indexed(UNKNOWN_TURN, 111, [], { synthetic: true }),
+      // A resync while a result turn ran: its steps are in an unnamed turn, not a synthetic one.
+      await commit(env, 'msg_x2', [u1(), s1(), indexed(UNKNOWN_TURN, 111, ['n2.ts', 'b.ts'])]);
+      expect(tasks(env.store).msg_u1?.again).toEqual(['a.ts', 'b.ts', 'n1.ts', 'n2.ts']);
+      expect(marked(env.summary.view('ses_a', placement).files)).toEqual(['a.ts', 'b.ts']);
+      // Also with no result turn named before it.
+      await commit(env, 'msg_x2', [u1(), indexed(UNKNOWN_TURN, 111, ['b.ts'])]);
+      expect(tasks(env.store).msg_u1?.again).toEqual(['a.ts', 'b.ts', 'n1.ts', 'n2.ts']);
+      expect(env.summary.view('ses_a', placement).unlisted?.map((row) => row.path)).toEqual([
+        'n1.ts',
+        'n2.ts',
       ]);
+    });
+
+    describe('B2: the record shrinks only where a window can prove it', () => {
+      const record = (again: unknown) => ({
+        [REVIEW_KEY]: { tasks: { msg_u1: { at: 5, again } } },
+      });
+      const window = (again: unknown) => {
+        const env = setup({ metadata: record(again) });
+        env.review.set('ses_a', 'msg_u1', [change('a.ts'), change('b.ts')]);
+        return env;
+      };
+      const kept = (env: ReturnType<typeof setup>) => {
+        const writes = env.writer.writes.length;
+        return () => {
+          expect(env.writer.writes).toHaveLength(writes);
+        };
+      };
+
+      it.each([
+        ['a list', ['b.ts']],
+        ['true', true],
+      ])(
+        'a record (%s) of a window whose index lacks the result turn S1: a commit at U3 leaves it',
+        async (_name, again) => {
+          const env = window(again);
+          // Window B saw U1 and U2 but missed S1 (the stream was down while it ran).
+          env.store.turns.set('ses_a', [
+            indexed('msg_u1', 100, ['a.ts', 'b.ts']),
+            indexed('msg_u2', 120, ['c.ts']),
+          ]);
+          const unchanged = kept(env);
+          env.store.emit(['ses_a'], [{ sessionID: 'ses_a', to: 'msg_u3' }]);
+          await settle();
+          unchanged();
+          expect(tasks(env.store).msg_u1?.again).toEqual(again);
+        },
+      );
+
+      it.each([
+        ['a list', ['b.ts']],
+        ['true', true],
+      ])(
+        'a record (%s) and a commit that cut the task, but a resync since its last user turn: the record stays',
+        async (_name, again) => {
+          const env = window(again);
+          env.store.turns.set('ses_a', [
+            indexed('msg_u1', 100, ['a.ts', 'b.ts'], { gapAfter: true }),
+          ]);
+          const unchanged = kept(env);
+          env.store.emit(['ses_a'], [{ sessionID: 'ses_a', to: 'msg_x1' }]);
+          await settle();
+          unchanged();
+          expect(tasks(env.store).msg_u1?.again).toEqual(again);
+        },
+      );
+
+      it.each([
+        ['a list', ['b.ts']],
+        ['true', true],
+      ])(
+        'a record (%s), a commit at a step of U1 (its holder), a gap in the index: every later turn is gone, `again` is cleared',
+        async (_name, again) => {
+          const env = window(again);
+          env.store.turns.set('ses_a', [
+            indexed('msg_u1', 100, ['a.ts', 'b.ts'], { gapAfter: true }),
+          ]);
+          env.store.emit(
+            ['ses_a'],
+            [{ sessionID: 'ses_a', to: 'msg_u1_step', holder: 'msg_u1', known: true }],
+          );
+          await settle();
+          expect(tasks(env.store).msg_u1?.again).toBeUndefined();
+        },
+      );
+
+      it('a commit at a step of a later result turn (the holder is not U1): the index must prove it', async () => {
+        const env = window(['b.ts']);
+        env.store.turns.set('ses_a', [
+          indexed('msg_u1', 100, ['a.ts', 'b.ts'], { gapAfter: true }),
+          indexed('msg_s1', 110, ['a.ts'], { synthetic: true }),
+        ]);
+        const unchanged = kept(env);
+        env.store.emit(
+          ['ses_a'],
+          [{ sessionID: 'ses_a', to: 'msg_x1_step', holder: 'msg_s1', known: true }],
+        );
+        await settle();
+        unchanged();
+        expect(tasks(env.store).msg_u1?.again).toEqual(['b.ts']);
+      });
+
+      it("a commit after a later user turn U2 keeps the older task's `again`, whatever the index holds", async () => {
+        const env = await twoResults();
+        const unchanged = kept(env);
+        await commit(env, 'msg_x9', [u1(), s1(), s2(), indexed('msg_u2', 200, ['c.ts'])]);
+        unchanged();
+        expect(tasks(env.store).msg_u1?.again).toEqual(['a.ts', 'b.ts', 'n1.ts', 'n2.ts']);
+        // The same where the index lacks the result turns.
+        await commit(env, 'msg_x9', [u1(), indexed('msg_u2', 200, ['c.ts'])]);
+        expect(tasks(env.store).msg_u1?.again).toEqual(['a.ts', 'b.ts', 'n1.ts', 'n2.ts']);
+      });
+    });
+
+    it('M1: a `done` write of a window with a stale record joins the fresh `again`, it does not replace it', async () => {
+      const turns = { msg_u1: { at: 100, files: { 'a.ts': 'accepted' } } };
+      const env = setup({
+        metadata: { [REVIEW_KEY]: { turns, tasks: { msg_u1: { at: 5, again: ['a.ts'] } } } },
+      });
+      env.review.set('ses_a', 'msg_u1', [change('a.ts')]);
+      // What OpenCode holds now: another window's task end added b.ts. This window has not heard.
+      const fresh: Json = {
+        [REVIEW_KEY]: { turns, tasks: { msg_u1: { at: 5, again: ['a.ts', 'b.ts'] } } },
+      };
+      env.store.metadata = () => fresh;
+      env.summary.refreshAll();
+      await settle();
+      const written = reviewOf(env.store.session('ses_a')?.metadata).tasks.msg_u1;
+      expect(written).toEqual({ at: 5, done: true, again: ['a.ts', 'b.ts'] });
+    });
+
+    it('M2: a path the live task knows, the record lacks and the index confirms is written back', async () => {
+      const env = await twoResults();
+      env.store.setMetadata('ses_a', {
+        [REVIEW_KEY]: { tasks: { msg_u1: { at: 1_000_000, again: ['b.ts'] } } },
+      });
+      await settle();
+      await commit(env, 'msg_x9', [u1(), s1(), s2()]);
       expect(tasks(env.store).msg_u1?.again).toEqual(['a.ts', 'b.ts', 'n1.ts', 'n2.ts']);
     });
 
+    it('1,000 later paths, a commit that keeps them: still `true`, still 1,000 skipped', async () => {
+      const first = paths(1_000, 'm');
+      const env = await task(first, [first, ['extra.ts']]);
+      expect(tasks(env.store).msg_u1?.again).toBe(true);
+      await commit(env, 'msg_x2', [
+        indexed('msg_u1', 100, first),
+        indexed('msg_s1', 110, first, { synthetic: true }),
+      ]);
+      expect(tasks(env.store).msg_u1?.again).toBe(true);
+      await env.summary.acceptAll('ses_a', 'msg_u1');
+      await settle();
+      expect(env.infos[0]).toMatch(/skipped 1,000 files/);
+    });
+
+    it('N3: paths the cap hid come back as rows when a commit takes an earlier result turn away', async () => {
+      // S1 names 1,000 paths (the cap of the rows), S2 five more that the cap hides.
+      const env = await task(['a.ts'], [paths(1_000, 'p'), paths(5, 'z')]);
+      const unlisted = (e: typeof env) =>
+        e.summary.view('ses_a', placement).unlisted?.map((row) => row.path) ?? [];
+      expect(unlisted(env)).not.toContain('z0.ts');
+      await commit(env, 'msg_x1', [
+        indexed('msg_u1', 100, ['a.ts']),
+        indexed('msg_s2', 111, paths(5, 'z'), { synthetic: true }),
+      ]);
+      expect(unlisted(env)).toEqual(paths(5, 'z'));
+    });
     it('a task of two user turns: the boundary after the last one cuts the result turns after it', async () => {
       const env = setup();
       env.store.turns.set('ses_a', [

@@ -546,6 +546,24 @@ describe('review 1: the index across stops, commits and resyncs (F5, SPEC-CHG-01
       paths: new Set(['a.ts', 'b.ts']),
     });
   });
+
+  it('#295: a resync marks the turns of the index (`gapAfter`); a turn indexed after it has none', () => {
+    start('ses_a');
+    deliver('ses_a', 'msg_u1');
+    step('ses_a', ['a.ts']);
+    expect(store.reviewTurn('ses_a', 'msg_u1')?.gapAfter).toBeUndefined();
+    store.applySnapshot({
+      sessions: [{ id: 'ses_a', time: { created: 1 } }],
+      active: {},
+      permissions: [],
+      forms: [],
+      messages: new Map(),
+      inbox: new Map(),
+    });
+    expect(store.reviewTurn('ses_a', 'msg_u1')?.gapAfter).toBe(true);
+    deliver('ses_a', 'msg_u2');
+    expect(store.reviewTurn('ses_a', 'msg_u2')?.gapAfter).toBeUndefined();
+  });
 });
 
 describe('verification 2: the index across resyncs (F5, SPEC-CHG-01)', () => {

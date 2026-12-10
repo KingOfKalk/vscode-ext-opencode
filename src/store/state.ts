@@ -121,6 +121,12 @@ export interface IndexedTurn {
    */
   resynced?: true;
   /**
+   * A resync happened after this turn was indexed (`resyncSession`): the stream was down for a
+   * while, so turns after it may be missing from the index (#295). A turn indexed after the last
+   * resync of its session has none; the index is gap-free from such a turn on.
+   */
+  gapAfter?: true;
+  /**
    * The files the user saved in VS Code while it ran (SPEC-CHG-07), relative to the Git root, at
    * most `MAX_SAVED_PATHS`: a step's snapshot takes in such a save made while a tool runs, so the
    * turn diff counts it as the agent's, and a revert would restore it without a word (C1b).
@@ -702,6 +708,8 @@ export class StoreState {
   resyncSession(sessionID: string, working: boolean): void {
     const index = this.review.get(sessionID);
     if (index) {
+      // The stream was down: turns may have run that the index never saw (#295).
+      for (const turn of index.turns.values()) turn.gapAfter = true;
       const moved: SavedFiles = {};
       const current = index.current;
       if (current) {

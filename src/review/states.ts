@@ -60,8 +60,9 @@ export const MAX_REVIEW_TASKS = 100;
 export const MAX_AGAIN_PATHS = 20;
 
 /**
- * The paths of an `again` list have at most this many characters in all (their lengths summed);
- * past it, `again: true`, so 100 records stay near 200 KB (#295).
+ * The paths of an `again` list have at most this many characters in all (UTF-16 code units, the
+ * `length` of the paths summed, not bytes or the escaped JSON); past it, `again: true`, so 100
+ * records stay near 200 KB for ASCII paths (#295).
  */
 export const MAX_AGAIN_CHARS = 2_048;
 
@@ -281,13 +282,53 @@ export function normalAgain(paths: Iterable<string>): true | string[] | undefine
   return isAgainList(unique) ? unique : true;
 }
 
-/** Two `again` values say the same: the same paths, in any order. */
-const sameAgain = (a: StoredTask['again'], b: StoredTask['again']) =>
+/** Two `again` values say the same: the same paths in any order, or both `true`, or none. */
+export const sameAgain = (
+  a: true | readonly string[] | undefined,
+  b: true | readonly string[] | undefined,
+): boolean =>
   a === b ||
   (Array.isArray(a) &&
     Array.isArray(b) &&
     a.length === b.length &&
     a.every((path) => b.includes(path)));
+
+/**
+ * What two `again` values name together (#295): `true` wins, else the union under the caps of
+ * `normalAgain`; undefined if neither names a path.
+ */
+export function joinAgain(
+  a: true | readonly string[] | undefined,
+  b: true | readonly string[] | undefined,
+): true | string[] | undefined {
+  if (a === true || b === true) return true;
+  return normalAgain([...(a ?? []), ...(b ?? [])]);
+}
+
+type Patch = Exclude<TaskPatch, null>;
+
+/**
+ * Two patches of one task in one burst (#295, M1): the later one wins, but its `done` joins the
+ * earlier one's, and its `again` joins the earlier one's when it is a task end (`mergeAgain`) or
+ * names none, so a `done` write never takes back what a task end of the same burst named.
+ */
+function combinePatches(earlier: Patch, later: Patch): Patch {
+  if (earlier.to !== later.to) return later;
+  const { again, mergeAgain, ...rest } = later;
+  const out: Patch = rest;
+  if (earlier.done === true) out.done = true;
+  if (again === undefined) {
+    if (earlier.again !== undefined) out.again = earlier.again;
+    if (earlier.mergeAgain === true) out.mergeAgain = true;
+  } else if (mergeAgain === true && earlier.again !== undefined) {
+    out.again = joinAgain(earlier.again, again) ?? [];
+    if (earlier.mergeAgain === true) out.mergeAgain = true;
+  } else {
+    out.again = again;
+    if (mergeAgain === true) out.mergeAgain = true;
+  }
+  return out;
+}
 
 /** Whether a task counts as done: its record says so, or it ended at or before `acceptedBefore`. */
 export function taskDone(review: StoredReview, task: StoredTask): boolean {
@@ -380,10 +421,7 @@ function patchedTasks(
         : undefined;
     if (named !== undefined && patch.mergeAgain === true && sameTask && was.again !== undefined) {
       // #295: a task end of another window for the same task: the union, `true` wins.
-      task.again =
-        named === true || was.again === true
-          ? true
-          : (normalAgain([...was.again, ...named]) ?? true);
+      task.again = joinAgain(was.again, named);
       // A raw value this version read as `true` stays as it came (the union is `true` too).
       if (was.otherAgain !== undefined && task.again === true) task.otherAgain = was.otherAgain;
     } else if (named !== undefined) {
@@ -632,7 +670,11 @@ export class ReviewStates {
   /** Writes task records (#235): each replaced, or removed (null). Resolves as `set`. */
   setTasks(sessionID: string, tasks: ReadonlyMap<string, TaskPatch>): Promise<void> {
     const session = this.pendingOf(sessionID);
-    for (const [from, patch] of tasks) session.tasks.set(from, patch);
+    for (const [from, patch] of tasks) {
+      // Two patches of one task in one burst join (#295, M1), as they would one after the other.
+      const earlier = session.tasks.get(from);
+      session.tasks.set(from, earlier && patch !== null ? combinePatches(earlier, patch) : patch);
+    }
     return this.write(sessionID);
   }
 

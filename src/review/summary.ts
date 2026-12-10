@@ -46,6 +46,7 @@ import { exact } from '../webview/format';
 import type { ReviewMode } from '../permissions/modes';
 import { type HistoryTurn, type Message, type SessionRecord, turnsOf } from '../store/model';
 import {
+  type CommittedRevert,
   type Flag,
   type IndexedTurn,
   isBefore,
@@ -55,10 +56,12 @@ import {
 } from '../store/state';
 import type { Change, TaskLookup, TurnChanges } from './manager';
 import {
+  joinAgain,
   MAX_REVIEW_TASKS,
   normalAgain,
   type ReviewState,
   reviewOf,
+  sameAgain,
   type StoredReview,
   type StoredTask,
   type TaskPatch,
@@ -1091,7 +1094,7 @@ export class TaskResults implements TaskLookup {
 
   private storeChanged(change: StoreChange): void {
     if (this.disposed) return;
-    for (const commit of change.committed) this.committed(commit.sessionID, commit.to);
+    for (const commit of change.committed) this.committed(commit);
     if (change.reset) {
       this.later(...this.roots());
       return;
@@ -1119,7 +1122,8 @@ export class TaskResults implements TaskLookup {
    * boundary becomes its `to`, or it has none left after `from`; the turns a subagent's result
    * started after it are gone with the commit.
    */
-  private committed(sessionID: string, to: string): void {
+  private committed(commit: CommittedRevert): void {
+    const { sessionID, to } = commit;
     const patches = new Map<string, TaskPatch>();
     const touched: string[] = [];
     const live = this.live.get(sessionID);
@@ -1135,7 +1139,14 @@ export class TaskResults implements TaskLookup {
       }
       if (task.to === undefined || isBefore(task.to, to)) {
         // The boundary is after the task's last user turn, so it may cut the result turns after it.
-        const shrunk = this.shrinkLater(sessionID, task);
+        const lastUser = task.to ?? task.from;
+        const shrunk = this.shrinkLater(sessionID, task, {
+          // No user turn of the index between the task's last one and the boundary: the commit cut
+          // this task's result turns, if any (IDs ascend), not those of an earlier task only.
+          cut: !users.some((turn) => isBefore(lastUser, turn.id)),
+          // The boundary is a step of that user turn: every later turn is gone, whatever the index.
+          all: commit.known === true && commit.holder === lastUser,
+        });
         if (shrunk === undefined) continue;
         touched.push(rangeKey(task.from, task.to));
         if (shrunk !== null) patches.set(task.from, shrunk);
@@ -1166,62 +1177,70 @@ export class TaskResults implements TaskLookup {
 
   /**
    * A commit after the task's last user turn (#295): the result turns after it that the commit
-   * took away no longer mark paths. What this window saw (`later`, `laterUnknown`, `unlisted`) and
-   * the record's `again` shrink to what the turns left name (an intersection, never more). Over-mark
-   * where the index cannot tell: it has no such user turn, or a turn after it is still unnamed.
-   * Undefined if nothing changed; else null (this window's task changed, the record did not) or the
-   * record to write (`again: []` clears it).
+   * took away no longer mark paths. Over-mark, never under-mark:
+   * - This window's own task (`later`, `laterUnknown`, `unlisted`, from its index) shrinks to what
+   *   the turns left in the index name, unless an unnamed turn comes after the last user turn (its
+   *   place is not known) or the index has no such user turn.
+   * - The record's `again` (another window may know more than this index) is written only where
+   *   it is proven: every later turn is gone (`all`: the boundary is a step of the last user
+   *   turn), or the commit cut this task (`cut`) and the index has had no gap since its last user
+   *   turn (`IndexedTurn.gapAfter`: a resync). Then it shrinks to what the turns left name (a
+   *   `true` is computed again); with `again: []` for none. Otherwise the record stays.
+   * Undefined if nothing changed; else null (this window's task changed, the record did not) or
+   * the record to write.
    */
   private shrinkLater(
     sessionID: string,
     task: TaskRecord,
+    commit: { cut: boolean; all: boolean },
   ): Exclude<TaskPatch, null> | null | undefined {
     const turns = this.deps.store.reviewTurns(sessionID);
     const at = turns.findIndex((turn) => turn.id === (task.to ?? task.from));
     if (at < 0) return undefined;
+    // A turn whose user message the index did not see may be one of the task's result turns.
+    if (turns.slice(at + 1).some((turn) => isUnnamed(turn.id))) return undefined;
     // The result turns right after the last user turn, up to the next turn that is not one.
     let after = turns.slice(at + 1);
     const end = after.findIndex((turn) => turn.synthetic !== true);
     if (end >= 0) after = after.slice(0, end);
-    if (after.some((turn) => isUnnamed(turn.id))) return undefined;
     const left = laterAfter(after);
     let touched = false;
     const live = this.live.get(sessionID);
     const seen = live?.get(task.from);
     const mine = seen !== undefined && seen.to === task.to ? seen : undefined;
-    const stored = this.reviewOf(sessionID).tasks[task.from];
-    const was = stored !== undefined && stored.to === task.to ? stored.again : undefined;
-    // What this window and the record know now, before the commit.
-    const before = mine === undefined ? undefined : againRecord(mine);
-    const known = joinAgain(was, before);
     if (mine !== undefined) {
-      const kept: LiveTask = {
-        from: mine.from,
-        at: mine.at,
-        unlisted: new Set([...mine.unlisted].filter((path) => left.unlisted.has(path))),
-      };
+      const kept: LiveTask = { from: mine.from, at: mine.at, unlisted: left.unlisted };
       const later = new Set([...(mine.later ?? [])].filter((path) => left.later.has(path)));
       if (later.size > 0) kept.later = later;
       if (mine.laterUnknown === true && left.laterUnknown) kept.laterUnknown = true;
       if (mine.to !== undefined) kept.to = mine.to;
       if (mine.done) kept.done = true;
       touched =
-        kept.unlisted.size !== mine.unlisted.size ||
+        !sameSet(kept.unlisted, mine.unlisted) ||
         later.size !== (mine.later?.size ?? 0) ||
         kept.laterUnknown !== mine.laterUnknown;
       if (touched) live?.set(task.from, kept);
     }
-    if (known === undefined) return touched ? null : undefined;
+    const proven = commit.all || (commit.cut && turns[at]?.gapAfter !== true);
+    const stored = this.reviewOf(sessionID).tasks[task.from];
+    const was = stored !== undefined && stored.to === task.to ? stored.again : undefined;
+    // What this window and the record know now, before the commit.
+    const known = joinAgain(was, mine === undefined ? undefined : againRecord(mine));
+    if (!proven || known === undefined) return touched ? null : undefined;
     // `true` is computed again from the turns left; a list keeps what they still name (it stays
     // as it is if one of them changed more than the index keeps).
-    const now = left.laterUnknown ? true : normalAgain(left.later);
-    const next =
-      known === true
-        ? now
+    const next = commit.all
+      ? undefined
+      : known === true
+        ? left.laterUnknown
+          ? true
+          : normalAgain(left.later)
         : left.laterUnknown
           ? known
           : normalAgain(known.filter((path) => left.later.has(path)));
-    if (sameAgainOf(next, known)) return touched ? null : undefined;
+    // Against the record, not against what this window knows: a path the record lacks and the
+    // index confirms is written back.
+    if (sameAgain(next, was)) return touched ? null : undefined;
     const patch: Exclude<TaskPatch, null> = { at: task.at, again: next ?? [] };
     if (task.to !== undefined) patch.to = task.to;
     if (task.done) patch.done = true;
@@ -1268,25 +1287,12 @@ const recordOf = (from: string, stored: StoredTask): TaskRecord => {
   return record;
 };
 
-/** The paths two `again` values name together: `true` wins; undefined for neither. */
-const joinAgain = (
-  a: true | readonly string[] | undefined,
-  b: true | readonly string[] | undefined,
-): true | string[] | undefined => {
-  if (a === true || b === true) return true;
-  return normalAgain([...(a ?? []), ...(b ?? [])]);
-};
-
-/** Two `again` values say the same: the same paths in any order, or both `true` or none. */
-const sameAgainOf = (
-  a: true | readonly string[] | undefined,
-  b: true | readonly string[] | undefined,
-): boolean =>
-  a === b ||
-  (Array.isArray(a) && Array.isArray(b) && a.length === b.length && a.every((p) => b.includes(p)));
-
+/**
+ * The patch that writes `task` again (a `done` write): it joins the `again` of the record
+ * (`mergeAgain`, #295), so a stale one never takes back what another window named.
+ */
 const patchOf = (task: TaskRecord): Exclude<TaskPatch, null> => {
-  const patch: Exclude<TaskPatch, null> = { at: task.at };
+  const patch: Exclude<TaskPatch, null> = { at: task.at, mergeAgain: true };
   if (task.to !== undefined) patch.to = task.to;
   if (task.again !== undefined) patch.again = task.again;
   return patch;
@@ -1332,3 +1338,6 @@ function laterAfter(turns: readonly IndexedTurn[]): {
   }
   return { unlisted, later, laterUnknown };
 }
+
+const sameSet = (a: ReadonlySet<string>, b: ReadonlySet<string>) =>
+  a.size === b.size && [...a].every((path) => b.has(path));
