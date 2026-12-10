@@ -71,6 +71,52 @@ describe('SignalDetector', () => {
     expect(look()).toEqual([{ kind: 'approval', sessionID: 'C', rootID: 'R' }]);
   });
 
+  describe("a grandchild's request (SPEC-SUB-03, SPEC-PERM-07, #304)", () => {
+    beforeEach(() => {
+      fill(store, [
+        { id: 'R', title: 'Fix the build' },
+        { id: 'C', parentID: 'R', agent: 'explore' },
+        { id: 'G', parentID: 'C', agent: 'general' },
+        { id: 'H', parentID: 'C', agent: 'plan' },
+      ]);
+      look(true);
+    });
+
+    it('signals once, for its root; answered, it signals nothing more; its question tells too', () => {
+      asks(store, 'per_g', 'G');
+      expect(look()).toEqual([{ kind: 'approval', sessionID: 'G', rootID: 'R' }]);
+      expect(look()).toEqual([]);
+      answered(store, 'per_g', 'G');
+      expect(look()).toEqual([]);
+      question(store, 'frm_g', 'G');
+      expect(look()).toEqual([{ kind: 'question', sessionID: 'G', rootID: 'R' }]);
+      expect(look()).toEqual([]);
+    });
+
+    it('0, 1 and n: 30 requests of two grandchildren and their parent are 30 signals, one notification for the root', () => {
+      expect(look()).toEqual([]);
+      for (let index = 0; index < 10; index++) {
+        asks(store, `per_c${String(index)}`, 'C');
+        asks(store, `per_g${String(index)}`, 'G');
+        asks(store, `per_h${String(index)}`, 'H');
+      }
+      const signals = look();
+      expect(signals).toHaveLength(30);
+      for (const id of ['C', 'G', 'H']) {
+        expect(signals.filter((signal) => signal.sessionID === id)).toHaveLength(10);
+      }
+      expect(signals.every((signal) => signal.rootID === 'R')).toBe(true);
+      expect(look()).toEqual([]);
+      // One notification per root, whatever the number of requests.
+      expect(latestPerRoot(signals)).toHaveLength(1);
+    });
+
+    it("the notification names the root's title and the grandchild's agent, not the chain", () => {
+      const signal: Signal = { kind: 'approval', sessionID: 'G', rootID: 'R' };
+      expect(signalLabel(store, signal, format)).toBe('Fix the build (general)');
+    });
+  });
+
   it('no "needs your approval" for a request of an unattended session, its questions still tell (SPEC-PERM-04)', () => {
     store.setFlag('C', 'unattended', true);
     for (let index = 0; index < 30; index++) asks(store, `per_${String(index)}`, 'C');

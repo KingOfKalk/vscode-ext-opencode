@@ -4467,6 +4467,88 @@ const subagentChat: Fixture = (() => {
   };
 })();
 
+/**
+ * The cards of subagents in the parent's pending area (SPEC-SUB-03, FR-SUB-04, #304): "from subagent
+ * <name>" is a link; a subagent of a subagent says "(under <names>)", at depth 2, at depth 10 (the
+ * first name and the last two), with names of 200 characters, and 200 cards from 50 subagents. The
+ * grid, axe and the focus rings check each state.
+ */
+export const CHILD_REQUESTS: { label: string; pending: ViewPending[] }[] = (() => {
+  const long = `${'x'.repeat(199)}…`;
+  /** `count` read cards, the i-th from subagent `i % subagents`, at depth `1 + i % subagents`. */
+  const from = (count: number, subagents: number): ViewPending[] =>
+    Array.from({ length: count }, (_, index) => {
+      const owner = (index % subagents) + 1;
+      const under = Array.from(
+        { length: Math.min(owner - 1, 3) },
+        (__, at) => `agent-${String(at + 1)}`,
+      );
+      return readCard(1, () => `src/file-${String(index + 1)}.ts`, {
+        id: `per_c${String(index + 1)}`,
+        key: `card-${String(index + 1)}`,
+        subagent: `agent-${String(owner)}`,
+        ...(under.length > 0 ? { under } : {}),
+        ...(owner - 1 > 3 ? { underMore: true as const } : {}),
+      });
+    });
+  return [
+    {
+      label:
+        'a subagent of a subagent asks: "from subagent general (under explore)", a card and a question',
+      pending: [
+        readCard(1, () => 'src/config.ts', {
+          id: 'per_g1',
+          key: 'card-g1',
+          subagent: 'general',
+          under: ['explore'],
+        }),
+        { ...FORM, id: 'frm_g1', subagent: 'general', under: ['explore'] },
+      ],
+    },
+    {
+      label: 'depth 10: the first name and the last two of nine, "…" for the rest',
+      pending: [
+        readCard(1, () => 'src/config.ts', {
+          id: 'per_d10',
+          key: 'card-d10',
+          subagent: 'agent-10',
+          under: ['agent-1', 'agent-8', 'agent-9'],
+          underMore: true,
+        }),
+      ],
+    },
+    {
+      label: 'names of 200 characters, in the subagent and in the chain',
+      pending: [
+        readCard(1, () => 'src/config.ts', {
+          id: 'per_long',
+          key: 'card-long',
+          subagent: long,
+          under: [long, long, long],
+          underMore: true,
+        }),
+        { ...QUESTION, id: 'frm_long', subagent: long, under: [long] },
+      ],
+    },
+    { label: '30 cards from 5 subagents', pending: from(30, 5) },
+    { label: '200 cards from 50 subagents', pending: from(200, 50) },
+  ];
+})();
+
+const childRequests: Fixture = {
+  name: 'child-requests',
+  steps: CHILD_REQUESTS.map(({ label, pending }, index): Step => ({
+    label,
+    message: pendingMessage(pending, index === 0),
+    shows: async (page) => {
+      const links = page.locator(
+        '[data-oc-id="chat.permission-subagent-link"], [data-oc-id="chat.form-subagent-link"]',
+      );
+      await expect(links.first()).toBeVisible();
+    },
+  })),
+};
+
 export const FIXTURES: Fixture[] = [
   turn,
   filePaths,
@@ -4499,4 +4581,5 @@ export const FIXTURES: Fixture[] = [
   taskResult,
   toolDiffs,
   subagentChat,
+  childRequests,
 ];

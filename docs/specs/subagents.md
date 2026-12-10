@@ -71,10 +71,17 @@ The contract tests `probes-subagents`, `probes-subagents-results`, `probes-subag
 
 - Permission requests, forms and review holds of any descendant session are shown in the pending area of the root session's chat editor (and of every open ancestor), labelled "from subagent <name>", and in the child's own chat editor.
 - Answers go to the child's routes (`/api/session/{childID}/permission/{requestID}/reply`, `/api/session/{childID}/form/{formID}/reply`). After an answer in either place, the other card is removed by the normal event flow (SPEC-PERM-08).
+- **How v0.6.0 builds it** (#304, `src/chat/view.ts` `requesterOf`, `src/chat/editors.ts` `openRequester`):
+  - A card names who asks: `subagent` (the agent of the session that asks, else its title, else its ID) and, for a subagent of a subagent, `under`: the names between the chat's session and it, nearest the chat first. At depth 1 it reads "from subagent explore", at depth 2 "from subagent general (under explore)". At most 3 names stand in `under` (the first and the last two; "…" stands for those left out), so the label stays short at depth 10. Every name is cut at 200 characters (`PARENT_NAME_LENGTH`), a parent the store does not know ends the chain, and a loop of parents cannot make it endless. In the chat of a subagent, its own subagent is a direct child again.
+  - The label is a link (a button in the card's heading). It posts only the card's ID (`opencode.pending.openRequester`, `{card}`), never a session ID. The host takes the session that asks from its own pending request in the store, only one in the session tree of that chat editor (`PermissionBroker.pendingIn`, `FormBroker.pendingIn`), and runs `opencode.subagent.open` with the session of that chat editor and that child. A forged, answered, foreign or own-session card ID opens nothing (a warning for the user, no IDs in the log).
+  - A grandchild's request and form use the grandchild's own routes (OpenCode 2.4.1-2.4.3, `probes-subagents-depth`); answered from the root's chat editor, the card goes from every chat editor of the tree.
+  - A grandchild's request notifies once for its root (SPEC-PERM-07).
 
 **Acceptance criteria**
 
 - AC-1 Given a subagent asks to run `rm -rf build`, then the parent chat editor shows the card labelled with the subagent's name; allowing it there lets the child continue, and the child's chat editor no longer shows the card.
+- AC-2 Given a grandchild of the open session asks (depth 2), then the root's chat editor shows its card labelled "from subagent general (under explore)"; answering there replies on the grandchild's route and the card goes from the root's, the subagent's and the grandchild's chat editor, and the other pending card stays.
+- AC-3 Given a card from a subagent, when the user clicks its label, then the chat editor of that subagent opens (or gets the focus); a card ID the extension does not hold as pending in that session tree opens nothing.
 
 ## SPEC-SUB-04 Task end
 
@@ -113,10 +120,12 @@ The contract tests `probes-subagents`, `probes-subagents-results`, `probes-subag
   - Step 3 also watches: for 2 s (`RECHECK_MS`) every store change is checked, and a tree session that goes from idle to working, or a new working descendant, is interrupted at once. At 2 s the re-check interrupts whatever of the tree still works, deepest first, then S.
   - Of the permission requests of the tree known before the request, those `GET /api/permission/request` no longer lists are withdrawn, after step 2 and after the re-check (`SessionStore.withdrawPermissions`). Nothing is added and other sessions are not touched, because the list may be older than the events that came meanwhile.
   - A message the user sends to S (also "Compact and retry") ends the watch, so that turn runs; a cascade still under way checks this before it starts its watch and at each step of the re-check. A second Stop while one is on its way joins it, and a new cancel replaces the watch of an earlier one, so there is one watch per session.
+  - At depth 2 the same steps stop all three (#304): OpenCode passes no interrupt on, so the extension interrupts the grandchild, the subagent and the root itself (deepest first), and the re-check catches the background results the cancelled children send to their parents. The contract test `SPEC-SUB-05 AC-1 at depth 2` checks that all three end within 3 s, stay stopped and that the grandchild's permission prompt goes.
 
 **Acceptance criteria**
 
 - AC-1 Given a parent with two working subagents, when the user cancels the parent, then within 3 s all three sessions are no longer working and each shows "cancelled".
+- AC-1 also at depth 2: given a root, its subagent and the subagent of that subagent work, when the user cancels the root, then within 3 s all three are no longer working.
 
 ## SPEC-SUB-06 Child session chat editor
 

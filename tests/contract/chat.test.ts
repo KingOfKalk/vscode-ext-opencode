@@ -13,6 +13,7 @@ import { format } from '../unit/l10n-format';
 import { cleanUp, sleep } from './harness';
 import { afterTool, both, ERRORS, fromUser, type LoggedRequest, notAfterTool } from './mock-llm';
 import { closeStacks, connect, idle, lastAssistant, newSession, type Setup, until } from './stack';
+import { deepConfig } from './subagents';
 import { TARGETS } from './versions';
 
 afterEach(async () => {
@@ -163,6 +164,81 @@ describe.each(TARGETS)('OpenCode $version: send, stop and retry', ({ binary, ver
     mock.release();
     actions.dispose();
   });
+
+  it('SPEC-SUB-05 AC-1 at depth 2 (#304): Stop on the root ends it, its subagent and the subagent of that subagent within 3 s, and the permission prompt of the grandchild goes', async () => {
+    const setup = await connect(binary, version, { config: deepConfig(2) });
+    const { store, mock, sandbox } = setup;
+    writeFileSync(join(sandbox.work, '.env'), 'TOKEN=contract\n');
+    const root = await newSession(setup);
+    store.registerOpenSessions(() => [root]);
+    const actions = actionsOf(setup);
+    mock.script(
+      // The cancelled results of the subagents start turns of their parents: they would run on.
+      { kind: 'hang', when: fromUser('background-result') },
+      { kind: 'hang', when: fromUser('background-result') },
+      { kind: 'hang', when: fromUser('background-result') },
+      {
+        kind: 'tools',
+        when: both(fromUser('PARENT'), notAfterTool),
+        calls: [subagentCall('LVL1X')],
+      },
+      { kind: 'hang', when: both(fromUser('PARENT'), afterTool) },
+      {
+        kind: 'tools',
+        when: both(fromUser('LVL1X'), notAfterTool),
+        calls: [subagentCall('LVL2X')],
+      },
+      { kind: 'hang', when: both(fromUser('LVL1X'), afterTool) },
+      {
+        kind: 'tools',
+        when: both(fromUser('LVL2X'), notAfterTool),
+        calls: [{ name: 'read', args: { path: '.env' } }],
+      },
+      { kind: 'hang', when: fromUser('LVL2X') },
+    );
+    await actions.send(root, 'PARENT');
+    const tree = () => store.descendants(root).map((descendant) => descendant.id);
+    await until(
+      'both subagents work',
+      () => tree().length === 2 && tree().every((id) => store.serverStatus(id) !== 'idle'),
+    );
+    const child = tree().find((id) => store.session(id)?.parentID === root);
+    const grand = tree().find((id) => store.session(id)?.parentID === child);
+    expect(child).toBeDefined();
+    expect(grand).toBeDefined();
+    await until('the permission is pending', () => store.permissions().length === 1);
+    await until('the root works', () => store.serverStatus(root) !== 'idle');
+    // The grandchild's request is in the root's pending area, with where it sits.
+    expect(
+      viewSession(store, { sessionID: root, deleted: false, folder: undefined, t: format }).pending,
+    ).toEqual([
+      expect.objectContaining({
+        kind: 'permission',
+        text: 'read .env',
+        subagent: 'general',
+        under: ['general'],
+      }),
+    ]);
+
+    const started = Date.now();
+    expect(await actions.cancel(root)).toEqual({ ok: true });
+    expect(actions.stopping(root)).toBe(true);
+    // OpenCode passes no interrupt on (probes P6): the three stop because the extension asked each.
+    await until('all three stopped', () => !store.treeBusy(root), 3_000);
+    expect(Date.now() - started).toBeLessThan(3_100);
+    // They stay stopped: after the re-check at 2 s, no session of the tree works for 1 s.
+    await until('the re-check is over', () => Date.now() - started > RECHECK_MS + 300, 3_000);
+    const watched = Date.now();
+    while (Date.now() - watched < 1_000) {
+      expect(store.treeBusy(root), 'a session of the tree works again').toBe(false);
+      await sleep(50);
+    }
+    expect(actions.stopping(root)).toBe(false);
+    for (const id of [root, ...tree()]) expect(store.displayStatus(id), id).toBe('cancelled');
+    expect(store.permissions()).toEqual([]);
+    mock.release();
+    actions.dispose();
+  }, 120_000);
 
   it('SPEC-CHAT-05: sends to an idle parent while its background subagent works; the subagent runs on and its result comes after', async () => {
     const setup = await connect(binary, version);

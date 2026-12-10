@@ -14,6 +14,7 @@ export function postCommand(
     message?: string;
     path?: string;
     item?: string;
+    card?: string;
     change?: { turn: string; path: string; to?: string };
     turn?: string;
     to?: string;

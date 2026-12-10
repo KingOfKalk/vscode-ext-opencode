@@ -611,6 +611,85 @@ describe('untrusted sender (overview §3.4)', () => {
     }
   });
 
+  it("the link on a subagent's card (SPEC-SUB-03, #304): a card pending in the tree, as a request or a form, and no session or child ID", () => {
+    const tree = {
+      ...sender,
+      hasRequest: (id: string, request: string) => id === 'ses_a' && request === 'per_1',
+      hasForm: (id: string, form: string) => id === 'ses_a' && form === 'frm_1',
+    };
+    const open = (extra: Record<string, unknown>, context: SenderContext = tree) =>
+      checkWebviewMessage(
+        { type: 'command', sessionID: 'ses_a', command: COMMANDS.pendingOpenRequester, ...extra },
+        context,
+      );
+    expect(WEBVIEW_ACTIONS.openRequester.needsSession).toBe(true);
+    expect(WEBVIEW_ACTIONS.openRequester.arg).toBe('card');
+    expect(open({ card: 'per_1' })).toEqual({
+      ok: true,
+      message: {
+        type: 'command',
+        sessionID: 'ses_a',
+        command: COMMANDS.pendingOpenRequester,
+        card: 'per_1',
+      },
+    });
+    expect(open({ card: 'frm_1' })).toMatchObject({ ok: true });
+    // Another tree's card, an unknown one, a session ID, and no way to tell.
+    for (const card of ['per_b', 'frm_9', 'ses_b', 'ses_a']) {
+      expect(open({ card }), card).toEqual({ ok: false, reason: 'unknown-request' });
+    }
+    expect(open({ card: 'per_1' }, sender)).toEqual({ ok: false, reason: 'unknown-request' });
+    // Nothing else goes with it: no child, no session of its own, no other action's argument.
+    for (const extra of [
+      { card: 'per_1', request: 'per_1' },
+      { card: 'per_1', form: 'frm_1' },
+      { card: 'per_1', text: 'x' },
+      { card: 'per_1', path: 'a.ts' },
+    ]) {
+      expect(open(extra), JSON.stringify(extra)).toEqual({
+        ok: false,
+        reason: 'argument-not-allowed',
+      });
+    }
+    const parsed = parseWebviewMessage({
+      type: 'command',
+      sessionID: 'ses_a',
+      command: COMMANDS.pendingOpenRequester,
+      card: 'per_1',
+      childID: 'ses_b',
+    });
+    expect(parsed).toEqual({
+      type: 'command',
+      sessionID: 'ses_a',
+      command: COMMANDS.pendingOpenRequester,
+      card: 'per_1',
+    });
+    // A card that is no ID, and another action with a card.
+    for (const card of [1, '', {}, ['per_1'], 'x'.repeat(1000)]) {
+      expect(open({ card }), JSON.stringify(card).slice(0, 20)).toEqual({
+        ok: false,
+        reason: 'shape',
+      });
+    }
+    expect(
+      checkWebviewMessage(
+        { type: 'command', sessionID: 'ses_a', command: COMMANDS.pendingDeny, card: 'per_1' },
+        tree,
+      ),
+    ).toEqual({ ok: false, reason: 'argument-not-allowed' });
+    expect(
+      checkWebviewMessage(
+        {
+          type: 'command',
+          sessionID: 'ses_b',
+          command: COMMANDS.pendingOpenRequester,
+          card: 'per_1',
+        },
+        tree,
+      ),
+    ).toEqual({ ok: false, reason: 'wrong-session' });
+  });
+
   it('SPEC-SES-02: the `...` button of the header is a command of its session and takes no argument', () => {
     const command = (extra: object = {}) =>
       check({

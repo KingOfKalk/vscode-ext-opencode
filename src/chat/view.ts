@@ -382,6 +382,16 @@ export function viewPending(
     else steps.set(key, [request]);
   }
   const shellInput = shellInputs(source);
+  /** Who asks, once per subagent session: 200 cards of 50 subagents walk 50 chains (#304). */
+  const requesters = new Map<string, ReturnType<typeof requesterOf>>();
+  const requesterIn = (id: string) => {
+    let found = requesters.get(id);
+    if (!found) {
+      found = requesterOf(source, sessionID, id);
+      requesters.set(id, found);
+    }
+    return found;
+  };
   /** A shell request's whole command (#138), else its resources: what the card's name says. */
   const described: Described = (request) => {
     const command = request.action === SHELL_ACTION ? shellInput(request)?.command : undefined;
@@ -432,7 +442,7 @@ export function viewPending(
       card.patterns = patterns.list;
       if (patterns.more > 0) card.morePatterns = patterns.more;
     }
-    if (request.sessionID !== sessionID) card.subagent = subagentName(source, request.sessionID);
+    if (request.sessionID !== sessionID) Object.assign(card, requesterIn(request.sessionID));
     const mine = new Set(group.map((one) => one.id));
     const others = (steps.get(stepKey(request)) ?? []).filter((other) => !mine.has(other.id));
     if (others.length > 0) {
@@ -456,17 +466,50 @@ export function viewPending(
     };
     if (more > 0) card.moreFields = more;
     if (isQuestion(form)) card.questions = true;
-    if (form.sessionID !== sessionID) card.subagent = subagentName(source, form.sessionID);
+    if (form.sessionID !== sessionID) Object.assign(card, requesterIn(form.sessionID));
     if (replying(form.id)) card.sending = true;
     pending.push(card);
   }
   return pending;
 }
 
-/** SPEC-SUB-03: "from subagent <name>": the agent of the child session, else its title, else its ID. */
-function subagentName(source: ViewSource, sessionID: string): string {
+/** SPEC-SUB-03: the agent of a subagent session, else its title, else its ID; cut (a title can be any length). */
+function subagentName(source: Pick<ViewSource, 'session'>, sessionID: string): string {
   const child = source.session(sessionID);
-  return child?.agent || child?.title?.trim() || sessionID;
+  return cutText(child?.agent || child?.title?.trim() || sessionID, PARENT_NAME_LENGTH);
+}
+
+/**
+ * The subagent that asks and where it sits (SPEC-SUB-03, FR-SUB-04, #304): its name, and for a
+ * subagent of a subagent the names of the sessions between the chat's session and it, the one
+ * nearest the chat's session first: "from subagent general (under explore)". Read up from the
+ * requester through `parentID`, each session once (a loop ends it, and so does a parent the store lacks);
+ * more than `PARENT_CHAIN_NAMES` keep the first and the last ones, with `more` for the left-out.
+ */
+export function requesterOf(
+  source: Pick<ViewSource, 'session'>,
+  rootID: string,
+  sessionID: string,
+): { subagent: string; under?: string[]; underMore?: true } {
+  const subagent = subagentName(source, sessionID);
+  const up: string[] = [];
+  const seen = new Set([sessionID, rootID]);
+  let current = source.session(sessionID)?.parentID;
+  while (current !== undefined && !seen.has(current)) {
+    seen.add(current);
+    const ancestor = source.session(current);
+    if (!ancestor) break;
+    up.push(subagentName(source, current));
+    current = ancestor.parentID;
+  }
+  if (up.length === 0) return { subagent };
+  const names = up.reverse();
+  if (names.length <= PARENT_CHAIN_NAMES) return { subagent, under: names };
+  return {
+    subagent,
+    under: [names[0] ?? '', ...names.slice(names.length - (PARENT_CHAIN_NAMES - 1))],
+    underMore: true,
+  };
 }
 
 /**

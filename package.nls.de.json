@@ -82,5 +82,6 @@
   "config.reviewMode.default.perTask": "Die Änderungen einer Aufgabe werden am Ende der Aufgabe zur Prüfung angeboten.",
   "config.reviewMode.default.none": "Kein Prüfschritt: Die Änderungen werden nicht zur Prüfung angeboten.",
   "command.subagent.open.title": "Chat des Subagenten öffnen",
-  "command.session.openParent.title": "Hauptsitzung des Subagenten öffnen"
+  "command.session.openParent.title": "Hauptsitzung des Subagenten öffnen",
+  "command.pending.openRequester.title": "Chat des anfragenden Subagenten öffnen"
 }

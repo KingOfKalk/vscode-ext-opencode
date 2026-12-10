@@ -95,7 +95,7 @@ Status: "specified" = covered by spec items with acceptance criteria; "extension
 | FR-CHAT-18 | Should | - | extension point (chat-editor) |
 | FR-CHAT-19 | Could | - | extension point (chat-editor) |
 | FR-CHAT-20 | Must | SPEC-CHAT-16 | specified |
-| FR-CHAT-21 | Must | SPEC-CHAT-07, SPEC-SUB-05 | specified |
+| FR-CHAT-21 | Must | SPEC-CHAT-07, SPEC-SUB-05 | specified; the cascade at depth 2 in v0.6.0 (#304) |
 | FR-CHAT-23 | Should | SPEC-CHAT-15 | specified |
 | FR-CHAT-24 | Should | SPEC-CHAT-18 | specified |
 | FR-CTX-01 | Must | SPEC-CHAT-09, SPEC-CHAT-19 | specified |
@@ -122,7 +122,7 @@ Status: "specified" = covered by spec items with acceptance criteria; "extension
 | FR-CHG-14 | Should | - | extension point (changes-review) |
 | FR-CHG-15 | Must | SPEC-CHG-05 (FR-CHG-15.2), SPEC-CHG-09 (FR-CHG-15.1) | specified; FR-CHG-15.2 built in v0.5.0 (#233): the file restored, one synthetic note per burst (`tests/unit/review-discard.test.ts`, the Integration check of Ctrl+Z and Undo, the Contract check of the note in the next request); FR-CHG-15.1 follows with "per change" in v0.7.0 |
 | FR-CHG-16 | Must | SPEC-CHG-06 | specified; "waiting for review" in "per task" built in v0.5.0 (#235; `tests/unit/review-summary.test.ts`, `tests/unit/signals.test.ts`); a task file is resolved only when every turn that changed it has a state (#293; `tests/unit/review-manager.test.ts`) |
-| FR-CHG-17 | Must | SPEC-CHG-11 (FR-CHG-17.1), SPEC-CHG-11 (FR-CHG-17.2), SPEC-CHG-11 (FR-CHG-17.3) | specified; the review mode in v0.5.0 (#229) |
+| FR-CHG-17 | Must | SPEC-CHG-11 (FR-CHG-17.1), SPEC-CHG-11 (FR-CHG-17.2), SPEC-CHG-11 (FR-CHG-17.3) | specified; the review mode in v0.5.0 (#229); inherited by a grandchild in v0.6.0 (#304) |
 | FR-CHG-18 | Must | SPEC-CHG-02 | specified; kinds, sizes and `opencode.diff.maxTextSizeKB` in the review manager built in v0.5.0 (#227), the rows and the sizes of binary files (`workspace.fs.stat`) in the lists (#228); Discard where the patch holds the "before" content, else "Use Revert to before this message" (decision 10 of #16, #233) |
 | FR-CHG-19 | Must | SPEC-CHG-07 | specified; the pre-checks of Revert and Undo revert built in v0.5.0 (#230) |
 | FR-CHG-20 | Must | SPEC-CHG-07 | specified; revert actions inert while the session or a subagent works, built in v0.5.0 (#230) |
@@ -181,10 +181,10 @@ Status: "specified" = covered by spec items with acceptance criteria; "extension
 | FR-SUB-01 | Must | SPEC-SUB-02 | specified |
 | FR-SUB-02 | Must | SPEC-SUB-02, SPEC-SUB-06 | specified |
 | FR-SUB-03 | Must | SPEC-SUB-01 | specified |
-| FR-SUB-04 | Must | SPEC-SUB-03 | specified |
+| FR-SUB-04 | Must | SPEC-SUB-03 | specified; the label as a link and the chain at depth 2 in v0.6.0 (#304) |
 | FR-SUB-05 | Must | SPEC-SES-01, SPEC-SUB-01 | specified |
 | FR-SUB-06 | Must | SPEC-CHAT-09, SPEC-SUB-07 | specified |
-| FR-SUB-07 | Must | SPEC-SUB-03 (FR-SUB-07.1), SPEC-SUB-05 (FR-SUB-07.3), SPEC-SUB-06 (FR-SUB-07.1), SPEC-SUB-06 (FR-SUB-07.2), SPEC-SUB-06 (FR-SUB-07.3), SPEC-SUB-06 (FR-SUB-07.4) | specified |
+| FR-SUB-07 | Must | SPEC-SUB-03 (FR-SUB-07.1), SPEC-SUB-05 (FR-SUB-07.3), SPEC-SUB-06 (FR-SUB-07.1), SPEC-SUB-06 (FR-SUB-07.2), SPEC-SUB-06 (FR-SUB-07.3), SPEC-SUB-06 (FR-SUB-07.4) | specified; requests of a grandchild answered from the root in v0.6.0 (#304) |
 | FR-WT-01 | Could | - | after v1, not specified |
 | FR-WT-02 | Could | - | after v1, not specified |
 | FR-WT-03 | Could | - | after v1, not specified |

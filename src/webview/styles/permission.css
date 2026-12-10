@@ -95,6 +95,16 @@
   color: var(--vscode-descriptionForeground);
 }
 
+/*
+ * "from subagent <name>" of a card is a link to the subagent's chat (#304): a name of any length
+ * wraps inside the card, whatever its characters.
+ */
+.oc-card-requester {
+  min-width: 0;
+  text-align: left;
+  overflow-wrap: anywhere;
+}
+
 .oc-card-label {
   margin: 0;
   font-size: var(--oc-font-size-small);

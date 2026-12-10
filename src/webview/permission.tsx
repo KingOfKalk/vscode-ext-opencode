@@ -38,6 +38,7 @@ import {
   type WebviewAction,
 } from '../chat/protocol';
 import { Codicon } from './codicon';
+import { postCommand } from './commands';
 import { type ElementId, elementProps } from './elements';
 import { heldKeys } from './held-keys';
 import { counted } from './format';
@@ -182,6 +183,60 @@ export function Visible({ text }: { text: string }) {
   if (at === 0) return <>{text}</>;
   if (at < text.length) children.push(text.slice(at));
   return <>{children}</>;
+}
+
+/** The names of `under` joined as the header's chain is: "explore › … › plan", "…" for the ones left out. */
+function underText(names: readonly string[], more: boolean): string {
+  const shown = [...names];
+  if (more) shown.splice(1, 0, '…');
+  return shown.join(' › ');
+}
+
+/**
+ * "from subagent general", and for a subagent of a subagent "from subagent general (under explore)"
+ * (SPEC-SUB-03, issue 304): the name of the card's subagent and where it sits. A host that sends no
+ * string for the chain, or a card without one, gets the plain label.
+ */
+export function requesterText(item: ViewPending, texts: PermissionStrings): string {
+  const name = item.subagent ?? '';
+  const under = item.under ?? [];
+  return texts.fromSubagentUnder === undefined || under.length === 0
+    ? format(texts.fromSubagent, name)
+    : format(texts.fromSubagentUnder, name, underText(under, item.underMore === true));
+}
+
+/**
+ * The label "from subagent <name>" of a card (SPEC-SUB-03, FR-SUB-04, issue 304): a link that opens the
+ * subagent's chat editor where the host sends its tooltip, else plain text. The message names the
+ * card, never a session: the host takes the subagent from its own pending request.
+ */
+export function Requester({
+  id,
+  item,
+  strings,
+  sessionID,
+  api,
+}: {
+  id: ElementId;
+  item: ViewPending;
+  strings: ChatStrings;
+  sessionID: string;
+  api: WebviewApi;
+}) {
+  const texts = strings.permission;
+  const label = <Visible text={requesterText(item, texts)} />;
+  if (texts.openSubagent === undefined) return label;
+  return (
+    <button
+      {...elementProps(id)}
+      class="oc-link-button oc-card-requester"
+      type="button"
+      title={format(texts.openSubagent, item.subagent ?? '')}
+      onClick={() => postCommand(api, sessionID, WEBVIEW_ACTIONS.openRequester, { card: item.id })}
+    >
+      {label}
+    </button>
+  );
 }
 
 /** A list of a text (`WithCodes`): its items as inline code, then "and 3 more" if it was cut. */
@@ -789,7 +844,13 @@ export function PermissionCard({
         )}
         {item.subagent !== undefined && (
           <span {...elementProps('chat.permission-subagent')} class="oc-card-meta">
-            <Visible text={format(texts.fromSubagent, item.subagent)} />
+            <Requester
+              id="chat.permission-subagent-link"
+              item={item}
+              strings={strings}
+              sessionID={sessionID}
+              api={api}
+            />
           </span>
         )}
       </p>
@@ -1153,7 +1214,7 @@ export function permissionName(item: ViewPending, strings: ChatStrings): string 
     format(strings.pendingPermission, what),
     item.commandsAlso === undefined ? '' : texts.nameAlso,
     item.commandsMissing === undefined ? '' : texts.nameMissing,
-    item.subagent === undefined ? '' : format(texts.fromSubagent, item.subagent),
+    item.subagent === undefined ? '' : requesterText(item, texts),
   ];
   return visibleText(notes.filter((note) => note !== '').join(', '));
 }

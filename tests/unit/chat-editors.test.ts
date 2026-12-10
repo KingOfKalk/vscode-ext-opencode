@@ -2976,6 +2976,98 @@ describe('ChatEditors', () => {
       expect(panel().active).toBe(true);
       expect(replies).toEqual([]);
     });
+
+    describe("the link on a subagent's card (opencode.pending.openRequester, SPEC-SUB-03, #304)", () => {
+      const warnings = () =>
+        mock.notifications.filter((each) => each.kind === 'warning').map((each) => each.message);
+      const openRequester = (id: unknown, args: unknown) =>
+        mock.commands.get(COMMANDS.pendingOpenRequester)?.(id, args);
+      /** What the host asked VS Code to open: the calls of `opencode.subagent.open`. */
+      const opened = () => mock.executed.filter(([command]) => command === COMMANDS.subagentOpen);
+
+      it('the webview names the card only: the host opens the subagent of its own pending request, for the session of the chat', async () => {
+        await openers.open('ses_a');
+        panel().receive({ type: 'ready' });
+        panel().receive({
+          type: 'command',
+          command: COMMANDS.pendingOpenRequester,
+          sessionID: 'ses_a',
+          card: 'per_1',
+        });
+        await settle();
+        expect(mock.executed).toContainEqual([
+          COMMANDS.pendingOpenRequester,
+          'ses_a',
+          { card: 'per_1' },
+        ]);
+        await openRequester('ses_a', { card: 'per_1' });
+        expect(opened()).toEqual([
+          [COMMANDS.subagentOpen, { sessionID: 'ses_a', childID: 'ses_c' }],
+        ]);
+        // Any other key of the arguments is never read: not a child, not a session.
+        await openRequester('ses_a', { card: 'per_2', childID: 'ses_b', sessionID: 'ses_b' });
+        expect(opened()[1]).toEqual([
+          COMMANDS.subagentOpen,
+          { sessionID: 'ses_a', childID: 'ses_c' },
+        ]);
+        expect(warnings()).toEqual([]);
+      });
+
+      it('a forged, unknown, answered or foreign card opens nothing, and the webview message is dropped', async () => {
+        store.applyEvent(
+          ev('permission.asked', {
+            id: 'per_own',
+            sessionID: 'ses_a',
+            action: 'read',
+            resources: [],
+          }),
+        );
+        await openers.open('ses_a');
+        panel().receive({ type: 'ready' });
+        // From the webview: a session ID in place of a card, another tree's card, an unknown one, a
+        // card with another action's argument, a card that is no ID.
+        const post = (extra: Record<string, unknown>) =>
+          panel().receive({ type: 'command', sessionID: 'ses_a', ...extra });
+        post({ command: COMMANDS.pendingOpenRequester, card: 'ses_c' });
+        post({ command: COMMANDS.pendingOpenRequester, card: 'per_b' });
+        post({ command: COMMANDS.pendingOpenRequester, card: 'per_9' });
+        post({ command: COMMANDS.pendingOpenRequester, card: 'per_1', request: 'per_1' });
+        post({ command: COMMANDS.pendingOpenRequester, card: 5 });
+        post({ command: COMMANDS.pendingAllowOnce, request: 'per_1', card: 'per_1' });
+        await settle();
+        expect(mock.executed).toEqual([]);
+        // Through the command itself, whoever calls it: the same.
+        const forged: [unknown, unknown][] = [
+          ['ses_a', { card: 'ses_c' }],
+          ['ses_a', { card: 'per_b' }],
+          ['ses_a', { card: 'per_9' }],
+          // The session's own request has no subagent to open.
+          ['ses_a', { card: 'per_own' }],
+          // The tree of the chat is the one named; another chat editor's request is not in it.
+          ['ses_c', { card: 'per_own' }],
+          ['ses_a', { card: ['per_1'] }],
+          ['ses_a', { card: '' }],
+          ['ses_a', {}],
+          ['ses_a', 'per_1'],
+          ['ses_a', undefined],
+          ['ses_unknown', { card: 'per_1' }],
+        ];
+        for (const [id, args] of forged) {
+          expect(await openRequester(id, args), JSON.stringify(args)).toBe(false);
+        }
+        expect(opened()).toEqual([]);
+        // A call that names a card of an open chat editor, and is refused, says so (5 of them); the
+        // card is never logged.
+        expect(warnings()).toEqual(
+          Array.from({ length: 5 }, () => 'No subagent of this chat has this request pending.'),
+        );
+        expect(JSON.stringify(debug.mock.calls)).not.toContain('per_');
+        // An answered request is gone: nothing to open.
+        store.applyEvent(ev('permission.replied', { sessionID: 'ses_c', requestID: 'per_1' }));
+        expect(await openRequester('ses_a', { card: 'per_1' })).toBe(false);
+        expect(opened()).toEqual([]);
+      });
+    });
   });
 
   describe('form cards (SPEC-PERM-05, SPEC-SUB-03, SPEC-PLAT-02)', () => {
@@ -3123,6 +3215,35 @@ describe('ChatEditors', () => {
         form: 'frm_1',
         answer: 'B',
       });
+      expect(replies).toEqual([]);
+    });
+
+    it("the link on a subagent's question opens the subagent of the form in the store; another tree's form and an unknown one open nothing (SPEC-SUB-03, #304)", async () => {
+      await openers.open('ses_a');
+      panel().receive({ type: 'ready' });
+      const post = (card: string) =>
+        panel().receive({
+          type: 'command',
+          command: COMMANDS.pendingOpenRequester,
+          sessionID: 'ses_a',
+          card,
+        });
+      post('frm_1');
+      post('frm_b');
+      post('frm_9');
+      await settle();
+      expect(mock.executed).toEqual([[COMMANDS.pendingOpenRequester, 'ses_a', { card: 'frm_1' }]]);
+      mock.executed.length = 0;
+      await mock.commands.get(COMMANDS.pendingOpenRequester)?.('ses_a', { card: 'frm_1' });
+      await mock.commands.get(COMMANDS.pendingOpenRequester)?.('ses_a', { card: 'frm_b' });
+      expect(mock.executed).toEqual([
+        [COMMANDS.subagentOpen, { sessionID: 'ses_a', childID: 'ses_c' }],
+      ]);
+      // The form was answered: the card is gone, so is the link.
+      store.applyEvent(ev('form.replied', { sessionID: 'ses_c', id: 'frm_1' }));
+      mock.executed.length = 0;
+      await mock.commands.get(COMMANDS.pendingOpenRequester)?.('ses_a', { card: 'frm_1' });
+      expect(mock.executed).toEqual([]);
       expect(replies).toEqual([]);
     });
   });
