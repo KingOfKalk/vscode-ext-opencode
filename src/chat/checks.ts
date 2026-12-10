@@ -54,6 +54,9 @@
 //    (`hasTurn`); any other is dropped (`unknown-change`), nothing opens. A task result's row, its
 //    Open all, Accept all and Discard all (#235) add the task's last user turn (`to`): the host
 //    takes it only for a task its summary recorded, and only a path that task lists.
+//    A task row with subagents (#303) adds `task`: any source of the task that lists the path; a
+//    diff query adds `source`, the subagent whose own change it shows, and Open of a subagent's
+//    line names the task and the subagent (`hasSubagent`): only a source the summary took.
 // 7. Panel: a `changesQuery` (SPEC-CHG-02 per session, #254) is for the chat editor's session, with a
 //    rising number, at most `MAX_QUERY_GROUPS` groups of a turn ID, a flag and a page of 0 to
 //    `MAX_GROUP_PAGE`. The host builds the panel from the turns of its own history only; a turn of
@@ -176,9 +179,21 @@ export interface SenderContext {
    * Whether the review manager lists this change: the path in the changes of the session's turn
    * (SPEC-CHG-02, the rule of #16 for every webview message).
    */
-  hasChange?(sessionID: string, turn: string, path: string, to?: string): boolean;
+  hasChange?(
+    sessionID: string,
+    turn: string,
+    path: string,
+    to?: string,
+    /**
+     * A task row (#303): `task`, any source of the task that has the path; `source`, the subagent
+     * whose own change it is (a source of the task in the host's store).
+     */
+    row?: { task?: true; source?: string },
+  ): boolean;
   /** Whether the turn is one of an answer the chat editor shows (Open all, SPEC-CHG-04). */
   hasTurn?(sessionID: string, turn: string, to?: string): boolean;
+  /** Whether `child` is a subagent whose changes the task took (#303: Open of its line). */
+  hasSubagent?(sessionID: string, turn: string, to: string | undefined, child: string): boolean;
 }
 
 /** A plausible ID of OpenCode (a message, a request, an inbox item): a string, not empty, not huge. */
@@ -456,6 +471,28 @@ export function parseWebviewMessage(raw: unknown): WebviewMessage | undefined {
           if (!isId(raw.change.to)) return undefined;
           command.change.to = raw.change.to;
         }
+        // A task row with subagents (#303): only `true`.
+        if (raw.change.task !== undefined) {
+          if (raw.change.task !== true) return undefined;
+          command.change.task = true;
+        }
+      }
+      // Open of a subagent's line in a task result (#303): the task and the subagent's session.
+      if (raw.subagent !== undefined) {
+        const { subagent } = raw;
+        if (
+          !isRecord(subagent) ||
+          !isId(subagent.turn) ||
+          !isId(subagent.child) ||
+          (subagent.to !== undefined && !isId(subagent.to))
+        ) {
+          return undefined;
+        }
+        command.subagent = {
+          turn: subagent.turn,
+          ...(subagent.to === undefined ? {} : { to: subagent.to }),
+          child: subagent.child,
+        };
       }
       if (raw.turn !== undefined) {
         if (!isId(raw.turn)) return undefined;
@@ -465,6 +502,11 @@ export function parseWebviewMessage(raw: unknown): WebviewMessage | undefined {
       if (raw.to !== undefined) {
         if (!isId(raw.to) || command.turn === undefined) return undefined;
         command.to = raw.to;
+      }
+      // Open all of a task result (#303): only `true`, only with `turn`.
+      if (raw.task !== undefined) {
+        if (raw.task !== true || command.turn === undefined) return undefined;
+        command.task = true;
       }
       return command;
     }
@@ -585,6 +627,11 @@ export function parseWebviewMessage(raw: unknown): WebviewMessage | undefined {
         if (!isQueryField(raw.to) || raw.call !== undefined) return undefined;
         query.to = raw.to;
       }
+      // A task row's subagent (#303): its session ID, checked against the summary.
+      if (raw.source !== undefined) {
+        if (!isQueryField(raw.source) || raw.call !== undefined) return undefined;
+        query.source = raw.source;
+      }
       if (raw.call === undefined) return query;
       const call = toolDiffCallOf(raw.call);
       return call ? { ...query, call } : undefined;
@@ -650,6 +697,8 @@ export function checkWebviewMessage(raw: unknown, sender: SenderContext): Checke
         // of a file no diff lists (#235, review 1); a turn with Open all only (SPEC-CHG-04).
         const change = message.change !== undefined;
         const turn = message.turn !== undefined;
+        // A subagent of a task goes with Open of its line only (#303).
+        const subagent = message.subagent !== undefined;
         // The card of a subagent request goes with the link on its card only (#304).
         const card = message.card !== undefined;
         // The call of a subagent block goes with its Open only (SPEC-SUB-02, issue 300).
@@ -665,6 +714,7 @@ export function checkWebviewMessage(raw: unknown, sender: SenderContext): Checke
           (call && action.arg !== 'call') ||
           (change && action.arg !== 'change' && action !== WEBVIEW_ACTIONS.openFile) ||
           (turn && action.arg !== 'turn') ||
+          (subagent && action.arg !== 'subagent') ||
           (card && action.arg !== 'card') ||
           (item && action.arg !== 'item') ||
           (path && action.arg !== 'path') ||
@@ -771,6 +821,7 @@ export function checkWebviewMessage(raw: unknown, sender: SenderContext): Checke
           message.change.turn,
           message.change.path,
           message.change.to,
+          message.change.task === true ? { task: true } : undefined,
         ) !== true
       ) {
         return { ok: false, reason: 'unknown-change' };
@@ -779,6 +830,18 @@ export function checkWebviewMessage(raw: unknown, sender: SenderContext): Checke
         message.type === 'command' &&
         message.turn !== undefined &&
         sender.hasTurn?.(message.sessionID, message.turn, message.to) !== true
+      ) {
+        return { ok: false, reason: 'unknown-change' };
+      }
+      if (
+        message.type === 'command' &&
+        message.subagent !== undefined &&
+        sender.hasSubagent?.(
+          message.sessionID,
+          message.subagent.turn,
+          message.subagent.to,
+          message.subagent.child,
+        ) !== true
       ) {
         return { ok: false, reason: 'unknown-change' };
       }
@@ -809,7 +872,13 @@ export function checkWebviewMessage(raw: unknown, sender: SenderContext): Checke
       if (message.call !== undefined) return { ok: true, message };
       return isId(message.turn) &&
         isPath(message.path) &&
-        sender.hasChange?.(message.sessionID, message.turn, message.path, message.to) === true
+        sender.hasChange?.(
+          message.sessionID,
+          message.turn,
+          message.path,
+          message.to,
+          message.source === undefined ? undefined : { source: message.source },
+        ) === true
         ? { ok: true, message }
         : { ok: false, reason: 'unknown-change', query: message };
     case 'openLink':

@@ -511,6 +511,25 @@ export function chatStrings(t: Translate): ChatStrings {
         discardTaskOnly: t(
           'Discard takes out only this task’s changes; if they no longer apply, it asks first',
         ),
+        // The subagents' changes in the task result (#303).
+        bySubagents: {
+          one: t('{0} file by subagents', '{0}'),
+          other: t('{0} files by subagents', '{0}'),
+        },
+        subagentFiles: {
+          one: t('{0}: {1} file', '{0}', '{1}'),
+          other: t('{0}: {1} files', '{0}', '{1}'),
+        },
+        subagentDeleted: t('{0} (deleted)', '{0}'),
+        subagent: t('Subagent'),
+        mainSession: t('main session'),
+        changedBy: t('Changed by {0}', '{0}'),
+        openSubagent: t('Open'),
+        openSubagentLabel: t('Open the chat of subagent {0}', '{0}'),
+        moreSubagents: {
+          one: t('{0} more subagent', '{0}'),
+          other: t('{0} more subagents', '{0}'),
+        },
       },
       // The session's changes panel (SPEC-CHG-02 per session, #254).
       panel: {

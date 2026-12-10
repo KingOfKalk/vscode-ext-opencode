@@ -8,6 +8,8 @@ import { MetadataWriter } from '../../src/permissions/modes';
 import {
   MAX_AGAIN_CHARS,
   MAX_AGAIN_PATHS,
+  joinSources,
+  MAX_TASK_SUBAGENTS,
   MAX_REVIEW_ENTRIES,
   MAX_REVIEW_TASKS,
   REVIEW_KEY,
@@ -1012,5 +1014,182 @@ describe('task-level states under `ranges` (SPEC-CHG-06, #293)', () => {
     const review = reviewOf(metadata);
     expect(review.turns.msg_u1?.files['a.ts']).toBe('accepted');
     expect(review.ranges[RANGE]?.files['a.ts']).toBe('accepted');
+  });
+});
+
+describe('the subagent sources of a task record (#303, review 1 M8, M9, N5)', () => {
+  const record = (subagents: unknown, extra: Record<string, unknown> = {}) => ({
+    [REVIEW_KEY]: { turns: {}, tasks: { u1: { at: 1, subagents, ...extra } } },
+  });
+  const read = (metadata: Json) => reviewOf(metadata).tasks.u1;
+  const sources = (count: number) =>
+    Array.from({ length: count }, (_, i) => ({
+      session: `ses_c${String(i)}`,
+      from: `m${String(i)}`,
+    }));
+  /** The record as written (raw JSON). */
+  const written = (metadata: Json | undefined): Json | undefined => {
+    const review = metadata?.[REVIEW_KEY];
+    const tasks =
+      review !== null && typeof review === 'object' ? (review as Json).tasks : undefined;
+    const task = tasks !== null && typeof tasks === 'object' ? (tasks as Json).u1 : undefined;
+    return task !== null && typeof task === 'object' ? (task as Json) : undefined;
+  };
+
+  it('0, 1, 50 and 51 entries: at most 50 read, the list past them kept as it came', () => {
+    expect(read(record([]))?.subagents).toBeUndefined();
+    expect(read(record(sources(1)))?.subagents).toEqual(sources(1));
+    expect(read(record(sources(1)))?.otherSubagents).toBeUndefined();
+    expect(read(record(sources(MAX_TASK_SUBAGENTS)))?.subagents).toHaveLength(MAX_TASK_SUBAGENTS);
+    expect(read(record(sources(MAX_TASK_SUBAGENTS)))?.otherSubagents).toBeUndefined();
+    const past = read(record(sources(MAX_TASK_SUBAGENTS + 1)));
+    expect(past?.subagents).toHaveLength(MAX_TASK_SUBAGENTS);
+    expect(past?.otherSubagents).toHaveLength(MAX_TASK_SUBAGENTS + 1);
+  });
+
+  it('malformed entries and duplicates are left out, and the raw list is kept; a later version’s keys too', () => {
+    const raw = [
+      'x',
+      null,
+      { session: 5, from: 'm1' },
+      { session: 'ses_c1' },
+      { session: 'ses_c1', from: 'm1', to: 7 },
+      { session: 'ses_c1', from: 'm1' },
+      { session: 'ses_c1', from: 'm2' },
+      { session: 'ses_c2', from: 'm2', again: 'odd' },
+    ];
+    const task = read(record(raw));
+    expect(task?.subagents).toEqual([
+      { session: 'ses_c1', from: 'm1' },
+      // An `again` this version cannot read marks every path (over-mark).
+      { session: 'ses_c2', from: 'm2', again: true },
+    ]);
+    expect(task?.otherSubagents).toEqual(raw);
+    const later = read(record([{ session: 'ses_c1', from: 'm1', weight: 3 }]));
+    expect(later?.subagents).toEqual([{ session: 'ses_c1', from: 'm1' }]);
+    expect(later?.otherSubagents).toEqual([{ session: 'ses_c1', from: 'm1', weight: 3 }]);
+    // Written back as it came by a write that names no source.
+    const next = withStates(
+      record(raw),
+      new Map(),
+      1,
+      new Map([['u1', { at: 1, done: true as const }]]),
+    );
+    expect(written(next)?.subagents).toEqual(raw);
+  });
+
+  it('two windows: a task end joins its sources with the record by session, the raw list stays with the new ones added (N5)', () => {
+    const metadata = record([{ session: 'ses_c1', from: 'm1', weight: 3 }]);
+    const next = withStates(
+      metadata,
+      new Map(),
+      1,
+      new Map([
+        [
+          'u1',
+          {
+            at: 1,
+            mergeAgain: true as const,
+            subagents: [
+              { session: 'ses_c1', from: 'm1' },
+              { session: 'ses_c2', from: 'm5' },
+            ],
+          },
+        ],
+      ]),
+    );
+    expect(written(next)?.subagents).toEqual([
+      { session: 'ses_c1', from: 'm1', weight: 3 },
+      { session: 'ses_c2', from: 'm5' },
+    ]);
+  });
+
+  it('a write that replaces the list of the same task (Accept all, a commit) keeps the raw list, less the sources it dropped (review 2, N4)', () => {
+    const raw = [
+      { session: 'ses_c1', from: 'm1', weight: 3 },
+      { session: 'ses_c2', from: 'm2', weight: 4 },
+      { odd: true },
+    ];
+    const replace = (subagents: { session: string; from: string }[]) =>
+      written(
+        withStates(
+          record(raw),
+          new Map(),
+          1,
+          new Map([['u1', { at: 1, done: true as const, subagents }]]),
+        ),
+      )?.subagents;
+    // The same sources: as it came.
+    expect(
+      replace([
+        { session: 'ses_c1', from: 'm1' },
+        { session: 'ses_c2', from: 'm2' },
+      ]),
+    ).toEqual(raw);
+    // ses_c2 dropped (Accept all took it): its entry goes, the one this version cannot read stays.
+    expect(replace([{ session: 'ses_c1', from: 'm1' }])).toEqual([raw[0], raw[2]]);
+    // Every source dropped: only the unreadable entry is left.
+    expect(replace([])).toEqual([raw[2]]);
+    // Nothing left of the raw list: the list goes.
+    const gone = written(
+      withStates(
+        record([{ session: 'ses_c1', from: 'm1', weight: 3 }]),
+        new Map(),
+        1,
+        new Map([['u1', { at: 1, done: true as const, subagents: [] }]]),
+      ),
+    );
+    expect(gone?.done).toBe(true);
+    expect(gone?.subagents).toBeUndefined();
+  });
+
+  it('two windows that saw different ranges of one subagent: the widest, marked (M9)', () => {
+    expect(
+      joinSources(
+        [{ session: 'ses_c1', from: 'm2', to: 'm3' }],
+        [{ session: 'ses_c1', from: 'm1', to: 'm2' }],
+      ),
+    ).toEqual([{ session: 'ses_c1', from: 'm1', to: 'm3', again: true }]);
+    expect(
+      joinSources(
+        [{ session: 'ses_c1', from: 'm1' }],
+        [{ session: 'ses_c1', from: 'm1', to: 'm4' }],
+      ),
+    ).toEqual([{ session: 'ses_c1', from: 'm1', to: 'm4', again: true }]);
+    // The same range: its `again` joins, nothing more is marked.
+    expect(
+      joinSources(
+        [{ session: 'ses_c1', from: 'm1', again: ['a.ts'] }],
+        [{ session: 'ses_c1', from: 'm1', again: ['b.ts'] }],
+      ),
+    ).toEqual([{ session: 'ses_c1', from: 'm1', again: ['a.ts', 'b.ts'] }]);
+    expect(joinSources(sources(MAX_TASK_SUBAGENTS), sources(MAX_TASK_SUBAGENTS + 1))).toHaveLength(
+      MAX_TASK_SUBAGENTS,
+    );
+    expect(joinSources(undefined, [])).toBeUndefined();
+  });
+
+  it('the counts of descendants that are no source (M2): read, joined by a task end, removed by 0', () => {
+    expect(read(record(undefined, { moreSubagents: 2, moreFiles: 7 }))).toMatchObject({
+      moreSubagents: 2,
+      moreFiles: 7,
+    });
+    // A value this version cannot read still counts.
+    expect(read(record(undefined, { moreSubagents: 'x' }))?.moreSubagents).toBe(1);
+    const joined = withStates(
+      record(undefined, { moreSubagents: 2, moreFiles: 7 }),
+      new Map(),
+      1,
+      new Map([['u1', { at: 1, mergeAgain: true as const, moreSubagents: 1, moreFiles: 9 }]]),
+    );
+    expect(reviewOf(joined).tasks.u1).toMatchObject({ moreSubagents: 2, moreFiles: 9 });
+    const cleared = withStates(
+      joined ?? {},
+      new Map(),
+      1,
+      new Map([['u1', { at: 1, moreSubagents: 0, moreFiles: 0 }]]),
+    );
+    expect(written(cleared)?.moreSubagents).toBeUndefined();
+    expect(reviewOf(cleared).tasks.u1?.moreFiles).toBeUndefined();
   });
 });

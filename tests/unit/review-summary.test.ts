@@ -3,7 +3,8 @@
 // result between and after them), its record (written in both modes, at most 100), where its result
 // shows, the flag (set at task end, rebuilt from the records after a reload without a diff read,
 // cleared when everything is resolved, on "None", by a staged revert, a commit, another window),
-// and Accept all and Discard all. A fake store and manager, the real ReviewStates.
+// and Accept all and Discard all; the subagents' changes a task takes in (#303). A fake store and
+// manager, the real ReviewStates.
 import { afterEach, describe, expect, it, vi } from 'vitest';
 import type { ApiEvent } from '../../src/api/events';
 import type { Json } from '../../src/api/json';
@@ -12,7 +13,9 @@ import type { ReviewMode } from '../../src/permissions/modes';
 import type { Change, TurnChanges } from '../../src/review/manager';
 import {
   MAX_AGAIN_PATHS,
+  MAX_REVIEW_ENTRIES,
   MAX_REVIEW_TASKS,
+  MAX_TASK_SUBAGENTS,
   REVIEW_KEY,
   ReviewStates,
   reviewOf,
@@ -70,6 +73,29 @@ class FakeStore implements SummaryStore {
   }
   reviewTurns(id: string) {
     return this.turns.get(id) ?? [];
+  }
+  /** The subagents of a session at any depth, deepest first (#303). */
+  descendants(id: string) {
+    const found: { id: string }[] = [];
+    const walk = (parent: string) => {
+      for (const record of this.records.values()) {
+        if (record.parentID !== parent) continue;
+        walk(record.id);
+        found.push({ id: record.id });
+      }
+    };
+    walk(id);
+    return found;
+  }
+  /** The session, its parent and so on to its root (#303). */
+  ancestry(id: string) {
+    const chain = [id];
+    let parent = this.records.get(id)?.parentID;
+    while (parent !== undefined && !chain.includes(parent)) {
+      chain.push(parent);
+      parent = this.records.get(parent)?.parentID;
+    }
+    return chain;
   }
   hasFlag(id: string, flag: Flag) {
     return this.flags.has(`${id}/${flag}`);
@@ -283,8 +309,11 @@ function setup(
   const writer = fakeWriter(store);
   const states = new ReviewStates(writer);
   let mode: ReviewMode = options.mode ?? 'perTask';
-  const accepted: { turn: string; path: string }[][] = [];
-  const discarded: { changes: { turn: string; path: string }[]; skipped: readonly string[] }[] = [];
+  const accepted: { session?: string; turn: string; path: string }[][] = [];
+  const discarded: {
+    changes: { session?: string; turn: string; path: string }[];
+    skipped: readonly string[];
+  }[] = [];
   const asked: { message: string; detail: string; action: string }[] = [];
   const infos: string[] = [];
   const chosen: { message: string; detail: string; actions: string[] }[] = [];
@@ -297,13 +326,25 @@ function setup(
     actions: {
       accept: (sessionID, changes) => {
         accepted.push([...changes]);
-        const turn = changes[0]?.turn ?? '';
-        const files = new Map(changes.map((one) => [one.path, 'accepted' as const]));
+        // By session and key (#303: a subagent's changes go to its own session).
+        const groups = new Map<
+          string,
+          { session: string; turn: string; files: Map<string, 'accepted'> }
+        >();
+        for (const one of changes) {
+          const session = one.session ?? sessionID;
+          const id = `${session}\u0000${one.turn}`;
+          const group = groups.get(id) ?? { session, turn: one.turn, files: new Map() };
+          group.files.set(one.path, 'accepted');
+          groups.set(id, group);
+        }
         // A task's key (#293): the first turn's entry and the task-level one (not every turn's).
-        return Promise.all([
-          states.set(sessionID, turn.split(RANGE)[0] ?? '', 1, files),
-          ...(turn.includes(RANGE) ? [states.set(sessionID, turn, 1, files)] : []),
-        ]).then(() => undefined);
+        return Promise.all(
+          [...groups.values()].flatMap(({ session, turn, files }) => [
+            states.set(session, turn.split(RANGE)[0] ?? '', 1, files),
+            ...(turn.includes(RANGE) ? [states.set(session, turn, 1, files)] : []),
+          ]),
+        ).then(() => undefined);
       },
       discard: (_sessionID, changes, opts) => {
         discarded.push({ changes: [...changes], skipped: opts?.batch?.skipped ?? [] });
@@ -2304,6 +2345,546 @@ describe('the store and the summary together (#295, review 2)', () => {
     await commit('msg_v0');
     expect(real.reviewTurn('ses_a', 'msg_v1')).toBeUndefined();
     expect(tasks(env.store).msg_u1?.again).toBeUndefined();
+  });
+});
+
+describe('the subagents of a task (SPEC-CHG-10, #303)', () => {
+  /** A subagent of `parent` named `agent`, with its index turns. */
+  const subagent = (
+    store: FakeStore,
+    id: string,
+    turns: IndexedTurn[],
+    parent = 'ses_a',
+    agent = 'explore',
+  ) => {
+    store.add(id, { parentID: parent, agent });
+    store.turns.set(id, turns);
+  };
+  const view = (summary: TaskResults, to?: string) =>
+    summary.view('ses_a', {
+      task: { from: 'msg_u1', at: 1, ...(to === undefined ? {} : { to }) },
+      key: to === undefined ? 'msg_u1' : `msg_u1${RANGE}${to}`,
+    });
+  const childTasks = (store: FakeStore) =>
+    (tasks(store).msg_u1 as { subagents?: unknown } | undefined)?.subagents;
+
+  it('0 subagents: no sources, no subagent lines, the record has none', async () => {
+    const { store, review, summary } = setup();
+    // A subagent that changed nothing in the task is no source.
+    subagent(store, 'ses_c1', [indexed('msg_c1', 105)]);
+    store.turns.set('ses_a', [indexed('msg_u1', 100, ['a.ts'])]);
+    review.set('ses_a', 'msg_u1', [change('a.ts')]);
+    summary.ended('ses_a', 100);
+    await settle();
+    expect(childTasks(store)).toBeUndefined();
+    const result = view(summary);
+    expect(result.files.map((file) => file.sources)).toEqual([undefined]);
+    expect(result.subagents).toBeUndefined();
+    expect(result.bySubagents).toBeUndefined();
+  });
+
+  it('1 subagent: one row per path naming who changed it, the head counts them, Accept all takes both', async () => {
+    const { store, review, summary, accepted } = setup();
+    subagent(store, 'ses_c1', [indexed('msg_c1', 105, ['a.ts', 'b.ts'])]);
+    store.turns.set('ses_a', [indexed('msg_u1', 100, ['a.ts'])]);
+    review.set('ses_a', 'msg_u1', [change('a.ts')]);
+    review.set('ses_c1', 'msg_c1', [change('a.ts'), change('b.ts', { kind: 'added' })]);
+    expect(summary.ended('ses_a', 100)).toBe(true);
+    await settle();
+    // The record keeps the source, so that a reload still finds it.
+    expect(childTasks(store)).toEqual([{ session: 'ses_c1', from: 'msg_c1' }]);
+    const result = view(summary);
+    expect(result.files.map((file) => [file.path, file.sources])).toEqual([
+      ['a.ts', [{}, { child: 'ses_c1', name: 'explore' }]],
+      ['b.ts', [{ child: 'ses_c1', name: 'explore' }]],
+    ]);
+    expect(result.subagents).toEqual([{ id: 'ses_c1', name: 'explore', files: 2 }]);
+    expect(result.bySubagents).toBe(2);
+    expect(result.unresolved).toBe(2);
+    expect(flagged(store)).toBe(true);
+    // The child's turns are known under its own session, by the task.
+    expect(summary.knows('ses_c1', 'msg_c1')).toBe(true);
+    expect(await summary.rowRefs('ses_a', 'msg_u1', 'a.ts')).toEqual([
+      { session: 'ses_a', turn: 'msg_u1', path: 'a.ts' },
+      { session: 'ses_c1', turn: 'msg_c1', path: 'a.ts' },
+    ]);
+    expect(summary.sourceOf('ses_a', 'msg_u1', 'ses_c1')).toEqual({
+      sessionID: 'ses_c1',
+      key: 'msg_c1',
+    });
+    expect(summary.sourceOf('ses_a', 'msg_u1', 'ses_other')).toBeUndefined();
+    await summary.acceptAll('ses_a', 'msg_u1');
+    expect(accepted.at(-1)).toEqual([
+      { turn: 'msg_u1', path: 'a.ts' },
+      { session: 'ses_c1', turn: 'msg_c1', path: 'a.ts' },
+      { session: 'ses_c1', turn: 'msg_c1', path: 'b.ts' },
+    ]);
+    await settle();
+    expect(view(summary).unresolved).toBe(0);
+    expect(flagged(store)).toBe(false);
+  });
+
+  it('a row is resolved only when every source is: the root accepted alone keeps it open', async () => {
+    const { store, review, summary, states } = setup();
+    subagent(store, 'ses_c1', [indexed('msg_c1', 105, ['a.ts'])]);
+    store.turns.set('ses_a', [indexed('msg_u1', 100, ['a.ts'])]);
+    review.set('ses_a', 'msg_u1', [change('a.ts')]);
+    review.set('ses_c1', 'msg_c1', [change('a.ts')]);
+    summary.ended('ses_a', 100);
+    await settle();
+    await states.set('ses_a', 'msg_u1', 1, new Map([['a.ts', 'accepted' as const]]));
+    await settle();
+    expect(view(summary).files[0]?.state).toBe('unreviewed');
+    expect(view(summary).unresolved).toBe(1);
+    expect(flagged(store)).toBe(true);
+    // Accept in the child's chat: the row is resolved, the root waits no more.
+    await states.set('ses_c1', 'msg_c1', 1, new Map([['a.ts', 'accepted' as const]]));
+    await settle();
+    expect(view(summary).files[0]?.state).toBe('accepted');
+    expect(flagged(store)).toBe(false);
+  });
+
+  it('two subagents and a grandchild change one file: one row, three sources by start', async () => {
+    const { store, review, summary } = setup();
+    subagent(store, 'ses_c1', [indexed('msg_c1', 105, ['a.ts'])]);
+    subagent(store, 'ses_c2', [indexed('msg_c2', 106, ['a.ts'])], 'ses_a', 'general');
+    subagent(store, 'ses_g1', [indexed('msg_g1', 107, ['a.ts'])], 'ses_c1', 'review');
+    store.turns.set('ses_a', [indexed('msg_u1', 100)]);
+    review.set('ses_a', 'msg_u1', []);
+    review.set('ses_c1', 'msg_c1', [change('a.ts')]);
+    review.set('ses_c2', 'msg_c2', [change('a.ts')]);
+    review.set('ses_g1', 'msg_g1', [change('a.ts')]);
+    // A task whose subagents alone changed files waits too.
+    expect(summary.ended('ses_a', 100)).toBe(true);
+    await settle();
+    const result = view(summary);
+    expect(result.files).toHaveLength(1);
+    expect(result.files[0]?.sources?.map((source) => source.child)).toEqual([
+      'ses_c1',
+      'ses_c2',
+      'ses_g1',
+    ]);
+    expect(result.subagents?.map((one) => one.files)).toEqual([1, 1, 1]);
+    expect(result.bySubagents).toBe(1);
+    expect(result.unresolved).toBe(1);
+  });
+
+  it('a resumed subagent (2 turns) is one range; its turns before and after the task are left out', async () => {
+    const { store, review, summary } = setup();
+    subagent(store, 'ses_c1', [
+      indexed('msg_c0', 50, ['old.ts']),
+      indexed('msg_c1', 105, ['a.ts']),
+      indexed('msg_c2', 108, ['b.ts']),
+      indexed('msg_c9', 2_000_000, ['late.ts']),
+    ]);
+    store.turns.set('ses_a', [indexed('msg_u1', 100)]);
+    review.set('ses_a', 'msg_u1', []);
+    review.set('ses_c1', `msg_c1${RANGE}msg_c2`, [change('a.ts'), change('b.ts')]);
+    summary.ended('ses_a', 100);
+    await settle();
+    expect(childTasks(store)).toEqual([{ session: 'ses_c1', from: 'msg_c1', to: 'msg_c2' }]);
+    expect(view(summary).files.map((file) => file.path)).toEqual(['a.ts', 'b.ts']);
+    expect(summary.has('ses_c1', 'msg_c1', 'msg_c2')).toBe(true);
+    expect(summary.knows('ses_c1', 'msg_c2')).toBe(true);
+    expect(summary.knows('ses_c1', 'msg_c0')).toBe(false);
+  });
+
+  it(`5 and past ${String(MAX_TASK_SUBAGENTS)} subagents: at most ${String(MAX_TASK_SUBAGENTS)} sources, the rest as rows no diff lists`, async () => {
+    for (const count of [5, MAX_TASK_SUBAGENTS + 1]) {
+      const { store, review, summary } = setup();
+      for (let i = 0; i < count; i++) {
+        const id = `ses_c${String(i).padStart(3, '0')}`;
+        const turn = `msg_c${String(i).padStart(3, '0')}`;
+        subagent(store, id, [indexed(turn, 101 + i, [`s${String(i)}.ts`])]);
+        review.set(id, turn, [change(`s${String(i)}.ts`)]);
+      }
+      store.turns.set('ses_a', [indexed('msg_u1', 100)]);
+      review.set('ses_a', 'msg_u1', []);
+      summary.ended('ses_a', 100);
+      await settle();
+      const result = view(summary);
+      const kept = Math.min(count, MAX_TASK_SUBAGENTS);
+      expect(result.subagents).toHaveLength(kept);
+      expect(result.files).toHaveLength(kept);
+      // Past the cap: its file is still a row (Accept and Open file), under the main session.
+      expect(result.unlisted?.length ?? 0).toBe(count - kept);
+      expect(result.unresolved).toBe(count);
+      results?.dispose();
+    }
+  });
+
+  it('a subagent changing 0, 1, 30 and 1,000 files: rows up to the cap, the rest counted and open', async () => {
+    for (const count of [0, 1, 30, 1000]) {
+      const { store, review, summary } = setup();
+      subagent(store, 'ses_c1', [indexed('msg_c1', 105, paths(Math.min(count, 1000)))]);
+      store.turns.set('ses_a', [indexed('msg_u1', 100, ['a.ts'])]);
+      review.set('ses_a', 'msg_u1', [change('a.ts')]);
+      review.set(
+        'ses_c1',
+        'msg_c1',
+        paths(count).map((path) => change(path)),
+      );
+      summary.ended('ses_a', 100);
+      await settle();
+      const result = view(summary);
+      expect(result.subagents?.[0]?.files ?? 0).toBe(Math.min(count, MAX_VIEW_CHANGES));
+      expect(result.files.length + (result.moreChanges ?? 0)).toBe(1 + count);
+      expect(result.files.length).toBeLessThanOrEqual(MAX_VIEW_CHANGES);
+      expect(result.unresolved).toBe(1 + count);
+      results?.dispose();
+    }
+  });
+
+  it('a subagent not read yet keeps the result reading; its read comes a few at a time', async () => {
+    const { store, review, summary } = setup();
+    subagent(store, 'ses_c1', [indexed('msg_c1', 105, ['a.ts'])]);
+    store.turns.set('ses_a', [indexed('msg_u1', 100)]);
+    review.set('ses_a', 'msg_u1', []);
+    summary.ended('ses_a', 100);
+    await settle();
+    expect(view(summary).state).toBe('loading');
+    review.set('ses_c1', 'msg_c1', [change('a.ts')]);
+    expect(view(summary).state).toBe('ready');
+  });
+
+  it("snapshots off in a subagent: it adds no row, the result stays ready with the main session's rows", async () => {
+    const { store, review, summary } = setup();
+    subagent(store, 'ses_c1', [indexed('msg_c1', 105, ['b.ts'])]);
+    store.turns.set('ses_a', [indexed('msg_u1', 100, ['a.ts'])]);
+    review.set('ses_a', 'msg_u1', [change('a.ts')]);
+    review.set('ses_c1', 'msg_c1', [], 'snapshotsOff');
+    summary.ended('ses_a', 100);
+    await settle();
+    const result = view(summary);
+    expect(result.state).toBe('ready');
+    expect(result.files.map((file) => file.path)).toEqual(['a.ts']);
+    expect(result.subagents).toBeUndefined();
+  });
+
+  it("the 2,000-entry cap of the states is per session: 2,000 accepted in a subagent leave the root's own entries", async () => {
+    const { store, review, summary, states } = setup();
+    const many = paths(MAX_REVIEW_ENTRIES, 'c');
+    subagent(store, 'ses_c1', [indexed('msg_c1', 105, many)]);
+    store.turns.set('ses_a', [indexed('msg_u1', 100, ['a.ts'])]);
+    review.set('ses_a', 'msg_u1', [change('a.ts')]);
+    review.set(
+      'ses_c1',
+      'msg_c1',
+      many.map((path) => change(path)),
+    );
+    summary.ended('ses_a', 100);
+    await settle();
+    await states.set('ses_a', 'msg_u1', 1, new Map([['a.ts', 'accepted' as const]]));
+    await summary.acceptAll('ses_a', 'msg_u1');
+    await settle();
+    expect(Object.keys(reviewOf(store.metadata('ses_c1')).turns.msg_c1?.files ?? {})).toHaveLength(
+      MAX_REVIEW_ENTRIES,
+    );
+    expect(reviewOf(store.metadata('ses_a')).turns.msg_u1?.files['a.ts']).toBe('accepted');
+    expect(flagged(store)).toBe(false);
+  });
+
+  it('a deleted subagent: its paths stay rows (Accept, Open file) under the main session', async () => {
+    const { store, review, summary, accepted } = setup();
+    subagent(store, 'ses_c1', [indexed('msg_c1', 105, ['a.ts'])]);
+    store.turns.set('ses_a', [indexed('msg_u1', 100)]);
+    review.set('ses_a', 'msg_u1', []);
+    review.set('ses_c1', 'msg_c1', [change('a.ts')]);
+    summary.ended('ses_a', 100);
+    await settle();
+    store.records.delete('ses_c1');
+    store.emit(['ses_c1']);
+    const result = view(summary);
+    expect(result.files).toEqual([]);
+    expect(result.unlisted).toEqual([
+      {
+        path: 'a.ts',
+        state: 'unreviewed',
+        sources: [{ child: 'ses_c1', name: 'explore', deleted: true }],
+      },
+    ]);
+    expect(result.subagents).toEqual([{ id: 'ses_c1', name: 'explore', files: 1, deleted: true }]);
+    expect(summary.sourceOf('ses_a', 'msg_u1', 'ses_c1')).toBeUndefined();
+    await summary.acceptAll('ses_a', 'msg_u1');
+    expect(accepted.at(-1)).toEqual([{ turn: 'msg_u1', path: 'a.ts' }]);
+  });
+
+  it('Discard all takes every source, a file one of whose changes needs Revert is left out whole', async () => {
+    const { store, review, summary, discarded } = setup();
+    subagent(store, 'ses_c1', [indexed('msg_c1', 105, ['a.ts', 'bin.png'])]);
+    store.turns.set('ses_a', [indexed('msg_u1', 100, ['a.ts', 'bin.png'])]);
+    review.set('ses_a', 'msg_u1', [change('a.ts'), change('bin.png')]);
+    review.set('ses_c1', 'msg_c1', [change('a.ts'), change('bin.png', { binary: true })]);
+    summary.ended('ses_a', 100);
+    await settle();
+    await summary.discardAll('ses_a', 'msg_u1');
+    expect(discarded.at(-1)).toEqual({
+      changes: [
+        { turn: 'msg_u1', path: 'a.ts' },
+        { session: 'ses_c1', turn: 'msg_c1', path: 'a.ts' },
+      ],
+      skipped: ['bin.png'],
+    });
+  });
+
+  it('after a reload the record names the sources: rows, states and Accept all still cover them', async () => {
+    const first = setup();
+    subagent(first.store, 'ses_c1', [indexed('msg_c1', 105, ['b.ts'])]);
+    first.store.turns.set('ses_a', [indexed('msg_u1', 100, ['a.ts'])]);
+    first.review.set('ses_a', 'msg_u1', [change('a.ts')]);
+    first.summary.ended('ses_a', 100);
+    await settle();
+    const metadata = first.store.metadata('ses_a');
+    first.summary.dispose();
+    // A new window: no index turns, the record only.
+    const { store, review, summary, accepted } = setup({ metadata });
+    store.add('ses_c1', { parentID: 'ses_a', agent: 'explore' });
+    review.set('ses_a', 'msg_u1', [change('a.ts')]);
+    review.set('ses_c1', 'msg_c1', [change('b.ts')]);
+    expect(summary.knows('ses_c1', 'msg_c1')).toBe(true);
+    const result = view(summary);
+    expect(result.files.map((file) => file.path)).toEqual(['a.ts', 'b.ts']);
+    expect(result.unresolved).toBe(2);
+    await summary.acceptAll('ses_a', 'msg_u1');
+    expect(accepted.at(-1)).toEqual([
+      { turn: 'msg_u1', path: 'a.ts' },
+      { session: 'ses_c1', turn: 'msg_c1', path: 'b.ts' },
+    ]);
+  });
+
+  /** The record of the first window, read by a new one (a reload): the store's sessions stay. */
+  const reload = async (first: ReturnType<typeof setup>) => {
+    await settle();
+    const metadata = first.store.metadata('ses_a');
+    const children = [...first.store.records.values()].filter((one) => one.id !== 'ses_a');
+    first.summary.dispose();
+    const next = setup({ metadata });
+    for (const child of children) next.store.records.set(child.id, child);
+    return next;
+  };
+
+  it("the plan order: Accept in the subagent's chat, a reload, then the row in the main session", async () => {
+    const first = setup();
+    subagent(first.store, 'ses_c1', [indexed('msg_c1', 105, ['a.ts'])]);
+    first.store.turns.set('ses_a', [indexed('msg_u1', 100, ['a.ts'])]);
+    first.review.set('ses_a', 'msg_u1', [change('a.ts')]);
+    first.review.set('ses_c1', 'msg_c1', [change('a.ts')]);
+    first.summary.ended('ses_a', 100);
+    await settle();
+    // The subagent's own chat accepts its change first.
+    await first.states.set('ses_c1', 'msg_c1', 1, new Map([['a.ts', 'accepted' as const]]));
+    const { store, review, summary, states } = await reload(first);
+    review.set('ses_a', 'msg_u1', [change('a.ts')]);
+    review.set('ses_c1', 'msg_c1', [change('a.ts')]);
+    // The manager knows the subagent's turns by the task, with no index and no history.
+    expect(summary.knows('ses_c1', 'msg_c1')).toBe(true);
+    expect(summary.knows('ses_c1', 'msg_c9')).toBe(false);
+    expect(summary.knows('ses_a', 'msg_u1')).toBe(false);
+    expect(view(summary).files[0]?.state).toBe('unreviewed');
+    expect(view(summary).unresolved).toBe(1);
+    await states.set('ses_a', 'msg_u1', 1, new Map([['a.ts', 'accepted' as const]]));
+    await settle();
+    expect(view(summary).files[0]?.state).toBe('accepted');
+    expect(view(summary).unresolved).toBe(0);
+    expect(flagged(store)).toBe(false);
+  });
+
+  it(`${String(MAX_TASK_SUBAGENTS + 1)} subagents with a reload: the one past the cap keeps the task open until Accept all`, async () => {
+    const first = setup();
+    for (let i = 0; i <= MAX_TASK_SUBAGENTS; i++) {
+      const id = `ses_c${String(i).padStart(3, '0')}`;
+      const turn = `msg_c${String(i).padStart(3, '0')}`;
+      subagent(first.store, id, [indexed(turn, 101 + i, [`s${String(i)}.ts`])]);
+      first.review.set(id, turn, [change(`s${String(i)}.ts`)]);
+    }
+    first.store.turns.set('ses_a', [indexed('msg_u1', 100)]);
+    first.review.set('ses_a', 'msg_u1', []);
+    first.summary.ended('ses_a', 100);
+    await settle();
+    // This window: its row names "1 more subagent", not the main session.
+    const seen = view(first.summary);
+    expect(seen.unlisted).toEqual([
+      { path: `s${String(MAX_TASK_SUBAGENTS)}.ts`, state: 'unreviewed', sources: [{ more: 1 }] },
+    ]);
+    expect(tasks(first.store).msg_u1).toMatchObject({ moreSubagents: 1, moreFiles: 1 });
+    const { store, review, summary, accepted } = await reload(first);
+    review.set('ses_a', 'msg_u1', []);
+    for (let i = 0; i <= MAX_TASK_SUBAGENTS; i++) {
+      const id = `ses_c${String(i).padStart(3, '0')}`;
+      review.set(id, `msg_c${String(i).padStart(3, '0')}`, [change(`s${String(i)}.ts`)]);
+    }
+    // After the reload its file has no row: counted, open.
+    const result = view(summary);
+    expect(result.files).toHaveLength(MAX_TASK_SUBAGENTS);
+    expect(result.moreChanges).toBe(1);
+    expect(result.unresolved).toBe(MAX_TASK_SUBAGENTS + 1);
+    summary.refreshAll();
+    await settle();
+    expect(flagged(store)).toBe(true);
+    await summary.acceptAll('ses_a', 'msg_u1');
+    await settle();
+    expect(accepted.at(-1)).toHaveLength(MAX_TASK_SUBAGENTS);
+    expect(tasks(store).msg_u1?.moreSubagents).toBeUndefined();
+    expect(view(summary).unresolved).toBe(0);
+    expect(flagged(store)).toBe(false);
+  });
+
+  it('a subagent deleted after the task end, then a reload: open with one file counted until Accept all', async () => {
+    const first = setup();
+    subagent(first.store, 'ses_c1', [indexed('msg_c1', 105, ['c.ts'])]);
+    first.store.turns.set('ses_a', [indexed('msg_u1', 100, ['a.ts'])]);
+    first.review.set('ses_a', 'msg_u1', [change('a.ts')]);
+    first.review.set('ses_c1', 'msg_c1', [change('c.ts')]);
+    first.summary.ended('ses_a', 100);
+    await settle();
+    first.store.records.delete('ses_c1');
+    const { store, review, summary, states } = await reload(first);
+    review.set('ses_a', 'msg_u1', [change('a.ts')]);
+    await states.set('ses_a', 'msg_u1', 1, new Map([['a.ts', 'accepted' as const]]));
+    await settle();
+    const result = view(summary);
+    expect(result.subagents).toEqual([{ id: 'ses_c1', files: 0, deleted: true }]);
+    expect(result.moreChanges).toBe(1);
+    expect(result.unresolved).toBe(1);
+    expect(flagged(store)).toBe(true);
+    expect(tasks(store).msg_u1?.done).toBeUndefined();
+    await summary.acceptAll('ses_a', 'msg_u1');
+    await settle();
+    expect(childTasks(store)).toBeUndefined();
+    expect(view(summary).unresolved).toBe(0);
+    expect(flagged(store)).toBe(false);
+  });
+
+  it('snapshots off with only counted files after a reload: the result is ready with Accept all, which clears them (review 2, M2)', async () => {
+    const first = setup();
+    subagent(first.store, 'ses_c1', [indexed('msg_c1', 105, ['c.ts'])]);
+    first.store.turns.set('ses_a', [indexed('msg_u1', 100, ['a.ts'])]);
+    first.review.set('ses_a', 'msg_u1', [change('a.ts')]);
+    first.review.set('ses_c1', 'msg_c1', [change('c.ts')]);
+    first.summary.ended('ses_a', 100);
+    await settle();
+    first.store.records.delete('ses_c1');
+    const { store, review, summary } = await reload(first);
+    // The project keeps no snapshots: the root lists no rows after the reload.
+    review.set('ses_a', 'msg_u1', [], 'snapshotsOff');
+    summary.refreshAll();
+    await settle();
+    const result = view(summary);
+    expect(result.state).toBe('ready');
+    expect(result.files).toEqual([]);
+    expect(result.moreChanges).toBe(1);
+    expect(result.unresolved).toBe(1);
+    expect(flagged(store)).toBe(true);
+    await summary.acceptAll('ses_a', 'msg_u1');
+    await settle();
+    expect(childTasks(store)).toBeUndefined();
+    expect(view(summary).state).toBe('snapshotsOff');
+    expect(view(summary).unresolved).toBe(0);
+    expect(flagged(store)).toBe(false);
+  });
+
+  it('a subagent whose changes OpenCode no longer has (`unavailable`): counted, open until Accept all, never cleared silently (review 2, M3)', async () => {
+    const { store, review, summary, states } = setup();
+    subagent(store, 'ses_c1', [indexed('msg_c1', 105, ['c.ts'])]);
+    store.turns.set('ses_a', [indexed('msg_u1', 100, ['a.ts'])]);
+    review.set('ses_a', 'msg_u1', [change('a.ts')]);
+    // A revert of the subagent committed from another client: its range reads as `unavailable`.
+    review.set('ses_c1', 'msg_c1', [], 'unavailable');
+    summary.ended('ses_a', 100);
+    await settle();
+    await states.set('ses_a', 'msg_u1', 1, new Map([['a.ts', 'accepted' as const]]));
+    await settle();
+    const result = view(summary);
+    expect(result.files.map((file) => file.path)).toEqual(['a.ts']);
+    expect(result.moreChanges).toBe(1);
+    expect(result.unresolved).toBe(1);
+    summary.refreshAll();
+    await settle();
+    expect(flagged(store)).toBe(true);
+    expect(tasks(store).msg_u1?.done).toBeUndefined();
+    await summary.acceptAll('ses_a', 'msg_u1');
+    await settle();
+    expect(view(summary).moreChanges).toBeUndefined();
+    expect(view(summary).unresolved).toBe(0);
+    expect(childTasks(store)).toBeUndefined();
+    summary.refreshAll();
+    await settle();
+    expect(flagged(store)).toBe(false);
+  });
+
+  it('a record naming a sibling root and an unknown ID: neither is a source with actions (review 1, M4)', async () => {
+    const metadata = {
+      'vscodeExt.review': {
+        turns: {},
+        tasks: {
+          msg_u1: {
+            at: 1,
+            subagents: [
+              { session: 'ses_b', from: 'msg_b1' },
+              { session: 'ses_x', from: 'msg_x1' },
+              { session: 'ses_a', from: 'msg_u1' },
+            ],
+          },
+        },
+      },
+    };
+    const { store, review, summary } = setup({ metadata });
+    // Another root of the store, with a change to the same path.
+    store.add('ses_b');
+    review.set('ses_a', 'msg_u1', [change('a.ts')]);
+    review.set('ses_b', 'msg_b1', [change('a.ts'), change('b.ts')]);
+    const result = view(summary);
+    expect(result.files.map((file) => [file.path, file.sources])).toEqual([['a.ts', [{}]]]);
+    // The unknown one is a name only (deleted), with no actions.
+    expect(result.subagents).toEqual([{ id: 'ses_x', files: 0, deleted: true }]);
+    expect(await summary.rowRefs('ses_a', 'msg_u1', 'a.ts')).toEqual([
+      { session: 'ses_a', turn: 'msg_u1', path: 'a.ts' },
+    ]);
+    expect(summary.sourceOf('ses_a', 'msg_u1', 'ses_b')).toBeUndefined();
+    expect(summary.sourceOf('ses_a', 'msg_u1', 'ses_x')).toBeUndefined();
+    expect(summary.sources('ses_a', 'msg_u1')).toEqual([{ sessionID: 'ses_a', key: 'msg_u1' }]);
+    expect(summary.knows('ses_b', 'msg_b1')).toBe(false);
+    expect(summary.hasRow('ses_a', 'msg_u1', 'b.ts', () => false)).toBe(false);
+  });
+
+  it('a cache that holds one set: a view sent again keeps the rows of every subagent (review 1, M5)', async () => {
+    const { store, review, summary } = setup();
+    subagent(store, 'ses_c1', [indexed('msg_c1', 105, ['b.ts'])]);
+    subagent(store, 'ses_c2', [indexed('msg_c2', 106, ['c.ts'])]);
+    store.turns.set('ses_a', [indexed('msg_u1', 100, ['a.ts'])]);
+    review.set('ses_a', 'msg_u1', [change('a.ts')]);
+    review.set('ses_c1', 'msg_c1', [change('b.ts')]);
+    review.set('ses_c2', 'msg_c2', [change('c.ts')]);
+    summary.ended('ses_a', 100);
+    await settle();
+    const placement = { task: { from: 'msg_u1', at: 1 }, key: 'msg_u1' };
+    expect(summary.view('ses_a', placement).files.map((file) => file.path)).toEqual([
+      'a.ts',
+      'b.ts',
+      'c.ts',
+    ]);
+    // The cache let all but one go.
+    review.cached.delete('msg_u1');
+    review.cached.delete('msg_c1');
+    const again = summary.view('ses_a', placement, undefined, { again: true });
+    expect(again.files.map((file) => file.path)).toEqual(['a.ts', 'b.ts', 'c.ts']);
+    expect(again.state).toBe('ready');
+    expect(again.unresolved).toBe(3);
+  });
+
+  it('a descendant with no user turn in the task: its paths are rows of "1 more subagent", open until accepted', async () => {
+    const { store, review, summary } = setup();
+    // Only a synthetic turn in the window: no source.
+    subagent(store, 'ses_c1', [indexed('msg_c1', 105, ['o.ts'], { synthetic: true })]);
+    store.turns.set('ses_a', [indexed('msg_u1', 100)]);
+    review.set('ses_a', 'msg_u1', []);
+    expect(summary.ended('ses_a', 100)).toBe(true);
+    await settle();
+    const result = view(summary);
+    expect(result.unlisted).toEqual([
+      { path: 'o.ts', state: 'unreviewed', sources: [{ more: 1 }] },
+    ]);
+    expect(result.unresolved).toBe(1);
   });
 });
 

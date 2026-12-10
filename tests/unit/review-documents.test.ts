@@ -535,6 +535,31 @@ describe('Open diff and Open all (SPEC-CHG-04, FR-CHG-02, -11)', () => {
       'These changes are no longer available.',
     ]);
   });
+
+  it("Open all of a task with subagents (#303): each set in its own session, a file once (the first set's), counted once", async () => {
+    const { diffs, execute, fake } = opener(many(2));
+    fake.wholeChanges.mockImplementation((sessionID: string, turn: string) =>
+      Promise.resolve(
+        sessionID === SID && turn === TURN
+          ? [change('f0.ts'), change('f1.ts')]
+          : sessionID === 'ses_c' && turn === 'msg_c1'
+            ? [change('f0.ts'), change('child.ts')]
+            : undefined,
+      ),
+    );
+    await diffs.openAll(SID, TURN, [
+      { sessionID: 'ses_c', key: 'msg_c1' },
+      // A source whose set is gone adds nothing.
+      { sessionID: 'ses_g', key: 'msg_g1' },
+    ]);
+    const [, , list] = execute.mock.calls[0] ?? [];
+    // The subagent's session has no folder here: its own file is left out, and counted.
+    expect((list as Uri[][]).map((row) => row[0]?.toString())).toEqual([
+      '/work/f0.ts',
+      '/work/f1.ts',
+    ]);
+    expect(mock.notifications.map((n) => n.message)).toEqual(['Opened 2 of 3 files.']);
+  });
 });
 
 // A type check of the fake against what the documents need.

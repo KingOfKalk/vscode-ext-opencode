@@ -336,6 +336,23 @@ export const IMAGES: Shot[] = [
     ],
   },
   {
+    name: 'task-result-subagents',
+    state:
+      'the result of a task whose subagents changed files: "(3 files by subagents)", a line per subagent (one deleted since, without Open), who changed each row, and a row of the main session and a subagent open on both diffs',
+    steps: states.TASK_RESULT_SUBAGENTS,
+    scope: 'chat.task-result',
+    height: 1400,
+    only: [
+      'chat.task-subagents',
+      'chat.task-subagent',
+      'chat.task-subagent-files',
+      'chat.task-subagent-open',
+      'chat.change-sources',
+      'chat.change-source',
+      'chat.change-source-name',
+    ],
+  },
+  {
     name: 'changes-panel',
     state:
       '"Changes (7)" in the header, the panel open: three groups, the newest open with its rows, one reverted, one running with a long title; Load earlier messages',

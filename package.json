@@ -393,6 +393,11 @@
         "category": "OpenCode"
       },
       {
+        "command": "opencode.review.openSubagent",
+        "title": "%command.review.openSubagent.title%",
+        "category": "OpenCode"
+      },
+      {
         "command": "opencode.subagent.openCall",
         "title": "%command.subagent.openCall.title%",
         "category": "OpenCode"
@@ -797,6 +802,10 @@
         },
         {
           "command": "opencode.pending.openRequester",
+          "when": "false"
+        },
+        {
+          "command": "opencode.review.openSubagent",
           "when": "false"
         },
         {

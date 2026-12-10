@@ -257,6 +257,19 @@ export type ViewConnectionState = ConnectionState | 'restricted';
  * link names the card, never a session: the host takes the subagent from its own pending request in
  * the store and opens it with `opencode.subagent.open` for the chat's session. Saved state is
  * unchanged.
+ * 5 (v0.6.0, #303): the subagents' changes in the task result (`ViewChange.sources`,
+ * `ViewUnlistedChange.sources`, `ViewChangeSource`, `ViewTaskResult.subagents`, `bySubagents`,
+ * `ViewTaskSubagent`, the `task` of `CommandMessage.change`, `DiffQueryMessage.source` and
+ * `DiffMessage.source`, the `task` of `CommandMessage` (Open all), `CommandMessage.subagent` with
+ * the action `openTaskSubagent`, `SOURCE_SEPARATOR`, and the strings
+ * `bySubagents`, `subagentFiles`, `subagentDeleted`, `subagent`, `mainSession`, `changedBy`,
+ * `openSubagent`, `openSubagentLabel`, `moreSubagents` of `TaskResultStrings`, `ViewChangeSource.more`
+ * and `noDiff`; SPEC-CHG-10, FR-CHG-11). All optional:
+ * a webview shows the sources and the subagents' lines only where its host sent them and the
+ * strings; an older webview shows a task result's rows without who changed them, and its Accept,
+ * Discard and Open diff of a row act on the root's change alone (no `task` sent). A `source` or a
+ * `subagent` names a subagent the host looks up among the task's own sources in its store (a
+ * descendant of the chat's session), never taken as it is. Saved state is unchanged.
  * 5 (v0.6.0, issue 300): the subagent block (`ViewTool.subagentBlock`, `ViewSubagentBlock`,
  * `ViewSubagentResult`, `ChatStrings.subagentBlock`, `SubagentBlockStrings`, `CommandMessage.call`,
  * the action `openSubagentCall`; SPEC-SUB-02, SPEC-CHAT-04, FR-SUB-01, -02): a `subagent` call is
@@ -336,6 +349,23 @@ export const rangeKey = (from: string, to?: string): string =>
 export function splitRange(key: string): { turn: string; to?: string } {
   const at = key.indexOf(RANGE_SEPARATOR);
   return at < 0 ? { turn: key } : { turn: key.slice(0, at), to: key.slice(at + 1) };
+}
+
+/**
+ * The separator of a subagent in the webview's key of a task row's diff (#303): the rows' key, then
+ * the subagent's session ID. In no ID, like `RANGE_SEPARATOR`; the webview sends the subagent as
+ * the query's `source`, never the key as it is.
+ */
+export const SOURCE_SEPARATOR = '\u0002';
+
+/** The webview's key of a source's diff of a task row (#303): the rows' key alone for the root. */
+export const sourceKey = (key: string, child?: string): string =>
+  child === undefined ? key : `${key}${SOURCE_SEPARATOR}${child}`;
+
+/** The rows' key and the subagent of a `sourceKey`. */
+export function splitSource(key: string): { key: string; source?: string } {
+  const at = key.indexOf(SOURCE_SEPARATOR);
+  return at < 0 ? { key } : { key: key.slice(0, at), source: key.slice(at + 1) };
 }
 
 /**
@@ -1056,6 +1086,31 @@ export interface TaskResultStrings {
    * tooltip of Discard on a marked row (#286, review 1 M4).
    */
   discardTaskOnly?: string;
+  /**
+   * "{0} files by subagents": after the heading's count, {0} the files a subagent changed (#303,
+   * review 1 N2: the files, not the subagents, are counted). Never
+   * set (an older host): no subagent's line either.
+   */
+  bySubagents?: Plural;
+  /** "{0}: {1} file" and "{0}: {1} files": a subagent's line, {0} its name, {1} its files (#303). */
+  subagentFiles?: Plural;
+  /** "{0} (deleted)": a subagent's name once its session was deleted (#303). */
+  subagentDeleted?: string;
+  /** "Subagent": the name of a subagent that has none (#303). */
+  subagent?: string;
+  /** "main session": the root as a source of a row (#303). */
+  mainSession?: string;
+  /** "Changed by {0}": who changed a row's file, {0} the names joined by ", " (#303). */
+  changedBy?: string;
+  /** "Open": the subagent's chat, from its line (`opencode.review.openSubagent`, #303). */
+  openSubagent?: string;
+  /** "Open the chat of subagent {0}": the accessible name of that button (#303). */
+  openSubagentLabel?: string;
+  /**
+   * "{0} more subagent" and "{0} more subagents": the source of a row whose file descendants changed
+   * that are no source of the task (`ViewChangeSource.more`; review 1 of #303, M2).
+   */
+  moreSubagents?: Plural;
 }
 
 /** The texts of the session's changes panel (SPEC-CHG-02 per session, FR-CHG-01; #254). */
@@ -2302,6 +2357,45 @@ export interface ViewTaskResult {
   changedAgain?: number;
   /** A staged revert took the task's first turn back (SPEC-CHG-07): shown dimmed, no review. */
   reverted?: true;
+  /**
+   * The subagents whose changes the task took (#303), in the order they started, with the files
+   * each changed; at most `MAX_TASK_SUBAGENTS` of review/states.ts. Never set for none.
+   */
+  subagents?: ViewTaskSubagent[];
+  /** How many of the task's files a subagent changed (#303). Never set for none. */
+  bySubagents?: number;
+}
+
+/** A subagent of a task result's head (#303): "explore: 3 files" with Open. */
+export interface ViewTaskSubagent {
+  /** Its session ID: Open names it, the host checks it is a source of the task. */
+  id: string;
+  /** Its agent, else its title (untrusted text). */
+  name?: string;
+  /** The files it changed in the task. */
+  files: number;
+  /** Its session was deleted: its rows have Accept and Open file only, no Open. */
+  deleted?: true;
+}
+
+/**
+ * Who changed the file of a task row (#303, decision 1 of #17): the main session (`{}`) or a
+ * subagent (`child`); the row's inline diff shows each source's diff.
+ */
+export interface ViewChangeSource {
+  /** The subagent's session ID; not set for the main session. */
+  child?: string;
+  /** The subagent's agent, else its title (untrusted text). */
+  name?: string;
+  /** The subagent's session was deleted: it has no diff to show. */
+  deleted?: true;
+  /**
+   * Not a subagent but this many descendants of the main session that are no source of the task
+   * (review 1 of #303, M2: past the cap, no user turn in it): no diff, no actions of their own.
+   */
+  more?: number;
+  /** This source has no diff of the file (review 1 of #303, N3): a row no diff of it lists. */
+  noDiff?: true;
 }
 
 /** A file of a task that no diff lists (`ViewTaskResult.unlisted`). */
@@ -2309,6 +2403,8 @@ export interface ViewUnlistedChange {
   /** Relative to the Git root, as OpenCode names it. */
   path: string;
   state: ViewReviewState;
+  /** Who changed it (#303), where the task has subagents. */
+  sources?: ViewChangeSource[];
 }
 
 /** What a change did to its file (`FileDiff.status`); a rename is a `deleted` plus an `added`. */
@@ -2344,6 +2440,11 @@ export interface ViewChange {
    */
   noBefore?: true;
   state: ViewReviewState;
+  /**
+   * Who changed the file (#303, decision 1 of #17): set on every row of a task result whose task
+   * has subagents, the main session first. Its kind, counts and Open diff are the first source's.
+   */
+  sources?: ViewChangeSource[];
 }
 
 /**
@@ -2806,6 +2907,8 @@ export interface DiffMessage {
   turn: string;
   /** The task's last user turn, as the query named it (#235). */
   to?: string;
+  /** The subagent of a task row whose diff this is, as the query named it (#303). */
+  source?: string;
   path: string;
   /** The view of the patch: `compact` also when the whole file was asked for but is `truncated`. */
   view: DiffView;
@@ -2970,8 +3073,10 @@ export interface CommandMessage {
   /**
    * Open diff (SPEC-CHG-04): the change by its turn and its path; the review manager must list it
    * for the chat editor's session, in a turn of an answer the chat editor shows (as a `diffQuery`).
+   * `task` (#303): the row of a task result, whose Accept, Discard and Open diff act on every source
+   * of the task that changed the file (the host looks them up; no session goes along).
    */
-  change?: { turn: string; path: string; to?: string };
+  change?: { turn: string; path: string; to?: string; task?: true };
   /** Open all (SPEC-CHG-04): the turn of an answer the chat editor shows. */
   turn?: string;
   /**
@@ -2979,6 +3084,13 @@ export interface CommandMessage {
    * task's last user turn, `turn` its first. The host takes it only for a task its summary recorded.
    */
   to?: string;
+  /** Open all of a task result (#303): its subagents' sets too. Only with `turn`. */
+  task?: true;
+  /**
+   * Open of a subagent's line in a task result (#303): the task (`turn`, `to`) and the subagent's
+   * session; the host opens it only if it is a source of that task in its store.
+   */
+  subagent?: { turn: string; to?: string; child: string };
 }
 
 /**
@@ -3142,6 +3254,11 @@ export interface DiffQueryMessage {
    * for a task its summary recorded and a path its combined set lists.
    */
   to?: string;
+  /**
+   * A task row's subagent (#303): the diff of that subagent's own change to the file. The host
+   * answers only for a subagent that is a source of the task in its store, and a path its set lists.
+   */
+  source?: string;
   path: string;
   view: DiffView;
   seq: number;
@@ -3240,6 +3357,7 @@ export interface WebviewAction {
     | 'change'
     | 'turn'
     | 'card'
+    | 'subagent'
     | 'call'
     | 'child';
   /**
@@ -3601,6 +3719,16 @@ export const WEBVIEW_ACTIONS = {
     elements: ['chat.permission-subagent-link', 'chat.form-subagent-link'],
     needsSession: true,
     arg: 'card',
+  },
+  /**
+   * Open of a subagent's line in a task result (SPEC-CHG-10, FR-CHG-11, #303): opens the chat
+   * editor of that subagent. The host opens it only if it is a source of the task in its store.
+   */
+  openTaskSubagent: {
+    command: COMMANDS.reviewOpenSubagent,
+    elements: ['chat.task-subagent-open'],
+    needsSession: true,
+    arg: 'subagent',
   },
   /**
    * Open of a subagent block, and its agent name (SPEC-SUB-02, FR-SUB-02, issue 300): opens the chat
