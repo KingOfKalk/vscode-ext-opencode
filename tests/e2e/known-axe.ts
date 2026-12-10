@@ -113,6 +113,16 @@ export const INCOMPLETE_DECISIONS: IncompleteDecision[] = (
   },
   {
     theme,
+    fixture: 'agents-pill',
+    reason: 'emptyValue',
+    id: 'chat.input',
+    decision:
+      'the empty input box under the open list of the running subagents (issue 301; the list ' +
+      'covers it): axe reads no text where the list covers it (an empty input box without the ' +
+      'list over it is no finding)',
+  },
+  {
+    theme,
     fixture: 'changes',
     reason: 'nonBmp',
     id: 'chat.diff-glyph',
@@ -187,6 +197,7 @@ export const KNOWN_FOCUS_RINGS: KnownFocusRing[] = [
       'chat.review-picker',
       'chat.context-add',
       'chat.commands-button',
+      'chat.agents-button',
     ],
     ring: '#0078d4',
     against: '#313131',
@@ -475,6 +486,14 @@ export const EXPECTED_ICONS: Record<string, string[]> = {
     'chat.approval-icon',
     'chat.queue-button-icon',
     'chat.review-icon',
+    'chat.status-icon',
+  ],
+  // The pill and the list of the running subagents (issue 301): the pill's icon, the bell while one
+  // waits, the icon of a row.
+  'agents-pill': [
+    'chat.agents-bell-icon',
+    'chat.agents-icon',
+    'chat.agents-option-icon',
     'chat.status-icon',
   ],
   // The model list (#204): the check mark of the current model.

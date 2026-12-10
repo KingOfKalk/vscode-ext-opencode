@@ -167,7 +167,7 @@ Status: "specified" = covered by spec items with acceptance criteria; "extension
 | FR-CFG-14 | Must | SPEC-CFG-04 | specified |
 | FR-CFG-15 | Must | SPEC-CFG-05 | specified |
 | FR-CFG-16 | Must | SPEC-CFG-04, SPEC-INST-10 | specified |
-| FR-UI-01 | Must | SPEC-PLAT-02, SPEC-SES-06 | specified |
+| FR-UI-01 | Must | SPEC-PLAT-02, SPEC-SES-06, SPEC-SUB-04 | specified |
 | FR-UI-02 | Must | SPEC-CHAT-17, SPEC-PLAT-01 | specified |
 | FR-UI-03 | Should | SPEC-CHAT-19 | specified |
 | FR-UI-04 | Must | SPEC-CHAT-12 | specified |
@@ -178,8 +178,8 @@ Status: "specified" = covered by spec items with acceptance criteria; "extension
 | FR-UI-08 | Must | SPEC-API-06, SPEC-SES-03 | specified |
 | FR-UI-11 | Must | SPEC-SES-03 | specified |
 | FR-UI-09 | Must | SPEC-SES-04 | specified |
-| FR-SUB-01 | Must | SPEC-SUB-02 | specified |
-| FR-SUB-02 | Must | SPEC-SUB-02, SPEC-SUB-06 | specified |
+| FR-SUB-01 | Must | SPEC-SUB-02, SPEC-SUB-04 | specified |
+| FR-SUB-02 | Must | SPEC-SUB-02, SPEC-SUB-04, SPEC-SUB-06 | specified |
 | FR-SUB-03 | Must | SPEC-SUB-01 | specified |
 | FR-SUB-04 | Must | SPEC-SUB-03 | specified; the label as a link and the chain at depth 2 in v0.6.0 (#304) |
 | FR-SUB-05 | Must | SPEC-SES-01, SPEC-SUB-01 | specified |
