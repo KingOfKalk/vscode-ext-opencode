@@ -63,6 +63,20 @@ export const IMAGES: Shot[] = [
     scope: 'chat.header',
   },
   {
+    name: 'subagent',
+    state:
+      'a subagent three levels down that works, its input locked, a permission request to answer',
+    steps: states.SUBAGENT,
+    scope: 'chat.app',
+    height: 480,
+  },
+  {
+    name: 'subagent-orphan',
+    state: 'an idle subagent whose parent is deleted',
+    steps: states.SUBAGENT_ORPHAN,
+    scope: 'chat.header',
+  },
+  {
     name: 'loading',
     state: 'the session is not known yet',
     steps: states.LOADING,

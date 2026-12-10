@@ -244,6 +244,8 @@ describe('commands', () => {
       ['opencode.chat.removeContext', 'Remove Context Item', 'OpenCode'],
       ['opencode.chat.slashCommands', 'Insert Slash Command', 'OpenCode'],
       ['opencode.slashCommands.resetAllowed', 'Reset Allowed Slash Commands', 'OpenCode'],
+      ['opencode.subagent.open', 'Open Subagent Chat', 'OpenCode'],
+      ['opencode.session.openParent', 'Open Main Session of Subagent', 'OpenCode'],
     ]);
   });
 
@@ -302,6 +304,9 @@ describe('commands', () => {
       { command: COMMANDS.chatAddContext, when: inChat },
       { command: COMMANDS.chatRemoveContext, when: inChat },
       { command: COMMANDS.chatSlashCommands, when: inChat },
+      // A subagent's chat editor (#299): the parent link; Open takes a session and a child ID, so no Palette entry.
+      { command: COMMANDS.subagentOpen, when: 'false' },
+      { command: COMMANDS.sessionOpenParent, when: inChat },
     ]);
   });
 

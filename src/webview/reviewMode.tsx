@@ -99,6 +99,9 @@ export function ReviewPicker({ session, strings, api }: PickerProps) {
   // The button shows the mode only, as the approval picker does; "Review: Per task" is its name
   // and tooltip.
   const full = format(texts.current, texts.modes[mode]);
+  // SPEC-SUB-06: in a subagent's chat the mode is the main session's; a change goes to the subagent and its subagents.
+  const inherited =
+    session.parent !== undefined && strings.subagent ? `\n${strings.subagent.modes}` : '';
   return (
     <div {...elementProps('chat.review')} ref={root} class="oc-picker oc-picker-fixed">
       <button
@@ -110,7 +113,7 @@ export function ReviewPicker({ session, strings, api }: PickerProps) {
         aria-expanded={open ? 'true' : 'false'}
         aria-controls={open ? LIST_ID : undefined}
         aria-label={full}
-        title={`${full}\n${texts.descriptions[mode]}`}
+        title={`${full}\n${texts.descriptions[mode]}${inherited}`}
         onClick={() => (open ? close() : show())}
         onKeyDown={(event) => {
           if (open) return;

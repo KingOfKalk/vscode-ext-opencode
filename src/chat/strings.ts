@@ -352,6 +352,19 @@ export function chatStrings(t: Translate): ChatStrings {
       keyHintQueue: t('Enter to queue · Shift+Enter for a new line'),
       provider: t('Provider'),
     },
+    // A subagent's chat editor (SPEC-SUB-06, #299).
+    subagent: {
+      of: t('Subagent {0} of', '{0}'),
+      deleted: t('(deleted)'),
+      openParent: t('Open {0}', '{0}'),
+      working: t('The subagent is working. You can answer its requests above.'),
+      idle: t(
+        'Messages go to this subagent. When it is done, its main session gets the answer too.',
+      ),
+      modes: t(
+        'Set by the main session; a change here applies to this subagent and its subagents.',
+      ),
+    },
     // The changed files under an answer and their diffs (SPEC-CHG-02, -03; #228).
     changes: {
       heading: t('Changed files ({0})', '{0}'),

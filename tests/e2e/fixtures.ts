@@ -4308,6 +4308,135 @@ const toolDiffs: Fixture = {
     },
   ],
 };
+/**
+ * A subagent's chat editor (SPEC-SUB-06, #299): its line at depth 1, 3 and 10, with a name of 200
+ * characters, "(deleted)" for a parent that is gone, the read-only box while it works with a
+ * permission request to answer (0, 1 and 30 cards), and the open box while it is idle. The grid, axe
+ * and the focus rings check each step.
+ */
+const subagentChat: Fixture = (() => {
+  const base = {
+    title: 'Find where the config is loaded',
+    agent: 'explore',
+    approval: 'asConfigured',
+    review: 'perTask',
+    grants: 2,
+  } as const;
+  const longName = `${'Long name '.repeat(19)}…`;
+  const turnMessages: ViewMessage[] = [
+    user('msg_1', 'Find where the config is loaded'),
+    {
+      id: 'msg_2',
+      role: 'assistant',
+      parts: [{ kind: 'text', text: 'Looking at the loader.', state: 'done' }],
+    },
+  ];
+  const cards = (count: number): ViewPending[] =>
+    Array.from({ length: count }, (_, index) =>
+      readCard(1, () => `src/file-${String(index + 1)}.ts`, {
+        id: `per_r${String(index + 1)}`,
+        key: `card-${String(index + 1)}`,
+      }),
+    );
+  return {
+    name: 'subagent-chat',
+    steps: [
+      {
+        label: 'depth 1, working: the box is read-only, Queue, + and / inert, Stop works',
+        message: init({
+          session: session({
+            ...base,
+            ...WORKING,
+            parent: { agent: 'explore', chain: ['Fix the failing build'] },
+          }),
+          messages: turnMessages,
+        }),
+        shows: async (page) => {
+          const box = page.locator('[data-oc-id="chat.input"]');
+          await expect(box).toHaveAttribute('aria-readonly', 'true');
+          await expect(page.locator('[data-oc-id="chat.parent-link"]')).toBeVisible();
+        },
+      },
+      {
+        label: 'depth 3, working, one request to answer',
+        message: patch({
+          session: session({
+            ...base,
+            ...WORKING,
+            parent: {
+              agent: 'explore',
+              chain: ['Fix', 'Check the build scripts', 'Read the config'],
+            },
+            pending: cards(1),
+          }),
+        }),
+        shows: async (page) => {
+          await expect(page.locator('[data-oc-id="chat.parent-ancestors"]')).toBeVisible();
+          await expect(page.getByRole('button', { name: 'Allow once' })).toBeVisible();
+        },
+      },
+      {
+        label: 'depth 10, working, 30 requests to answer',
+        message: patch({
+          session: session({
+            ...base,
+            ...WORKING,
+            parent: {
+              agent: 'explore',
+              chain: ['Fix the failing build', 'Level eight', 'Level nine'],
+              more: true,
+            },
+            pending: cards(30),
+          }),
+        }),
+      },
+      {
+        label: 'names of 200 characters, working',
+        message: patch({
+          session: session({
+            ...base,
+            ...WORKING,
+            parent: { agent: longName, chain: [longName, longName, longName], more: true },
+          }),
+        }),
+      },
+      {
+        label: 'idle: the box is open and says where a message goes',
+        message: patch({
+          session: session({
+            ...base,
+            status: 'done',
+            statusText: 'Done',
+            icon: 'check',
+            parent: { agent: 'explore', chain: ['Fix the failing build'] },
+          }),
+        }),
+        shows: async (page) => {
+          await expect(page.locator('[data-oc-id="chat.input"]')).not.toHaveAttribute(
+            'aria-readonly',
+            'true',
+          );
+        },
+      },
+      {
+        label: 'the parent deleted',
+        message: patch({
+          session: session({
+            ...base,
+            status: 'done',
+            statusText: 'Done',
+            icon: 'check',
+            parent: { agent: 'explore', chain: [], deleted: true },
+          }),
+        }),
+        shows: async (page) => {
+          await expect(page.locator('[data-oc-id="chat.parent-deleted"]')).toBeVisible();
+        },
+      },
+    ],
+  };
+})();
+
 export const FIXTURES: Fixture[] = [
   turn,
   filePaths,
@@ -4339,4 +4468,5 @@ export const FIXTURES: Fixture[] = [
   changesPanel,
   taskResult,
   toolDiffs,
+  subagentChat,
 ];

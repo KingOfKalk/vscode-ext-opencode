@@ -33,6 +33,7 @@ import type {
   ViewConnection,
   ViewHistory,
   ViewMessage,
+  ViewParent,
   ViewPart,
   ViewPending,
   ViewQueued,
@@ -43,7 +44,14 @@ import type {
   ViewTokens,
   ViewUsage,
 } from './protocol';
-import { PENDING_LIST_LENGTH, PROTOCOL, QUEUE_LIST_LENGTH, QUEUE_TEXT_LENGTH } from './protocol';
+import {
+  PARENT_CHAIN_NAMES,
+  PARENT_NAME_LENGTH,
+  PENDING_LIST_LENGTH,
+  PROTOCOL,
+  QUEUE_LIST_LENGTH,
+  QUEUE_TEXT_LENGTH,
+} from './protocol';
 import { attachmentCount, cutText, queuedItems } from './queue';
 import { historyChips } from './context';
 import {
@@ -592,6 +600,49 @@ export function viewAgents(agents: readonly PickAgent[], more: number): ViewAgen
   return view;
 }
 
+/**
+ * The header of a subagent's chat editor (SPEC-SUB-06, FR-SUB-03, #299), from the store: the
+ * subagent's name (its agent, else its title, else its ID), and the chain of names from the main
+ * session to its parent. A parent the store does not hold is `deleted`. Ancestors are read up from
+ * the parent through `parentID`, each once (a loop ends it); more than `PARENT_CHAIN_NAMES` keep the
+ * first and the last ones, with `more` for the left-out. Every name is cut to `PARENT_NAME_LENGTH`:
+ * a title can be any length. None for a session without a `parentID`.
+ */
+export function viewParent(
+  source: Pick<ViewSource, 'session'>,
+  sessionID: string,
+  t: Translate,
+): ViewParent | undefined {
+  const record = source.session(sessionID);
+  if (record?.parentID === undefined) return undefined;
+  const nameOf = (title: string | undefined) =>
+    cutText(title?.trim() || t('Untitled session'), PARENT_NAME_LENGTH);
+  const agent = cutText(record.agent || record.title?.trim() || sessionID, PARENT_NAME_LENGTH);
+  // From the parent up to the main session.
+  const up: string[] = [];
+  const seen = new Set([sessionID]);
+  let current: string | undefined = record.parentID;
+  let deleted = false;
+  while (current !== undefined && !seen.has(current)) {
+    seen.add(current);
+    const ancestor = source.session(current);
+    if (!ancestor) {
+      deleted = up.length === 0;
+      break;
+    }
+    up.push(nameOf(ancestor.title));
+    current = ancestor.parentID;
+  }
+  if (deleted) return { agent, chain: [], deleted: true };
+  const names = up.reverse();
+  if (names.length <= PARENT_CHAIN_NAMES) return { agent, chain: names };
+  return {
+    agent,
+    chain: [names[0] ?? '', ...names.slice(names.length - (PARENT_CHAIN_NAMES - 1))],
+    more: true,
+  };
+}
+
 export function viewSession(source: ViewSource, input: SessionInput): ViewSession {
   const { sessionID, t } = input;
   const record = source.session(sessionID);
@@ -624,6 +675,9 @@ export function viewSession(source: ViewSource, input: SessionInput): ViewSessio
     // not here (#188): `viewAgents`, sent once per chat editor. None for a subagent's session,
     // whose model and agent its parent chose.
     if (input.pickers && record.parentID === undefined) view.agentPicker = true;
+    // SPEC-SUB-06: a subagent's chat shows whose it is, and its input is locked while it works.
+    const parent = viewParent(source, sessionID, t);
+    if (parent) view.parent = parent;
     // SPEC-CHAT-05, -07: Send waits for the session itself only; Stop is offered while anything
     // of the tree works.
     const busy = source.serverStatus(sessionID) !== 'idle';

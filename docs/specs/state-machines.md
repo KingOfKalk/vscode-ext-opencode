@@ -503,6 +503,7 @@ stateDiagram-v2
 - After the result the button is whichever of the other states fits the session then.
 - The host checks the send again: connected, the session exists, the session itself is idle, no other message on its way.
 - In the code: the webview signal `sending`; `ViewSession.busy` is the session's own server status (`busy` or `retry`), `ViewSession.subagents` the number of working subagents at any depth (protocol 2).
+- In a subagent's own chat editor (`ViewSession.parent` is set) the session's own status decides: while it is `busy` or `retry` the input is locked (`subagentLocked`, `state.ts`) and the host refuses a send (`ChatActionRunner.deliver`, SPEC-SUB-06); there is no Queue state for a child. A subagent of that child working does not lock it.
 - A send while subagents work starts a parent turn; the subagents run on, and each result starts another parent turn. If a result starts one at the same moment, OpenCode refuses the send as busy and the draft stays.
 
 | State | What the user sees |
@@ -511,6 +512,7 @@ stateDiagram-v2
 | Send, message on its way | "Send", but Enter and Send do nothing until the result. Success: the sent text leaves the draft and the history jumps to the latest. Failure: "The message was not sent. OpenCode reported: …" (or "A message to this session is already on its way.", "OpenCode is still working on this session. Wait for it or stop it."), the draft is kept |
 | Send and Stop | "Send", and "Stop" at the right end of the toolbar; above the input the activity row "1 subagent is working" or "N subagents are working", with no button |
 | Queue and Stop | "Queue" (Send turned into it) and "Stop" at the right end; Escape in the input box stops too (as in "Send and Stop"). The activity row says what happens |
+| Subagent working (child's chat editor) | The input box is read-only with "The subagent is working. You can answer its requests above."; Enter, Send, Queue, **+** and the slash button do nothing; Stop and the cards work. The draft stays. When the child is idle again the input box is enabled and sends to the child |
 | Send and Stopping... | "Send", and "Stopping..." (inert) at the right end, as long as the Stop is under way after nothing works any more (the cancel's 2 s watch); it ends without a Stop button. It is never started by an idle session |
 
 ### A Stop button

@@ -607,6 +607,15 @@ const FIXTURES: (HostMessage | (() => void))[] = [
   // The boundary sorts before both messages' IDs: both are reverted.
   init({ messages: MESSAGES.slice(0, 2), session: session({ revert: { messageID: 'msg_a' } }) }),
   init({ session: session({ folder: 'api', model: 'model-x', agent: 'build' }) }),
+  // A subagent's chat editor (SPEC-SUB-06, #299): its line with the chain and the link, a working
+  // subagent's read-only box, then a deleted parent.
+  init({
+    session: session({
+      busy: true,
+      parent: { agent: 'explore', chain: ['Main', 'Middle', 'Deeper'], more: true },
+    }),
+  }),
+  init({ session: session({ parent: { agent: 'explore', chain: [], deleted: true } }) }),
   // The host named the files of the answer (SPEC-CHAT-12): a file link and a tool row's link.
   { type: 'paths', protocol: PROTOCOL, messageID: 'msg_c', paths: ['a.ts', 'src/a.ts:3'] },
   expand('msg_c/tool/c3'),
