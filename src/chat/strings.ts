@@ -540,6 +540,7 @@ export function chatStrings(t: Translate): ChatStrings {
       contextUnknown: t('context n/a'),
       usage: t('Session usage'),
       thisSession: t('This session'),
+      subagents: t('Subagents ({0})', '{0}'),
       input: t('Input tokens'),
       output: t('Output tokens'),
       reasoning: t('Reasoning tokens'),

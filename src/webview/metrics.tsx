@@ -6,7 +6,7 @@
 // One format for the right end of every row (issue 203): status icon · duration · (ⓘ) · time, the time
 // always last, so all times end on one edge. A part of it that is not known is left out.
 import { Fragment, type ComponentChildren, toChildArray } from 'preact';
-import type { ChatStrings, MetricsStrings, ViewUsage } from '../chat/protocol';
+import type { ChatStrings, MetricsStrings, ViewUsage, ViewUsagePart } from '../chat/protocol';
 import { totalTokens, type TurnMetrics } from '../chat/metrics';
 import { Codicon } from './codicon';
 import { elementProps } from './elements';
@@ -282,9 +282,9 @@ const around = (template: string): [string, string] | undefined => {
 
 /**
  * What the session used (SPEC-CHAT-14), in the input toolbar before Send: "12.6k tokens · $0.0116 ·
- * context 34 %". It is the session itself, not its subagents (decision 1b.1 a). A narrow toolbar
- * keeps the context fill only, "34 %", or the tokens while the limit of the model is unknown
- * (`oc-usage-extra`). The hover and a visually hidden text give every token kind and the figures in
+ * context 34 %". The tokens and the cost are the total of the session and its subagents (issue 302);
+ * the context fill is the session's own (decision 6 of v0.6.0). A narrow toolbar keeps the context
+ * fill only, "34 %", or the tokens while the limit of the model is unknown (`oc-usage-extra`). The hover and a visually hidden text give every token kind and the figures in
  * full; the group has no `aria-describedby` for it, so a screen reader reads them once.
  */
 export function UsageIndicator({
@@ -309,8 +309,12 @@ export function UsageIndicator({
   const costText = fmt.cost(usage.cost, language);
   // The words of "context {0}" go with the narrow layout; the figure stays.
   const frame = around(text.context);
+  // With subagents the figures above are the tree total, split below into the session's own part
+  // and the subagents' (issue 302); without them (or from a host that sends no split) it is the
+  // session's, under its heading.
+  const split = text.subagents === undefined ? undefined : usage.split;
   const detail = [
-    text.thisSession,
+    ...(split ? [] : [text.thisSession]),
     `${text.input}: ${fmt.exact(usage.tokens.input, language)}`,
     `${text.output}: ${fmt.exact(usage.tokens.output, language)}`,
     `${text.reasoning}: ${fmt.exact(usage.tokens.reasoning, language)}`,
@@ -318,6 +322,16 @@ export function UsageIndicator({
     `${text.cacheWrite}: ${fmt.exact(usage.tokens.cacheWrite, language)}`,
     `${text.cost}: ${costText}`,
   ];
+  if (split && text.subagents !== undefined) {
+    const part = (part: ViewUsagePart) => {
+      const sum = totalTokens(part.tokens);
+      return `${fmt.counted(text.tokens, sum, language, fmt.exact(sum, language))} · ${fmt.cost(part.cost, language)}`;
+    };
+    detail.push(
+      `${text.thisSession}: ${part(split.own)}`,
+      `${format(text.subagents, fmt.exact(split.subagents.count, language))}: ${part(split.subagents)}`,
+    );
+  }
   if (usage.context) {
     const used = fmt.exact(usage.context.used, language);
     detail.push(
