@@ -365,6 +365,66 @@ describe('ChatActionRunner', () => {
     ]);
   });
 
+  describe("a message to a subagent's session (SPEC-SUB-06, FR-SUB-07.4, #299)", () => {
+    const refused = {
+      ok: false,
+      error: 'The subagent is working. Send your message when it is done, or stop it first.',
+    };
+
+    it('refuses a send and a command to a subagent that works (busy), however the page thinks; nothing is posted', async () => {
+      store.applyEvent(ev('session.execution.started', { sessionID: 'ses_c' }));
+      expect(await actions.send('ses_c', 'hello')).toEqual(refused);
+      expect(await actions.command('ses_c', 'init', '')).toEqual(refused);
+      expect(calls).toEqual([]);
+    });
+
+    it('refuses while it retries too (server status retry)', async () => {
+      store.applyEvent(ev('session.execution.started', { sessionID: 'ses_c' }));
+      store.applyEvent(
+        ev('session.retry.scheduled', {
+          sessionID: 'ses_c',
+          attempt: 2,
+          at: 5000,
+          error: { type: 'provider.transport', message: 'x' },
+        }),
+      );
+      expect(store.serverStatus('ses_c')).toBe('retry');
+      expect(await actions.send('ses_c', 'hello')).toEqual(refused);
+      expect(calls).toEqual([]);
+    });
+
+    it('sends to an idle subagent as a plain prompt, not queued', async () => {
+      expect(await actions.send('ses_c', 'one more thing')).toEqual({ ok: true });
+      expect(calls).toEqual([['prompt', 'ses_c', { text: 'one more thing' }]]);
+    });
+
+    it('a working -> idle -> working subagent: the send goes only while it is idle', async () => {
+      store.applyEvent(ev('session.execution.started', { sessionID: 'ses_c' }));
+      expect(await actions.send('ses_c', 'a')).toEqual(refused);
+      store.applyEvent(ev('session.execution.succeeded', { sessionID: 'ses_c' }));
+      expect(await actions.send('ses_c', 'b')).toEqual({ ok: true });
+      store.applyEvent(ev('session.execution.started', { sessionID: 'ses_c' }));
+      expect(await actions.send('ses_c', 'c')).toEqual(refused);
+      expect(calls).toEqual([['prompt', 'ses_c', { text: 'b' }]]);
+    });
+
+    it('a main session that works still queues; a main session with a working subagent still sends', async () => {
+      store.applyEvent(ev('session.execution.started', { sessionID: 'ses_a' }));
+      expect(await actions.send('ses_a', 'queued')).toEqual({ ok: true, queued: true });
+      expect(calls).toEqual([['prompt', 'ses_a', { text: 'queued', delivery: 'queue' }]]);
+      store.applyEvent(ev('session.execution.succeeded', { sessionID: 'ses_a' }));
+      store.applyEvent(ev('session.execution.started', { sessionID: 'ses_c' }));
+      expect(await actions.send('ses_a', 'meanwhile')).toEqual({ ok: true });
+      expect(calls.at(-1)).toEqual(['prompt', 'ses_a', { text: 'meanwhile' }]);
+    });
+
+    it('a working grandchild is refused the same way', async () => {
+      store.applyEvent(ev('session.created', { sessionID: 'ses_g', parentID: 'ses_c' }));
+      store.applyEvent(ev('session.execution.started', { sessionID: 'ses_g' }));
+      expect(await actions.send('ses_g', 'hello')).toEqual(refused);
+    });
+  });
+
   it("reports OpenCode's error of a failed send, and logs its type only", async () => {
     fail.prompt = new OpenCodeError(400, 'session.busy', 'Session is busy', undefined);
     expect(await actions.send('ses_a', 'secret plan')).toEqual({

@@ -24,6 +24,19 @@ export const COMMANDS = {
   /** SPEC-SES-02, SPEC-SES-06: a row click, or a Quick Pick without a session ID. */
   sessionOpen: 'opencode.session.open',
   /**
+   * SPEC-SUB-06 (FR-SUB-02, #299): opens the chat editor of a subagent (argument: `{sessionID,
+   * childID}`). The child opens only if the store has it as a descendant of `sessionID`; anything
+   * else is refused with "This subagent session is not part of this chat.". For the subagent
+   * block, the list of running subagents and the child requests.
+   */
+  subagentOpen: 'opencode.subagent.open',
+  /**
+   * SPEC-SUB-06 (FR-SUB-03, #299): opens the chat editor of the parent of a subagent's chat
+   * (argument: the session ID of the subagent's chat editor, else the active one). The parent is
+   * read from the store, never taken from the caller.
+   */
+  sessionOpenParent: 'opencode.session.openParent',
+  /**
    * SPEC-SES-04, SPEC-SES-06: the Quick Pick of the sessions, waiting ones first; the click on the
    * Status Bar item runs it. Choosing a waiting session opens its chat editor with what waits focused.
    */

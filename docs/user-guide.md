@@ -207,6 +207,14 @@ Answers appear as OpenCode writes them. Your message is in a box; the answer bel
 - **Following the answer:** while you are at the bottom of the messages, the view follows new output. Scroll up and it stays where you are; **Jump to latest** (bottom right, or **OpenCode: Jump to Latest**) brings you back and follows again. Older messages load when you scroll to the top.
 - **Keyboard and screen readers:** Tab moves through the blocks and buttons; Page Up and Page Down scroll the messages. **OpenCode: Expand or Collapse Block** and **OpenCode: Show All Output** act on the block that has the focus; all these commands can get a keybinding. A screen reader hears "OpenCode is answering", the end of an answer with the number of changed files, and failures, never the text word by word; with VS Code's screen reader mode on, the finished answer is read once.
 
+### Subagents' chat editors
+
+- **Open:** a subagent has a chat editor of its own, like a session. The links to it (the `subagent` row in an answer, the Sessions view, the cards that wait for you) come with this release; each opens the subagent in a chat editor, also one that a subagent started.
+- **Header:** the first line under the title says "Subagent explore of Fix the failing build âº Check the build scripts": the agent the subagent runs, then its ancestors, main session first. With more than three ancestors it shows the first, "â¦" and the last two. The last name is a link that opens the chat editor of that session. If that session was deleted, it says "(deleted)" without a link. **OpenCode: Open Main Session of Subagent** does the same as the link.
+- **While it works:** the input box is read-only and says "The subagent is working. You can answer its requests above." Its permission requests, questions and reviews show above the input box and you can answer them there; **Stop** stops the subagent (and its subagents), not the main session. **Queue** and **+** stay but do nothing until it is done.
+- **When it is done:** the input box is enabled: "Messages go to this subagent. When it is done, its main session gets the answer too." A message goes to the subagent, and its main session gets the answer afterwards and continues. If you send while it works, for example from the keyboard shortcut, nothing is sent and a message says so; your text stays.
+- **Modes:** the approval mode and the review mode of a subagent come from its main session. A change in the subagent's chat editor applies to that subagent and its subagents only.
+
 ### Interrupted sessions
 
 - **Interrupted:** when OpenCode ends while a session works (a crash, a window reload, VS Code closing), the turn is cut off. Once OpenCode runs again, the session shows **Interrupted**, and its chat editor says "Interrupted when OpenCode stopped." with **Continue**. The permission requests and questions of that turn are gone; unattended mode approves none of them.

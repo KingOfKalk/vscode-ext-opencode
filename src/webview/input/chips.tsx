@@ -382,10 +382,13 @@ export function AddContextButton({
   state,
   api,
   strings,
+  locked = false,
 }: {
   state: ChatState;
   api: WebviewApi;
   strings: ContextStrings;
+  /** A subagent that works takes no message (SPEC-SUB-06): the button does nothing. */
+  locked?: boolean;
 }) {
   return (
     <button
@@ -394,9 +397,11 @@ export function AddContextButton({
       type="button"
       aria-label={strings.add}
       title={strings.add}
+      aria-disabled={locked ? 'true' : undefined}
       onClick={() => {
         const sessionID = state.sessionID.peek();
-        if (sessionID !== undefined) postCommand(api, sessionID, WEBVIEW_ACTIONS.addContext);
+        if (!locked && sessionID !== undefined)
+          postCommand(api, sessionID, WEBVIEW_ACTIONS.addContext);
       }}
     >
       <Codicon id="chat.context-add-icon" name="add" />

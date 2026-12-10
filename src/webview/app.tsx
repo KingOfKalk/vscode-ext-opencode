@@ -64,6 +64,7 @@ import {
   revealFocus,
 } from './permission';
 import { QueueCard, queueCount } from './queue';
+import { ParentLine } from './subagent';
 import { counted } from './format';
 import { ChatState, format, restoredState, type WebviewApi } from './state';
 
@@ -157,6 +158,8 @@ function Header({ state, api }: Props) {
           </button>
         )}
       </div>
+      {/* SPEC-SUB-06: "Subagent <agent> of <parent>" in the chat editor of a subagent. */}
+      <ParentLine session={session} strings={strings} api={api} />
       {session.folder !== undefined && (
         <div {...elementProps('chat.folder')} class="oc-folder">
           {format(strings.folder, session.folder)}

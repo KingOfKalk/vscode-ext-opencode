@@ -874,6 +874,14 @@ export class ChatEditors implements vscode.Disposable {
       vscode.commands.registerCommand(COMMANDS.chatCancel, (sessionID?: unknown) =>
         this.cancel(sessionID),
       ),
+      // SPEC-SUB-06 (#299): a subagent's chat editor, only for a descendant of the session named, and
+      // its parent link, read from the store.
+      vscode.commands.registerCommand(COMMANDS.subagentOpen, (args?: unknown) =>
+        this.openSubagent(args),
+      ),
+      vscode.commands.registerCommand(COMMANDS.sessionOpenParent, (sessionID?: unknown) =>
+        this.openParent(sessionID),
+      ),
       vscode.commands.registerCommand(COMMANDS.chatFocusInput, (sessionID?: unknown) => {
         const chat = this.target(sessionID);
         if (chat) this.focusInput(chat);
@@ -1039,6 +1047,52 @@ export class ChatEditors implements vscode.Disposable {
     this.grants.closed(sessionID);
     const chat = this.attach(sessionID, panel);
     this.focusTarget(chat, target);
+  }
+
+  /**
+   * `opencode.subagent.open` (SPEC-SUB-06, FR-SUB-02, #299): opens the chat editor of `childID`, but
+   * only if the store knows `sessionID` and holds `childID` as a descendant of it, at any depth. Any
+   * other ID (another tree, an unknown one, a main session, the session itself, a value that is no
+   * string) is refused with a message and opens nothing: the caller's IDs are never taken as they
+   * are. Resolves to whether the chat editor opened.
+   */
+  private openSubagent(args: unknown): boolean {
+    const { store } = this.deps;
+    const sessionID = isRecord(args) ? args.sessionID : undefined;
+    const childID = isRecord(args) ? args.childID : undefined;
+    if (
+      typeof sessionID !== 'string' ||
+      typeof childID !== 'string' ||
+      store.session(sessionID) === undefined ||
+      !store.descendants(sessionID).some((descendant) => descendant.id === childID)
+    ) {
+      this.deps.logger.debug('A subagent chat was not opened: it is no subagent of that session.');
+      void vscode.window.showWarningMessage(t('This subagent session is not part of this chat.'));
+      return false;
+    }
+    this.open(childID);
+    return true;
+  }
+
+  /**
+   * `opencode.session.openParent` (SPEC-SUB-06, FR-SUB-03, #299): opens the chat editor of the
+   * parent of a subagent's chat editor (the one named, else the active one). The parent is read from
+   * the store (`parentID`); a chat that is no subagent's, or whose parent is gone, says so.
+   */
+  private openParent(sessionID: unknown): boolean {
+    const chat = this.target(sessionID);
+    if (!chat) return false;
+    const parentID = this.deps.store.session(chat.sessionID)?.parentID;
+    if (parentID === undefined) {
+      void vscode.window.showInformationMessage(t('This session is not a subagent.'));
+      return false;
+    }
+    if (this.deps.store.session(parentID) === undefined) {
+      void vscode.window.showWarningMessage(t('The main session of this subagent was deleted.'));
+      return false;
+    }
+    this.open(parentID);
+    return true;
   }
 
   /**
@@ -2863,6 +2917,14 @@ export class ChatEditors implements vscode.Disposable {
     const concerned = new Set<string>();
     for (const id of change.sessionIDs) {
       for (const above of this.deps.store.ancestry(id)) concerned.add(above);
+    }
+    // SPEC-SUB-06 (#299): a subagent's header names its ancestors, so a rename or a removal of one
+    // (also one the store no longer holds: `ancestry` lists its ID) changes the header.
+    if (change.kinds.has('sessions')) {
+      for (const chat of this.panels.values()) {
+        const above = this.deps.store.ancestry(chat.sessionID).slice(1);
+        if (above.some((id) => change.sessionIDs.has(id))) concerned.add(chat.sessionID);
+      }
     }
     // The context limits of the models show in every chat editor's usage indicator (SPEC-CHAT-14).
     if (

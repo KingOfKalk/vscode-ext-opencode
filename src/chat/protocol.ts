@@ -239,6 +239,16 @@ export type ViewConnectionState = ConnectionState | 'restricted';
  * string are optional: a webview of 5 shows the split only where its host sent both. The context
  * fill is still the session's own (decision 6 of #17). Saved state: a state of 4 restores the
  * draft only (the usual cost of a new number).
+ * 5 (v0.6.0, #299): the subagent's chat editor (`ViewSession.parent`, `ViewParent`,
+ * `ChatStrings.subagent`, `SubagentStrings`, the action `openParent`; SPEC-SUB-06, FR-SUB-02, -03,
+ * -07.4): a webview of 4 would draw a subagent's chat with its input box open while the subagent
+ * works, and a host of 4 sends no `parent`, so a webview of 5 could not tell a subagent's chat
+ * from a main session's and would let the user type into a working subagent. `parent` (the
+ * subagent's name, the names of its ancestors, and whether its parent is gone) and the strings are
+ * optional: a webview of 5 locks the input box only where its host sent `parent`, and shows the
+ * header line only where it also sent `subagent`. The host refuses a send to a working subagent
+ * itself (the webview's lock is a courtesy), and takes the parent for `openParent` from the store,
+ * never from the webview. Saved state is unchanged.
  */
 export const PROTOCOL = 5;
 
@@ -443,6 +453,32 @@ export interface ToolbarStrings {
   keyHintQueue: string;
   /** "Provider": the screen reader label of the provider in the header. */
   provider: string;
+}
+
+/**
+ * The texts of a subagent's chat editor (SPEC-SUB-06, #299). Optional: a host that sends none shows
+ * no header line and no special hints, but its webview still locks the input while the subagent
+ * works.
+ */
+export interface SubagentStrings {
+  /**
+   * "Subagent {0} of": the start of the line under the title, {0} the subagent's name; the page adds
+   * the parent's name after it, as a link (or as plain text when it is gone).
+   */
+  of: string;
+  /** "(deleted)": in place of the parent's name when the parent is gone. */
+  deleted: string;
+  /** "Open {0}": the tooltip of the parent link, {0} the parent's name. */
+  openParent: string;
+  /**
+   * "The subagent is working. You can answer its requests above.": the hint and the accessible name
+   * of the locked text box.
+   */
+  working: string;
+  /** "Messages go to this subagent. When it is done, its main session gets the answer too.": the hint while it is idle. */
+  idle: string;
+  /** "Set by the main session; a change here applies to this subagent and its subagents.": the last line of the mode pickers' tooltips. */
+  modes: string;
 }
 
 /**
@@ -701,6 +737,8 @@ export interface ChatStrings {
   pickers?: PickerStrings;
   /** The compact toolbar: Send and Queue, the hints of the text box (#202); none: as before. */
   toolbar?: ToolbarStrings;
+  /** A subagent's chat editor: the header line and the hints (SPEC-SUB-06); none: as for a main session. */
+  subagent?: SubagentStrings;
   /** "Working: {0}": the activity row while a tool call runs, {0} its name and target. */
   workingOn: string;
   /** The screen reader labels of the model and the agent in the header. */
@@ -1415,11 +1453,35 @@ export interface ViewSession {
    */
   revert?: ViewRevert;
   /**
+   * The session is a subagent's (SPEC-SUB-06, #299): the header says "Subagent <agent> of <parent>",
+   * and the input box is locked while it works. Never set: a main session.
+   */
+  parent?: ViewParent;
+  /**
    * The distinct files the turns of the loaded history changed (SPEC-CHG-02 per session, #254):
    * the header's "Changes (n)". From a turn's list where it was read, else from its steps' files; a
    * file changed in 5 turns counts once. Never set means 0: no button.
    */
   changes?: number;
+}
+
+/**
+ * What the header of a subagent's chat editor shows (SPEC-SUB-06, FR-SUB-03, #299). The host reads
+ * the names from the store; `openParent` takes the parent from the store too, never from here.
+ */
+export interface ViewParent {
+  /** The subagent's name: its agent, else its title, else its ID; cut to `PARENT_NAME_LENGTH`. */
+  agent: string;
+  /**
+   * The names of the chain from the main session to the parent, the parent last, at most
+   * `PARENT_CHAIN_NAMES`; each cut to `PARENT_NAME_LENGTH`. Empty when the parent is `deleted`.
+   * The parent is the link; the names before it are plain text.
+   */
+  chain: string[];
+  /** Ancestors between the first name and the rest are left out: the header shows "…". Never set means none. */
+  more?: true;
+  /** The parent is gone (not in the store): "(deleted)", no link. Never set means it is there. */
+  deleted?: true;
 }
 
 /** A staged revert (SPEC-CHG-07). */
@@ -3208,6 +3270,15 @@ export const WEBVIEW_ACTIONS = {
     needsSession: true,
   },
   /**
+   * The parent in the header of a subagent's chat editor (SPEC-SUB-06, FR-SUB-03, #299): opens the
+   * chat editor of the parent. The host reads the parent from the store, so no ID goes along.
+   */
+  openParent: {
+    command: COMMANDS.sessionOpenParent,
+    elements: ['chat.parent-link'],
+    needsSession: true,
+  },
+  /**
    * A file link of an answer or a tool row (SPEC-CHAT-12): the host checks the path again and
    * opens the file beside the chat editor. Open file of a task result's row no diff lists sends its
    * `change` instead: the host opens that path under the Git root (#235). From the Command
@@ -3324,6 +3395,15 @@ export const WEBVIEW_ACTIONS = {
     run: 'slashCommands',
   },
 } as const satisfies Record<string, WebviewAction>;
+
+/**
+ * A subagent's header names at most this many sessions of its chain (SPEC-SUB-06, #299): the first
+ * ("main"), then "…" if some are left out, then the last ones, the parent at the end.
+ */
+export const PARENT_CHAIN_NAMES = 3;
+
+/** A name of the header's subagent line is cut to this many characters (a title can be any length). */
+export const PARENT_NAME_LENGTH = 200;
 
 /** Longer block keys are no keys of the webview. */
 export const MAX_BLOCK_LENGTH = 1024;

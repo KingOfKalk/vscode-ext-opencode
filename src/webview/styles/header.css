@@ -133,3 +133,27 @@
     text-decoration: underline;
   }
 }
+
+/*
+ * The line of a subagent's chat editor (SPEC-SUB-06, issue 299): "Subagent explore of main › … ›
+ * parent", under the title, in the folder line's colour and size. Its parts shrink and end in an
+ * ellipsis, so a long name never widens the page; the full name is the link's tooltip.
+ */
+.oc-parent {
+  display: flex;
+  min-width: 0;
+  color: var(--vscode-descriptionForeground);
+  font-size: var(--oc-font-size-small);
+  white-space: pre;
+
+  & > * {
+    flex: 0 1 auto;
+    min-width: 0;
+    overflow: hidden;
+    text-overflow: ellipsis;
+  }
+}
+
+.oc-parent-link {
+  text-align: left;
+}

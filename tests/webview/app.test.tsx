@@ -783,6 +783,11 @@ describe('chat editor webview', () => {
       expect(root.querySelector(`[data-oc-id="${element}"]`), element).not.toBeNull();
     }
     check();
+    // A subagent's chat editor (SPEC-SUB-06, issue 299): the parent link in the header.
+    await host(
+      init({ session: { ...init().session, parent: { agent: 'explore', chain: ['Main'] } } }),
+    );
+    check();
     await host(init({ session: { ...init().session, presence: 'deleted' } }));
     check();
     expect([...seen].sort()).toEqual(actions.map((action) => action.command).sort());

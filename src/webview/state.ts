@@ -264,6 +264,16 @@ export function format(template: string, ...args: string[]): string {
   return template.replace(/\{(\d+)\}/g, (match, index: string) => args[Number(index)] ?? match);
 }
 
+/**
+ * A subagent that works (server status `busy` or `retry`): its chat editor's input box is read-only
+ * and Send, Queue, `+` and `/` do nothing (SPEC-SUB-06, FR-SUB-07.4, issue 299). The user answers its
+ * requests in the pending area, and Stop works. The draft stays. The host refuses a send the page
+ * lets through (it may not know yet that the subagent works again).
+ */
+export function subagentLocked(session: ViewSession | undefined): boolean {
+  return session?.parent !== undefined && session.busy === true;
+}
+
 export class ChatState {
   readonly sessionID = signal<string | undefined>(undefined);
   readonly strings = signal<ChatStrings | undefined>(undefined);
@@ -1041,6 +1051,7 @@ export class ChatState {
       this.retrying.peek() ||
       this.continuing.peek() ||
       session?.presence !== 'known' ||
+      subagentLocked(session) ||
       this.connection.peek()?.state !== 'connected' ||
       text.trim() === '' ||
       text.length > maxLength

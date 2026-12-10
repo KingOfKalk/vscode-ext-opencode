@@ -49,6 +49,16 @@
   }
 }
 
+/* Inert but focusable (`+` and `/` of a subagent that works, SPEC-SUB-06): looks disabled, no hover. */
+.oc-picker-button[aria-disabled='true'] {
+  opacity: 0.5;
+  cursor: default;
+
+  &:hover {
+    background: none;
+  }
+}
+
 /* After listbox.css: the list of the modes above the picker, as wide as its texts. */
 .oc-picker-list {
   position: absolute;

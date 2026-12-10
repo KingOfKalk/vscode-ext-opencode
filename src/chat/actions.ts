@@ -337,6 +337,19 @@ export class ChatActionRunner {
       );
       if (!ready.ok) return ready.outcome;
       const { client } = ready;
+      // SPEC-SUB-06, FR-SUB-07.4: a subagent that works takes no message. The page locks its input
+      // box, but this is the host's own check: OpenCode never refuses it (a prompt to a working
+      // child is steered into its turn, `probes-subagents-results` P4), and the page may not know
+      // yet that the subagent works again.
+      if (
+        store.session(sessionID)?.parentID !== undefined &&
+        store.serverStatus(sessionID) !== 'idle'
+      ) {
+        return {
+          ok: false,
+          error: t('The subagent is working. Send your message when it is done, or stop it first.'),
+        };
+      }
       const parts = await this.withContext(text, items, true);
       if ('ok' in parts) return parts;
       const waiting = this.held(sessionID);
