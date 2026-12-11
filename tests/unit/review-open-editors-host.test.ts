@@ -4,7 +4,7 @@
 // active editor and the active tab, with the version the user confirmed, and names every other
 // document that lost its unsaved changes meanwhile. A stand-in of the `vscode` API of this file.
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
-import { vscodeOpenEditorsHost } from '../../src/review/openEditorsHost';
+import { vscodeOpenEditorsHost, watchWorkspaceFiles } from '../../src/review/openEditorsHost';
 
 const fake = vi.hoisted(() => {
   class Uri {
@@ -70,6 +70,8 @@ const fake = vi.hoisted(() => {
       args: unknown[];
       created: ReturnType<typeof emitter<Uri>>;
       changed: ReturnType<typeof emitter<Uri>>;
+      deleted: ReturnType<typeof emitter<Uri>>;
+      disposed: number;
     }[],
     opened: emitter<Doc>(),
     closed: emitter<Doc>(),
@@ -132,12 +134,21 @@ const fake = vi.hoisted(() => {
       onDidChangeTextDocument: state.changed.event,
       onDidChangeWorkspaceFolders: () => ({ dispose: () => undefined }),
       createFileSystemWatcher: (...args: unknown[]) => {
-        const watcher = { args, created: emitter<Uri>(), changed: emitter<Uri>() };
+        const watcher = {
+          args,
+          created: emitter<Uri>(),
+          changed: emitter<Uri>(),
+          deleted: emitter<Uri>(),
+          disposed: 0,
+        };
         state.watchers.push(watcher);
         return {
           onDidCreate: watcher.created.event,
           onDidChange: watcher.changed.event,
-          dispose: () => undefined,
+          onDidDelete: watcher.deleted.event,
+          dispose: () => {
+            watcher.disposed++;
+          },
         };
       },
       asRelativePath: (path: string) => path.replace(/^\/ws\//, ''),
@@ -422,6 +433,23 @@ describe('documents, files and dialogs', () => {
     state.watchers[0]?.changed.fire(new fake.Uri('/ws/a.ts'));
     state.watchers[0]?.changed.fire(new fake.Uri('/x', 'vscode-remote'));
     expect(paths).toEqual(['/ws/new.ts', '/ws/a.ts']);
+  });
+
+  it('#339: the watch of the task results hears writes, creates and deletes of `file` URIs, and its dispose ends the watcher and its listeners', () => {
+    const paths: string[] = [];
+    const watch = watchWorkspaceFiles((path) => paths.push(path));
+    expect(state.watchers.map(({ args }) => args)).toEqual([['**/*']]);
+    const [watcher] = state.watchers;
+    watcher?.created.fire(new fake.Uri('/ws/new.ts'));
+    watcher?.changed.fire(new fake.Uri('/ws/a.ts'));
+    watcher?.deleted.fire(new fake.Uri('/ws/src'));
+    watcher?.changed.fire(new fake.Uri('/x', 'vscode-remote'));
+    expect(paths).toEqual(['/ws/new.ts', '/ws/a.ts', '/ws/src']);
+    watch.dispose();
+    expect(watcher?.disposed).toBe(1);
+    expect(watcher?.created.listeners.size).toBe(0);
+    expect(watcher?.changed.listeners.size).toBe(0);
+    expect(watcher?.deleted.listeners.size).toBe(0);
   });
 
   it('compares with the file on disk by its URI; the modal and the Quick Pick answer', async () => {

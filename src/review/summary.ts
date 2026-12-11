@@ -167,6 +167,13 @@ export const MAX_DROP_READS = 20;
 export const MAX_RESTORED_CHECKS = 200;
 
 /**
+ * At most this many changes are read for the checks of one staged revert of a root, over all of
+ * its tasks and every check again after a file changed (#339, review 1 of #338, N4): those past it
+ * stay to review (over-mark). A new stage (boundary or snapshot) starts the count again.
+ */
+export const MAX_REVERT_CHECKS = 1_000;
+
+/**
  * The subagents' changes of a task a staged revert took back that are no longer in their files
  * (#332), as checked for the revert's boundary (`SummaryActions.outOfFile`), by `outKey`.
  */
@@ -432,6 +439,17 @@ export interface SummaryDeps {
   ) => Promise<string | undefined>;
   /** Whether the session or a subagent of it works (Discard all waits for idle). */
   treeBusy?(sessionID: string): boolean;
+  /**
+   * Watches the files of the workspace for writes, creates and deletes (#339, review 2 of #338,
+   * Nit 1): `file` is absolute. Asked while a check of a staged revert holds changes
+   * (`TaskResults.fileChanged`), disposed once none does.
+   */
+  watchFiles?(listener: (file: string) => void): { dispose(): void };
+  /**
+   * The platform its paths are compared on (default `process.platform`): without case on Windows
+   * and macOS, as the open editors compare them (#339, review 2 of #344, R2-N3).
+   */
+  platform?: NodeJS.Platform;
   info?(message: string): void;
   log: { debug(message: string): void; warn(message: string): void };
   t: (message: string, ...args: (string | number)[]) => string;
@@ -666,6 +684,12 @@ export class TaskResults implements TaskLookup {
    * back, so the checks of its root start over.
    */
   private readonly reverts = new Map<string, string>();
+  /** The changes read for the checks of each root's staged revert (`MAX_REVERT_CHECKS`; #339). */
+  private readonly revertReads = new Map<string, { stage: string; reads: number }>();
+  /** The watch of the workspace's files while a check holds changes (`watchFiles`; #339). */
+  private fileWatch: { dispose(): void } | undefined;
+  /** The checked changes by path and folder (`pathIndexOf`; #339, review 1 of #344, N4, N5). */
+  private pathIndex: Map<string, { id: string; key: string }[]> | undefined;
   /** Reads of subagents' sets waiting, and how many run (`MAX_SOURCE_READS`; #303). */
   private readonly toRead: { sessionID: string; key: string }[] = [];
   private readonly readQueued = new Set<string>();
@@ -692,6 +716,8 @@ export class TaskResults implements TaskLookup {
     this.disposed = true;
     for (const subscription of this.subscriptions) subscription.dispose();
     this.listeners.clear();
+    this.fileWatch?.dispose();
+    this.fileWatch = undefined;
   }
 
   /**
@@ -1391,6 +1417,9 @@ export class TaskResults implements TaskLookup {
     for (const id of this.restoredChecks.keys()) {
       if (id.startsWith(`${rootID}\u0000`)) this.restoredChecks.delete(id);
     }
+    this.revertReads.delete(rootID);
+    this.pathIndex = undefined;
+    this.syncWatch();
   }
 
   /**
@@ -1491,12 +1520,58 @@ export class TaskResults implements TaskLookup {
     return this.allSourcesOf(rootID, task).slice(MAX_TASK_SUBAGENTS);
   }
 
+  /**
+   * Whether `narrow` is a re-key of `wide` this window can see (#339, review 2 of #344, R2-N1,
+   * R2-N2): the same `from`, an earlier last turn, and the wide range's last turn gone: from this
+   * window's index of the subagent while it still has `from`, else by its read (`unavailable`). So
+   * a task end of another window that saw fewer turns (its index had a gap) is no re-key here.
+   */
+  private rekeyShows(
+    sessionID: string,
+    wide: { from: string; to?: string },
+    narrow: { from: string; to?: string },
+  ): boolean {
+    if (wide.from !== narrow.from) return false;
+    const last = wide.to ?? wide.from;
+    if (!isBefore(narrow.to ?? narrow.from, last)) return false;
+    const turns = this.deps.store.reviewTurns(sessionID);
+    if (turns.some((turn) => turn.id === wide.from)) return !turns.some((turn) => turn.id === last);
+    const read = this.deps.review.cachedChanges(sessionID, rangeKey(wide.from, wide.to));
+    return read?.state === 'unavailable';
+  }
+
+  /**
+   * This window's live sources take the range the record names where it is another window's re-key
+   * this window can see (`rekeyShows`; #339, review 1 of #344, M1, review 2, R2-N1, R2-N2): at
+   * the commit and whenever the record is read back, so its own set reads and resolves as there.
+   */
+  private takeOver(sources: readonly TaskSource[], recorded: readonly StoredSource[]): void {
+    if (sources.length === 0 || recorded.length === 0) return;
+    const entries = new Map(recorded.map((one) => [one.session, one]));
+    for (const source of sources) {
+      const entry = entries.get(source.sessionID);
+      if (entry === undefined || !this.rekeyShows(source.sessionID, source, entry)) continue;
+      this.seen.delete(`${source.sessionID}\u0000${source.key}`);
+      this.reviewed.delete(`${source.sessionID}\u0000${source.key}`);
+      if (entry.to === undefined) delete source.to;
+      else source.to = entry.to;
+      source.key = rangeKey(source.from, entry.to);
+      source.unlisted = NO_PATHS;
+      if (entry.again === undefined) delete source.again;
+      else source.again = entry.again;
+      if (this.deps.review.cachedChanges(source.sessionID, source.key) === undefined) {
+        this.readSoon(source.sessionID, source.key);
+      }
+    }
+  }
+
   /** `sourcesOf` without the cap. */
   private allSourcesOf(rootID: string, task: { from: string; to?: string }): TaskSource[] {
     const live = this.live.get(rootID)?.get(task.from);
     const mine = live !== undefined && live.to === task.to ? (live.subagents ?? []) : undefined;
     const stored = this.reviewOf(rootID).tasks[task.from];
     if (!stored || stored.to !== task.to || !stored.subagents) return mine ?? [];
+    if (mine !== undefined) this.takeOver(mine, stored.subagents);
     const known = new Set((mine ?? []).map((source) => source.sessionID));
     const recorded = stored.subagents.flatMap((one) => {
       if (known.has(one.session)) return [];
@@ -1661,6 +1736,13 @@ export class TaskResults implements TaskLookup {
     // checked yet.
     if (!root || root.reading || root.state !== 'ready' || !root.final) return;
     const rootPaths = new Set(root.changes.map((change) => change.path));
+    // #339 (review 1 of #338, N4): at most `MAX_REVERT_CHECKS` reads per stage over the root's tasks.
+    const stage = `${boundary}\u0000${revert.snapshot ?? ''}`;
+    let reads = this.revertReads.get(rootID);
+    if (reads?.stage !== stage) {
+      reads = { stage, reads: 0 };
+      this.revertReads.set(rootID, reads);
+    }
     const refs: RowRef[] = [];
     for (const source of this.sourcesOf(rootID, task)) {
       if (!this.deps.store.session(source.sessionID)) continue;
@@ -1668,15 +1750,20 @@ export class TaskResults implements TaskLookup {
       if (!own || own.reading || own.state !== 'ready' || !own.final) continue;
       for (const change of own.changes) {
         if (check.checked.size + refs.length >= MAX_RESTORED_CHECKS) break;
+        if (reads.reads + refs.length >= MAX_REVERT_CHECKS) break;
         if (!rootPaths.has(change.path)) continue;
         if (check.checked.has(outKey(source.sessionID, source.key, change.path))) continue;
         refs.push({ session: source.sessionID, turn: source.key, path: change.path });
       }
     }
     if (refs.length === 0) return;
+    reads.reads += refs.length;
     const keys = refs.map((ref) => outKey(ref.session ?? rootID, ref.turn, ref.path));
     for (const one of keys) check.checked.add(one);
+    this.pathIndex = undefined;
     check.running = true;
+    // #339 (review 2 of #338, Nit 1): a write by any tool to a checked file is heard from now on.
+    this.syncWatch();
     const done = check;
     void outOfFile(rootID, key, refs)
       .then((found) => {
@@ -1692,6 +1779,7 @@ export class TaskResults implements TaskLookup {
       })
       .finally(() => {
         delete done.running;
+        this.syncWatch();
         if (this.disposed || this.restoredChecks.get(id) !== done) return;
         this.deps.log.debug(
           `Reverted task of session ${rootID}: ${String(done.out.size)} of ${String(done.checked.size)} subagents' changes no longer in their files`,
@@ -1702,33 +1790,54 @@ export class TaskResults implements TaskLookup {
   }
 
   /**
-   * A file changed on disk while a revert is staged (review 1 of #338, N2): a save in VS Code, or
-   * `filesystem.changed` of a file OpenCode watches; `file` is absolute. The subagents' changes of
-   * its path that a check found out of their files (or is reading) are checked again at the next
-   * look: the change may be back (a user's Undo, `git stash pop`), and until then it counts
-   * (over-mark). Matched by the end of the path, which may take in a file of the same relative
-   * path elsewhere (a check more, never less). Not after a commit: what it kept stays.
+   * A file changed on disk while a revert is staged (review 1 of #338, N2): a save in VS Code,
+   * `filesystem.changed` of a file OpenCode watches, or a write, create or delete the watch of the
+   * workspace's files heard (`SummaryDeps.watchFiles`; #339, review 2 of #338, Nit 1: another tool,
+   * such as `git stash pop`, on a file no editor has open); `file` is absolute. The subagents'
+   * changes of its path that a check found out of their files (or is reading) are checked again at
+   * the next look: the change may be back (a user's Undo, `git stash pop`), and until then it counts
+   * (over-mark). Matched by the end of the path, or of a folder above it (a folder deleted, moved
+   * back or checked out; review 1 of #344, N4), which may take in a file of the same relative
+   * path elsewhere (a check more, never less); the root session's folder, or one above it, checks
+   * all of that root again; without case on Windows and macOS (review 2 of #344, R2-N3). Not
+   * after a commit: what it kept stays.
    */
   fileChanged(file: string): void {
     if (this.disposed || this.restoredChecks.size === 0) return;
-    const name = file.replaceAll('\\', '/');
+    // #339 (review 2 of #344, R2-N3): without case where the file system ignores it.
+    const name = this.pathKeyOf(file).replace(/\/+$/, '');
+    // #339 (review 1 of #344, N5): by path, each tail of the name once (its depth, not the checks).
+    const index = this.pathIndexOf();
     const roots = new Map<string, Set<string>>();
-    for (const [id, check] of this.restoredChecks) {
-      let hit = false;
-      for (const one of check.checked) {
-        const path = one.slice(one.lastIndexOf('\u0000') + 1).replaceAll('\\', '/');
-        if (path === '' || (name !== path && !name.endsWith(`/${path}`))) continue;
-        check.checked.delete(one);
-        check.out.delete(one);
-        hit = true;
-      }
-      if (!hit) continue;
-      const at = id.indexOf('\u0000');
-      const rootID = id.slice(0, at);
+    const hit = (id: string, key: string) => {
+      const check = this.restoredChecks.get(id);
+      if (check?.checked.delete(key) !== true) return;
+      check.out.delete(key);
+      const split = id.indexOf('\u0000');
+      const rootID = id.slice(0, split);
       const froms = roots.get(rootID) ?? new Set<string>();
-      froms.add(id.slice(at + 1));
+      froms.add(id.slice(split + 1));
       roots.set(rootID, froms);
+    };
+    const tails = [name];
+    for (let at = name.indexOf('/'); at >= 0; at = name.indexOf('/', at + 1)) {
+      tails.push(name.slice(at + 1));
     }
+    for (const tail of tails) {
+      for (const { id, key } of index.get(tail) ?? []) hit(id, key);
+    }
+    // #339 (review 2 of #344, R2-N3): the root session's folder itself, or one above it (restored
+    // or checked out as a whole): every check of that root, as its paths are below it.
+    for (const [id, check] of this.restoredChecks) {
+      if (check.checked.size === 0) continue;
+      const directory = this.deps.store.session(id.slice(0, id.indexOf('\u0000')))?.directory;
+      if (directory === undefined || directory === '') continue;
+      const folder = this.pathKeyOf(directory).replace(/\/+$/, '');
+      if (folder !== name && !folder.startsWith(`${name}/`)) continue;
+      for (const key of [...check.checked]) hit(id, key);
+    }
+    if (roots.size === 0) return;
+    this.syncWatch();
     for (const [rootID, froms] of roots) {
       this.deps.log.debug(`A file of a reverted task of session ${rootID} changed: checked again`);
       this.refresh(rootID);
@@ -1736,6 +1845,41 @@ export class TaskResults implements TaskLookup {
         if (froms.has(task.from)) this.emit(rootID, rangeKey(task.from, task.to));
       }
     }
+  }
+
+  /**
+   * A path as the checks compare it (#339, review 2 of #344, R2-N3): `/` for `\`, and lower case on
+   * Windows and macOS, whose file systems usually ignore case (as `OpenEditors` compares paths).
+   */
+  private pathKeyOf(path: string): string {
+    const normal = path.replaceAll('\\', '/');
+    const platform = this.deps.platform ?? process.platform;
+    return platform === 'win32' || platform === 'darwin' ? normal.toLowerCase() : normal;
+  }
+
+  /**
+   * The checked changes (`Restored.checked`) by their path and by each folder above it (#339,
+   * review 1 of #344, N4 and N5): an event of a folder (deleted, moved back, checked out) checks
+   * the changes below it again. Built anew once a check adds changes; a change gone since is left
+   * out where it is hit.
+   */
+  private pathIndexOf(): Map<string, { id: string; key: string }[]> {
+    if (this.pathIndex !== undefined) return this.pathIndex;
+    const index = new Map<string, { id: string; key: string }[]>();
+    for (const [id, check] of this.restoredChecks) {
+      for (const key of check.checked) {
+        const path = this.pathKeyOf(key.slice(key.lastIndexOf('\u0000') + 1));
+        for (let end = path.length; end > 0; end = path.lastIndexOf('/', end - 1)) {
+          const head = path.slice(0, end);
+          if (head === '') break;
+          const list = index.get(head) ?? [];
+          list.push({ id, key });
+          index.set(head, list);
+        }
+      }
+    }
+    this.pathIndex = index;
+    return index;
   }
 
   /**
@@ -1764,6 +1908,8 @@ export class TaskResults implements TaskLookup {
       for (const id of this.restoredChecks.keys()) roots.add(id.slice(0, id.indexOf('\u0000')));
     }
     for (const rootID of roots) this.checkAgain(rootID);
+    // The root's own revert undone or staged anew leaves its checks behind: no watch for them.
+    this.syncWatch();
   }
 
   /** Every check of the root's staged revert starts over (review 2 of #338, M1). */
@@ -1782,6 +1928,32 @@ export class TaskResults implements TaskLookup {
     this.refresh(rootID);
     for (const task of this.tasksOf(rootID)) {
       if (froms.has(task.from)) this.emit(rootID, rangeKey(task.from, task.to));
+    }
+  }
+
+  /**
+   * Starts the watch of the workspace's files while a check of a root's staged revert (the one the
+   * root has now) holds changes, and ends it once none does (#339, review 2 of #338, Nit 1): a
+   * write by another tool to a file no editor has open is heard (`fileChanged`). Until it starts no
+   * check has read a file, so no write can be missed that the next check would not read.
+   */
+  private syncWatch(): void {
+    let want = false;
+    if (!this.disposed) {
+      for (const [id, check] of this.restoredChecks) {
+        if (check.checked.size === 0 && check.running !== true) continue;
+        const revert = this.deps.store.session(id.slice(0, id.indexOf('\u0000')))?.revert;
+        if (revert?.messageID !== check.boundary || revert.snapshot !== check.snapshot) continue;
+        want = true;
+        break;
+      }
+    }
+    if (want && this.fileWatch === undefined) {
+      this.fileWatch = this.deps.watchFiles?.((file) => this.fileChanged(file));
+    } else if (!want && this.fileWatch !== undefined) {
+      this.fileWatch.dispose();
+      this.pathIndex = undefined;
+      this.fileWatch = undefined;
     }
   }
 
@@ -2730,7 +2902,7 @@ export class TaskResults implements TaskLookup {
       const foreign = stored?.rest !== undefined || stored?.otherSubagents !== undefined;
       if (left.length === 0 && held.sessions === 0 && !foreign) {
         this.live.get(rootID)?.delete(task.from);
-        patches.set(task.from, null);
+        patches.set(task.from, gonePatch(task, stored));
         continue;
       }
       // Without `mergeAgain`: the list is replaced by the sources left, the counts by what this
@@ -2739,6 +2911,7 @@ export class TaskResults implements TaskLookup {
         at: task.at,
         dropped: true,
         subagents: (task.subagents ?? []).filter((one) => !ids.has(one.session)),
+        base: task.subagents ?? [],
         moreSubagents: held.sessions,
         moreFiles: held.files,
         carriedSubagents: 0,
@@ -3413,6 +3586,7 @@ export class TaskResults implements TaskLookup {
       (one) => !gone.some((source) => source.sessionID === one.session),
     );
     patch.subagents = kept;
+    patch.base = task.subagents ?? [];
     void this.deps.states
       .setTasks(rootID, new Map([[task.from, patch]]))
       .catch((error: unknown) => {
@@ -3443,7 +3617,10 @@ export class TaskResults implements TaskLookup {
       if (taskDone(review, stored)) continue;
       const record = this.trusted(sessionID, recordOf(from, stored));
       // The root's set counts also while a revert is staged (#322: Undo revert brings it back).
-      if (this.resolved(sessionID, record, review, record.dropped !== true) !== true) continue;
+      // Not what this window's check found out of its files (#339, review 1 of #338, N3).
+      if (this.resolved(sessionID, record, review, record.dropped !== true, false) !== true) {
+        continue;
+      }
       done.set(from, { ...patchOf(record), done: true });
     }
     return done.size === 0 ? undefined : withStates(metadata, new Map(), this.now(), done);
@@ -3512,8 +3689,15 @@ export class TaskResults implements TaskLookup {
       this.pastRows(rootID, task, []) === 0
     )
       return false;
+    // #339 (review 1 of #338, N3): what this window's check found out of its files resolves the
+    // task here, but no `done` is written for it: another window may have unsaved changes there
+    // that still hold those lines, and a reload checks nothing (over-mark).
+    const sure =
+      task.dropped === true && this.restoredOf(rootID, task) !== undefined
+        ? this.resolved(rootID, task, review, false, false) === true
+        : true;
     if (this.resolved(rootID, task, review, task.dropped !== true) === true) {
-      this.writeDone(rootID, task);
+      if (sure) this.writeDone(rootID, task);
       return false;
     }
     return true;
@@ -3526,21 +3710,23 @@ export class TaskResults implements TaskLookup {
    * descendants that are no source, of deleted subagents, on paths the root's own change lacks); of
    * a commit (`dropped`), only the sources left (all of them, #331) and what it left counted, where
    * a set OpenCode no longer has leaves nothing to review once its turns are gone too. Never true
-   * for a `dropped` task with no source (review 1 M4).
+   * for a `dropped` task with no source (review 1 M4). `mine` false: for a write that other windows
+   * and a reload read (`done`), without what this window's check found out of its files (#339).
    */
   private resolved(
     sessionID: string,
     task: TaskRecord,
     review: StoredReview,
     root: boolean,
+    mine = true,
   ): boolean | undefined {
     const sources = this.reviewSources(sessionID, task);
     const dropped = task.dropped === true;
     // A task a commit took back: each source is looked at, also while something counted holds it
     // open, so that the delete of one found resolved takes nothing along (R2-M1).
     // #332: a subagent's change the revert took out of its file is not to review.
-    const out = root ? undefined : this.restoredOf(sessionID, task);
-    const own = dropped ? this.sourcesResolved(sources, true, out) : undefined;
+    const out = root || !mine ? undefined : this.restoredOf(sessionID, task);
+    const own = dropped ? this.sourcesResolved(sources, true, out, mine) : undefined;
     // Review 1 of #303, M2 and M3: open past its rows until Accept all.
     if (this.pastRows(sessionID, task, sources) > 0) return false;
     const key = rangeKey(task.from, task.to);
@@ -3579,12 +3765,14 @@ export class TaskResults implements TaskLookup {
    * undefined while one is not known. A deleted one, or one Accept all took, counts for nothing
    * here (its paths are rows under the root, or counted). Of a task a commit took back (`dropped`),
    * a set OpenCode no longer has is resolved once its turns are gone too (review 1 of #322, M3).
-   * A change in `out` (#332: the revert took it out of its file) needs no state.
+   * A change in `out` (#332: the revert took it out of its file) needs no state. `look` false: a
+   * question for a write alone (#339), which leaves what this window's look found as it is.
    */
   private sourcesResolved(
     sources: readonly TaskSource[],
     dropped: boolean,
     out?: ReadonlySet<string>,
+    look = true,
   ): boolean | undefined {
     let unknown = false;
     let open = false;
@@ -3593,9 +3781,13 @@ export class TaskResults implements TaskLookup {
       if (source.cleared === true || !this.deps.store.session(source.sessionID)) continue;
       const resolved = this.sourceResolved(source, dropped, out);
       // Of a `dropped` task, every source is looked at: what its delete leaves (R2-M1).
-      if (dropped) {
+      if (dropped && look) {
         const id = `${source.sessionID}\u0000${source.key}`;
-        if (resolved === true) this.reviewed.add(id);
+        // Not by what this window's check found out of its files (#339, review 1 of #344, N1): its
+        // delete would take the source out of the record that a window with unsaved changes needs.
+        const sure =
+          out === undefined || out.size === 0 ? resolved : this.sourceResolved(source, dropped);
+        if (sure === true) this.reviewed.add(id);
         else this.reviewed.delete(id);
       }
       if (resolved === false) {
@@ -3660,6 +3852,7 @@ export class TaskResults implements TaskLookup {
         at: task.at,
         dropped: true,
         subagents: (task.subagents ?? []).filter((one) => one.session !== sessionID),
+        base: task.subagents ?? [],
       };
       if (task.to !== undefined) patch.to = task.to;
       patches.set(task.from, patch);
@@ -3729,7 +3922,11 @@ export class TaskResults implements TaskLookup {
       }
       if (list === task.subagents || list === undefined) continue;
       // A task not taken back keeps its `done`, `again` and counts (a write that does not name them).
-      const patch: Exclude<TaskPatch, null> = { at: task.at, subagents: list };
+      const patch: Exclude<TaskPatch, null> = {
+        at: task.at,
+        subagents: list,
+        base: task.subagents ?? [],
+      };
       if (task.dropped === true || task.droppedClaim === true) patch.dropped = true;
       if (task.to !== undefined) patch.to = task.to;
       patches.set(task.from, patch);
@@ -4008,7 +4205,10 @@ export class TaskResults implements TaskLookup {
         this.restoredChecks.delete(`${sessionID}\u0000${task.from}`);
         const out = check?.boundary === to ? check.out : undefined;
         const kept = this.dropTask(sessionID, task, reads, out);
-        patches.set(task.from, kept?.patch ?? null);
+        patches.set(
+          task.from,
+          kept?.patch ?? gonePatch(task, this.reviewOf(sessionID).tasks[task.from]),
+        );
         if (kept) {
           this.keepLive(sessionID, kept.task);
           this.droppedRoots.add(sessionID);
@@ -4100,6 +4300,9 @@ export class TaskResults implements TaskLookup {
     const { store } = this.deps;
     const all = this.allSourcesOf(rootID, task).filter((source) => source.cleared !== true);
     const sources = all.filter((source) => store.session(source.sessionID) !== undefined);
+    // #339 (review 1 of #344, M1; review 2, R2-N1, R2-N2): another window's re-key this window can
+    // see (`allSourcesOf` took it over already for this window's live sources).
+    this.takeOver(sources, task.subagents ?? []);
     // What no chat can resolve: counted. Not a path the root's own change has too: the revert
     // restored that file, a subagent's later write with it (#322, review 1 M2), so it no longer
     // counted while the revert was staged; while the root's set is not known, every path counts.
@@ -4202,15 +4405,35 @@ export class TaskResults implements TaskLookup {
     left.files = plus(left.files, since.files);
     if (sources.length === 0 && left.sessions === 0) return undefined;
     // Resolved already (every source's set known and reviewed, or no longer there), nothing counted:
-    // nothing left.
-    if (left.sessions === 0 && this.sourcesResolved(sources, true, out) === true) return undefined;
+    // nothing left. Not by what this window's check found out of its files (#339, review 1 of
+    // #338, N3): another window may have unsaved changes there that still hold those lines, so the
+    // record stays for it and for a reload (over-mark); this window's task leaves them out.
+    if (
+      left.sessions === 0 &&
+      this.sourcesResolved(sources, true, out) === true &&
+      (out === undefined ||
+        out.size === 0 ||
+        this.sourcesResolved(sources, true, undefined, false) === true)
+    ) {
+      return undefined;
+    }
     // At most `Number.MAX_SAFE_INTEGER` (`plus`): the record reads a larger count as 1 (a poisoned
     // record's counts, review 1 of #336, N4).
     const counted = {
       sessions: plus(left.sessions, held.sessions),
       files: plus(left.files, held.files),
     };
-    const subagents = sources.slice(0, MAX_DROPPED_SOURCES).map(storedSource);
+    // #339 (review 1 of #344, M1; review 2, R2-N1): a source the record names is written as the
+    // record names it (the joined view of every task end, or another window's re-key), unless this
+    // window's range is narrower by a re-key it can see (its own, which the record may not show
+    // yet): so the merge (`base`) sees no change of it here, and keeps what another window changed.
+    const recorded = new Map((task.subagents ?? []).map((one) => [one.session, one]));
+    const subagents = sources.slice(0, MAX_DROPPED_SOURCES).map((source) => {
+      const entry = recorded.get(source.sessionID);
+      return entry === undefined || this.rekeyShows(source.sessionID, entry, source)
+        ? storedSource(source)
+        : entry;
+    });
     const live: LiveTask = {
       from: task.from,
       at: task.at,
@@ -4231,6 +4454,7 @@ export class TaskResults implements TaskLookup {
       dropped: true,
       again: [],
       subagents,
+      base: task.subagents ?? [],
       moreSubagents: counted.sessions,
       moreFiles: counted.files,
       // #337: what the task took over from an earlier commit is in the counts now.
@@ -4473,6 +4697,36 @@ function joinViewStates(
   }
   return 'ready';
 }
+
+/**
+ * The removal of the record of a task a commit took back, once nothing of it is left here (#339,
+ * review 1 of #338, P1): made from this window's copy of the record (`stored`, as last read): its
+ * list (`base`) and its counts (`baseCounts`), so the record stays, `dropped`, with a source or a
+ * count another window wrote in it since (`orGone`; review 1 of #344, N2; over-mark).
+ */
+const gonePatch = (task: TaskRecord, stored: StoredTask | undefined): Exclude<TaskPatch, null> => {
+  const patch: Exclude<TaskPatch, null> = {
+    at: task.at,
+    dropped: true,
+    again: [],
+    subagents: [],
+    base: task.subagents ?? [],
+    moreSubagents: 0,
+    moreFiles: 0,
+    carriedSubagents: 0,
+    carriedFiles: 0,
+    orGone: true,
+  };
+  if (task.to !== undefined) patch.to = task.to;
+  const read = stored !== undefined && stored.to === task.to ? stored : undefined;
+  patch.baseCounts = {
+    moreSubagents: read?.moreSubagents ?? 0,
+    moreFiles: read?.moreFiles ?? 0,
+    carriedSubagents: read?.carriedSubagents ?? 0,
+    carriedFiles: read?.carriedFiles ?? 0,
+  };
+  return patch;
+};
 
 /**
  * The patch that writes `task` again (a `done` write): it joins the `again` of the record

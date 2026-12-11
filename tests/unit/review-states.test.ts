@@ -13,6 +13,7 @@ import {
   MAX_TASK_SUBAGENTS,
   MAX_REVIEW_ENTRIES,
   MAX_REVIEW_TASKS,
+  mergeSources,
   REVIEW_KEY,
   normalAgain,
   type ReviewState,
@@ -1470,5 +1471,309 @@ describe('the subagent sources of a task record (#303, review 1 M8, M9, N5)', ()
       moreSubagents: 5,
       carriedSubagents: 2,
     });
+  });
+});
+
+describe('a write that replaces the list of sources takes in what changed in the record since (#339; review 1 of #338, P1; review 2, N3)', () => {
+  const one = (session: string, from = 'm1', to?: string) =>
+    to === undefined ? { session, from } : { session, from, to };
+  const list = (count: number, prefix = 'ses_c') =>
+    Array.from({ length: count }, (_, i) => one(`${prefix}${String(i)}`, `m${String(i)}`));
+  const record = (subagents: unknown, extra: Record<string, unknown> = {}) => ({
+    [REVIEW_KEY]: { turns: {}, tasks: { u1: { at: 1, subagents, ...extra } } },
+  });
+  const read = (metadata: Json | undefined) =>
+    metadata === undefined ? undefined : reviewOf(metadata).tasks.u1;
+
+  it('0, 1 and n sources: what only one side changed since the base wins', () => {
+    // 0: nothing anywhere.
+    expect(mergeSources([], [], undefined)).toBeUndefined();
+    expect(mergeSources([], [], [])).toBeUndefined();
+    // 1: another window added it after this window read the record: it stays.
+    expect(mergeSources([], [], [one('ses_b')])).toEqual([one('ses_b')]);
+    // 1: this window added it: it stays.
+    expect(mergeSources([], [one('ses_a')], undefined)).toEqual([one('ses_a')]);
+    // 1: this window removed it (resolved, counted): it goes.
+    expect(mergeSources([one('ses_a')], [], [one('ses_a')])).toBeUndefined();
+    // 1: another window removed it, this window changed nothing of it: it stays removed.
+    expect(mergeSources([one('ses_a')], [one('ses_a')], [])).toBeUndefined();
+    // 1: another window keyed it again (`rekey`); this window's stale copy does not undo it.
+    expect(
+      mergeSources(
+        [one('ses_a', 'm1', 'm3')],
+        [one('ses_a', 'm1', 'm3')],
+        [one('ses_a', 'm1', 'm2')],
+      ),
+    ).toEqual([one('ses_a', 'm1', 'm2')]);
+    // 1: this window keyed it again, the record still has the old range: this window's.
+    expect(
+      mergeSources(
+        [one('ses_a', 'm1', 'm3')],
+        [one('ses_a', 'm1', 'm2')],
+        [one('ses_a', 'm1', 'm3')],
+      ),
+    ).toEqual([one('ses_a', 'm1', 'm2')]);
+    // 1: both keyed it again alike: once.
+    expect(
+      mergeSources(
+        [one('ses_a', 'm1', 'm3')],
+        [one('ses_a', 'm1', 'm2')],
+        [one('ses_a', 'm1', 'm2')],
+      ),
+    ).toEqual([one('ses_a', 'm1', 'm2')]);
+    // 1: both changed it, differently: the widest, marked (over-mark).
+    expect(
+      mergeSources(
+        [one('ses_a', 'm1', 'm3')],
+        [one('ses_a', 'm1', 'm2')],
+        [one('ses_a', 'm1', 'm4')],
+      ),
+    ).toEqual([{ session: 'ses_a', from: 'm1', to: 'm4', again: true }]);
+    // 1: this window changed it, another window removed it: this window's (over-mark).
+    expect(mergeSources([one('ses_a', 'm1', 'm3')], [one('ses_a', 'm1', 'm2')], [])).toEqual([
+      one('ses_a', 'm1', 'm2'),
+    ]);
+    // 1: this window removed it, another window changed it since: the other's (over-mark).
+    expect(mergeSources([one('ses_a', 'm1', 'm3')], [], [one('ses_a', 'm1', 'm2')])).toEqual([
+      one('ses_a', 'm1', 'm2'),
+    ]);
+    // 1: both windows added it, with different ranges: the widest, marked (over-mark); alike: once.
+    expect(mergeSources([], [one('ses_a', 'm1', 'm2')], [one('ses_a', 'm1', 'm3')])).toEqual([
+      { session: 'ses_a', from: 'm1', to: 'm3', again: true },
+    ]);
+    expect(mergeSources([], [one('ses_a')], [one('ses_a')])).toEqual([one('ses_a')]);
+    // n: this window removes one and keys one again, another adds one: all three hold, in order.
+    expect(
+      mergeSources(
+        [one('ses_a'), one('ses_b', 'm1', 'm3'), one('ses_c')],
+        [one('ses_b', 'm1', 'm2'), one('ses_c')],
+        [one('ses_a'), one('ses_b', 'm1', 'm3'), one('ses_c'), one('ses_d')],
+      ),
+    ).toEqual([one('ses_b', 'm1', 'm2'), one('ses_c'), one('ses_d')]);
+  });
+
+  it(`very large: ${String(MAX_DROPPED_SOURCES)} sources read, another window added one: at most the cap`, () => {
+    const base = list(MAX_DROPPED_SOURCES);
+    const stored = [...base, one('ses_new')];
+    expect(mergeSources(base, base, stored, MAX_DROPPED_SOURCES)).toHaveLength(MAX_DROPPED_SOURCES);
+    // One removed here makes room for the one added there.
+    const merged = mergeSources(base, base.slice(1), stored, MAX_DROPPED_SOURCES);
+    expect(merged).toHaveLength(MAX_DROPPED_SOURCES);
+    expect(merged?.at(-1)).toEqual(one('ses_new'));
+    expect(merged?.some((source) => source.session === 'ses_c0')).toBe(false);
+    // What the cap cuts that only another window named goes to `cut` (review 1 of #344, N3).
+    const cut: { session: string; from: string }[] = [];
+    mergeSources(base, base, stored, MAX_DROPPED_SOURCES, cut);
+    expect(cut).toEqual([one('ses_new')]);
+    const none: { session: string; from: string }[] = [];
+    mergeSources(base, base.slice(1), stored, MAX_DROPPED_SOURCES, none);
+    expect(none).toEqual([]);
+  });
+
+  it(`N3 (review 1 of #344): the merge at exactly the cap (${String(MAX_TASK_SUBAGENTS)}) cuts nothing; one past it is counted (moreSubagents, moreFiles), not lost`, () => {
+    const full = list(MAX_TASK_SUBAGENTS);
+    // Another window removed ses_c0 and added ses_other; this window removed ses_c0 and ses_c1
+    // and added ses_mine: 48 + 1 + 1 = the cap.
+    const stored = [...full.slice(1), one('ses_other')];
+    const at = withStates(
+      record(stored, { moreFiles: 4 }),
+      new Map(),
+      1,
+      new Map([['u1', { at: 1, subagents: [...full.slice(2), one('ses_mine')], base: full }]]),
+    );
+    expect(read(at)?.subagents).toHaveLength(MAX_TASK_SUBAGENTS);
+    expect(read(at)?.subagents?.at(-1)).toEqual(one('ses_other'));
+    expect(read(at)).toMatchObject({ moreFiles: 4 });
+    expect(read(at)?.moreSubagents).toBeUndefined();
+    // This window removed only ses_c0: 49 + 1 + 1 is one past the cap: ses_other is cut and counted.
+    const past = withStates(
+      record(stored, { moreFiles: 4 }),
+      new Map(),
+      1,
+      new Map([['u1', { at: 1, subagents: [...full.slice(1), one('ses_mine')], base: full }]]),
+    );
+    expect(read(past)?.subagents).toHaveLength(MAX_TASK_SUBAGENTS);
+    expect(read(past)?.subagents?.some((one) => one.session === 'ses_other')).toBe(false);
+    expect(read(past)).toMatchObject({ moreSubagents: 1, moreFiles: 5 });
+    // 0: nothing cut, nothing counted (a write without a merge).
+    const plain = withStates(
+      record(stored),
+      new Map(),
+      1,
+      new Map([['u1', { at: 1, subagents: [...full.slice(1), one('ses_mine')] }]]),
+    );
+    expect(read(plain)?.moreSubagents).toBeUndefined();
+    // n (review 2 of #344, R2-N4): three cut at once count three.
+    const extra = (prefix: string) => [1, 2, 3].map((i) => one(`${prefix}${String(i)}`));
+    const three = withStates(
+      record([...full.slice(3), ...extra('ses_o')], { moreFiles: 4 }),
+      new Map(),
+      1,
+      new Map([['u1', { at: 1, subagents: [...full.slice(3), ...extra('ses_m')], base: full }]]),
+    );
+    expect(read(three)?.subagents).toHaveLength(MAX_TASK_SUBAGENTS);
+    expect(read(three)?.subagents?.some((one) => one.session.startsWith('ses_o'))).toBe(false);
+    expect(read(three)).toMatchObject({ moreSubagents: 3, moreFiles: 7 });
+  });
+
+  it('R2-N4 (review 2 of #344): a removal and a later write of one burst that names no list and no count: still a removal, and a count another window wrote since stays', async () => {
+    const opencode = fakeOpenCode(record([one('ses_a')], { moreFiles: 2 }));
+    const states = new ReviewStates(new MetadataWriter(() => opencode.client));
+    await Promise.all([
+      states.setTasks(
+        'ses_a',
+        new Map([
+          [
+            'u1',
+            {
+              at: 1,
+              dropped: true as const,
+              again: [],
+              subagents: [],
+              base: [one('ses_a')],
+              moreSubagents: 0,
+              moreFiles: 0,
+              carriedSubagents: 0,
+              carriedFiles: 0,
+              orGone: true as const,
+              baseCounts: { moreSubagents: 0, moreFiles: 0 },
+            },
+          ],
+        ]),
+      ),
+      states.setTasks('ses_a', new Map([['u1', { at: 1, again: [] }]])),
+    ]);
+    expect(opencode.writes).toHaveLength(1);
+    const task = reviewOf(opencode.metadata()).tasks.u1;
+    expect(task).toMatchObject({ dropped: true, moreFiles: 2 });
+    expect(task?.subagents).toBeUndefined();
+    expect(JSON.stringify(opencode.metadata())).not.toContain('baseCounts');
+    expect(JSON.stringify(opencode.metadata())).not.toContain('orGone');
+    // Counts it read go, and with them the record.
+    const read2 = fakeOpenCode(record([one('ses_a')], { moreFiles: 2 }));
+    const states2 = new ReviewStates(new MetadataWriter(() => read2.client));
+    await Promise.all([
+      states2.setTasks(
+        'ses_a',
+        new Map([
+          [
+            'u1',
+            {
+              at: 1,
+              dropped: true as const,
+              again: [],
+              subagents: [],
+              base: [one('ses_a')],
+              moreSubagents: 0,
+              moreFiles: 0,
+              carriedSubagents: 0,
+              carriedFiles: 0,
+              orGone: true as const,
+              baseCounts: { moreFiles: 2 },
+            },
+          ],
+        ]),
+      ),
+      states2.setTasks('ses_a', new Map([['u1', { at: 1, again: [] }]])),
+    ]);
+    expect(reviewOf(read2.metadata()).tasks.u1).toBeUndefined();
+  });
+
+  it('through the write: `base` is never stored; without it (or for another task) the list is replaced as before; two writes in one burst take the later one’s `base`', async () => {
+    const start = record([one('ses_a'), one('ses_b')]);
+    // A list-replacing write of this window, made before another window added `ses_b`.
+    const mine = { at: 1, subagents: [], base: [one('ses_a')] };
+    const out = withStates(start, new Map(), 1, new Map([['u1', mine]]));
+    expect(read(out)?.subagents).toEqual([one('ses_b')]);
+    expect(JSON.stringify(out)).not.toContain('base');
+    // Without `base`: replaced (as before).
+    const replaced = withStates(start, new Map(), 1, new Map([['u1', { at: 1, subagents: [] }]]));
+    expect(read(replaced)?.subagents).toBeUndefined();
+    // Another task (`to` differs): replaced too.
+    const other = withStates(start, new Map(), 1, new Map([['u1', { ...mine, to: 'u2' }]]));
+    expect(read(other)?.subagents).toBeUndefined();
+    // A raw list this version cannot read keeps what the merge keeps.
+    const raw = record([...list(MAX_TASK_SUBAGENTS + 1)]);
+    const fromRaw = withStates(
+      raw,
+      new Map(),
+      1,
+      new Map([['u1', { at: 1, subagents: list(1), base: list(2) }]]),
+    );
+    expect(read(fromRaw)?.subagents).toEqual(
+      list(MAX_TASK_SUBAGENTS + 1)
+        .filter((_, i) => i !== 1)
+        .slice(0, MAX_TASK_SUBAGENTS),
+    );
+    // Two writes in one burst: the later one's base counts, and nothing of it is stored.
+    const opencode = fakeOpenCode(start);
+    const states = new ReviewStates(new MetadataWriter(() => opencode.client));
+    await Promise.all([
+      states.setTasks(
+        'ses_a',
+        new Map([['u1', { at: 1, done: true as const, subagents: [one('ses_c')], base: [] }]]),
+      ),
+      states.setTasks('ses_a', new Map([['u1', mine]])),
+    ]);
+    expect(opencode.writes).toHaveLength(1);
+    expect(reviewOf(opencode.metadata()).tasks.u1).toMatchObject({
+      done: true,
+      subagents: [one('ses_b')],
+    });
+    expect(JSON.stringify(opencode.metadata())).not.toContain('base');
+  });
+
+  it('a removal made so (`orGone`): the record goes, unless another window named a source or wrote a count in it since (0, 1, n)', () => {
+    type Counts = Partial<
+      Record<'moreSubagents' | 'moreFiles' | 'carriedSubagents' | 'carriedFiles', number>
+    >;
+    const gone = (base: { session: string; from: string }[], baseCounts: Counts = {}) => ({
+      at: 1,
+      dropped: true as const,
+      again: [],
+      subagents: [],
+      base,
+      moreSubagents: 0,
+      moreFiles: 0,
+      carriedSubagents: 0,
+      carriedFiles: 0,
+      orGone: true as const,
+      baseCounts,
+    });
+    const after = (start: Json, patch: ReturnType<typeof gone>) =>
+      withStates(start, new Map(), 1, new Map([['u1', patch]]));
+    // 0: no record, nothing to write.
+    expect(after({}, gone([]))).toBeUndefined();
+    // 1: the record has only what this window read: it goes.
+    expect(read(after(record([one('ses_a')]), gone([one('ses_a')])))).toBeUndefined();
+    // 1: done: it goes, whatever it names.
+    expect(
+      read(after(record([one('ses_a'), one('ses_b')], { done: true }), gone([one('ses_a')]))),
+    ).toBeUndefined();
+    // 1: counts this window read (`baseCounts` names them) go with the record.
+    const counts = { moreFiles: 2, moreSubagents: 1 };
+    const readAll = after(record([one('ses_a')], counts), gone([one('ses_a')], counts));
+    expect(read(readAll)).toBeUndefined();
+    expect(JSON.stringify(readAll ?? {})).not.toContain('baseCounts');
+    // 1 (review 1 of #344, N2): counts another window wrote since are kept, and so is the record.
+    const moved = read(
+      after(record([one('ses_a')], { ...counts, carriedFiles: 3 }), gone([one('ses_a')])),
+    );
+    expect(moved).toMatchObject({ dropped: true, moreFiles: 2, moreSubagents: 1, carriedFiles: 3 });
+    expect(moved?.subagents).toBeUndefined();
+    // n: one count moved since, one read: the moved one stays, the read one goes.
+    const half = read(
+      after(record([one('ses_a')], counts), gone([one('ses_a')], { moreSubagents: 1 })),
+    );
+    expect(half).toMatchObject({ dropped: true, moreFiles: 2 });
+    expect(half?.moreSubagents).toBeUndefined();
+    // n: another window named one more since: the record stays with it alone, `dropped`.
+    const kept = read(
+      after(record([one('ses_a'), one('ses_b'), one('ses_c')]), gone([one('ses_a'), one('ses_b')])),
+    );
+    expect(kept).toMatchObject({ dropped: true, subagents: [one('ses_c')] });
+    expect(kept?.moreFiles).toBeUndefined();
+    // Another task under the same key (`to` differs): it goes, as with null.
+    expect(read(after(record([one('ses_c')], { to: 'u2' }), gone([])))).toBeUndefined();
   });
 });
