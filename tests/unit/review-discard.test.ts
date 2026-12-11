@@ -9,6 +9,7 @@ import type { ApiEvent } from '../../src/api/events';
 import type { Json } from '../../src/api/json';
 import { MetadataWriter } from '../../src/permissions/modes';
 import {
+  DISCARD_LIMITS,
   type DiscardFiles,
   type DiscardSource,
   type DiskFile,
@@ -2136,6 +2137,37 @@ describe('outOfFile: a subagent change of a reverted task that is no longer in i
     expect(outOfFile(foreground, root, text('z\n'))).toBe(false);
     expect(outOfFile(foreground, root, text('a\n', true))).toBe(false);
     expect(outOfFile(foreground, root, MISSING)).toBe(false);
+  });
+
+  it('a background subagent’s write after the main session’s step is out too: the revert put the file back to before the step', () => {
+    // The main session wrote `r`, then a background subagent wrote `c` after it (not in the root's
+    // range): the revert to before the task overwrote both.
+    const root = patchesOf(path, 'a\n', 'a\nr\n');
+    const background = patchesOf(path, 'a\nr\n', 'a\nr\nc\n');
+    expect(outOfFile(background, root, text('a\n'))).toBe(true);
+  });
+
+  it('only lines not found count as out (review 1 of #338, N1): found twice (`ambiguous`) or a spent search (`searchLimit`) stays', () => {
+    const numbered = '1\n2\n3\n4\n5\n6\n7\n8\n';
+    // Its "after" lines with their context: 2, 3, 4, c, 5, 6, 7 (not at the file's start or end).
+    const child = patchesOf(path, numbered, '1\n2\n3\n4\nc\n5\n6\n7\n8\n');
+    const block = '2\n3\n4\nc\n5\n6\n7\n';
+    // noMatch: not in the file at all.
+    const none = 'z\n'.repeat(20);
+    expect(outOfFile(child, patchesOf(path, none, `${none}r\n`), text(none))).toBe(true);
+    // ambiguous: the lines stand twice in the file, both away from their place.
+    const twice = `z\nz\nz\nz\n${block}y\n${block}w\n`;
+    expect(outOfFile(child, patchesOf(path, twice, `${twice}r\n`), text(twice))).toBe(false);
+    // searchLimit: the same file as the noMatch one, with a budget spent at the first compare.
+    expect(
+      outOfFile(child, patchesOf(path, none, `${none}r\n`), text(none), {
+        ...DISCARD_LIMITS,
+        maxWork: 1,
+      }),
+    ).toBe(false);
+    // applied: the lines are there once, so the change is still in the file.
+    const once = `z\nz\nz\nz\n${block}w\n`;
+    expect(outOfFile(child, patchesOf(path, once, `${once}r\n`), text(once))).toBe(false);
   });
 
   it('what cannot be told stays: a binary or truncated change, no patch, a link, a file not read', () => {

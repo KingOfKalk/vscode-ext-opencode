@@ -1385,7 +1385,8 @@ export class TaskResults implements TaskLookup {
     void outOfFile(rootID, key, refs)
       .then((found) => {
         keys.forEach((one, i) => {
-          if (found[i] === true) done.out.add(one);
+          // A file that changed while it was read is checked again (`fileChanged`).
+          if (found[i] === true && done.checked.has(one)) done.out.add(one);
         });
       })
       .catch((error: unknown) => {
@@ -1402,6 +1403,43 @@ export class TaskResults implements TaskLookup {
         this.refresh(rootID);
         this.emit(rootID, key);
       });
+  }
+
+  /**
+   * A file changed on disk while a revert is staged (review 1 of #338, N2): a save in VS Code, or
+   * `filesystem.changed` of a file OpenCode watches; `file` is absolute. The subagents' changes of
+   * its path that a check found out of their files (or is reading) are checked again at the next
+   * look: the change may be back (a user's Undo, `git stash pop`), and until then it counts
+   * (over-mark). Matched by the end of the path, which may take in a file of the same relative
+   * path elsewhere (a check more, never less). Not after a commit: what it kept stays.
+   */
+  fileChanged(file: string): void {
+    if (this.disposed || this.restoredChecks.size === 0) return;
+    const name = file.replaceAll('\\', '/');
+    const roots = new Map<string, Set<string>>();
+    for (const [id, check] of this.restoredChecks) {
+      let hit = false;
+      for (const one of check.checked) {
+        const path = one.slice(one.lastIndexOf('\u0000') + 1).replaceAll('\\', '/');
+        if (path === '' || (name !== path && !name.endsWith(`/${path}`))) continue;
+        check.checked.delete(one);
+        check.out.delete(one);
+        hit = true;
+      }
+      if (!hit) continue;
+      const at = id.indexOf('\u0000');
+      const rootID = id.slice(0, at);
+      const froms = roots.get(rootID) ?? new Set<string>();
+      froms.add(id.slice(at + 1));
+      roots.set(rootID, froms);
+    }
+    for (const [rootID, froms] of roots) {
+      this.deps.log.debug(`A file of a reverted task of session ${rootID} changed: checked again`);
+      this.refresh(rootID);
+      for (const task of this.tasksOf(rootID)) {
+        if (froms.has(task.from)) this.emit(rootID, rangeKey(task.from, task.to));
+      }
+    }
   }
 
   /**
@@ -3019,11 +3057,14 @@ export class TaskResults implements TaskLookup {
   }
 
   /**
-   * A commit in a subagent's own chat whose boundary cuts a source of a task a commit of its root
-   * took back (#332, review 2 of #322, R2-M4): the source's range would read as `unavailable` for
-   * good (its last turn is gone), while its turns before the boundary are left, and their changes
-   * on disk. So it is keyed again to them: its `from` up to its last user turn before the boundary,
-   * in this window and in the record (the list replaced, the counts kept), and that set is read.
+   * A commit in a subagent's own chat whose boundary cuts a source of a task of its root (#332,
+   * review 2 of #322, R2-M4): the source's range would read as `unavailable` for good (its last
+   * turn is gone), while its turns before the boundary are left, and their changes on disk. So it
+   * is keyed again to them: its `from` up to its last user turn before the boundary, in this window
+   * and in the record (the list replaced, the counts kept), and that set is read. Every task of the
+   * root, not only those a commit of the root took back (review 1 of #338, M1): the root's revert
+   * may be staged, or come later, and its commit then keeps the source's key. Also this window's
+   * descendants past `MAX_TASK_SUBAGENTS` (`Others.sources`), which such a commit makes sources.
    * Only where the index proves that turn is the last one left of the range: the index has `from`,
    * no gap and no unnamed turn from there on, and no result turn after that user turn (no range
    * could take its changes). Otherwise the source stays as it is (open, over-mark). A boundary at or
@@ -3038,9 +3079,12 @@ export class TaskResults implements TaskLookup {
     const patches = new Map<string, TaskPatch>();
     const keys: string[] = [];
     for (const task of this.tasksOf(rootID)) {
-      if (task.dropped !== true && task.droppedClaim !== true) continue;
       let list = task.subagents;
-      for (const source of this.reviewSources(rootID, task)) {
+      const candidates = new Set([
+        ...this.allSourcesOf(rootID, task),
+        ...(this.liveOf(rootID, task)?.others?.sources ?? []),
+      ]);
+      for (const source of candidates) {
         if (source.sessionID !== childID) continue;
         if (isBefore(source.to ?? source.from, to) || !isBefore(source.from, to)) continue;
         const at = turns.findIndex((turn) => turn.id === source.from);
@@ -3068,7 +3112,9 @@ export class TaskResults implements TaskLookup {
         });
       }
       if (list === task.subagents || list === undefined) continue;
-      const patch: Exclude<TaskPatch, null> = { at: task.at, dropped: true, subagents: list };
+      // A task not taken back keeps its `done`, `again` and counts (a write that does not name them).
+      const patch: Exclude<TaskPatch, null> = { at: task.at, subagents: list };
+      if (task.dropped === true || task.droppedClaim === true) patch.dropped = true;
       if (task.to !== undefined) patch.to = task.to;
       patches.set(task.from, patch);
     }
@@ -3258,6 +3304,8 @@ export class TaskResults implements TaskLookup {
     }
     for (const id of change.sessionIDs) this.gone.delete(id);
     for (const commit of change.committed) this.committed(commit);
+    // Review 1 of #338, N2: a file a check found a subagent's change out of may hold it again.
+    for (const { file } of change.filesystem) this.fileChanged(file);
     if (change.reset) {
       this.later(...this.roots());
       return;

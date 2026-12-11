@@ -44,7 +44,7 @@
 //   one the user put files in since must not go.
 // Logs name session IDs and counts, never a path or a text.
 import { isBinary, isConfinedPath, parsePatch, reverseApply, sides } from './patch';
-import type { FilePatch } from './patch';
+import type { ApplyOptions, FilePatch } from './patch';
 import { plural } from '../plural';
 import { exact } from '../webview/format';
 import type { WorkspaceFile } from './files';
@@ -573,15 +573,17 @@ function wholeFile(patches: ChangePatches): FilePatch | undefined {
  * - the file is exactly the main session's "before" side (the file before the task: the revert
  *   restored it to the start of the main session's step, which a subagent's write during or after
  *   that step came after, P8) and the subagent's change does not reverse-apply to it (its "after"
- *   lines are not there; they would be, had the subagent written before that step).
+ *   lines are not found: `noMatch`; they would be, had the subagent written before that step).
  * Anything else is still in the file (over-mark, never under-mark): unsaved changes in an editor, a
  * file that is not read or no text, a link, a binary or truncated change, a patch that does not
- * parse or apply.
+ * parse or apply, and a search that found the lines twice (`ambiguous`) or ran out of its budget
+ * (`searchLimit`, review 1 of #338, N1). `limits` is for tests (default `DISCARD_LIMITS`).
  */
 export function outOfFile(
   source: ChangePatches,
   root: ChangePatches | undefined,
   now: DiskFile,
+  limits: ApplyOptions = DISCARD_LIMITS,
 ): boolean {
   if (now.state !== 'missing' && now.state !== 'text') return false;
   if (now.state === 'text' && now.dirty) return false;
@@ -593,7 +595,8 @@ export function outOfFile(
   const start = beforeFile(root);
   if (start === undefined || !sameFile(now, start)) return false;
   if (now.state === 'missing') return true;
-  return reverseApply(now.text, own, DISCARD_LIMITS).status === 'conflict';
+  const applied = reverseApply(now.text, own, limits);
+  return applied.status === 'conflict' && applied.reason === 'noMatch';
 }
 
 /** The file a clean step leaves (#303: the next change of a shared path is planned on it). */
