@@ -9,6 +9,7 @@ import {
   MAX_AGAIN_CHARS,
   MAX_AGAIN_PATHS,
   joinSources,
+  MAX_DROPPED_SOURCES,
   MAX_TASK_SUBAGENTS,
   MAX_REVIEW_ENTRIES,
   MAX_REVIEW_TASKS,
@@ -1256,5 +1257,128 @@ describe('the subagent sources of a task record (#303, review 1 M8, M9, N5)', ()
     expect(read(first ?? {})).toEqual(dropped);
     const after = withStates(first ?? {}, new Map(), 1, new Map([['u1', null]]));
     expect(read(after ?? {})).toBeUndefined();
+  });
+
+  it('#337 (N6): a `dropped` record names 0, 1, 100 sources; past 100 it reads 100 and keeps the raw list; another record still reads 50', () => {
+    const dropped = (subagents: unknown) => read(record(subagents, { dropped: true }));
+    expect(dropped([])?.subagents).toBeUndefined();
+    expect(dropped(sources(1))?.subagents).toEqual(sources(1));
+    expect(dropped(sources(MAX_DROPPED_SOURCES))?.subagents).toHaveLength(MAX_DROPPED_SOURCES);
+    expect(dropped(sources(MAX_DROPPED_SOURCES))?.otherSubagents).toBeUndefined();
+    const past = dropped(sources(MAX_DROPPED_SOURCES + 1));
+    expect(past?.subagents).toHaveLength(MAX_DROPPED_SOURCES);
+    expect(past?.otherSubagents).toHaveLength(MAX_DROPPED_SOURCES + 1);
+    expect(read(record(sources(MAX_TASK_SUBAGENTS + 1)))?.subagents).toHaveLength(
+      MAX_TASK_SUBAGENTS,
+    );
+  });
+
+  it('#337 (N6): a commit writes up to 100 sources, those past 50 with `again: true` for a list (the size bound); a task end still joins up to 50', () => {
+    const again = paths(MAX_AGAIN_PATHS, 'a');
+    const many = Array.from({ length: MAX_DROPPED_SOURCES + 10 }, (_, i) => ({
+      session: `ses_c${String(i)}`,
+      from: `m${String(i)}`,
+      again,
+    }));
+    const commit = withStates(
+      record(sources(1)),
+      new Map(),
+      1,
+      new Map([['u1', { at: 1, dropped: true as const, subagents: many }]]),
+    );
+    const list = read(commit ?? {})?.subagents ?? [];
+    expect(list).toHaveLength(MAX_DROPPED_SOURCES);
+    expect(list.slice(0, MAX_TASK_SUBAGENTS).every((one) => Array.isArray(one.again))).toBe(true);
+    expect(list.slice(MAX_TASK_SUBAGENTS).every((one) => one.again === true)).toBe(true);
+    // The bound: the 50 past the first add about 140 bytes each with OpenCode's IDs (30 characters).
+    const real = (i: number) => `${String(i).padStart(26, '0')}`;
+    const ids = Array.from({ length: MAX_DROPPED_SOURCES }, (_, i) => ({
+      session: `ses_${real(i)}`,
+      from: `msg_${real(i)}`,
+      to: `msg_${real(i + 1)}`,
+      again,
+    }));
+    const size = (subagents: typeof ids) =>
+      JSON.stringify(
+        written(
+          withStates(
+            {},
+            new Map(),
+            1,
+            new Map([['u1', { at: 1, dropped: true as const, subagents }]]),
+          ),
+        ),
+      ).length;
+    const extra = size(ids) - size(ids.slice(0, MAX_TASK_SUBAGENTS));
+    expect(extra).toBeLessThanOrEqual(MAX_TASK_SUBAGENTS * 140);
+    // A task end (not `dropped`) joins at most 50.
+    expect(joinSources(many, undefined)).toHaveLength(MAX_TASK_SUBAGENTS);
+    expect(joinSources(many, undefined, MAX_DROPPED_SOURCES)).toHaveLength(MAX_DROPPED_SOURCES);
+  });
+
+  it('#337: `carriedSubagents` and `carriedFiles` are read (0 or none: none; another value: 1), written, kept by a write that names none, set to 0 by Accept all; task ends join them with the larger value apart from `moreSubagents`', async () => {
+    const counts = (extra: Record<string, unknown>) => read(record(sources(1), extra));
+    expect(counts({ carriedSubagents: 0 })?.carriedSubagents).toBeUndefined();
+    expect(counts({ carriedSubagents: 3, carriedFiles: 7 })).toMatchObject({
+      carriedSubagents: 3,
+      carriedFiles: 7,
+    });
+    for (const odd of ['x', -1, 1.5, Number.MAX_SAFE_INTEGER + 1]) {
+      expect(counts({ carriedSubagents: odd })?.carriedSubagents).toBe(1);
+    }
+    expect(counts({ carriedFiles: Number.MAX_SAFE_INTEGER })?.carriedFiles).toBe(
+      Number.MAX_SAFE_INTEGER,
+    );
+    const start = record(sources(1), { carriedSubagents: 2, carriedFiles: 2 });
+    // A `done` write keeps them; Accept all (0) removes them.
+    const done = withStates(
+      start,
+      new Map(),
+      1,
+      new Map([['u1', { at: 1, mergeAgain: true as const, done: true as const }]]),
+    );
+    expect(written(done)).toMatchObject({ carriedSubagents: 2, carriedFiles: 2, done: true });
+    const cleared = withStates(
+      start,
+      new Map(),
+      1,
+      new Map([['u1', { at: 1, carriedSubagents: 0, carriedFiles: 0 }]]),
+    );
+    expect(written(cleared)?.carriedSubagents).toBeUndefined();
+    expect(written(cleared)?.carriedFiles).toBeUndefined();
+    // Two windows' task ends: A counts 5 of its own descendants and took nothing over (the record
+    // was written already), B counts none of its own and took 2 over: 5 and 2, not 5.
+    const a = { at: 1, mergeAgain: true as const, moreSubagents: 5, moreFiles: 5 };
+    const b = {
+      at: 1,
+      mergeAgain: true as const,
+      carriedSubagents: 2,
+      carriedFiles: 2,
+    };
+    for (const [first, second] of [
+      [a, b],
+      [b, a],
+    ] as const) {
+      const one = withStates(record(sources(1)), new Map(), 1, new Map([['u1', first]]));
+      const both = withStates(one ?? {}, new Map(), 1, new Map([['u1', second]]));
+      expect(written(both)).toMatchObject({
+        moreSubagents: 5,
+        moreFiles: 5,
+        carriedSubagents: 2,
+        carriedFiles: 2,
+      });
+    }
+    // The same two in one burst.
+    const opencode = fakeOpenCode(record(sources(1)));
+    const states = new ReviewStates(new MetadataWriter(() => opencode.client));
+    await Promise.all([
+      states.setTasks('ses_a', new Map([['u1', a]])),
+      states.setTasks('ses_a', new Map([['u1', b]])),
+    ]);
+    expect(opencode.writes).toHaveLength(1);
+    expect(reviewOf(opencode.metadata()).tasks.u1).toMatchObject({
+      moreSubagents: 5,
+      carriedSubagents: 2,
+    });
   });
 });
