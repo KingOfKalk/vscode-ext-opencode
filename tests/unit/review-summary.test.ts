@@ -322,6 +322,8 @@ function setup(
     noChoose?: boolean;
     /** The display language (default `en`). */
     language?: string;
+    /** `SummaryDeps.platform` (#339, R2-N3); left out: `process.platform`. */
+    platform?: NodeJS.Platform;
     /** `SummaryActions.outOfFile` (#332); left out: none. */
     outOfFile?: (
       rootID: string,
@@ -400,6 +402,7 @@ function setup(
           },
         }),
     treeBusy: () => options.busy ?? false,
+    ...(options.platform ? { platform: options.platform } : {}),
     watchFiles: (listener) => {
       watch.listeners.add(listener);
       watch.started++;
@@ -7409,6 +7412,408 @@ describe("a reverted task keeps its subagents' changes reviewable (#322, SPEC-CH
         watch.fire('/ws/a.ts');
         await settle();
         expect(watch.started).toBe(1);
+      });
+
+      describe('review 2 of #344: re-keys across windows, the root folder, case', () => {
+        const range = (from: string, to?: string) =>
+          to === undefined ? from : `${from}${RANGE}${to}`;
+        const turn = (id: string, at: number, files: string[], gap = false) =>
+          indexed(id, at, files, gap ? { gapAfter: true } : {});
+        /** The root changed c.ts; `ses_c00` has three user turns (a.ts, b.ts, d.ts); `more` other subagents. */
+        const threeTurns = (more = 0) => {
+          const env = setup();
+          const { store, review } = env;
+          store.turns.set('ses_a', [indexed('msg_u1', 100, ['c.ts'])]);
+          review.set('ses_a', 'msg_u1', [change('c.ts')]);
+          subagent(store, 'ses_c00', [
+            turn('msg_c00', 101, ['a.ts']),
+            turn('msg_c01', 102, ['b.ts']),
+            turn('msg_c02', 103, ['d.ts']),
+          ]);
+          // Its messages: a range whose last turn is gone stays open while its first ones are left (M3).
+          store.history.set('ses_c00', [
+            user('msg_c00', 101),
+            user('msg_c01', 102),
+            user('msg_c02', 103),
+          ]);
+          review.set('ses_c00', range('msg_c00', 'msg_c02'), [
+            change('a.ts'),
+            change('b.ts'),
+            change('d.ts'),
+          ]);
+          for (let i = 1; i <= more; i++) {
+            const at = id(i);
+            subagent(store, `ses_d${at}`, [turn(`msg_d${at}`, 110 + i, [`e${at}.ts`])]);
+            review.set(`ses_d${at}`, `msg_d${at}`, [change(`e${at}.ts`)]);
+          }
+          return env;
+        };
+        /** The commit of the root's revert, heard by the windows in this order (each settled). */
+        const commitIn = async (env: ReturnType<typeof setup>, windows: FakeStore[]) => {
+          env.store.records.set('ses_a', unstaged(env.store));
+          env.store.turns.set('ses_a', []);
+          env.review.cached.delete('msg_u1');
+          for (const one of windows) {
+            one.emit(['ses_a'], [{ sessionID: 'ses_a', to: 'msg_u1' }]);
+            await settle();
+          }
+        };
+        /** A commit in `ses_c00`'s own chat to `to`, heard by these windows. */
+        const ownCommit = async (windows: FakeStore[], to: string) => {
+          for (const one of windows) {
+            // Its messages from `to` on are gone.
+            one.history.set(
+              'ses_c00',
+              one.messages('ses_c00').filter((message) => message.id < to),
+            );
+            one.emit(['ses_c00'], [{ sessionID: 'ses_c00', to }]);
+          }
+          await settle();
+        };
+
+        it.each(['A first', 'B first'] as const)(
+          'R2-N1: two committed reverts in the subagent’s chat, the first keyed again by A (B’s index has a gap), the second only by B (A’s has one by then); the root’s commit heard %s: the record keeps B’s range, and both windows resolve it there',
+          async (order) => {
+            const env = threeTurns();
+            const { store, review, summary } = env;
+            let bTurns: IndexedTurn[] | undefined;
+            const { other, window: b } = secondWindow(env, {
+              turns: (one) => (one === 'ses_c00' ? bTurns : undefined),
+            });
+            try {
+              summary.ended('ses_a', 100);
+              b.ended('ses_a', 100);
+              await settle();
+              stage(store);
+              other.emit(['ses_a']);
+              await settle();
+              // The first commit, to msg_c02: A proves it, B's index has a gap.
+              store.turns.set('ses_c00', [
+                turn('msg_c00', 101, ['a.ts']),
+                turn('msg_c01', 102, []),
+              ]);
+              bTurns = [turn('msg_c00', 101, ['a.ts'], true), turn('msg_c01', 102, [])];
+              review.set('ses_c00', range('msg_c00', 'msg_c02'), [], 'unavailable');
+              await ownCommit([store, other], 'msg_c02');
+              expect(tasks(store).msg_u1?.subagents).toEqual([
+                { session: 'ses_c00', from: 'msg_c00', to: 'msg_c01' },
+              ]);
+              // The second, to msg_c01: only B proves it.
+              store.turns.set('ses_c00', [turn('msg_c00', 101, ['a.ts'], true)]);
+              bTurns = [turn('msg_c00', 101, ['a.ts'])];
+              review.set('ses_c00', range('msg_c00', 'msg_c01'), [], 'unavailable');
+              await ownCommit([store, other], 'msg_c01');
+              const keyed = [{ session: 'ses_c00', from: 'msg_c00' }];
+              expect(tasks(store).msg_u1?.subagents).toEqual(keyed);
+              await commitIn(env, order === 'A first' ? [store, other] : [other, store]);
+              expect(tasks(store).msg_u1?.subagents).toEqual(keyed);
+              expect(tasks(store).msg_u1?.dropped).toBe(true);
+              review.set('ses_c00', 'msg_c00', [change('a.ts')]);
+              await accept(env, 'ses_c00', 'msg_c00', ['a.ts']);
+              review.emit('ses_c00', 'msg_c00');
+              await settle();
+              summary.refreshAll();
+              b.refreshAll();
+              await settle();
+              expect(flagged(store)).toBe(false);
+              expect(other.hasFlag('ses_a', 'review')).toBe(false);
+              expect(tasks(store).msg_u1?.done).toBe(true);
+            } finally {
+              b.dispose();
+              summary.dispose();
+            }
+          },
+        );
+
+        it('R2-N2 a: A’s task-end write failed and another window’s landed, whose index of the subagent ended at msg_c01: no re-key A can see (its index still has msg_c02), so A keeps its range and still counts d.ts after the commit', async () => {
+          const env = threeTurns();
+          const { store, review, summary, states } = env;
+          const real = states.setTasks.bind(states);
+          const write = vi
+            .spyOn(states, 'setTasks')
+            .mockImplementationOnce(async (session, patches) => {
+              const narrowed = new Map(
+                [...patches].map(([from, patch]) => [
+                  from,
+                  patch === null
+                    ? null
+                    : {
+                        ...patch,
+                        subagents: (patch.subagents ?? []).map((one) =>
+                          one.session === 'ses_c00' ? { ...one, to: 'msg_c01' } : one,
+                        ),
+                      },
+                ]),
+              );
+              await real(session, narrowed);
+              throw new Error('offline');
+            });
+          summary.ended('ses_a', 100);
+          await settle();
+          expect(write).toHaveBeenCalled();
+          expect(tasks(store).msg_u1?.subagents).toEqual([
+            { session: 'ses_c00', from: 'msg_c00', to: 'msg_c01' },
+          ]);
+          stage(store);
+          await settle();
+          commit(env);
+          await settle();
+          review.set('ses_c00', range('msg_c00', 'msg_c01'), [change('a.ts'), change('b.ts')]);
+          for (const key of [range('msg_c00', 'msg_c01'), range('msg_c00', 'msg_c02')]) {
+            await accept(env, 'ses_c00', key, ['a.ts', 'b.ts']);
+            review.emit('ses_c00', key);
+          }
+          await settle();
+          summary.refreshAll();
+          await settle();
+          // d.ts (msg_c02) is still on disk and still counts here.
+          expect(flagged(store)).toBe(true);
+          await accept(env, 'ses_c00', range('msg_c00', 'msg_c02'), ['d.ts']);
+          review.emit('ses_c00', range('msg_c00', 'msg_c02'));
+          await settle();
+          expect(flagged(store)).toBe(false);
+        });
+
+        it('R2-N2 b: B (a gap in its index) handled the root’s commit before A’s re-key reached the record: B takes A’s range over when it reads the record back, and resolves the source there', async () => {
+          const env = threeTurns();
+          const { store, review, summary } = env;
+          let gap = false;
+          const { other, window: b } = secondWindow(env, {
+            turns: (one) =>
+              gap && one === 'ses_c00'
+                ? [turn('msg_c00', 101, ['a.ts'], true), turn('msg_c01', 102, ['b.ts'])]
+                : undefined,
+          });
+          try {
+            summary.ended('ses_a', 100);
+            b.ended('ses_a', 100);
+            await settle();
+            stage(store);
+            other.emit(['ses_a']);
+            await settle();
+            store.turns.set('ses_c00', [
+              turn('msg_c00', 101, ['a.ts']),
+              turn('msg_c01', 102, ['b.ts']),
+            ]);
+            review.set('ses_c00', range('msg_c00', 'msg_c02'), [], 'unavailable');
+            gap = true;
+            // B hears the subagent's commit (it cannot key it again) and the root's commit first.
+            await ownCommit([other], 'msg_c02');
+            await commitIn(env, [other]);
+            expect(tasks(store).msg_u1?.subagents).toEqual([
+              { session: 'ses_c00', from: 'msg_c00', to: 'msg_c02' },
+            ]);
+            // Then A: the re-key, then the root's commit.
+            await ownCommit([store], 'msg_c02');
+            await commitIn(env, [store]);
+            const keyed = [{ session: 'ses_c00', from: 'msg_c00', to: 'msg_c01' }];
+            expect(tasks(store).msg_u1?.subagents).toEqual(keyed);
+            expect(tasks(store).msg_u1?.dropped).toBe(true);
+            // B reads the record back: it takes A's range over (no reload needed).
+            b.refreshAll();
+            await settle();
+            expect(b.knows('ses_c00', 'msg_c01')).toBe(true);
+            expect(b.knows('ses_c00', 'msg_c02')).toBe(false);
+            review.set('ses_c00', range('msg_c00', 'msg_c01'), [change('a.ts'), change('b.ts')]);
+            await accept(env, 'ses_c00', range('msg_c00', 'msg_c01'), ['a.ts', 'b.ts']);
+            review.emit('ses_c00', range('msg_c00', 'msg_c01'));
+            await settle();
+            summary.refreshAll();
+            b.refreshAll();
+            await settle();
+            expect(other.hasFlag('ses_a', 'review')).toBe(false);
+            expect(flagged(store)).toBe(false);
+          } finally {
+            b.dispose();
+            summary.dispose();
+          }
+        });
+
+        it.each(['A first', 'B first'] as const)(
+          'R2-N4 (M1 with n sources): one keyed again by A only, one another window gave `again` marks in the record, one untouched; the root’s commit heard %s: each is written as the record names it',
+          async (order) => {
+            const env = threeTurns(2);
+            const { store, review, summary, states } = env;
+            let gap = false;
+            const { other, window: b } = secondWindow(env, {
+              turns: (one) =>
+                gap && one === 'ses_c00'
+                  ? [turn('msg_c00', 101, ['a.ts'], true), turn('msg_c01', 102, ['b.ts'])]
+                  : undefined,
+            });
+            try {
+              summary.ended('ses_a', 100);
+              b.ended('ses_a', 100);
+              await settle();
+              const at = tasks(store).msg_u1?.at ?? 0;
+              // Another window's task end saw a result turn change e01.ts again (the `again` variant).
+              await states.setTasks(
+                'ses_a',
+                new Map([
+                  [
+                    'msg_u1',
+                    {
+                      at,
+                      mergeAgain: true as const,
+                      subagents: [{ session: 'ses_d01', from: 'msg_d01', again: ['e01.ts'] }],
+                    },
+                  ],
+                ]),
+              );
+              stage(store);
+              other.emit(['ses_a']);
+              await settle();
+              store.turns.set('ses_c00', [
+                turn('msg_c00', 101, ['a.ts']),
+                turn('msg_c01', 102, ['b.ts']),
+              ]);
+              review.set('ses_c00', range('msg_c00', 'msg_c02'), [], 'unavailable');
+              gap = true;
+              await ownCommit([store, other], 'msg_c02');
+              await commitIn(env, order === 'A first' ? [store, other] : [other, store]);
+              const list = tasks(store).msg_u1?.subagents ?? [];
+              expect(list).toHaveLength(3);
+              expect(list).toContainEqual({ session: 'ses_c00', from: 'msg_c00', to: 'msg_c01' });
+              expect(list).toContainEqual({
+                session: 'ses_d01',
+                from: 'msg_d01',
+                again: ['e01.ts'],
+              });
+              expect(list).toContainEqual({ session: 'ses_d02', from: 'msg_d02' });
+            } finally {
+              b.dispose();
+              summary.dispose();
+            }
+          },
+        );
+
+        it('R2-N3: an event of the root session’s folder, or one above it, checks every change of the root again; a sibling folder does not', async () => {
+          let back = false;
+          const env = await shared(2, (_one, path) => path === 'a.ts' && !back);
+          const { store, summary, check, watch } = env;
+          const record = store.session('ses_a');
+          if (!record) throw new Error('no session');
+          store.records.set('ses_a', { ...record, directory: '/ws/proj' });
+          stage(store);
+          await settle();
+          expect(check.calls).toHaveLength(1);
+          expect(view(summary).unresolved).toBe(2);
+          back = true;
+          watch.fire('/ws/proj2');
+          watch.fire('/ws/pro');
+          await settle();
+          expect(check.calls).toHaveLength(1);
+          // `git checkout` of the whole folder.
+          watch.fire('/ws/proj/');
+          await settle();
+          expect(check.calls).toHaveLength(2);
+          expect(check.calls[1]?.changes).toHaveLength(2);
+          expect(view(summary).unresolved).toBe(3);
+          back = false;
+          watch.fire('/ws');
+          await settle();
+          expect(check.calls).toHaveLength(3);
+          expect(view(summary).unresolved).toBe(2);
+        });
+
+        it.each([
+          ['darwin', true],
+          ['win32', true],
+          ['linux', false],
+        ] as const)(
+          'R2-N3: on %s an event that differs from the checked path only in case checks it again: %s',
+          async (platform, again) => {
+            const env = await shared(1, () => true, { platform });
+            const { store, check, watch } = env;
+            stage(store);
+            await settle();
+            expect(check.calls).toHaveLength(1);
+            watch.fire('/WS/A.TS');
+            await settle();
+            expect(check.calls).toHaveLength(again ? 2 : 1);
+          },
+        );
+
+        it('R2-N4 (N4 nested): a folder two levels up, the one above the file, and a name that only starts like it', async () => {
+          let back = false;
+          const check = checker((_one, path) => path === 'src/sub/a.ts' && !back);
+          const env = setup({ outOfFile: check.outOfFile });
+          const { store, review, summary, watch } = env;
+          store.turns.set('ses_a', [indexed('msg_u1', 100, ['src/sub/a.ts'])]);
+          review.set('ses_a', 'msg_u1', [change('src/sub/a.ts')]);
+          subagent(store, 'ses_c00', [indexed('msg_c00', 101, ['src/sub/a.ts', 'b0.ts'])]);
+          review.set('ses_c00', 'msg_c00', [change('src/sub/a.ts'), change('b0.ts')]);
+          summary.ended('ses_a', 100);
+          await settle();
+          stage(store);
+          await settle();
+          expect(check.calls).toHaveLength(1);
+          watch.fire('/ws/src/su');
+          await settle();
+          expect(check.calls).toHaveLength(1);
+          back = true;
+          watch.fire('/ws/src');
+          await settle();
+          expect(check.calls).toHaveLength(2);
+          expect(view(summary).unresolved).toBe(2);
+          back = false;
+          watch.fire('/ws/src/sub');
+          await settle();
+          expect(check.calls).toHaveLength(3);
+          expect(view(summary).unresolved).toBe(1);
+        });
+
+        it(`R2-N4 (N4 very large): one folder event over ${String(MAX_REVERT_CHECKS)} checked changes of 50 tasks: all are checked again within the cap, so they stay to review`, async () => {
+          const count = 50;
+          const files = 20;
+          const check = checker(() => true);
+          const records = Object.fromEntries(
+            Array.from({ length: count }, (_, i) => [
+              `msg_u${String(1000 + i)}`,
+              {
+                at: 100 + i,
+                subagents: [{ session: `ses_t${String(i)}`, from: `msg_t${String(i)}` }],
+              },
+            ]),
+          );
+          const env = setup({
+            metadata: { [REVIEW_KEY]: { turns: {}, tasks: records } },
+            outOfFile: check.outOfFile,
+          });
+          const { store, review, summary, watch } = env;
+          for (let i = 0; i < count; i++) {
+            const all = paths(files, `src/t${String(i)}_`);
+            review.set(
+              'ses_a',
+              `msg_u${String(1000 + i)}`,
+              all.map((path) => change(path)),
+            );
+            subagent(store, `ses_t${String(i)}`, [indexed(`msg_t${String(i)}`, 100 + i, all)]);
+            review.set(
+              `ses_t${String(i)}`,
+              `msg_t${String(i)}`,
+              all.map((path) => change(path)),
+            );
+          }
+          const record = store.session('ses_a');
+          store.records.set('ses_a', {
+            ...record,
+            revert: { messageID: 'msg_u1000' },
+          } as SessionRecord);
+          store.emit(['ses_a']);
+          await settle();
+          summary.refreshAll();
+          await settle();
+          const checked = () => check.calls.reduce((n, call) => n + call.changes.length, 0);
+          expect(checked()).toBe(MAX_REVERT_CHECKS);
+          expect(flagged(store)).toBe(false);
+          watch.fire('/ws/src');
+          await settle();
+          summary.refreshAll();
+          await settle();
+          expect(checked()).toBe(MAX_REVERT_CHECKS);
+          expect(flagged(store)).toBe(true);
+        });
       });
     });
 

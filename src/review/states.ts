@@ -699,6 +699,8 @@ function combinePatches(earlier: Patch, later: Patch): Patch {
   ) {
     out.baseCounts = earlier.baseCounts;
   }
+  // #339 (review 2 of #344, R2-N4): a removal stays one while the later write names no list.
+  if (earlier.orGone === true && subagents === undefined) out.orGone = true;
   if (again === undefined) {
     if (earlier.again !== undefined) out.again = earlier.again;
     if (earlier.mergeAgain === true) out.mergeAgain = true;

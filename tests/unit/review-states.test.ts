@@ -1603,6 +1603,80 @@ describe('a write that replaces the list of sources takes in what changed in the
       new Map([['u1', { at: 1, subagents: [...full.slice(1), one('ses_mine')] }]]),
     );
     expect(read(plain)?.moreSubagents).toBeUndefined();
+    // n (review 2 of #344, R2-N4): three cut at once count three.
+    const extra = (prefix: string) => [1, 2, 3].map((i) => one(`${prefix}${String(i)}`));
+    const three = withStates(
+      record([...full.slice(3), ...extra('ses_o')], { moreFiles: 4 }),
+      new Map(),
+      1,
+      new Map([['u1', { at: 1, subagents: [...full.slice(3), ...extra('ses_m')], base: full }]]),
+    );
+    expect(read(three)?.subagents).toHaveLength(MAX_TASK_SUBAGENTS);
+    expect(read(three)?.subagents?.some((one) => one.session.startsWith('ses_o'))).toBe(false);
+    expect(read(three)).toMatchObject({ moreSubagents: 3, moreFiles: 7 });
+  });
+
+  it('R2-N4 (review 2 of #344): a removal and a later write of one burst that names no list and no count: still a removal, and a count another window wrote since stays', async () => {
+    const opencode = fakeOpenCode(record([one('ses_a')], { moreFiles: 2 }));
+    const states = new ReviewStates(new MetadataWriter(() => opencode.client));
+    await Promise.all([
+      states.setTasks(
+        'ses_a',
+        new Map([
+          [
+            'u1',
+            {
+              at: 1,
+              dropped: true as const,
+              again: [],
+              subagents: [],
+              base: [one('ses_a')],
+              moreSubagents: 0,
+              moreFiles: 0,
+              carriedSubagents: 0,
+              carriedFiles: 0,
+              orGone: true as const,
+              baseCounts: { moreSubagents: 0, moreFiles: 0 },
+            },
+          ],
+        ]),
+      ),
+      states.setTasks('ses_a', new Map([['u1', { at: 1, again: [] }]])),
+    ]);
+    expect(opencode.writes).toHaveLength(1);
+    const task = reviewOf(opencode.metadata()).tasks.u1;
+    expect(task).toMatchObject({ dropped: true, moreFiles: 2 });
+    expect(task?.subagents).toBeUndefined();
+    expect(JSON.stringify(opencode.metadata())).not.toContain('baseCounts');
+    expect(JSON.stringify(opencode.metadata())).not.toContain('orGone');
+    // Counts it read go, and with them the record.
+    const read2 = fakeOpenCode(record([one('ses_a')], { moreFiles: 2 }));
+    const states2 = new ReviewStates(new MetadataWriter(() => read2.client));
+    await Promise.all([
+      states2.setTasks(
+        'ses_a',
+        new Map([
+          [
+            'u1',
+            {
+              at: 1,
+              dropped: true as const,
+              again: [],
+              subagents: [],
+              base: [one('ses_a')],
+              moreSubagents: 0,
+              moreFiles: 0,
+              carriedSubagents: 0,
+              carriedFiles: 0,
+              orGone: true as const,
+              baseCounts: { moreFiles: 2 },
+            },
+          ],
+        ]),
+      ),
+      states2.setTasks('ses_a', new Map([['u1', { at: 1, again: [] }]])),
+    ]);
+    expect(reviewOf(read2.metadata()).tasks.u1).toBeUndefined();
   });
 
   it('through the write: `base` is never stored; without it (or for another task) the list is replaced as before; two writes in one burst take the later one’s `base`', async () => {
