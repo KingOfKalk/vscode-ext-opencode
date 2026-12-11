@@ -840,6 +840,7 @@
   "The changes of a subagent of this task could not be read. Try again.": "The changes of a subagent of this task could not be read. Try again.",
   "The changes of the main session of this task could not be read. Try again.": "The changes of the main session of this task could not be read. Try again.",
   "The revert of this task was undone meanwhile, so nothing was done. Look at it again.": "The revert of this task was undone meanwhile, so nothing was done. Look at it again.",
+  "This task result changed meanwhile, so nothing was done. Look at it again.": "This task result changed meanwhile, so nothing was done. Look at it again.",
   "Starting...": "Starting...",
   "The subagent’s session was deleted.": "The subagent’s session was deleted.",
   "Show prompt": "Show prompt",

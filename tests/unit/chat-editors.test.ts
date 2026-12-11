@@ -7821,7 +7821,7 @@ describe('ChatEditors', () => {
       });
 
       it.each([['accept'], ['discard'], ['acceptAll'], ['discardAll']] as const)(
-        '#334 (N-e): %s of a result shown reverted, after Undo revert brought the task back: nothing, a message; still taken back: done',
+        '#334 (N-e): %s of a result shown reverted, after Undo revert brought the task back or with the task gone: nothing, a message; still taken back: done',
         async (action) => {
           let back: boolean | undefined = false;
           const takenBack = vi.fn<(...args: string[]) => boolean | undefined>(() => back);
@@ -7871,19 +7871,24 @@ describe('ChatEditors', () => {
           expect(infos()).toEqual([
             'The revert of this task was undone meanwhile, so nothing was done. Look at it again.',
           ]);
-          // Still taken back, or no such task (the summary decides): done.
-          for (const now of [true, undefined]) {
-            back = now;
-            await run(true);
-          }
-          expect(done()).toBe(2);
+          // No such task any more (review 1 of #340, Nit 6): nothing either, another message.
+          back = undefined;
+          await run(true);
+          expect(done()).toBe(0);
+          expect(infos().at(-1)).toBe(
+            'This task result changed meanwhile, so nothing was done. Look at it again.',
+          );
+          // Still taken back: done.
+          back = true;
+          await run(true);
+          expect(done()).toBe(1);
           // A result not shown reverted asks nothing.
           back = false;
           takenBack.mockClear();
           await run(false);
           expect(takenBack).not.toHaveBeenCalled();
-          expect(done()).toBe(3);
-          expect(infos()).toHaveLength(1);
+          expect(done()).toBe(2);
+          expect(infos()).toHaveLength(2);
         },
       );
 

@@ -2249,12 +2249,18 @@ export class ChatEditors implements vscode.Disposable {
    * Whether an action the webview sent from a task result it showed reverted (`reverted`) comes
    * after Undo revert brought the task back (#334, review 2 of #322, N-e): the user saw the main
    * session's rows dimmed, so Accept or Discard of a row, Accept all and Discard all must not take
-   * the main session's change now. Says so; nothing is done.
+   * the main session's change now. Says so; nothing is done. So too where the task is no longer
+   * known (its record went meanwhile; review 1 of #340, Nit 6): a row's own change would be the
+   * main session's.
    */
   private undoneMeanwhile(sessionID: string, key: string, reverted: boolean): boolean {
-    if (!reverted || this.deps.tasks?.takenBack?.(sessionID, key) !== false) return false;
+    if (!reverted) return false;
+    const back = this.deps.tasks?.takenBack?.(sessionID, key);
+    if (back === true) return false;
     void vscode.window.showInformationMessage(
-      t('The revert of this task was undone meanwhile, so nothing was done. Look at it again.'),
+      back === false
+        ? t('The revert of this task was undone meanwhile, so nothing was done. Look at it again.')
+        : t('This task result changed meanwhile, so nothing was done. Look at it again.'),
     );
     return true;
   }

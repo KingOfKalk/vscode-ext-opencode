@@ -93,7 +93,6 @@ import {
   type ViewTaskSubagent,
   type ViewUnlistedChange,
 } from '../chat/protocol';
-import { subagentInput } from '../chat/subagents';
 import { plural } from '../plural';
 import { exact } from '../webview/format';
 import type { ReviewMode } from '../permissions/modes';
@@ -210,6 +209,15 @@ interface TaskSource {
    * takes out the main session's change only, so a later write of it may still be in the file.
    */
   accepted?: Set<string>;
+}
+
+/**
+ * The root's messages a task's `subagent` calls are read from (#334, review 1 of #340, B1): from
+ * its first user turn (`from`) up to the next user message after its last one (`last`).
+ */
+interface CallRange {
+  from: string;
+  last: string;
 }
 
 /**
@@ -675,7 +683,17 @@ export class TaskResults implements TaskLookup {
     this.marks.set(rootID, Math.max(mark ?? -Infinity, window.hi));
     // #303: a task whose subagents alone changed files waits too.
     const at = this.now();
-    const subagents = this.subagentsOf(rootID, window.lo, at);
+    // The backstop reads the calls by message ID from the first and last user turn with names
+    // (#334, review 1 of #340, B1); the steps of the index while they have none yet.
+    const users = turns.filter((turn) => turn.synthetic !== true && !isUnnamed(turn.id));
+    const firstUser = users[0];
+    const lastUser = users.at(-1);
+    const subagents = this.subagentsOf(
+      rootID,
+      window.lo,
+      at,
+      firstUser && lastUser ? { from: firstUser.id, last: lastUser.id } : undefined,
+    );
     const waits =
       (turns.some((turn) => turn.paths.size > 0 || turn.more > 0) ||
         subagents.sources.length > 0 ||
@@ -775,7 +793,10 @@ export class TaskResults implements TaskLookup {
     // The task end's time, also when its record waited for names (review 1 of #303, N6).
     const at = window.at ?? this.now();
     // #303: the turns of its subagents from its first root turn to its end.
-    const { sources, others } = this.subagentsOf(rootID, window.lo, at);
+    const { sources, others } = this.subagentsOf(rootID, window.lo, at, {
+      from: first.id,
+      last: last.id,
+    });
     const named =
       turns.some((turn) => turn.paths.size > 0 || turn.more > 0) ||
       sources.length > 0 ||
@@ -869,7 +890,7 @@ export class TaskResults implements TaskLookup {
    * Deleted ones get a source slot only after the live ones (N3: they have no actions), and those
    * folded past `MAX_KEPT_DELETED` count as files of descendants that are no source (N2).
    */
-  private subagentsOf(rootID: string, lo: number, hi: number): Subagents {
+  private subagentsOf(rootID: string, lo: number, hi: number, calls?: CallRange): Subagents {
     const { store } = this.deps;
     interface Candidate {
       id: string;
@@ -998,7 +1019,7 @@ export class TaskResults implements TaskLookup {
     }
     // #334 (review 1 of #323, N6 and N1): a `subagent` call of the root in the task whose child
     // this window never saw, or lost: deleted before the task end, its files not known.
-    found.push(...this.unseenCalls(rootID, lo, hi, listed));
+    found.push(...this.unseenCalls(rootID, lo, hi, listed, calls));
     const byStart = (a: (typeof found)[number], b: (typeof found)[number]) =>
       a.at - b.at || (a.source.sessionID < b.source.sessionID ? -1 : 1);
     // The cap's slots go to the live ones first (review 1 of #323, N3), then by start.
@@ -1044,35 +1065,53 @@ export class TaskResults implements TaskLookup {
 
   /**
    * The backstop of a task end for subagents deleted before it (#334; review 1 of #323, N6 and N1):
-   * each `subagent` call in a step of the root's turns in the window (`IndexedTurn.steps`; the
-   * root keeps its call part with `metadata.sessionID` after the child's delete, P6) whose child is
-   * neither in the store, nor kept (`subtree`), nor let go by this window after its delete
-   * (`released`): a reload between its delete and the task end lost what was kept of it, or it
-   * came and went where no change showed it (the stream was down, a history load's batch). It is a
-   * deleted source whose files are not known (`unknown`: one file until Accept all), named by the
-   * call's agent, keyed by the step that holds the call. Only as far as the store holds the root's
-   * messages (its chat editor is open); each child once.
+   * each `subagent` call of the root in the task (the root keeps its call part with
+   * `metadata.sessionID` after the child's delete, P6) whose child is neither in the store, nor kept
+   * (`subtree`), nor let go by this window after its delete (`released`): a reload between its
+   * delete and the task end lost what was kept of it, or it came and went where no change showed
+   * it (the stream was down, a history load's batch). It is a deleted source whose files are not
+   * known (`unknown`: one file until Accept all), named by the call's agent, keyed by the message
+   * that holds the call. The calls are those of the root's assistant messages from the task's first
+   * user turn up to the next user message after its last one (`calls`, by message ID: IDs ascend;
+   * review 1 of #340, B1: the index does not hold the steps of a call made before a reload or
+   * during an outage). Without names yet (a task end that waits for them), the steps of its turns in
+   * the index; the record, once they have names, reads by ID. Only as far as the store holds the
+   * root's messages (its chat editor is open, and only the pages it loaded); each child once.
    */
   private unseenCalls(
     rootID: string,
     lo: number,
     hi: number,
     listed: ReadonlySet<string>,
+    calls?: CallRange,
   ): { at: number; deleted: boolean; source: TaskSource }[] {
     const { store } = this.deps;
-    const steps = new Map<string, number>();
-    for (const turn of store.reviewTurns(rootID)) {
-      if (turn.at < lo || turn.at > hi) continue;
-      for (const step of turn.steps) steps.set(step, turn.at);
+    const messages = store.messages(rootID);
+    let holds: (message: Message) => number | undefined;
+    if (calls) {
+      const next = messages.find(
+        (message) => message.kind === 'user' && isBefore(calls.last, message.id),
+      );
+      holds = (message) =>
+        !isBefore(message.id, calls.from) && (next === undefined || isBefore(message.id, next.id))
+          ? message.time.created
+          : undefined;
+    } else {
+      const steps = new Map<string, number>();
+      for (const turn of store.reviewTurns(rootID)) {
+        if (turn.at < lo || turn.at > hi) continue;
+        for (const step of turn.steps) steps.set(step, turn.at);
+      }
+      if (steps.size === 0) return [];
+      holds = (message) => steps.get(message.id);
     }
-    if (steps.size === 0) return [];
     const kept = this.subtree.get(rootID);
     const released = this.released.get(rootID);
     const found: { at: number; deleted: boolean; source: TaskSource }[] = [];
     const named = new Set<string>();
-    for (const message of store.messages(rootID)) {
+    for (const message of messages) {
       if (message.kind !== 'assistant') continue;
-      const at = steps.get(message.id);
+      const at = holds(message);
       if (at === undefined) continue;
       for (const part of message.parts) {
         if (part.kind !== 'tool') continue;
@@ -1098,7 +1137,8 @@ export class TaskResults implements TaskLookup {
           paths: NO_PATHS,
           unknown: true,
         };
-        const { agent } = subagentInput(part.input);
+        // Raw, as every source's name (review 1 of #340, Nit 4): escaped and cut where shown.
+        const agent = callAgent(part.input);
         if (agent !== undefined) source.name = agent;
         found.push({ at, deleted: true, source });
       }
@@ -4119,16 +4159,26 @@ const namesFiles = (turn: IndexedTurn): boolean =>
   turn.paths.size > 0 || turn.more > 0 || turn.gapAfter === true;
 
 /**
- * Whether the change that took a kept subagent away also brought a step of it with a file its kept
- * turns do not name (#334; review 1 of #323, N1): a turn the store started and ended in the same
- * batch, which no change showed (a step of a known turn adds to that turn's object, which is kept).
+ * Whether the change that took a kept subagent away also brought a step of it with files that no
+ * kept turn holds (#334; review 1 of #323, N1): a turn the store started and ended in the same
+ * batch, which no change showed (a step of a known turn adds its ID to that turn's object, which is
+ * kept). By the step's ID, not its paths: a kept turn of an earlier task may name the same file
+ * (review 1 of #340, Nit 1). A step past a turn's step cap counts too (over-mark).
  */
 const missedStep = (seen: SeenSubagent, id: string, stepped: readonly SteppedFiles[]): boolean =>
   stepped.some(
     (step) =>
       step.sessionID === id &&
-      step.files.some((file) => !seen.turns.some((turn) => turn.paths.has(file))),
+      step.files.length > 0 &&
+      !seen.turns.some((turn) => turn.steps.has(step.stepID)),
   );
+
+/** The agent a `subagent` call names, raw (#334): escaped and cut only where it is shown. */
+const callAgent = (input: unknown): string | undefined => {
+  const agent =
+    typeof input === 'object' && input !== null ? (input as { agent?: unknown }).agent : undefined;
+  return typeof agent === 'string' && agent !== '' ? agent : undefined;
+};
 
 /** The latest start of a kept subagent's turns (#323; the server's clock); -Infinity if none. */
 const latestOf = (seen: SeenSubagent): number => {

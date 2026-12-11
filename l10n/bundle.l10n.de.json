@@ -840,6 +840,7 @@
   "The changes of a subagent of this task could not be read. Try again.": "Die Änderungen eines Subagenten dieser Aufgabe konnten nicht gelesen werden. Versuchen Sie es erneut.",
   "The changes of the main session of this task could not be read. Try again.": "Die Änderungen der Hauptsitzung dieser Aufgabe konnten nicht gelesen werden. Versuchen Sie es erneut.",
   "The revert of this task was undone meanwhile, so nothing was done. Look at it again.": "Das Zurücksetzen dieser Aufgabe wurde inzwischen rückgängig gemacht, daher wurde nichts getan. Sehen Sie sie sich erneut an.",
+  "This task result changed meanwhile, so nothing was done. Look at it again.": "Dieses Aufgabenergebnis hat sich inzwischen geändert, daher wurde nichts getan. Sehen Sie es sich erneut an.",
   "Starting...": "Wird gestartet...",
   "The subagent’s session was deleted.": "Die Sitzung des Subagenten wurde gelöscht.",
   "Show prompt": "Prompt anzeigen",

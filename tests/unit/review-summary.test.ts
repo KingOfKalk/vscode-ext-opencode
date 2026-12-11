@@ -6284,24 +6284,40 @@ describe('the leftovers of the task result reviews (#334, SPEC-CHG-10)', () => {
     metadata: { sessionID: child },
     time: {},
   });
+  /** An assistant message of the root with `parts`. */
+  const step = (id: string, at: number, parts: ToolPart[] = []): Message => ({
+    kind: 'assistant',
+    id,
+    parts,
+    time: { created: at },
+    complete: true,
+    incomplete: false,
+  });
+  const user = (id: string, at: number): Message => ({
+    kind: 'user',
+    id,
+    text: id,
+    time: { created: at },
+  });
   /**
-   * The root's task: `msg_u1` changed `a.ts`; its step `msg_a1` holds a call of each of
-   * `children`. `open`: its chat editor is open (the store holds its messages).
+   * The root's task: `msg_u1` changed `a.ts`; its step `msg_v1` holds a call of each of
+   * `children`. The index holds only a later step (`msg_w9`) of the turn, as after a reload: a
+   * call's step ends as the subagent starts, so the window that saw it is gone (review 1 of #340,
+   * B1). `open`: its chat editor is open (the store holds its messages).
    */
   const rootTask = (env: ReturnType<typeof setup>, children: string[], open = true) => {
     env.store.turns.set('ses_a', [
-      indexed('msg_u1', 100, ['a.ts'], { steps: new Set(['msg_a1']) }),
+      indexed('msg_u1', 100, ['a.ts'], { steps: new Set(['msg_w9']) }),
     ]);
     if (open) {
       env.store.history.set('ses_a', [
-        {
-          kind: 'assistant',
-          id: 'msg_a1',
-          parts: children.map((child) => call(child)),
-          time: { created: 100 },
-          complete: true,
-          incomplete: false,
-        },
+        user('msg_u1', 100),
+        step(
+          'msg_v1',
+          100,
+          children.map((child) => call(child)),
+        ),
+        step('msg_w9', 101),
       ]);
     }
     env.review.set('ses_a', 'msg_u1', [change('a.ts')]);
@@ -6319,7 +6335,7 @@ describe('the leftovers of the task result reviews (#334, SPEC-CHG-10)', () => {
         expect(summary.ended('ses_a', 100)).toBe(true);
         await settle();
         expect(childTasks(store) ?? []).toEqual(
-          children.map((session) => ({ session, from: 'msg_a1' })),
+          children.map((session) => ({ session, from: 'msg_v1' })),
         );
         const result = view(summary);
         expect(result.subagents ?? []).toEqual(
@@ -6389,18 +6405,68 @@ describe('the leftovers of the task result reviews (#334, SPEC-CHG-10)', () => {
       expect(view(env.summary).unresolved).toBe(1);
     });
 
-    it('a call in a step of an earlier task is not this task end’s', async () => {
+    it('B1 (review 1 of #340): the calls of the task by message ID, from its first user turn up to the next user message: not of an earlier task, nor of a later one', async () => {
       const env = setup();
       const { store, review, summary } = env;
-      rootTask(env, ['ses_d1']);
       store.turns.set('ses_a', [
-        indexed('msg_u0', 50, [], { steps: new Set(['msg_a1']) }),
-        indexed('msg_u1', 100, ['a.ts'], { steps: new Set(['msg_a2']) }),
+        indexed('msg_u0', 50),
+        indexed('msg_u1', 5000, ['a.ts'], { steps: new Set(['msg_w9']) }),
+      ]);
+      store.history.set('ses_a', [
+        user('msg_u0', 50),
+        step('msg_t1', 50, [call('ses_d0')]),
+        user('msg_u1', 5000),
+        step('msg_v1', 5000, [call('ses_d1')]),
+        // A subagent's result after the last user turn: still the task's.
+        step('msg_w1', 5100, [call('ses_d2')]),
+        step('msg_w9', 5200),
+        user('msg_x1', 6000),
+        step('msg_x2', 6000, [call('ses_d3')]),
       ]);
       review.set('ses_a', 'msg_u1', [change('a.ts')]);
-      summary.ended('ses_a', 100);
+      expect(summary.ended('ses_a', 5000)).toBe(true);
+      await settle();
+      expect(childTasks(store)).toEqual([
+        { session: 'ses_d1', from: 'msg_v1' },
+        { session: 'ses_d2', from: 'msg_w1' },
+      ]);
+    });
+
+    it('B1: a task end that waits for the names of its turns (none in the index holds the call): the record, once they have names, counts the call', async () => {
+      const env = setup();
+      const { store, review, summary } = env;
+      store.turns.set('ses_a', [
+        indexed(UNKNOWN_TURN, 100, ['a.ts'], { steps: new Set(['msg_w9']) }),
+      ]);
+      store.history.set('ses_a', [
+        user('msg_u1', 100),
+        step('msg_v1', 100, [call('ses_d1')]),
+        step('msg_w9', 101),
+      ]);
+      review.set('ses_a', 'msg_u1', [change('a.ts')]);
+      expect(summary.ended('ses_a', 100)).toBe(true);
       await settle();
       expect(childTasks(store)).toBeUndefined();
+      store.turns.set('ses_a', [indexed('msg_u1', 100, ['a.ts'], { steps: new Set(['msg_w9']) })]);
+      store.emit(['ses_a']);
+      await settle();
+      expect(childTasks(store)).toEqual([{ session: 'ses_d1', from: 'msg_v1' }]);
+      expect(view(summary).unresolved).toBe(2);
+    });
+
+    it('Nit 4 (review 1 of #340): the name of the call’s agent is kept raw, as every source’s', async () => {
+      const env = setup();
+      const name = `ex\u202eplore${'x'.repeat(300)}`;
+      rootTask(env, []);
+      env.store.history.set('ses_a', [
+        user('msg_u1', 100),
+        step('msg_v1', 100, [call('ses_d1', name)]),
+      ]);
+      env.summary.ended('ses_a', 100);
+      await settle();
+      expect(view(env.summary).subagents).toEqual([
+        { id: 'ses_d1', name, files: 0, deleted: true },
+      ]);
     });
 
     it(`1,000 calls: ${String(MAX_TASK_SUBAGENTS)} sources, the rest one file each in "N more subagents", open until Accept all`, async () => {
@@ -6420,30 +6486,31 @@ describe('the leftovers of the task result reviews (#334, SPEC-CHG-10)', () => {
       expect(flagged(store)).toBe(false);
     });
 
-    it('N1: a kept subagent gone in the change that also brought a step of it with a file its turns lack counts one file more; a step of known files, or of another session, does not', async () => {
-      for (const [files, session, more] of [
-        [['unseen.ts'], 'ses_c1', 1],
-        [['c.ts'], 'ses_c1', 0],
-        [['unseen.ts'], 'ses_x1', 0],
+    it('N1: a kept subagent gone in the change that also brought a step no kept turn holds counts one file more, also of a file a kept turn names (Nit 1 of review 1 of #340); a step of a kept turn, one without files, or of another session, does not', async () => {
+      for (const [stepID, files, session, more] of [
+        ['msg_cs2', ['unseen.ts'], 'ses_c1', 1],
+        ['msg_cs2', ['c.ts'], 'ses_c1', 1],
+        ['msg_cs1', ['c.ts', 'd.ts'], 'ses_c1', 0],
+        ['msg_cs2', [], 'ses_c1', 0],
+        ['msg_cs2', ['unseen.ts'], 'ses_x1', 0],
       ] as const) {
         const env = setup();
         const { store, summary } = env;
-        seen(store, 'ses_c1', [indexed('msg_c1', 105, ['c.ts'])]);
+        seen(store, 'ses_c1', [indexed('msg_c1', 105, ['c.ts'], { steps: new Set(['msg_cs1']) })]);
         store.records.delete('ses_c1');
         store.turns.delete('ses_c1');
-        store.emit(
-          ['ses_c1'],
-          [],
-          [],
-          [{ sessionID: session, stepID: 'msg_cs2', files: [...files] }],
-        );
+        store.emit(['ses_c1'], [], [], [{ sessionID: session, stepID, files: [...files] }]);
         rootTask(env, ['ses_c1']);
         summary.ended('ses_a', 100);
         await settle();
         const result = view(summary);
-        expect(result.unlisted?.map((row) => row.path)).toEqual(['c.ts']);
-        expect(result.moreChanges ?? 0).toBe(more);
-        expect(result.unresolved).toBe(2 + more);
+        const label = `${stepID} ${files.join(',')} ${session}`;
+        expect(
+          result.unlisted?.map((row) => row.path),
+          label,
+        ).toEqual(['c.ts']);
+        expect(result.moreChanges ?? 0, label).toBe(more);
+        expect(result.unresolved, label).toBe(2 + more);
         results?.dispose();
       }
     });
@@ -6641,5 +6708,48 @@ describe('the leftovers of the task result reviews (#334, SPEC-CHG-10)', () => {
       ['x.ts', [{ more: 1 }]],
       ['y.ts', [{ more: 2 }]],
     ]);
+  });
+
+  it('R2-N6 (Nit 5 of review 1 of #340): on a row the main session lists, `{more}` counts those of "N more subagents" that changed its path', async () => {
+    const { store, review, summary } = setup();
+    store.turns.set('ses_a', [indexed('msg_u1', 100, ['a.ts', 'b.ts', 'c.ts'])]);
+    review.set('ses_a', 'msg_u1', [change('a.ts'), change('b.ts'), change('c.ts')]);
+    seen(store, 'ses_s1', [indexed('msg_s1', 105, ['a.ts', 'b.ts'], { synthetic: true })]);
+    seen(store, 'ses_s2', [indexed('msg_s2', 106, ['a.ts'], { synthetic: true })]);
+    gone(store, 'ses_s1', 'ses_s2');
+    summary.ended('ses_a', 100);
+    await settle();
+    expect(view(summary).files.map((file) => [file.path, file.sources])).toEqual([
+      ['a.ts', [{}, { more: 2 }]],
+      ['b.ts', [{}, { more: 1 }]],
+      ['c.ts', [{}]],
+    ]);
+  });
+
+  it(`R2-N6 (Nit 5): very many paths: ${String(MAX_VIEW_CHANGES + 5)} paths of two of "N more subagents" and one of a third: each row counts its own; past the rows, all of them count as files (pinned: one stays open after Accept all)`, async () => {
+    const { store, review, summary } = setup();
+    store.turns.set('ses_a', [indexed('msg_u1', 100, ['a.ts'])]);
+    review.set('ses_a', 'msg_u1', [change('a.ts')]);
+    const many = paths(MAX_VIEW_CHANGES + 5);
+    seen(store, 'ses_s1', [indexed('msg_s1', 105, many, { synthetic: true })]);
+    seen(store, 'ses_s2', [indexed('msg_s2', 106, many, { synthetic: true })]);
+    seen(store, 'ses_s3', [indexed('msg_s3', 107, [many[0] ?? ''], { synthetic: true })]);
+    gone(store, 'ses_s1', 'ses_s2', 'ses_s3');
+    summary.ended('ses_a', 100);
+    await settle();
+    const result = view(summary);
+    const rows = result.unlisted ?? [];
+    expect(result.files.length + rows.length).toBeLessThanOrEqual(MAX_VIEW_CHANGES);
+    expect(rows.length).toBeGreaterThan(0);
+    expect(rows[0]).toMatchObject({ path: many[0], sources: [{ more: 3 }] });
+    expect(rows.slice(1).every((row) => row.sources?.[0]?.more === 2)).toBe(true);
+    // The paths past the rows stay open until Accept all.
+    expect(result.unresolved).toBeGreaterThan(rows.length + 1);
+    await summary.acceptAll('ses_a', 'msg_u1');
+    await settle();
+    // Pinned, the same on main (not this PR's): the one path of "N more subagents" past the
+    // 1,000 rows (the main session's row takes a slot) stays open after Accept all (over-mark).
+    expect(view(summary).unresolved).toBe(1);
+    expect(view(summary).moreChanges).toBe(1);
   });
 });
