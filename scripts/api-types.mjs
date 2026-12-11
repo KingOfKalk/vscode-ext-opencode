@@ -3,8 +3,9 @@
 // nothing of the output exists at runtime.
 // Usage: node scripts/api-types.mjs [--check]
 // Without options it rewrites `src/api/schema.d.ts`; with `--check` it fails if the committed file
-// differs from a fresh one (the `Contract` job). The binary comes from the cache of
-// scripts/opencode.mjs ($OPENCODE_CACHE_DIR), downloaded and checked first if it is missing.
+// differs from a fresh one (the `Contract API types` job, part of `Contract`). The binary comes
+// from the cache of scripts/opencode.mjs ($OPENCODE_CACHE_DIR), downloaded and checked first if it
+// is missing.
 import { spawn } from 'node:child_process';
 import { randomBytes } from 'node:crypto';
 import { mkdirSync, mkdtempSync, readFileSync, realpathSync, rmSync, writeFileSync } from 'node:fs';

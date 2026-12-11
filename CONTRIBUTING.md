@@ -64,7 +64,7 @@ A `!` after the type marks a breaking change: major, or minor while the version 
 | --- | --- |
 | `Lint` | format check, ESLint and Stylelint, `tsc --noEmit` |
 | `Test` | Vitest unit tests (after `Lint`) |
-| `Contract` | `npm run test:contract`: the released OpenCode binaries of `opencode-versions.json` against a mock LLM (after `Lint`) |
+| `Contract` | `npm run test:contract`: the released OpenCode binaries of `opencode-versions.json` against a mock LLM, one job `Contract (X.Y.Z)` per tested version in parallel, plus `Contract API types` (`node scripts/api-types.mjs --check`); `Contract` itself aggregates them and passes only if all succeeded (after `Lint`) |
 | `Build` | `npm run package -- --commit <sha>` and `check:vsix -- --commit <sha>` with the commit under test (the pushed commit; on a pull request: the PR head commit, built merged with `main` as of the run), uploads the `.vsix` as the artifact `vsix-<sha7>` for 14 days, then builds the dev build (see [Dev build](#dev-build)), checks it with `--dev` and uploads it as `vsix-dev-<sha7>` for 7 days (after `Test` and `Contract`). **OpenCode: Show Version** of that build names `(build <sha7>)`; a release `.vsix` has no build commit |
 | `Smoke (1.95.0)` | installs the `.vsix` into the minimum VS Code of `engines.vscode` under Xvfb (after `Build`) |
 | `Smoke (stable)` | the same in the latest stable VS Code (after `Build`) |

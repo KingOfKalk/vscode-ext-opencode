@@ -98,17 +98,45 @@ jobs:
             --root "$GITHUB_WORKSPACE" --outcome "$outcome" --step "$step" >> "$GITHUB_STEP_SUMMARY"
 
   # The released OpenCode binaries of opencode-versions.json against the mock LLM (SPEC-DIST-04).
-  # One job for all versions, so the name of the check stays `Contract`.
-  # It takes 15 to 20 minutes for the three versions; 30 leaves room for a slow runner (#311).
-  contract:
-    name: Contract
-    needs: lint
+  # One job per tested version in parallel, each on its own runner: the versions take about the same
+  # time (a third of the tests each), so the check takes a third of the time of one job for all of
+  # them (#311). The aggregating job `Contract` keeps the name of the required check; it passes only
+  # if the version jobs and the API types check passed.
+  contract-versions:
+    name: Contract versions
     runs-on: ubuntu-26.04
-    timeout-minutes: 30
+    timeout-minutes: 5
     permissions:
       contents: read
+    outputs:
+      matrix: ${{ steps.matrix.outputs.matrix }}
+    steps:
+      - name: Check out
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      # An empty list fails here, loudly, instead of a matrix without jobs that the aggregating job
+      # would take for a pass.
+      - name: List the tested versions
+        id: matrix
+        run: |
+          jq -e '.tested | length > 0' opencode-versions.json > /dev/null
+          echo "matrix=$(jq -c '{version: [.tested[].version]}' opencode-versions.json)" >> "$GITHUB_OUTPUT"
+
+  contract-version:
+    name: Contract (${{ matrix.version }})
+    needs: [lint, contract-versions]
+    runs-on: ubuntu-26.04
+    # About 6 minutes for one version; 15 leaves room for a slow runner and a slow download (#311).
+    timeout-minutes: 15
+    permissions:
+      contents: read
+    strategy:
+      fail-fast: false
+      matrix: ${{ fromJSON(needs.contract-versions.outputs.matrix) }}
     env:
       OPENCODE_CACHE_DIR: ${{ github.workspace }}/.opencode-test
+      OPENCODE_VERSION: ${{ matrix.version }}
     steps:
       - name: Check out
         uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
@@ -117,20 +145,15 @@ jobs:
       - name: Set up
         id: setup
         uses: ./.github/actions/setup
-      # Only the tarballs: scripts/opencode.mjs checks their integrity before every use.
+      # Only the tarball: scripts/opencode.mjs checks its integrity before every use.
       - name: Cache OpenCode
         uses: actions/cache@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
         with:
           path: .opencode-test/*.tgz
-          key: opencode-${{ hashFiles('opencode-versions.json') }}-${{ runner.os }}-${{ runner.arch }}
+          key: opencode-${{ matrix.version }}-${{ hashFiles('opencode-versions.json') }}-${{ runner.os }}-${{ runner.arch }}
       - name: Download OpenCode
         id: download
-        run: node scripts/opencode.mjs
-      # The committed API types must be what openapi-typescript makes of the OpenAPI document of
-      # OpenCode 2.4.1 (SPEC-API-01, ADR-2).
-      - name: Check the API types
-        id: types
-        run: node scripts/api-types.mjs --check
+        run: node scripts/opencode.mjs "$OPENCODE_VERSION"
       - name: Contract tests
         id: contract
         run: >-
@@ -141,24 +164,72 @@ jobs:
         env:
           SETUP_OUTCOME: ${{ steps.setup.outcome }}
           DOWNLOAD_OUTCOME: ${{ steps.download.outcome }}
-          TYPES_OUTCOME: ${{ steps.types.outcome }}
           CONTRACT_OUTCOME: ${{ steps.contract.outcome }}
         run: |
           # The first step that did not succeed before the tests, or the tests themselves.
           outcome="$CONTRACT_OUTCOME"
           step="Contract tests"
-          for pair in "Set up=$SETUP_OUTCOME" "Download OpenCode=$DOWNLOAD_OUTCOME" \
-            "Check the API types=$TYPES_OUTCOME"; do
+          for pair in "Set up=$SETUP_OUTCOME" "Download OpenCode=$DOWNLOAD_OUTCOME"; do
             if [ "${pair#*=}" != success ]; then
               outcome="${pair#*=}"
               step="${pair%%=*}"
               break
             fi
           done
-          node scripts/ci-summary.mjs test --title "Contract" --report "$RUNNER_TEMP/contract.json" \
-            --root "$GITHUB_WORKSPACE" --outcome "$outcome" --step "$step" >> "$GITHUB_STEP_SUMMARY"
-          versions="$(node -p "require('./opencode-versions.json').tested.map((t) => t.version).join(', ')")"
-          printf '\nOpenCode %s\n' "$versions" >> "$GITHUB_STEP_SUMMARY"
+          node scripts/ci-summary.mjs test --title "Contract (OpenCode $OPENCODE_VERSION)" \
+            --report "$RUNNER_TEMP/contract.json" --root "$GITHUB_WORKSPACE" \
+            --outcome "$outcome" --step "$step" >> "$GITHUB_STEP_SUMMARY"
+
+  # The committed API types must be what openapi-typescript makes of the OpenAPI document of
+  # OpenCode 2.4.1 (SPEC-API-01, ADR-2); once, not per version.
+  contract-types:
+    name: Contract API types
+    needs: lint
+    runs-on: ubuntu-26.04
+    timeout-minutes: 10
+    permissions:
+      contents: read
+    env:
+      OPENCODE_CACHE_DIR: ${{ github.workspace }}/.opencode-test
+    steps:
+      - name: Check out
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - name: Set up
+        uses: ./.github/actions/setup
+      # OpenCode 2.4.1 (SOURCE_VERSION of scripts/api-types.mjs): the cache the `Contract (2.4.1)`
+      # leg saves. Only the tarball: scripts/opencode.mjs checks its integrity before every use.
+      - name: Cache OpenCode
+        uses: actions/cache@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+        with:
+          path: .opencode-test/*.tgz
+          key: opencode-2.4.1-${{ hashFiles('opencode-versions.json') }}-${{ runner.os }}-${{ runner.arch }}
+      - name: Check the API types
+        run: node scripts/api-types.mjs --check
+
+  # The required check. It always runs (also after a failure or a cancel, so it is never skipped,
+  # which a required check counts as passed) and passes only if all of them succeeded: a skipped
+  # or cancelled job is no pass.
+  contract:
+    name: Contract
+    needs: [contract-versions, contract-version, contract-types]
+    if: ${{ always() }}
+    runs-on: ubuntu-26.04
+    timeout-minutes: 5
+    permissions: {}
+    steps:
+      - name: Check the results
+        env:
+          RESULTS: ${{ join(needs.*.result, ' ') }}
+        run: |
+          echo "Results: $RESULTS"
+          for result in $RESULTS; do
+            if [ "$result" != success ]; then
+              echo "::error::Contract: a version job or the API types check did not succeed ($RESULTS)"
+              exit 1
+            fi
+          done
 
   # The lifecycle of the own instance on Windows, Linux and macOS (issues #85, #127; SPEC-INST-01
   # `.cmd`, -03, -05, -08): the extension's spawn code and instance manager with the newest tested
@@ -487,13 +558,21 @@ jobs:
         with:
           path: .vscode-test/*.tar.gz
           key: vscode-${{ steps.vscode.outputs.version }}-${{ runner.os }}-${{ runner.arch }}
-      # Restore only: Contract saves this cache (the same key, all tested versions). Only the
-      # tarballs: scripts/opencode.mjs checks their integrity before every use; a miss downloads.
+      # The newest tested version, which is the one of tests/integration/shared.mjs (a unit test
+      # pins the two together).
+      - name: Resolve the OpenCode version
+        id: opencode
+        run: |
+          version="$(node -p "require('./opencode-versions.json').tested.at(-1).version")"
+          echo "version=$version" >> "$GITHUB_OUTPUT"
+      # Restore only: the `Contract (X.Y.Z)` leg and `Lifecycle (linux)` of that version save this
+      # cache (the same key), this job never writes one. Only the tarball: scripts/opencode.mjs
+      # checks its integrity before every use; a miss downloads it.
       - name: Restore OpenCode
         uses: actions/cache/restore@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
         with:
           path: .opencode-test/*.tgz
-          key: opencode-${{ hashFiles('opencode-versions.json') }}-${{ runner.os }}-${{ runner.arch }}
+          key: opencode-${{ steps.opencode.outputs.version }}-${{ hashFiles('opencode-versions.json') }}-${{ runner.os }}-${{ runner.arch }}
       - name: Download the .vsix
         uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
         with:

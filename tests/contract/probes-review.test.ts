@@ -1536,14 +1536,24 @@ describe.each(TARGETS)('OpenCode $version', ({ binary }) => {
     await send(instance, stream, id, 'T1');
     toolTurn(mock, 'T2', [{ name: 'write', args: { path: 'f2.txt', content: 'f2\n' } }]);
     const u2 = await send(instance, stream, id, 'T2');
-    expect(
-      (
-        await instance.api('POST', `/api/session/${id}/revert/stage`, {
-          messageID: u2,
-          files: true,
-        })
-      ).status,
-    ).toBe(200);
+    // The stream lags behind the API (#41): the new prompt goes out only once the stage is
+    // published. The extension does not wait for that; a prompt sent right after the stage's
+    // answer was not shown to be safe (the flake of #311: the request still held T2). This probe
+    // covers the prompt after the stage is published, not the one right after the answer.
+    const staging = stream.mark();
+    const staged = await instance.api('POST', `/api/session/${id}/revert/stage`, {
+      messageID: u2,
+      files: true,
+    });
+    expect(staged.status).toBe(200);
+    await stream.waitFor(
+      'session.revert.staged',
+      (e) => e.type === 'session.revert.staged' && e.data.sessionID === id,
+      { from: staging },
+    );
+    expect((await instance.api('GET', `/api/session/${id}`)).body.data.revert).toEqual(
+      staged.body.data,
+    );
     const from = stream.mark();
     const u3 = await send(instance, stream, id, 'T3');
     const types = typesOf(stream, id, from);
