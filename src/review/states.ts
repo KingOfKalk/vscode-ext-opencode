@@ -41,7 +41,8 @@
 //   known. While set the task stays open; Accept all writes them as 0, which removes them.
 //   `dropped: true` (#322): a committed revert took the task's root turns back, but not its
 //   subagents' changes: the record keeps only its sources, which stay open until each is resolved
-//   (in the subagent's own chat). A write of the same task that does not name it keeps it; any
+//   (in the subagent's own chat), and counts what no chat can resolve in `moreSubagents` and
+//   `moreFiles` (#331). A write of the same task that does not name it keeps it; any
 //   other value is kept as it came and reads as a task whose root turns count (over-mark).
 // - Task-level states (#293): `ranges: {[from + \u0001 + to]: {at, files}}`, the shape of a turn, for a
 //   write on a task's row (Accept, Discard, Accept all): its paths, in the same write as the
@@ -169,7 +170,8 @@ export interface StoredTask {
   moreFiles?: number;
   /**
    * A committed revert took its root turns back (#322): only its subagents' sources are left, open
-   * until each is resolved. Never unset by a write of the same task.
+   * until each is resolved, and the counts of what no chat can resolve (#331). Never unset by a
+   * write of the same task.
    */
   dropped?: true;
   /** The record's other keys (a later version's), written back as they came. */

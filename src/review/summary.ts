@@ -67,8 +67,13 @@
 //   the root's turns are gone from the store (its history loaded back past them), and a source
 //   OpenCode no longer has only once its turns are gone too (over-mark); a record that only says
 //   so still reads its sources and keeps a Discard in a subagent's own chat from restoring (review
-//   2). Counts of descendants that are no source and deleted subagents go with the commit: nothing
-//   could review them any more (#331).
+//   2). The commit keeps what only the task result listed (#331): this window's descendants past
+//   `MAX_TASK_SUBAGENTS` whose sessions are there become sources (the record names 50; past
+//   them they stay this window's, counted in the record), and what no chat can resolve (deleted
+//   subagents, descendants with no user turn in the task, the folded ones) stays counted
+//   (`moreSubagents`, `moreFiles`); so does a source deleted after the commit, unless this
+//   window last found it resolved. The counts do not clear yet (over-mark; "No review" mutes
+//   the wait; #337).
 // Logs name session IDs and counts, never a path. No VS Code API here: the unit tests drive it with
 // a real store, a fake manager and a fake writer.
 import type { Json } from '../api/json';
@@ -185,6 +190,20 @@ interface Others {
    * root lists too, their part reads the root's state, but `discarded` as open (`underRoot`).
    */
   taken?: Set<string>;
+  /**
+   * Those past `MAX_TASK_SUBAGENTS` with a user turn in the task, as sources (#331), at most
+   * `MAX_TASK_SUBAGENTS` of them: a commit of a revert of the task makes those whose sessions are
+   * still there sources of its record, reviewed in their own chats. This window's only; bounded as
+   * the task's own sources (each up to `MAX_VIEW_CHANGES` paths).
+   */
+  sources?: readonly TaskSource[];
+  /**
+   * What no commit can make a source of (#331): those with no user turn in the task (no range of
+   * theirs lists their changes), those past the `sources` kept, and the deleted ones folded past
+   * `MAX_KEPT_DELETED`: their sessions, files and paths, as `sessions`, `files` and `paths` count
+   * them.
+   */
+  rest?: { sessions: number; files: number; paths: ReadonlySet<string> };
 }
 
 /** What the root's task takes of its descendants (#303). */
@@ -360,6 +379,18 @@ interface LiveTask {
   others?: Others;
   /** A committed revert took its root turns back (#322): only `subagents` are left. */
   dropped?: true;
+  /** The root's own paths of the task as `rootPaths` last found them (#331). */
+  rootSeen?: ReadonlySet<string>;
+  /**
+   * Of a `dropped` task (#331): what its record counts (`moreSubagents`, `moreFiles`), that is what
+   * no chat can resolve, and the sources past the record's cap (`held`).
+   */
+  counted?: { sessions: number; files: number };
+  /**
+   * Of a `dropped` task (#331): its sources past `MAX_TASK_SUBAGENTS`, which the record cannot
+   * name and counts instead. This window holds them in `subagents`, so their own chats resolve them.
+   */
+  held?: { sessions: number; files: number };
 }
 
 /** What the row Accept of a path that changed again after its task does (#286). */
@@ -499,6 +530,13 @@ export class TaskResults implements TaskLookup {
    * may make it count or resolve a source, so the flag looks again (review 2, R2-M3).
    */
   private readonly droppedRoots = new Set<string>();
+  /**
+   * The sources of tasks a commit took back (`dropped`) that this window's last look found resolved
+   * by their own states, by session and range key (#331, review 2 of #336, R2-M1): their delete
+   * takes nothing to review along, so the record lets them go (`reviewedGone`). Only while the
+   * session is there; one never looked at, or found open, counts once deleted (over-mark).
+   */
+  private readonly reviewed = new Set<string>();
   /** `turnsGone` by session and range key, until the session changes (review 2, N-c). */
   private readonly gone = new Map<string, Map<string, boolean>>();
   /** Reads of subagents' sets waiting, and how many run (`MAX_SOURCE_READS`; #303). */
@@ -792,17 +830,31 @@ export class TaskResults implements TaskLookup {
       if (!listed.has(id)) add(id, store.session(id) === undefined, seen);
     }
     const found: { at: number; deleted: boolean; source: TaskSource }[] = [];
-    const orphans = new Set<string>();
-    let sessions = 0;
-    let files = 0;
-    const orphan = (paths: Iterable<string>, more: number) => {
-      sessions++;
-      files += more;
+    /** Sessions, and their files: each path once, kept up to `MAX_VIEW_CHANGES`, and `more`. */
+    interface Tally {
+      sessions: number;
+      files: number;
+      paths: Set<string>;
+    }
+    const tally = (): Tally => ({ sessions: 0, files: 0, paths: new Set() });
+    const count = (into: Tally, paths: readonly string[], more: number) => {
+      into.sessions++;
+      into.files += more;
       for (const path of paths) {
-        if (orphans.has(path)) continue;
-        files++;
-        if (orphans.size < MAX_VIEW_CHANGES) orphans.add(path);
+        if (into.paths.has(path)) continue;
+        into.files++;
+        if (into.paths.size < MAX_VIEW_CHANGES) into.paths.add(path);
       }
+    };
+    const orphans = tally();
+    // #331: what a commit can make sources of (live, past the cap), and what it cannot.
+    const beyond: TaskSource[] = [];
+    const rest = tally();
+    const orphan = (paths: Iterable<string>, more: number, source?: TaskSource) => {
+      const list = [...paths];
+      count(orphans, list, more);
+      if (source !== undefined && beyond.length < MAX_TASK_SUBAGENTS) beyond.push(source);
+      else count(rest, list, more);
     };
     for (const candidate of candidates) {
       const { id } = candidate;
@@ -872,20 +924,34 @@ export class TaskResults implements TaskLookup {
       .sort(byStart)
       .map((one) => one.source);
     // Past the cap: their paths still get rows (Accept and Open file).
-    for (const { source } of ranked.slice(MAX_TASK_SUBAGENTS)) {
-      orphan(source.paths, source.unknown === true ? 1 : 0);
+    for (const { source, deleted } of ranked.slice(MAX_TASK_SUBAGENTS)) {
+      orphan(source.paths, source.unknown === true ? 1 : 0, deleted ? undefined : source);
     }
     // Deleted ones folded past what is kept (N2): counted, no rows; only in a window that holds
     // the latest of them (review 2 of #323, Major 1; the margin for the two clocks, Nit 2).
     const lost = this.lost.get(rootID);
     if (lost && Math.max(lost.latest, lost.gapAt ?? -Infinity) >= lo - TASK_START_SLACK_MS) {
-      sessions += lost.sessions;
-      files += lost.files;
+      for (const into of [orphans, rest]) {
+        into.sessions += lost.sessions;
+        into.files += lost.files;
+      }
     }
     for (const source of sources) this.sourceRoots.set(source.sessionID, rootID);
-    return sessions > 0
-      ? { sources, others: { paths: orphans, sessions, files: Math.max(files, orphans.size) } }
-      : { sources };
+    if (orphans.sessions === 0) return { sources };
+    const others: Others = {
+      paths: orphans.paths,
+      sessions: orphans.sessions,
+      files: Math.max(orphans.files, orphans.paths.size),
+    };
+    if (beyond.length > 0) others.sources = beyond;
+    if (rest.sessions > 0) {
+      others.rest = {
+        sessions: rest.sessions,
+        files: Math.max(rest.files, rest.paths.size),
+        paths: rest.paths,
+      };
+    }
+    return { sources, others };
   }
 
   /** The root of a session's tree in the store: the last of its ancestry (#303). */
@@ -1138,6 +1204,15 @@ export class TaskResults implements TaskLookup {
     return recorded.length === 0 ? mine : [...mine, ...recorded];
   }
 
+  /**
+   * The sources whose own states resolve the task: `sourcesOf`; of a task a commit took back, all
+   * of them (#331): no result shows its rows, and this window's past the record's cap are counted
+   * in the record (`LiveTask.held`), so their own chats must resolve them.
+   */
+  private reviewSources(rootID: string, task: TaskRecord): TaskSource[] {
+    return task.dropped === true ? this.allSourcesOf(rootID, task) : this.sourcesOf(rootID, task);
+  }
+
   /** The root of a session: the last of its ancestry, or the root its task took it under. */
   private rootOf(sessionID: string): string | undefined {
     const chain = this.deps.store.ancestry?.(sessionID);
@@ -1147,7 +1222,7 @@ export class TaskResults implements TaskLookup {
 
   /**
    * The tasks of the root of `sessionID` that took a turn of it, with the source: a subagent's
-   * set is known only so (#303).
+   * set is known only so (#303). Of a task a commit took back, every source (#331).
    */
   private sourceTasks(
     sessionID: string,
@@ -1156,7 +1231,7 @@ export class TaskResults implements TaskLookup {
     if (rootID === undefined || rootID === sessionID) return [];
     const found: { rootID: string; task: TaskRecord; source: TaskSource }[] = [];
     for (const task of this.tasksOf(rootID)) {
-      for (const source of this.sourcesOf(rootID, task)) {
+      for (const source of this.reviewSources(rootID, task)) {
         if (source.sessionID === sessionID) found.push({ rootID, task, source });
       }
     }
@@ -1272,7 +1347,7 @@ export class TaskResults implements TaskLookup {
   /**
    * Takes the parts under the root on the paths `take` names as accepted (#333): of the task's
    * subagents deleted since, and of "N more subagents"; and shows it. None of a task a commit took
-   * back: their counts went with the commit.
+   * back: it has no rows, and the commit counted what was open (#331).
    */
   private markParts(rootID: string, task: TaskRecord, take: (path: string) => boolean): void {
     if (task.dropped === true) return;
@@ -1302,7 +1377,8 @@ export class TaskResults implements TaskLookup {
   /**
    * The paths of the root's own change of the task (#322, review 1 M2): its set as the cache holds
    * it and this window's paths no diff lists; none once a commit took its turns. Undefined while the
-   * cache does not hold the set.
+   * cache does not hold the set. This window's task keeps the last one found (`rootSeen`), so that
+   * a commit, which drops the set from the cache first, still knows what the revert restored (#331).
    */
   private rootPaths(rootID: string, task: TaskRecord): ReadonlySet<string> | undefined {
     if (task.dropped === true) return NO_PATHS;
@@ -1314,8 +1390,10 @@ export class TaskResults implements TaskLookup {
     ) {
       return undefined;
     }
+    const live = this.liveOf(rootID, task);
     const all = new Set(changes.changes.map((change) => change.path));
-    for (const path of this.liveOf(rootID, task)?.unlisted ?? []) all.add(path);
+    for (const path of live?.unlisted ?? []) all.add(path);
+    if (live) live.rootSeen = all;
     return all;
   }
 
@@ -1508,6 +1586,10 @@ export class TaskResults implements TaskLookup {
       if (task.others && task.others.accepted !== true) {
         record.moreSubagents = task.others.sessions;
         record.moreFiles = task.others.files;
+      } else if (task.counted) {
+        // #331: what a commit left counted.
+        record.moreSubagents = task.counted.sessions;
+        record.moreFiles = task.counted.files;
       }
       tasks.set(task.from, record);
     }
@@ -1865,16 +1947,63 @@ export class TaskResults implements TaskLookup {
   }
 
   /**
+   * Whether the revert restored a path of the task (#322, review 1 M2): the root's own set lists
+   * it. Its set is the cache's, else the one this window last found (`LiveTask.rootSeen`: the
+   * manager drops it from the cache at the commit first); with neither, no path (over-mark).
+   */
+  private restoredBy(rootID: string, task: TaskRecord): (path: string) => boolean {
+    const root =
+      (task.dropped === true ? undefined : this.rootPaths(rootID, task)) ??
+      this.liveOf(rootID, task)?.rootSeen;
+    return (path) => root?.has(path) === true;
+  }
+
+  /**
+   * The files a deleted source of a task a commit took back leaves to review (#331): its paths not
+   * accepted (`TaskSource.accepted`) and not restored by the revert, and one more while not all of
+   * them are known; at least one file if any is left, 0 if none (review 2 of #336, R2-N4: the same
+   * for `dropTask` and `pastRows`).
+   */
+  private deletedOpen(source: TaskSource, restored: (path: string) => boolean): number {
+    const unknown = source.unknown === true || source.paths.size === 0;
+    let open = 0;
+    for (const path of source.paths) {
+      if (source.accepted?.has(path) !== true && !restored(path)) open++;
+    }
+    if (open === 0 && !unknown) return 0;
+    return Math.max(1, open + (unknown ? 1 : 0));
+  }
+
+  /**
    * What a task has open past its rows (review 1 of #303): the files of descendants that are no
    * source and have no row (M2: past the paths kept, or after a reload), and each source that adds
-   * no rows of its own (`pastSource`, M3: at least one file). 0 once Accept all took them, and of a
-   * task a commit took back (#322: no Accept all could take them any more; the commit drops them).
-   * The record's counts beyond this window's own count too: another window saw descendants this
-   * one did not, such as a deleted one or those folded past `MAX_KEPT_DELETED` (review 2 of #323,
-   * Major 2). So does each source past the joined list's cap (Nit 1).
+   * no rows of its own (`pastSource`, M3: at least one file). 0 once Accept all took them. The
+   * record's counts beyond this window's own count too: another window saw descendants this one
+   * did not, such as a deleted one or those folded past `MAX_KEPT_DELETED` (review 2 of #323,
+   * Major 2). So does each source past the joined list's cap (Nit 1). Of a task a commit took back
+   * (#331), the counts the commit left (`dropTask`), beyond the sources this window holds past the
+   * record's cap (`LiveTask.held`), which their own chats resolve; and each of its sources deleted
+   * since, as a commit counts one deleted before it (`deletedOpen`; review 1 of #336, N2, and
+   * review 2, R2-N4: its states went with it, and nothing else could take it), unless this
+   * window's last look found it resolved (`reviewedGone`, R2-M1).
    */
   private pastRows(rootID: string, task: TaskRecord, sources: readonly TaskSource[]): number {
-    if (task.dropped === true) return 0;
+    if (task.dropped === true) {
+      const mine = this.liveOf(rootID, task);
+      const restored = this.restoredBy(rootID, task);
+      let open = 0;
+      for (const source of sources) {
+        if (source.cleared === true || this.deps.store.session(source.sessionID)) continue;
+        open += this.deletedOpen(source, restored);
+      }
+      // This window's count until its write is read back; the record's, which another window may
+      // have written higher.
+      const sessions = Math.max(task.moreSubagents ?? 0, mine?.counted?.sessions ?? 0);
+      const files = Math.max(task.moreFiles ?? 0, mine?.counted?.files ?? 0);
+      const held = mine?.held ?? { sessions: 0, files: 0 };
+      if (sessions <= held.sessions && files <= held.files) return open;
+      return open + Math.max(1, files - held.files);
+    }
     const live = this.live.get(rootID)?.get(task.from);
     const others = live !== undefined && live.to === task.to ? live.others : undefined;
     let open = 0;
@@ -2558,11 +2687,21 @@ export class TaskResults implements TaskLookup {
     if (this.reverted(rootID, task.from)) {
       // #322: a staged revert takes back the root's turns, not its subagents' changes: the task
       // waits while one of those is open. No `done`: Undo revert brings the root's rows back.
-      return this.hasSubagents(rootID, task) && this.resolved(rootID, task, review, false) !== true;
+      if (!this.hasSubagents(rootID, task)) return false;
+      // What the revert restores, kept for the commit, which drops the set from the cache first
+      // (`rootSeen`; #331, review 2 of #336, R2-N4).
+      this.rootPaths(rootID, task);
+      return this.resolved(rootID, task, review, false) !== true;
     }
-    // A task a commit took back (#322): its subagents' changes alone. With no source it has nothing
-    // to review, and no `done` either: only a write this version never makes has it (review 1 M4).
-    if (task.dropped === true && this.sourcesOf(rootID, task).length === 0) return false;
+    // A task a commit took back (#322): its subagents' changes alone. With no source and nothing
+    // counted it has nothing to review, and no `done` either: only a write this version never makes
+    // has it (review 1 M4). What the commit left counted (#331) holds it open.
+    if (
+      task.dropped === true &&
+      this.reviewSources(rootID, task).length === 0 &&
+      this.pastRows(rootID, task, []) === 0
+    )
+      return false;
     if (this.resolved(rootID, task, review, task.dropped !== true) === true) {
       this.writeDone(rootID, task);
       return false;
@@ -2575,8 +2714,9 @@ export class TaskResults implements TaskLookup {
    * does not hold it (no diff read for the flag). Without `root` (#322: a revert took the root's
    * turns back), only the subagents' changes: of a staged revert also those under the root (of
    * descendants that are no source, of deleted subagents, on paths the root's own change lacks); of
-   * a commit (`dropped`), only the sources left, where a set OpenCode no longer has leaves nothing to
-   * review once its turns are gone too. Never true for a `dropped` task with no source (review 1 M4).
+   * a commit (`dropped`), only the sources left (all of them, #331) and what it left counted, where
+   * a set OpenCode no longer has leaves nothing to review once its turns are gone too. Never true
+   * for a `dropped` task with no source (review 1 M4).
    */
   private resolved(
     sessionID: string,
@@ -2584,11 +2724,15 @@ export class TaskResults implements TaskLookup {
     review: StoredReview,
     root: boolean,
   ): boolean | undefined {
-    // Review 1 of #303, M2 and M3: open past its rows until Accept all.
-    if (this.pastRows(sessionID, task, this.sourcesOf(sessionID, task)) > 0) return false;
-    const key = rangeKey(task.from, task.to);
+    const sources = this.reviewSources(sessionID, task);
     const dropped = task.dropped === true;
-    if (dropped && this.sourcesOf(sessionID, task).length === 0) return undefined;
+    // A task a commit took back: each source is looked at, also while something counted holds it
+    // open, so that the delete of one found resolved takes nothing along (R2-M1).
+    const own = dropped ? this.sourcesResolved(sources, true) : undefined;
+    // Review 1 of #303, M2 and M3: open past its rows until Accept all.
+    if (this.pastRows(sessionID, task, sources) > 0) return false;
+    const key = rangeKey(task.from, task.to);
+    if (dropped && sources.length === 0) return undefined;
     if (root) {
       const changes = this.deps.review.cachedChanges(sessionID, key);
       if (
@@ -2615,32 +2759,95 @@ export class TaskResults implements TaskLookup {
     }
     // #303: every subagent's set too, from the cache and its own states (a deleted one's paths are
     // the root's unlisted ones above).
+    return dropped ? own : this.sourcesResolved(sources, false);
+  }
+
+  /**
+   * Whether every source's set is resolved by its own states, as far as the cache knows (#303):
+   * undefined while one is not known. A deleted one, or one Accept all took, counts for nothing
+   * here (its paths are rows under the root, or counted). Of a task a commit took back (`dropped`),
+   * a set OpenCode no longer has is resolved once its turns are gone too (review 1 of #322, M3).
+   */
+  private sourcesResolved(sources: readonly TaskSource[], dropped: boolean): boolean | undefined {
     let unknown = false;
-    for (const source of this.sourcesOf(sessionID, task)) {
+    let open = false;
+    for (const source of sources) {
       // Taken by Accept all (deleted, or its changes `unavailable`; review 2 of #303, M3).
       if (source.cleared === true || !this.deps.store.session(source.sessionID)) continue;
-      const own = this.deps.review.cachedChanges(source.sessionID, source.key);
-      // A set OpenCode no longer has: resolved only once its turns are gone too (review 1 M3).
-      if (
-        dropped &&
-        own !== undefined &&
-        !own.reading &&
-        own.state === 'unavailable' &&
-        this.turnsGone(source.sessionID, source.key)
-      ) {
-        continue;
+      const resolved = this.sourceResolved(source, dropped);
+      // Of a `dropped` task, every source is looked at: what its delete leaves (R2-M1).
+      if (dropped) {
+        const id = `${source.sessionID}\u0000${source.key}`;
+        if (resolved === true) this.reviewed.add(id);
+        else this.reviewed.delete(id);
       }
-      if (!own || own.reading || (own.state !== 'ready' && own.state !== 'snapshotsOff')) {
-        unknown = true;
-        continue;
-      }
-      const sourceState = this.deps.review.statesOf(source.sessionID, source.key);
-      for (const change of own.changes) {
-        if (sourceState(change.path) === 'unreviewed') return false;
-      }
-      for (const path of source.unlisted) if (sourceState(path) === 'unreviewed') return false;
+      if (resolved === false) {
+        if (!dropped) return false;
+        open = true;
+      } else if (resolved === undefined) unknown = true;
     }
-    return unknown ? undefined : true;
+    return open ? false : unknown ? undefined : true;
+  }
+
+  /** `sourcesResolved` of one source whose session is there. */
+  private sourceResolved(source: TaskSource, dropped: boolean): boolean | undefined {
+    const own = this.deps.review.cachedChanges(source.sessionID, source.key);
+    // A set OpenCode no longer has: resolved only once its turns are gone too (review 1 M3).
+    if (
+      dropped &&
+      own !== undefined &&
+      !own.reading &&
+      own.state === 'unavailable' &&
+      this.turnsGone(source.sessionID, source.key)
+    ) {
+      return true;
+    }
+    if (!own || own.reading || (own.state !== 'ready' && own.state !== 'snapshotsOff')) {
+      return undefined;
+    }
+    const sourceState = this.deps.review.statesOf(source.sessionID, source.key);
+    for (const change of own.changes) {
+      if (sourceState(change.path) === 'unreviewed') return false;
+    }
+    for (const path of source.unlisted) if (sourceState(path) === 'unreviewed') return false;
+    return true;
+  }
+
+  /**
+   * A source of the root's tasks a commit took back went (#331, review 2 of #336, R2-M1): where
+   * this window's last look found it resolved, its delete takes nothing to review along, so it is
+   * `cleared` here and the record no longer names it. One never looked at, or found open, stays
+   * and counts (`pastRows`, over-mark).
+   */
+  private reviewedGone(rootID: string, sessionID: string): void {
+    const prefix = `${sessionID}\u0000`;
+    const keys = new Set<string>();
+    for (const id of this.reviewed) if (id.startsWith(prefix)) keys.add(id.slice(prefix.length));
+    if (keys.size === 0) return;
+    for (const key of keys) this.reviewed.delete(`${prefix}${key}`);
+    const patches = new Map<string, TaskPatch>();
+    for (const task of this.tasksOf(rootID)) {
+      if (task.dropped !== true) continue;
+      const gone = this.reviewSources(rootID, task).filter(
+        (source) => source.sessionID === sessionID && keys.has(source.key),
+      );
+      if (gone.length === 0) continue;
+      for (const source of gone) source.cleared = true;
+      // Without `mergeAgain`: the list is replaced by the sources left; the counts stay.
+      const patch: Exclude<TaskPatch, null> = {
+        at: task.at,
+        dropped: true,
+        subagents: (task.subagents ?? []).filter((one) => one.session !== sessionID),
+      };
+      if (task.to !== undefined) patch.to = task.to;
+      patches.set(task.from, patch);
+    }
+    if (patches.size === 0) return;
+    void this.deps.states.setTasks(rootID, patches).catch((error: unknown) => {
+      this.deps.log.warn(
+        `Could not save a task result of session ${rootID}: ${error instanceof Error ? error.message : String(error)}`,
+      );
+    });
   }
 
   private writeDone(rootID: string, task: TaskRecord): void {
@@ -2828,6 +3035,7 @@ export class TaskResults implements TaskLookup {
         continue;
       }
       if (root !== undefined && root !== id && session === undefined) {
+        this.reviewedGone(root, id);
         if (!this.deps.store.session(id)) {
           for (const key of this.seenKeys(root)) this.emit(root, key);
         }
@@ -2938,9 +3146,18 @@ export class TaskResults implements TaskLookup {
 
   /**
    * A task whose root turns a commit took back (#322): the record (`dropped`) and this window's
-   * task that keep its sources whose sessions are still there, while one of them is open; the
-   * counts of descendants that are no source and the root's `again` go. Undefined if nothing is
-   * left (done, no source left, all resolved): the record goes. Reads the sources not cached.
+   * task that keep what is still to review of its subagents' changes, which the commit leaves on
+   * disk (#331, never hidden or silently cleared):
+   * - Its sources whose sessions are still there, and this window's descendants past
+   *   `MAX_TASK_SUBAGENTS` whose sessions are still there (`Others.sources`): their own chats
+   *   resolve them. Those past the record's cap stay this window's (`held`), counted in the record.
+   * - Counted (`moreSubagents`, `moreFiles`): what no chat can resolve, as it has no rows any more
+   *   and no Accept all: its deleted subagents (and those deleted past the cap), its descendants
+   *   with no user turn in it and those folded past `MAX_KEPT_DELETED` (`Others.rest`), and the
+   *   record's counts beyond this window's (another window's, or after a reload). Not what this
+   *   window took already: Accept all, or a row Accept of each of its files.
+   * The root's `again` goes. Undefined if nothing is left (done; no source and nothing counted;
+   * every source resolved and nothing counted): the record goes. Reads the sources not cached.
    */
   private dropTask(
     rootID: string,
@@ -2948,13 +3165,100 @@ export class TaskResults implements TaskLookup {
     reads: { left: number },
   ): { patch: Exclude<TaskPatch, null>; task: LiveTask } | undefined {
     if (task.done) return undefined;
-    const sources = this.sourcesOf(rootID, task).filter(
-      (source) =>
-        source.cleared !== true && this.deps.store.session(source.sessionID) !== undefined,
-    );
-    if (sources.length === 0) return undefined;
-    const subagents = sources.map(storedSource);
-    const record: TaskRecord = { from: task.from, at: task.at, dropped: true, subagents };
+    const { store } = this.deps;
+    const all = this.allSourcesOf(rootID, task).filter((source) => source.cleared !== true);
+    const sources = all.filter((source) => store.session(source.sessionID) !== undefined);
+    // What no chat can resolve: counted. Not a path the root's own change has too: the revert
+    // restored that file, a subagent's later write with it (#322, review 1 M2), so it no longer
+    // counted while the revert was staged; while the root's set is not known, every path counts.
+    const mine = this.liveOf(rootID, task);
+    const restored = this.restoredBy(rootID, task);
+    const left = { sessions: 0, files: 0 };
+    const count = (open: number, unknown: boolean) => {
+      if (open === 0 && !unknown) return;
+      left.sessions++;
+      left.files += Math.max(1, open + (unknown ? 1 : 0));
+    };
+    for (const source of all) {
+      if (store.session(source.sessionID) !== undefined) continue;
+      const files = this.deletedOpen(source, restored);
+      if (files === 0) continue;
+      left.sessions++;
+      left.files += files;
+    }
+    // A record another window's commit wrote (review 1 of #336, N5): its counts are what that
+    // window could not resolve, mostly the same subagents as this window's (its deleted sources
+    // too), so the larger of the two counts, never their sum.
+    const theirs = (task.dropped === true || task.droppedClaim === true) && mine?.dropped !== true;
+    const others = mine?.others;
+    if (others) {
+      if (others.accepted !== true) {
+        const open = (paths: Iterable<string>) =>
+          [...paths].filter((path) => others.taken?.has(path) !== true && !restored(path)).length;
+        const known = new Set(sources.map((source) => source.sessionID));
+        for (const source of others.sources ?? []) {
+          const files = open(source.paths);
+          const unknown = source.unknown === true;
+          // Each of its files taken on its row (or restored by the revert): nothing left.
+          if (files === 0 && !unknown) continue;
+          if (store.session(source.sessionID) === undefined) count(files, unknown);
+          else if (!known.has(source.sessionID)) {
+            known.add(source.sessionID);
+            sources.push(source);
+            this.sourceRoots.set(source.sessionID, rootID);
+          }
+        }
+        // The paths kept, less those taken or restored; and, whole, what is counted past them (the
+        // paths past the `MAX_VIEW_CHANGES` kept, `more` of the index, the folded ones): no row
+        // could take those (review 1 of #336, N7; over-mark).
+        const { rest } = others;
+        const files = rest ? open(rest.paths) + rest.files - rest.paths.size : 0;
+        if (rest && files > 0) {
+          left.sessions += rest.sessions;
+          left.files += files;
+        }
+        // The counts of a task end's record beyond this window's: another window saw more (review
+        // 2 of #323).
+        const sessions = task.moreSubagents ?? 0;
+        const more = task.moreFiles ?? 0;
+        if (!theirs && (sessions > others.sessions || more > others.files)) {
+          left.sessions += Math.max(1, sessions - others.sessions);
+          left.files += Math.max(1, more - others.files);
+        }
+      }
+    } else if (!theirs) {
+      // Not a task this window saw end (a reload, another window's), or one this window's commit
+      // took back already: the counts, but not the sources this window holds past the record's cap.
+      const held = mine?.held ?? { sessions: 0, files: 0 };
+      const sessions = Math.max(task.moreSubagents ?? 0, mine?.counted?.sessions ?? 0);
+      const files = Math.max(task.moreFiles ?? 0, mine?.counted?.files ?? 0);
+      if (sessions > held.sessions || files > held.files) {
+        left.sessions += Math.max(1, sessions - held.sessions);
+        left.files += Math.max(1, files - held.files);
+      }
+    }
+    if (theirs) {
+      left.sessions = Math.max(left.sessions, task.moreSubagents ?? 0);
+      left.files = Math.max(left.files, task.moreFiles ?? 0);
+    }
+    if (sources.length === 0 && left.sessions === 0) return undefined;
+    // Resolved already (every source's set known and reviewed, or no longer there), nothing counted:
+    // nothing left.
+    if (left.sessions === 0 && this.sourcesResolved(sources, true) === true) return undefined;
+    // The record names at most `MAX_TASK_SUBAGENTS` (the bound of its size); it counts those past
+    // it (another window's sources joined with this window's), which this window holds (#331).
+    const beyond = sources.slice(MAX_TASK_SUBAGENTS);
+    const held = {
+      sessions: beyond.length,
+      files: beyond.reduce((sum, source) => sum + Math.max(1, source.paths.size), 0),
+    };
+    // At most `Number.MAX_SAFE_INTEGER`: the record reads a larger count as 1 (a poisoned record's
+    // counts, review 1 of #336, N4).
+    const counted = {
+      sessions: Math.min(Number.MAX_SAFE_INTEGER, left.sessions + held.sessions),
+      files: Math.min(Number.MAX_SAFE_INTEGER, left.files + held.files),
+    };
+    const subagents = sources.slice(0, MAX_TASK_SUBAGENTS).map(storedSource);
     const live: LiveTask = {
       from: task.from,
       at: task.at,
@@ -2962,24 +3266,24 @@ export class TaskResults implements TaskLookup {
       dropped: true,
       subagents: sources,
     };
-    // Without `mergeAgain`: the list is replaced by the sources left; 0 removes the counts, and
-    // `again: []` the root's marks (its later turns are gone too).
+    if (counted.sessions > 0) live.counted = counted;
+    if (held.sessions > 0) live.held = held;
+    // What the revert restored, for a source deleted later (`deletedOpen`, R2-N4).
+    if (mine?.rootSeen) live.rootSeen = mine.rootSeen;
+    // Without `mergeAgain`: the list is replaced by the sources left, the counts by what is counted
+    // (0 removes them), and `again: []` the root's marks (its later turns are gone too).
     const patch: Exclude<TaskPatch, null> = {
       at: task.at,
       dropped: true,
       again: [],
       subagents,
-      moreSubagents: 0,
-      moreFiles: 0,
+      moreSubagents: counted.sessions,
+      moreFiles: counted.files,
     };
     if (task.to !== undefined) {
-      record.to = task.to;
       live.to = task.to;
       patch.to = task.to;
     }
-    // Resolved already (every source's set known and reviewed, or no longer there): nothing left.
-    // Its sources are still those of the task (deleted and cleared ones count for nothing).
-    if (this.resolved(rootID, record, this.reviewOf(rootID), false) === true) return undefined;
     // At most `MAX_DROP_READS` per commit (review 1 N3): the cache would let most of them go again
     // before the flag looks; the rest read on a change in their subagent (`sourceChanged`).
     for (const source of sources) {
