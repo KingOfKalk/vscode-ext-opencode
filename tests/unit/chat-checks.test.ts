@@ -2139,6 +2139,42 @@ describe("a task result's subagents (SPEC-CHG-10, #303): `task`, `source`, `suba
     expect(check({ command: COMMANDS.reviewOpenAll, turn: 'msg_u1', task: 'yes' }).ok).toBe(false);
   });
 
+  it('#334 (N-e): a row or the bar of a result shown reverted names `reverted`: only `true`, only of a task row or with a turn', () => {
+    const change = { turn: 'msg_u1', path: 'b.ts', task: true, reverted: true };
+    for (const name of [COMMANDS.reviewAccept, COMMANDS.reviewDiscard]) {
+      expect(check({ command: name, change })).toEqual({
+        ok: true,
+        message: { type: 'command', sessionID: 'ses_a', command: name, change },
+      });
+    }
+    // Not of a turn's row (no `task`), not anything but `true`.
+    expect(
+      check({
+        command: COMMANDS.reviewAccept,
+        change: { turn: 'msg_u1', path: 'a.ts', reverted: true },
+      }).ok,
+    ).toBe(false);
+    for (const reverted of [false, 'true', 1, {}]) {
+      expect(check({ command: COMMANDS.reviewAccept, change: { ...change, reverted } }).ok).toBe(
+        false,
+      );
+    }
+    for (const name of [COMMANDS.reviewAcceptAll, COMMANDS.reviewDiscardAll]) {
+      expect(check({ command: name, turn: 'msg_u1', reverted: true })).toEqual({
+        ok: true,
+        message: {
+          type: 'command',
+          sessionID: 'ses_a',
+          command: name,
+          turn: 'msg_u1',
+          reverted: true,
+        },
+      });
+      expect(check({ command: name, reverted: true }).ok).toBe(false);
+      expect(check({ command: name, turn: 'msg_u1', reverted: 'yes' }).ok).toBe(false);
+    }
+  });
+
   it("a diff query names a subagent's diff by `source`: only a source of the task, only a path it lists", () => {
     const query = (extra: Record<string, unknown>) =>
       checkWebviewMessage(

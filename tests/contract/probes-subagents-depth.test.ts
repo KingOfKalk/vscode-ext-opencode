@@ -1,6 +1,8 @@
 // Probes for the subagent work of v0.6.0 (#297, part of #17), part 3: requests across depth (P5),
 // cancel and delete (P6), usage (P7) and jobs (P9); see `probes-subagents.test.ts`. Depth 2 and more
 // needs `experimental.subagent_depth` and a `subagent` rule (`deepConfig`).
+import { existsSync, writeFileSync } from 'node:fs';
+import { join } from 'node:path';
 import { afterEach, describe, expect, it } from 'vitest';
 import {
   cleanUp,
@@ -9,8 +11,10 @@ import {
   eventsOf,
   type EventStream,
   executionEnd,
+  prepare,
   prompt,
   sleep,
+  startOpencode,
   typesOf,
 } from './harness';
 import { afterTool, both, fromUser, notAfterTool, type Reply, subagentCall } from './mock-llm';
@@ -29,6 +33,7 @@ import {
   messages,
   question,
   record,
+  repo,
   resultsOf,
   rule,
   settle,
@@ -298,6 +303,51 @@ describe.each(TARGETS)('OpenCode $version', ({ binary }) => {
         await cleanUp();
       }
     }, 180_000);
+
+    it('#334 (review 1 of #323, N5): `DELETE` of a child whose running step wrote a file: the cut step comes as `session.step.failed` with that file before `session.deleted` (the task results take a delete to come after the events of its last step)', async () => {
+      const { mock, sandbox } = await prepare();
+      repo(sandbox.work, { 'a.txt': 'a\n' });
+      const instance = await startOpencode({ binary, sandbox });
+      const stream = await instance.events();
+      const parent = (await createSession(instance, sandbox.work)).id as string;
+      const started = join(sandbox.root, 'started.flag');
+      const go = join(sandbox.root, 'go.flag');
+      mock.script(
+        { kind: 'tools', when: fromParent, calls: [subagentCall('CH5X')] },
+        {
+          kind: 'tools',
+          when: both(fromUser('CH5X'), notAfterTool),
+          calls: [
+            {
+              name: 'shell',
+              args: {
+                command: `echo child > child.txt && touch ${started} && while [ ! -f ${go} ]; do sleep 0.1; done`,
+              },
+            },
+          ],
+        },
+        { kind: 'text', when: both(fromUser('CH5X'), afterTool), text: 'Child done.' },
+      );
+      await prompt(instance, parent, { text: 'PARENT' });
+      await eventually('the child works in its shell', () =>
+        existsSync(started) ? true : undefined,
+      );
+      const [child] = descendantsOf(stream, parent);
+      const from = stream.mark();
+      expect((await instance.api('DELETE', `/api/session/${child!}`)).status).toBe(204);
+      await eventually('the child is deleted', () =>
+        eventsOf(stream, child!, from).some((event) => event.type === 'session.deleted')
+          ? true
+          : undefined,
+      );
+      await sleep(LAG + 1000);
+      writeFileSync(go, '');
+      const events = eventsOf(stream, child!, from).filter((event) =>
+        /^session\.(step\.(ended|failed)|deleted)$/.test(event.type),
+      );
+      expect(events.map((event) => event.type)).toEqual(['session.step.failed', 'session.deleted']);
+      expect(events[0]?.data.files).toEqual(['child.txt']);
+    }, 120_000);
 
     it("an interrupt of the root does not reach its subagents either: a busy root stops (`interrupted: true`), an idle one answers `interrupted: false`; the children work on. The cascade is the extension's (SPEC-SUB-05)", async () => {
       // A busy root with a working child.

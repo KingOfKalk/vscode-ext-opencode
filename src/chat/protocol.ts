@@ -308,6 +308,13 @@ export type ViewConnectionState = ConnectionState | 'restricted';
  * outside text: they reach the page cut (`AGENT_ROW_NAME_LENGTH`, `AGENT_ROW_TASK_LENGTH`) with the
  * bidi controls shown as escapes, and are drawn as text nodes. The list holds `MAX_AGENT_ROWS` rows
  * at most, the rest is counted (`more`). Saved state is unchanged.
+ * 5 (v0.6.0, #334): `CommandMessage.change.reverted` and `CommandMessage.reverted` (SPEC-CHG-10,
+ * FR-CHG-11): a row's Accept or Discard, Accept all and Discard all of a task result the webview
+ * showed reverted say so, and the host does nothing (with a message) once Undo revert brought the
+ * task back meanwhile, so that they never take the main session's change the user saw dimmed. Only
+ * `true`, `reverted` only with `turn`. Optional: an older webview sends none, and the host acts as
+ * before; an older host drops neither (it passes on only the fields it knows). Saved state is
+ * unchanged.
  */
 export const PROTOCOL = 5;
 
@@ -3103,8 +3110,10 @@ export interface CommandMessage {
    * for the chat editor's session, in a turn of an answer the chat editor shows (as a `diffQuery`).
    * `task` (#303): the row of a task result, whose Accept, Discard and Open diff act on every source
    * of the task that changed the file (the host looks them up; no session goes along).
+   * `reverted` (#334): the row of a task result the webview showed reverted (`ViewTaskResult.reverted`):
+   * the host does nothing once Undo revert brought the task back meanwhile.
    */
-  change?: { turn: string; path: string; to?: string; task?: true };
+  change?: { turn: string; path: string; to?: string; task?: true; reverted?: true };
   /** Open all (SPEC-CHG-04): the turn of an answer the chat editor shows. */
   turn?: string;
   /**
@@ -3114,6 +3123,11 @@ export interface CommandMessage {
   to?: string;
   /** Open all of a task result (#303): its subagents' sets too. Only with `turn`. */
   task?: true;
+  /**
+   * Accept all and Discard all of a task result the webview showed reverted (#334): the host does
+   * nothing once Undo revert brought the task back meanwhile. Only with `turn`.
+   */
+  reverted?: true;
   /**
    * Open of a subagent's line in a task result (#303): the task (`turn`, `to`) and the subagent's
    * session; the host opens it only if it is a source of that task in its store.

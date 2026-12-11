@@ -591,6 +591,32 @@ describe('the task result (SPEC-CHG-10, #235)', () => {
             change: expect.objectContaining({ path: 'src/b.ts', task: true }) as unknown,
           }),
         ]);
+        // #334 (review 2 of #322, N-e): each says the result was shown reverted, so the host does
+        // nothing once Undo revert brought the task back.
+        expect(commands().slice(-3)).toEqual([
+          expect.objectContaining({ reverted: true }),
+          expect.objectContaining({ reverted: true }),
+          expect.objectContaining({
+            change: expect.objectContaining({ reverted: true }) as unknown,
+          }),
+        ]);
+      });
+
+      it('#334 (N-e): a result not shown reverted sends no `reverted`', async () => {
+        await show(
+          task({
+            files: [row('src/b.ts', { sources: [explore] })],
+            unresolved: 1,
+            bySubagents: 1,
+          }),
+        );
+        await click(within(region()).getByRole('button', { name: 'Accept all' }));
+        await click(byID('chat.change-accept')[0] as HTMLElement);
+        const sent = commands().slice(-2);
+        expect(sent).toHaveLength(2);
+        expect(sent[0]).not.toHaveProperty('reverted');
+        expect(sent[1]?.change).toBeDefined();
+        expect(sent[1]?.change).not.toHaveProperty('reverted');
       });
 
       it('a row the main session changed whose other sources are a deleted subagent or "N more" stays dimmed (review 1, M2); alone they keep Accept', async () => {

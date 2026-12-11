@@ -102,6 +102,27 @@ describe.each(TARGETS)(
       ]);
     });
 
+    it('#334 (#333): the subagent deleted, the main session’s revert to before the task restores a.ts and leaves c.ts; Undo revert brings the deleted subagent’s write to a.ts back', async () => {
+      const { setup, root, child, task, work } = await background();
+      const client = setup.connection.client;
+      if (!client) throw new Error('not connected');
+      await client.deleteSession(child);
+      await until('the subagent is gone', () => setup.store.session(child) === undefined);
+      expect(read(join(work, 'a.ts'))).toBe('child\n');
+      await client.revertStage(root, task.task.from);
+      await until('the revert is staged', () => setup.store.session(root)?.revert !== undefined);
+      // The root's step named a.ts: its "before" side is back; the subagent's own c.ts stays (P8).
+      expect(read(join(work, 'a.ts'))).toBe('base\n');
+      expect(read(join(work, 'c.ts'))).toBe('child c\n');
+      await client.revertClear(root);
+      await until('the revert is undone', () => setup.store.session(root)?.revert === undefined);
+      await until(
+        'a.ts holds the subagent’s write again',
+        () => read(join(work, 'a.ts')) === 'child\n',
+      );
+      expect(read(join(work, 'c.ts'))).toBe('child c\n');
+    });
+
     it.each([
       { how: 'row Discard', edit: false, result: 'both files back to before the task' },
       { how: 'Discard all', edit: false, result: 'both files back to before the task' },
