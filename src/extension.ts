@@ -305,6 +305,15 @@ export function activate(context: vscode.ExtensionContext): void {
   });
   review.tasks = taskResults;
   reviewStates.finish = (sessionID, metadata) => taskResults.finish(sessionID, metadata);
+  // #332: a saved file of a staged revert's task result is checked again (`filesystem.changed`
+  // comes through the store).
+  const onResultSave = (uri: vscode.Uri) => {
+    if (uri.scheme === 'file') taskResults.fileChanged(uri.fsPath);
+  };
+  context.subscriptions.push(
+    vscode.workspace.onDidSaveTextDocument((document) => onResultSave(document.uri)),
+    vscode.workspace.onDidSaveNotebookDocument((notebook) => onResultSave(notebook.uri)),
+  );
   // The slash commands of the chat editors and the reset of their answers (SPEC-CHAT-08, #170).
   const slash = slashCommandSetup({
     catalog: instance.commands,

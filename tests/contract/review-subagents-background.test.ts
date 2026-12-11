@@ -231,10 +231,24 @@ describe.each(TARGETS)(
           await until('z.ts', () => read(join(work, 'z.ts')) === 'grand\n');
           writeFileSync(go, '');
         } else {
-          await until(
-            'only the grandchild works',
-            () => !busy(root) && !busy(child!) && busy(grand!),
-          );
+          // The subagent's result may start a turn of the root after the subagent ends: the root is
+          // idle for a moment before it. Released then, the grandchild's write fell into the step
+          // of that turn, so the root's range listed z.ts too (seen in CI, also on main). So the
+          // root and the subagent must stay idle, their turns closed, for a while first.
+          let since = 0;
+          await until('only the grandchild works, for 2 s', () => {
+            const still =
+              !busy(root) &&
+              !busy(child!) &&
+              busy(grand!) &&
+              [root, child!].every((id) => setup.store.reviewTurns(id).every((turn) => !turn.open));
+            if (!still) {
+              since = 0;
+              return false;
+            }
+            since ||= Date.now();
+            return Date.now() - since >= 2000;
+          });
           release.open();
         }
         await until('z.ts', () => read(join(work, 'z.ts')) === 'grand\n');

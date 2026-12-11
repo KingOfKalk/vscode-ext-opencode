@@ -44,7 +44,7 @@
 //   one the user put files in since must not go.
 // Logs name session IDs and counts, never a path or a text.
 import { isBinary, isConfinedPath, parsePatch, reverseApply, sides } from './patch';
-import type { FilePatch } from './patch';
+import type { ApplyOptions, FilePatch } from './patch';
 import { plural } from '../plural';
 import { exact } from '../webview/format';
 import type { WorkspaceFile } from './files';
@@ -555,6 +555,50 @@ function sameFile(a: DiskFile, b: DiskFile): boolean {
   return a.state === 'text' && b.state === 'text' && a.text === b.text;
 }
 
+/** A change's whole-file patch, parsed: one text file; undefined otherwise (#332). */
+function wholeFile(patches: ChangePatches): FilePatch | undefined {
+  const { change, whole } = patches;
+  if (change.binary || change.truncated || !whole) return undefined;
+  const parsed = parsePatch(whole.patch, DISCARD_LIMITS);
+  const file = parsed.ok && parsed.value.length === 1 ? parsed.value[0] : undefined;
+  return file && !file.binary ? file : undefined;
+}
+
+/**
+ * Whether a subagent's change of a file is no longer in it (#332, M6 of review 1 of #322): from
+ * the file now, the subagent's whole-file patch (`source`) and the main session's change of the
+ * same file in the task (`root`), which the main session's revert restored. Only where it is
+ * clear:
+ * - the file is exactly the subagent's "before" side (no file for an added one); or
+ * - the file is exactly the main session's "before" side (the file before the task: the revert
+ *   restored it to the start of the main session's step, which a subagent's write during or after
+ *   that step came after, P8) and the subagent's change does not reverse-apply to it (its "after"
+ *   lines are not found: `noMatch`; they would be, had the subagent written before that step).
+ * Anything else is still in the file (over-mark, never under-mark): unsaved changes in an editor, a
+ * file that is not read or no text, a link, a binary or truncated change, a patch that does not
+ * parse or apply, and a search that found the lines twice (`ambiguous`) or ran out of its budget
+ * (`searchLimit`, review 1 of #338, N1). `limits` is for tests (default `DISCARD_LIMITS`).
+ */
+export function outOfFile(
+  source: ChangePatches,
+  root: ChangePatches | undefined,
+  now: DiskFile,
+  limits: ApplyOptions = DISCARD_LIMITS,
+): boolean {
+  if (now.state !== 'missing' && now.state !== 'text') return false;
+  if (now.state === 'text' && now.dirty) return false;
+  const own = wholeFile(source);
+  if (!own) return false;
+  const before = beforeFile(source);
+  if (before !== undefined && sameFile(now, before)) return true;
+  if (!root || root.change.path !== source.change.path || !wholeFile(root)) return false;
+  const start = beforeFile(root);
+  if (start === undefined || !sameFile(now, start)) return false;
+  if (now.state === 'missing') return true;
+  const applied = reverseApply(now.text, own, limits);
+  return applied.status === 'conflict' && applied.reason === 'noMatch';
+}
+
 /** The file a clean step leaves (#303: the next change of a shared path is planned on it). */
 function afterStep(step: Step): DiskFile {
   return step.kind === 'delete'
@@ -727,6 +771,39 @@ export class ReviewActions {
       );
       ui.warn(t('The review state could not be saved.'));
     }
+  }
+
+  /**
+   * Whether each subagent's change of a task row (each naming its session) is no longer in its file
+   * (#332): `outOfFile` with the file as it is now, found from the Git root of the main session's
+   * folder, and the main session's change of the same path in the task `rootTurn`. False for one
+   * whose file or patches cannot be read; nothing is written.
+   */
+  async outOfFile(
+    rootID: string,
+    rootTurn: string,
+    changes: readonly ChangeRef[],
+  ): Promise<boolean[]> {
+    const { source, files } = this.deps;
+    const resolve = await this.lookup(rootID);
+    const found: boolean[] = [];
+    for (const change of changes) {
+      try {
+        const file = resolve ? await resolve(change.path) : undefined;
+        const own = file
+          ? await source.patches(ownerOf(rootID, change), change.turn, change.path)
+          : undefined;
+        if (!file || !own) {
+          found.push(false);
+          continue;
+        }
+        const root = await source.patches(rootID, rootTurn, change.path);
+        found.push(outOfFile(own, root, await files.read(file.file)));
+      } catch {
+        found.push(false);
+      }
+    }
+    return found;
   }
 
   /**

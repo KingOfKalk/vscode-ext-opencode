@@ -43,14 +43,15 @@ const taskArgs = (task: ViewTaskResult): { turn: string; to?: string } =>
 /**
  * Whether a row names a subagent's change apart from the main session's (issue 322): a subagent's
  * own; a deleted one's or "N more" (states under the main session) only where the main session did
- * not change the file too, as they share its state, which the revert took back (review 1, M2).
+ * not change the file too, as they share its state, which the revert took back (review 1, M2). Not
+ * a subagent whose change the revert took out of the file (issue 332, `restored`).
  */
 const bySubagent = (sources: readonly ViewChangeSource[] | undefined): boolean => {
   if (!sources) return false;
   const main = sources.some((source) => source.child === undefined && source.more === undefined);
   return sources.some(
     (source) =>
-      (source.child !== undefined && source.deleted !== true) ||
+      (source.child !== undefined && source.deleted !== true && source.restored !== true) ||
       (!main && (source.deleted === true || source.more !== undefined)),
   );
 };

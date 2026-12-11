@@ -9,6 +9,7 @@ import type { ApiEvent } from '../../src/api/events';
 import type { Json } from '../../src/api/json';
 import { MetadataWriter } from '../../src/permissions/modes';
 import {
+  DISCARD_LIMITS,
   type DiscardFiles,
   type DiscardSource,
   type DiskFile,
@@ -16,6 +17,7 @@ import {
   lineEdit,
   MAX_NOTE_PATHS,
   mixedLineEnds,
+  outOfFile,
   planDiscard,
   ReviewActions,
   type Step,
@@ -2099,6 +2101,131 @@ describe("a reverted task's row (#322, review 1 B1): a conflict writes nothing, 
     expect(s.ui.confirms).toEqual([]);
     expect(s.ui.warnings).toEqual([NOT]);
     expect(s.stateOf.get('msg_v1 src/a.ts')).toBeUndefined();
+    expect(s.notes).toEqual([]);
+  });
+});
+
+describe('outOfFile: a subagent change of a reverted task that is no longer in its file (#332)', () => {
+  const path = 'src/a.ts';
+
+  it('the main session wrote first, then a foreground subagent (P8): the revert put the file back to before the task', () => {
+    const root = patchesOf(path, 'a\n', 'a\nr\nc\n');
+    const child = patchesOf(path, 'a\nr\n', 'a\nr\nc\n');
+    expect(outOfFile(child, root, text('a\n'))).toBe(true);
+    // Without the main session's change it cannot be told: still there (over-mark).
+    expect(outOfFile(child, undefined, text('a\n'))).toBe(false);
+  });
+
+  it('only the subagent wrote: the file is its "before" side; also an added file that is gone', () => {
+    expect(outOfFile(patchesOf(path, 'a\n', 'a\nc\n'), undefined, text('a\n'))).toBe(true);
+    expect(outOfFile(patchesOf(path, null, 'x\n'), undefined, MISSING)).toBe(true);
+    // A file the main session added and the subagent changed: the revert deleted it.
+    expect(
+      outOfFile(patchesOf(path, 'a\n', 'a\nc\n'), patchesOf(path, null, 'a\nc\n'), MISSING),
+    ).toBe(true);
+  });
+
+  it('still in the file: a subagent write before the main session’s step (in its "before" side), a write after the revert, a user’s edit, unsaved changes', () => {
+    const child = patchesOf(path, 'a\n', 'a\nc\n');
+    // The main session's step started after the subagent's write: the revert restores that.
+    expect(outOfFile(child, patchesOf(path, 'a\nc\n', 'a\nc\nr\n'), text('a\nc\n'))).toBe(false);
+    // The main session's change starts before the task, but the file has the subagent's lines.
+    expect(outOfFile(child, patchesOf(path, 'a\n', 'a\nc\nr\n'), text('a\nc\n'))).toBe(false);
+    const root = patchesOf(path, 'a\n', 'a\nr\nc\n');
+    const foreground = patchesOf(path, 'a\nr\n', 'a\nr\nc\n');
+    expect(outOfFile(foreground, root, text('a\nc\n'))).toBe(false);
+    expect(outOfFile(foreground, root, text('z\n'))).toBe(false);
+    expect(outOfFile(foreground, root, text('a\n', true))).toBe(false);
+    expect(outOfFile(foreground, root, MISSING)).toBe(false);
+  });
+
+  it('a background subagent’s write after the main session’s step is out too: the revert put the file back to before the step', () => {
+    // The main session wrote `r`, then a background subagent wrote `c` after it (not in the root's
+    // range): the revert to before the task overwrote both.
+    const root = patchesOf(path, 'a\n', 'a\nr\n');
+    const background = patchesOf(path, 'a\nr\n', 'a\nr\nc\n');
+    expect(outOfFile(background, root, text('a\n'))).toBe(true);
+  });
+
+  it('only lines not found count as out (review 1 of #338, N1): found twice (`ambiguous`) or a spent search (`searchLimit`) stays', () => {
+    const numbered = '1\n2\n3\n4\n5\n6\n7\n8\n';
+    // Its "after" lines with their context: 2, 3, 4, c, 5, 6, 7 (not at the file's start or end).
+    const child = patchesOf(path, numbered, '1\n2\n3\n4\nc\n5\n6\n7\n8\n');
+    const block = '2\n3\n4\nc\n5\n6\n7\n';
+    // noMatch: not in the file at all.
+    const none = 'z\n'.repeat(20);
+    expect(outOfFile(child, patchesOf(path, none, `${none}r\n`), text(none))).toBe(true);
+    // ambiguous: the lines stand twice in the file, both away from their place.
+    const twice = `z\nz\nz\nz\n${block}y\n${block}w\n`;
+    expect(outOfFile(child, patchesOf(path, twice, `${twice}r\n`), text(twice))).toBe(false);
+    // searchLimit: the same file as the noMatch one, with a budget spent at the first compare.
+    expect(
+      outOfFile(child, patchesOf(path, none, `${none}r\n`), text(none), {
+        ...DISCARD_LIMITS,
+        maxWork: 1,
+      }),
+    ).toBe(false);
+    // applied: the lines are there once, so the change is still in the file.
+    const once = `z\nz\nz\nz\n${block}w\n`;
+    expect(outOfFile(child, patchesOf(path, once, `${once}r\n`), text(once))).toBe(false);
+  });
+
+  it('what cannot be told stays: a binary or truncated change, no patch, a link, a file not read', () => {
+    const root = patchesOf(path, 'a\n', 'a\nr\nc\n');
+    const child = patchesOf(path, 'a\nr\n', 'a\nr\nc\n');
+    expect(outOfFile(patchesOf(path, 'a\n', 'a\nc\n', { binary: true }), root, text('a\n'))).toBe(
+      false,
+    );
+    expect(
+      outOfFile(patchesOf(path, 'a\n', 'a\nc\n', { truncated: true }), root, text('a\n')),
+    ).toBe(false);
+    const bare: ChangePatches = { change: child.change, final: true };
+    expect(outOfFile(bare, root, text('a\n'))).toBe(false);
+    expect(outOfFile(child, root, { state: 'link' })).toBe(false);
+    expect(outOfFile(child, root, { state: 'unreadable' })).toBe(false);
+    // The main session's change of another path is no help.
+    expect(outOfFile(child, patchesOf('src/b.ts', 'a\n', 'a\nr\nc\n'), text('a\n'))).toBe(false);
+  });
+
+  it('a very long file and a very long line: the same answer', () => {
+    const long = `${'x'.repeat(100_000)}\n`;
+    const many = lines(5_000).join('');
+    expect(
+      outOfFile(
+        patchesOf(path, `${long}r\n`, `${long}r\nc\n`),
+        patchesOf(path, long, `${long}r\nc\n`),
+        text(long),
+      ),
+    ).toBe(true);
+    expect(
+      outOfFile(
+        patchesOf(path, `${many}r\n`, `${many}r\nc\n`),
+        patchesOf(path, many, `${many}r\nc\n`),
+        text(`${many}c\n`),
+      ),
+    ).toBe(false);
+  });
+
+  it('ReviewActions.outOfFile reads each file under the main session’s folder; 0, 1 and n changes; nothing is written', async () => {
+    const s = setup();
+    s.turnSessions.set('msg_v1', 'ses_c1');
+    s.patches.set('msg_u1 src/a.ts', patchesOf('src/a.ts', 'a\n', 'a\nr\nc\n'));
+    s.patches.set('msg_v1 src/a.ts', patchesOf('src/a.ts', 'a\nr\n', 'a\nr\nc\n'));
+    s.patches.set('msg_v1 src/b.ts', patchesOf('src/b.ts', 'b\n', 'b\nc\n'));
+    s.files.disk.set('/ws/src/a.ts', 'a\n');
+    s.files.disk.set('/ws/src/b.ts', 'b\nc\n');
+    expect(await s.actions.outOfFile('ses_a', 'msg_u1', [])).toEqual([]);
+    const ref = (one: string) => ({ session: 'ses_c1', turn: 'msg_v1', path: one });
+    expect(await s.actions.outOfFile('ses_a', 'msg_u1', [ref('src/a.ts')])).toEqual([true]);
+    expect(
+      await s.actions.outOfFile('ses_a', 'msg_u1', [
+        ref('src/a.ts'),
+        ref('src/b.ts'),
+        ref('src/none.ts'),
+        ref('../out.ts'),
+      ]),
+    ).toEqual([true, false, false, false]);
+    expect(s.files.writes).toEqual([]);
     expect(s.notes).toEqual([]);
   });
 });

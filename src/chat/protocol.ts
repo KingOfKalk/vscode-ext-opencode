@@ -278,6 +278,12 @@ export type ViewConnectionState = ConnectionState | 'restricted';
  * reverted result without review, as before (an older host sends none). The actions name the task's
  * row as before; the host looks up the subagents' changes in its store, never takes the root's own,
  * and offers no restore when a Discard conflicts. Saved state is unchanged.
+ * 5 (v0.6.0, #332): `ViewChangeSource.restored` (SPEC-CHG-10, FR-CHG-11): in a reverted task
+ * result, a subagent whose change of the file the revert took out of it; the row counts it no
+ * more, and a row with nothing else of a subagent stays dimmed with the main session's. Optional:
+ * an older webview offers Accept and Discard on such a row, which the host then finds nothing to
+ * act on for that subagent; an older host sends none, and the row stays to review as before.
+ * Saved state is unchanged.
  * 5 (v0.6.0, issue 300): the subagent block (`ViewTool.subagentBlock`, `ViewSubagentBlock`,
  * `ViewSubagentResult`, `ChatStrings.subagentBlock`, `SubagentBlockStrings`, `CommandMessage.call`,
  * the action `openSubagentCall`; SPEC-SUB-02, SPEC-CHAT-04, FR-SUB-01, -02): a `subagent` call is
@@ -2413,6 +2419,11 @@ export interface ViewChangeSource {
   more?: number;
   /** This source has no diff of the file (review 1 of #303, N3): a row no diff of it lists. */
   noDiff?: true;
+  /**
+   * A reverted task's subagent whose change of the file is no longer in it (#332): the revert of
+   * the main session restored the file. Nothing of it to review on this row.
+   */
+  restored?: true;
 }
 
 /** A file of a task that no diff lists (`ViewTaskResult.unlisted`). */

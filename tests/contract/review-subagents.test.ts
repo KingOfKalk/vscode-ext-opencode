@@ -8,7 +8,7 @@ import { existsSync, writeFileSync } from 'node:fs';
 import { join } from 'node:path';
 import { afterEach, beforeAll, describe, expect, it } from 'vitest';
 import { cleanUp } from './harness';
-import { both, afterTool, fromUser } from './mock-llm';
+import { both, afterTool, containing, fromUser } from './mock-llm';
 import {
   ask,
   call,
@@ -17,16 +17,19 @@ import {
   parentDone,
   quiet,
   readTask,
+  type ReviewStack,
   rowRefs,
   waitChildren,
   whoChanged,
   world,
 } from './review-tasks';
-import { closeStacks, idle, until } from './stack';
+import { closeStacks, idle, type Setup, until } from './stack';
 import { fromParent, gate, read, requireGit, write } from './subagents';
 import { TARGETS } from './versions';
 
 beforeAll(requireGit);
+
+type Task = Awaited<ReturnType<typeof readTask>>;
 
 afterEach(async () => {
   closeReviewStacks();
@@ -208,6 +211,113 @@ describe.each(TARGETS)(
       await stack.summary.acceptAll(root, task.task.from, task.task.to);
       await until('the task is resolved', () => !setup.store.hasFlag(root, 'review'));
       expect(stack.summary.view(root, { task: task.task, key: task.key }).unresolved).toBe(0);
+    });
+
+    // -------------------------------------------------------------------------------------------
+    // The main session's revert staged: rows it already restored (#332)
+    // -------------------------------------------------------------------------------------------
+
+    /** Of each row: whether the subagent's change of it is `restored` (out of the file). */
+    const restoredRows = (stack: ReviewStack, root: string, child: string, task: Task) =>
+      Object.fromEntries(
+        stack.summary
+          .view(root, { task: task.task, key: task.key })
+          .files.map((row) => [
+            row.path,
+            (row.sources ?? []).some((one) => one.child === child && one.restored === true),
+          ]),
+      );
+
+    /** Stages the revert of the root to before the task. */
+    async function stage(setup: Setup, root: string, task: Task) {
+      const client = setup.connection.client;
+      if (!client) throw new Error('not connected');
+      await client.revertStage(root, task.task.from);
+      await until('the revert is staged', () => setup.store.session(root)?.revert !== undefined);
+    }
+
+    it('#332 (P8): the main session’s revert to before the task restores its range’s "before" side (the file before the task); the subagent’s changes are out of their files (`restored`) and the wait ends; its line put back and saved counts again', async () => {
+      const { setup, stack, root, child, task, work } = await foreground();
+      const source = stack.summary.sourceOf(root, task.key, child);
+      await stage(setup, root, task);
+      // What the check builds on: the file is the main session's "before" side again.
+      expect(read(join(work, 'a.ts'))).toBe('base\n');
+      expect(read(join(work, 'b.ts'))).toBeNull();
+      await until('both changes of the subagent are out of their files', () => {
+        const rows = restoredRows(stack, root, child, task);
+        return rows['a.ts'] === true && rows['b.ts'] === true;
+      });
+      const ref = (path: string) => ({ session: child, turn: source?.key ?? '', path });
+      expect(await stack.actions.outOfFile(root, task.key, [ref('a.ts'), ref('b.ts')])).toEqual([
+        true,
+        true,
+      ]);
+      await until('the wait ends', () => !setup.store.hasFlag(root, 'review'));
+      // The user puts the subagent's line back and saves: checked again, it counts.
+      writeFileSync(join(work, 'a.ts'), 'child\n');
+      stack.summary.fileChanged(join(work, 'a.ts'));
+      await until(
+        'a.ts counts again',
+        () => restoredRows(stack, root, child, task)['a.ts'] === false,
+      );
+      expect(await stack.actions.outOfFile(root, task.key, [ref('a.ts')])).toEqual([false]);
+      await until('the main session waits again', () => setup.store.hasFlag(root, 'review'));
+    });
+
+    it('#332 (a P8 variant): the subagent writes a.ts during an earlier step of the main session that did not write it, then a later step writes it: the main session’s range has the file before the task as its "before" side, the revert restores that, and the subagent’s change is out of the file', async () => {
+      const w = await world(binary, version, { 'a.ts': 'base\n' });
+      const { setup, stack, root, work } = w;
+      const release = gate();
+      const started = join(setup.sandbox.root, 'started.flag');
+      const go = join(setup.sandbox.root, 'go.flag');
+      setup.mock.script(
+        { kind: 'tools', when: fromParent, calls: [call('FGY')] },
+        ...childWrites('FGY', [write('a.ts', 'child\n')], release.promise),
+        {
+          kind: 'tools',
+          when: both(fromUser('PARENT'), afterTool),
+          calls: [
+            {
+              name: 'shell',
+              args: {
+                command: `touch ${started} && while [ ! -f ${go} ]; do sleep 0.1; done && echo SHELL_DONE_332`,
+              },
+            },
+          ],
+        },
+        // The root's next step after the shell: the subagent's result may stand after its tool
+        // result by then (the inbox), so matched by the conversation, which has the shell's output.
+        {
+          kind: 'tools',
+          when: both(containing('PARENT'), containing('SHELL_DONE_332')),
+          calls: [write('a.ts', 'parent\n')],
+        },
+      );
+      await ask(setup, root, 'PARENT');
+      await until('the root runs its second step', () => existsSync(started));
+      const { FGY: child } = await waitChildren(setup, root);
+      release.open();
+      await until(
+        'the subagent wrote and ended',
+        () => read(join(work, 'a.ts')) === 'child\n' && idle(setup, child!)(),
+      );
+      writeFileSync(go, '');
+      await until('the root wrote a.ts', () => read(join(work, 'a.ts')) === 'parent\n');
+      await quiet(setup, root);
+      expect(stack.summary.ended(root, w.startedAt)).toBe(true);
+      const task = await readTask(stack, root);
+      expect(whoChanged(task.view, { [child!]: 'child' })).toEqual({ 'a.ts': ['main', 'child'] });
+      const main = await stack.manager.diff(root, task.key, 'a.ts', 'compact');
+      expect(main?.patch).toContain('-base');
+      expect(main?.patch).toContain('+parent');
+      expect(main?.patch).not.toContain('child');
+      await stage(setup, root, task);
+      expect(read(join(work, 'a.ts'))).toBe('base\n');
+      await until(
+        'the subagent’s change is out of a.ts',
+        () => restoredRows(stack, root, child!, task)['a.ts'] === true,
+      );
+      await until('the wait ends', () => !setup.store.hasFlag(root, 'review'));
     });
   },
 );
