@@ -298,6 +298,25 @@ export function activate(context: vscode.ExtensionContext): void {
         vscode.window.showWarningMessage(message, { modal: true, detail }, ...choices),
       ),
     treeBusy: (sessionID) => instance.store.treeBusy(sessionID),
+    // #339: while a check of a staged revert holds changes, a write by any tool to a file of the
+    // workspace folders (where VS Code watches anyway) is heard, also of a file no editor has open.
+    watchFiles: (listener) => {
+      const watcher = vscode.workspace.createFileSystemWatcher('**/*');
+      const take = (uri: vscode.Uri) => {
+        if (uri.scheme === 'file') listener(uri.fsPath);
+      };
+      const events = [
+        watcher.onDidCreate(take),
+        watcher.onDidChange(take),
+        watcher.onDidDelete(take),
+      ];
+      return {
+        dispose: () => {
+          for (const event of events) event.dispose();
+          watcher.dispose();
+        },
+      };
+    },
     info: (message) => void discardUi.info(message),
     log: instance.logger,
     t: vscode.l10n.t,
