@@ -7763,6 +7763,39 @@ describe('ChatEditors', () => {
         ]);
       });
 
+      it("#333: a task row's Accept takes a deleted subagent's part too (not Discard, not a turn's row, not a cancelled Accept); `subagentToo` reaches Discard", async () => {
+        type Refs = readonly { session?: string; turn: string; path: string; subagentToo?: true }[];
+        const ref = { turn: KEY, path: 'src/a.ts', subagentToo: true as const };
+        const rowRefs = vi.fn<(...args: unknown[]) => Promise<Refs | undefined>>(() =>
+          Promise.resolve([{ session: 'ses_a', ...ref }]),
+        );
+        const acceptParts = vi.fn<(...args: string[]) => void>();
+        let answer: 'accept' | 'cancel' = 'accept';
+        const askAccept = vi.fn(() => Promise.resolve(answer));
+        const review = {
+          accept: vi.fn<(...args: unknown[]) => Promise<void>>(() => Promise.resolve()),
+          discard: vi.fn<(...args: unknown[]) => Promise<void>>(() => Promise.resolve()),
+        };
+        make(undefined, review, false, { ...tasks, rowRefs, acceptParts, askAccept });
+        await openers.open('ses_a');
+        const change = { turn: 'msg_1', path: 'src/a.ts', to: 'msg_5', task: true };
+        await mock.commands.get(COMMANDS.reviewAccept)?.('ses_a', change);
+        expect(acceptParts.mock.calls).toEqual([['ses_a', KEY, 'src/a.ts']]);
+        expect(review.accept).toHaveBeenLastCalledWith('ses_a', [ref]);
+        await mock.commands.get(COMMANDS.reviewDiscard)?.('ses_a', change);
+        expect(review.discard).toHaveBeenLastCalledWith('ses_a', [ref]);
+        // A turn's row (no `task`), and an Accept the modal cancels: no deleted part is taken.
+        await mock.commands.get(COMMANDS.reviewAccept)?.('ses_a', {
+          turn: 'msg_1',
+          path: 'src/a.ts',
+          to: 'msg_5',
+        });
+        answer = 'cancel';
+        await mock.commands.get(COMMANDS.reviewAccept)?.('ses_a', change);
+        expect(acceptParts).toHaveBeenCalledTimes(1);
+        expect(review.accept).toHaveBeenCalledTimes(2);
+      });
+
       it("a diff query of a row reads the task's set and names the row as asked; an unrecorded task is gone without a read", async () => {
         diff.mockImplementation(() =>
           Promise.resolve({

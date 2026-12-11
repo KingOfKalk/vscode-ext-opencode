@@ -43,7 +43,12 @@
 //   resolves both. A subagent deleted after the task end keeps its rows from the index this window
 //   saw, as rows no diff lists, with states under the root. So does one deleted before the task
 //   end (#323): its delete takes its index along, so each change of a descendant keeps its index
-//   turns (`subtree`), and the task end takes those of a deleted one. The record keeps the sources
+//   turns (`subtree`), and the task end takes those of a deleted one. A part of a row under the
+//   root (a deleted one's, "N more subagents") reads the root's state, but `discarded` as
+//   `unreviewed` (#333, `underRoot`): the root's Discard takes out the root's change only, and a
+//   later write of the subagent stays in the file (over-mark); the row Accept and Accept all take it
+//   (this window's, each path apart), a Discard's message says its change is not known
+//   (`RowRef.subagentToo`), and a Discard with nothing left to take out says to accept it. The record keeps the sources
 //   (`StoredTask.subagents`), so a reload and another window show them; the root waits for review
 //   while any row of any source is open.
 // - A reverted task (#322): OpenCode's revert of the root takes back the root's turns, not its
@@ -122,6 +127,13 @@ export interface RowRef {
    * writes nothing (no restore; the revert may have taken the change out already).
    */
   reverted?: true;
+  /**
+   * The main session's change of a path that a subagent with no change of its own here (deleted
+   * since, or one of "N more"; #333) changed too: a Discard takes out the main session's change
+   * alone, and its message says that the subagent's change is not known (the row stays to review
+   * until Accept).
+   */
+  subagentToo?: true;
 }
 
 /** At most this many reads of subagents' sets a commit starts (#322, review 1 N3). */
@@ -149,6 +161,12 @@ interface TaskSource {
   unknown?: true;
   /** Accept all took it as resolved after its session was deleted (review 1 of #303, M3). */
   cleared?: true;
+  /**
+   * Once its session is deleted: the paths whose part of it a row Accept or Accept all took
+   * (#333), this window's only. Its part never reads `discarded`: the main session's Discard
+   * takes out the main session's change only, so a later write of it may still be in the file.
+   */
+  accepted?: Set<string>;
 }
 
 /**
@@ -162,6 +180,11 @@ interface Others {
   sessions: number;
   files: number;
   accepted?: true;
+  /**
+   * Paths whose part of them a row Accept took (#333, review 1 M1), this window's. On a path the
+   * root lists too, their part reads the root's state, but `discarded` as open (`underRoot`).
+   */
+  taken?: Set<string>;
 }
 
 /** What the root's task takes of its descendants (#303). */
@@ -373,6 +396,21 @@ export interface TaskPlacement {
 }
 
 const NO_PATHS: ReadonlySet<string> = new Set();
+/**
+ * The state of a subagent's part of a row that lives under the root (#333; review 1 of #323, M2): a
+ * deleted subagent's, or that of "N more subagents" (review 1 of #335, M1). It is the root's state
+ * (`root`), but `discarded` reads as `unreviewed`: the root's Discard reverse-applies the root's
+ * change alone, and a write of the subagent after the root's step is in no diff of the root, so it
+ * stays in the file. Nothing tells such a write from one made during a step of the root, which the
+ * root's diff holds (P8; in OpenCode 2.4.x every subagent runs in the background), so both are
+ * over-marked. Only Accept resolves it: the root's `accepted`, or a row Accept or Accept all that
+ * took the part (`taken`: `TaskSource.accepted`, `Others.taken`).
+ */
+function underRoot(root: ReviewState, taken: boolean): ReviewState {
+  if (taken) return 'accepted';
+  return root === 'discarded' ? 'unreviewed' : root;
+}
+
 /** The rows a task result shows before its first read gives any. */
 const NOT_READ: { state: ViewTaskResult['state']; files: ViewChange[] } = {
   state: 'loading',
@@ -1192,6 +1230,75 @@ export class TaskResults implements TaskLookup {
     return all;
   }
 
+  /** The task's sources whose sessions are deleted, as this window saw them (their paths are known). */
+  private goneSources(rootID: string, task: TaskRecord): TaskSource[] {
+    return this.sourcesOf(rootID, task).filter(
+      (source) => source.paths.size > 0 && !this.deps.store.session(source.sessionID),
+    );
+  }
+
+  /**
+   * The paths of the task that a subagent's part under the root has, not taken by an Accept of its
+   * own (#333): of a subagent deleted since, and of "N more subagents" (review 1 of #335, M1); per
+   * path, also after Accept all (review 2, M1); this window's. Such a part is open while the
+   * root's state of the path is not `accepted` (`underRoot`).
+   */
+  private openParts(rootID: string, task: TaskRecord): Set<string> {
+    const parts = new Set<string>();
+    for (const source of this.goneSources(rootID, task)) {
+      for (const path of source.paths) if (source.accepted?.has(path) !== true) parts.add(path);
+    }
+    const others = this.liveOf(rootID, task)?.others;
+    if (others) {
+      for (const path of others.paths) if (others.taken?.has(path) !== true) parts.add(path);
+    }
+    return parts;
+  }
+
+  /**
+   * The row Accept of a task row (#333): the parts of subagents with no change of their own here
+   * that changed the path, of each one deleted since and of "N more subagents" (review 1 of #335,
+   * M1), count as accepted (this window's; after a reload a deleted one counts as one file until
+   * Accept all). Of a task a revert took back, only on a path the root's own change lacks (#322,
+   * review 1 M2: the revert restored a file the root changed, the subagent's later write with it).
+   */
+  acceptParts(rootID: string, key: string, path: string): void {
+    const task = this.taskOf(rootID, key);
+    if (!task) return;
+    if (this.back(rootID, task) && !this.subagentUnlisted(rootID, task, true).has(path)) return;
+    this.markParts(rootID, task, (one) => one === path);
+  }
+
+  /**
+   * Takes the parts under the root on the paths `take` names as accepted (#333): of the task's
+   * subagents deleted since, and of "N more subagents"; and shows it. None of a task a commit took
+   * back: their counts went with the commit.
+   */
+  private markParts(rootID: string, task: TaskRecord, take: (path: string) => boolean): void {
+    if (task.dropped === true) return;
+    let any = false;
+    for (const source of this.goneSources(rootID, task)) {
+      for (const path of source.paths) {
+        if (!take(path) || source.accepted?.has(path) === true) continue;
+        source.accepted ??= new Set();
+        source.accepted.add(path);
+        any = true;
+      }
+    }
+    const others = this.liveOf(rootID, task)?.others;
+    if (others) {
+      for (const path of others.paths) {
+        if (!take(path) || others.taken?.has(path) === true) continue;
+        others.taken ??= new Set();
+        others.taken.add(path);
+        any = true;
+      }
+    }
+    if (!any) return;
+    this.refresh(rootID);
+    this.emit(rootID, rangeKey(task.from, task.to));
+  }
+
   /**
    * The paths of the root's own change of the task (#322, review 1 M2): its set as the cache holds
    * it and this window's paths no diff lists; none once a commit took its turns. Undefined while the
@@ -1317,7 +1424,11 @@ export class TaskResults implements TaskLookup {
       const unlisted = !options.listedOnly && this.unlisted(rootID, key).has(path);
       const root = await this.deps.review.listed(rootID, key);
       if (unlisted || root?.some((change) => change.path === path) === true) {
-        refs.push({ session: rootID, turn: key, path });
+        const ref: RowRef = { session: rootID, turn: key, path };
+        // #333: a subagent with no change of its own here (deleted since, or one of "N more")
+        // changed it too, and it is not accepted yet: a Discard leaves its change.
+        if (this.openParts(rootID, task).has(path)) ref.subagentToo = true;
+        refs.push(ref);
       }
     }
     for (const source of this.sourcesOf(rootID, task)) {
@@ -1845,6 +1956,19 @@ export class TaskResults implements TaskLookup {
     const mine = live !== undefined && live.to === task.to ? live : undefined;
     const rootOwn = mine?.unlisted;
     const others = mine?.others;
+    /** The part of "N more subagents" of a path, under the root (#333, review 1 of #335, M1). */
+    const otherState = (root: ReviewState, path: string): ReviewState =>
+      others === undefined ? root : underRoot(root, others.taken?.has(path) === true);
+    // A path the root lists that "N more subagents" changed too names them, with their part: the
+    // root's Discard leaves it open (#333, review 1 of #335, M1). Of a reverted task it stays one
+    // state with the root's reverted change (#322, review 1 M2).
+    if (others && !back) {
+      for (const [path, row] of rows) {
+        if (!others.paths.has(path)) continue;
+        row.sources.push({ more: others.sessions });
+        row.states.push(otherState(row.file.state, path));
+      }
+    }
     for (const row of result.unlisted ?? []) {
       const own = rootOwn === undefined || rootOwn.has(row.path);
       const other = others?.paths.has(row.path) === true;
@@ -1856,7 +1980,7 @@ export class TaskResults implements TaskLookup {
         sources: rowSources,
         own: own ? [row.state] : [],
         // #322 (review 1 M2): of a reverted task, a state the root's own change shares is not apart.
-        states: other && !(back && own) ? [row.state] : [],
+        states: other && !(back && own) ? [otherState(row.state, row.path)] : [],
         again: false,
       });
     }
@@ -1887,7 +2011,9 @@ export class TaskResults implements TaskLookup {
         // Open file only; `unlisted` of the root has them).
         head.deleted = true;
         mark.deleted = true;
-        const state = rootState;
+        // #333: the root's state, but its Discard leaves this part open (`underRoot`).
+        const state = (path: string) =>
+          underRoot(rootState(path), source.accepted?.has(path) === true);
         for (const path of source.paths) {
           files.add(path);
           const row = rows.get(path) ?? unlisted.get(path);
@@ -1973,14 +2099,21 @@ export class TaskResults implements TaskLookup {
     for (const path of pastRows) {
       const row = rows.get(path) ?? unlisted.get(path);
       // #322: of a reverted task, the root's count is not shown: a subagent's open change counts.
-      if (
-        row &&
+      const rowOpen =
+        row !== undefined &&
         counts(row) &&
         stateOf(row) === 'unreviewed' &&
-        (back || rootState(path) !== 'unreviewed')
-      ) {
-        pastOpen++;
-      }
+        (back || rootState(path) !== 'unreviewed');
+      // #333 (review 1 of #335, M1; review 2, N1): "N more subagents" on a path past the rows, whose
+      // part the root's Discard left open (the root counts it no more); also where a live source's
+      // row has the path, which names only that source.
+      const root = rootState(path);
+      const otherOpen =
+        !back &&
+        others?.paths.has(path) === true &&
+        root !== 'unreviewed' &&
+        otherState(root, path) === 'unreviewed';
+      if (rowOpen || otherOpen) pastOpen++;
       rows.delete(path);
       unlisted.delete(path);
     }
@@ -2125,8 +2258,21 @@ export class TaskResults implements TaskLookup {
     const skipped = [...marked];
     const accepted = refs.filter((ref) => !marked.has(ref.path));
     const paths = new Set(accepted.map((ref) => ref.path));
+    // #333: the parts of subagents with no change of their own here (deleted since, or one of "N
+    // more"), also where the root's Discard left them open; not on a path skipped as changed again,
+    // and of a reverted task only on paths the root's own change lacks (as `acceptParts`). Each
+    // path apart: a part left open stays so after a later Discard (review 2 of #335, M1).
+    if (task) {
+      const shown = back ? this.subagentUnlisted(sessionID, task, true) : undefined;
+      this.markParts(
+        sessionID,
+        task,
+        (path) => !marked.has(path) && (shown === undefined || shown.has(path)),
+      );
+    }
     // What has no row (descendants that are no source, deleted subagents not all known; review 1
-    // of #303, M2 and M3) is taken as accepted: its record drops it.
+    // of #303, M2 and M3) is taken as accepted: its record drops it. "N more"'s part of a path
+    // counts by `taken` (above), not by this.
     if (task) this.acceptPastRows(sessionID, task, sources);
     if (paths.size === 0 && skipped.length === 0) return;
     this.deps.log.debug(
@@ -2159,6 +2305,30 @@ export class TaskResults implements TaskLookup {
   }
 
   /**
+   * Discard all with nothing left to take out but `count` files whose main session's change is
+   * discarded already while a subagent's part under the root is open (#333, review 1 of #335, M2).
+   */
+  private discardedAlready(count: number): string {
+    const { t } = this.deps;
+    const language = this.deps.language ?? 'en';
+    const shown = exact(count, language);
+    return plural(
+      count,
+      {
+        one: t(
+          'The main session’s change to {0} file of this task is discarded already, but a subagent’s change to it is still to review: accept it.',
+          shown,
+        ),
+        other: t(
+          'The main session’s changes to {0} files of this task are discarded already, but a subagent’s change to each of them is still to review: accept them.',
+          shown,
+        ),
+      },
+      language,
+    );
+  }
+
+  /**
    * Discard all: a modal names the count first (decision 7 of #16): the files it tries, and those
    * Revert must restore (binary, no content before), which it does not try (review 1, M3); then the
    * tried ones in one burst, where those that conflict or have unsaved changes are skipped, not
@@ -2179,13 +2349,21 @@ export class TaskResults implements TaskLookup {
     // #303: the subagents' changes too, each in its own session; a path counts once. #322: the
     // root's own are taken back by a revert.
     const all: { change: Change; ref: RowRef }[] = [];
+    let discardedBefore = 0;
     if (!back) {
       const list = await this.deps.review.wholeChanges(sessionID, key);
       if (!list) return;
       const state = this.deps.review.statesOf(sessionID, key);
+      // #333: a path a subagent with no change of its own here changed too keeps that change; the
+      // message says so. One the root discarded already is left; a message names those still open.
+      const parts = task ? this.openParts(sessionID, task) : new Set<string>();
       for (const change of list) {
         if (state(change.path) !== 'discarded') {
-          all.push({ change, ref: { turn: key, path: change.path } });
+          const ref: RowRef = { turn: key, path: change.path };
+          if (parts.has(change.path)) ref.subagentToo = true;
+          all.push({ change, ref });
+        } else if (parts.has(change.path)) {
+          discardedBefore++;
         }
       }
     }
@@ -2213,7 +2391,12 @@ export class TaskResults implements TaskLookup {
     const skipped = [...skippedSet];
     const triedRefs = all.filter((one) => !skippedSet.has(one.ref.path)).map((one) => one.ref);
     const tried = [...new Set(triedRefs.map((ref) => ref.path))];
-    if (open.length === 0) return;
+    if (open.length === 0) {
+      // #333 (review 1 of #335, M2): no silent no-op where the root's change is out already but a
+      // subagent's part of the file is open: only Accept resolves it.
+      if (discardedBefore > 0) this.deps.info?.(this.discardedAlready(discardedBefore));
+      return;
+    }
     if (tried.length === 0) {
       this.deps.info?.(
         t('No file of this task can be discarded on its own. Use Revert to before this message.'),
@@ -2419,10 +2602,16 @@ export class TaskResults implements TaskLookup {
       for (const change of changes.changes) if (state(change.path) === 'unreviewed') return false;
       for (const path of this.unlisted(sessionID, key))
         if (state(path) === 'unreviewed') return false;
+      // #333: a part under the root (a deleted subagent's, "N more subagents"), which the root's
+      // Discard leaves open (`underRoot`).
+      for (const path of this.openParts(sessionID, task))
+        if (state(path) !== 'accepted') return false;
     } else if (!dropped) {
       const state = this.deps.review.statesOf(sessionID, key, review);
-      for (const path of this.subagentUnlisted(sessionID, task, false))
-        if (state(path) === 'unreviewed') return false;
+      const shown = this.subagentUnlisted(sessionID, task, false);
+      for (const path of shown) if (state(path) === 'unreviewed') return false;
+      for (const path of this.openParts(sessionID, task))
+        if (shown.has(path) && state(path) !== 'accepted') return false;
     }
     // #303: every subagent's set too, from the cache and its own states (a deleted one's paths are
     // the root's unlisted ones above).

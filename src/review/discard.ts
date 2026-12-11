@@ -46,6 +46,7 @@
 import { isBinary, isConfinedPath, parsePatch, reverseApply, sides } from './patch';
 import type { FilePatch } from './patch';
 import { plural } from '../plural';
+import { exact } from '../webview/format';
 import type { WorkspaceFile } from './files';
 import { isBefore } from '../store/state';
 import { splitRange } from '../chat/protocol';
@@ -208,6 +209,12 @@ export interface ChangeRef {
    * is, no restore is offered.
    */
   reverted?: true;
+  /**
+   * A subagent with no change of its own here (deleted since, or one of "N more") changed the path
+   * too (#333): nothing takes its change out, so the message says that it is not known and that
+   * the file stays to review until it is accepted.
+   */
+  subagentToo?: true;
 }
 
 /**
@@ -752,6 +759,9 @@ export class ReviewActions {
     const done: Discarded[] = [];
     const problems: string[] = [];
     const left: string[] = [...(batch?.skipped ?? [])];
+    // #333: paths a subagent with no change of its own here (deleted since, or one of "N more")
+    // changed too; the message names what stays of them.
+    const kept = new Set(changes.filter((one) => one.subagentToo === true).map((one) => one.path));
     try {
       await this.discardAll(
         sessionID,
@@ -762,13 +772,35 @@ export class ReviewActions {
       );
     } finally {
       try {
-        if (batch) await this.finishBatch(sessionID, done, left);
-        else if (done.length > 0) await this.finish(sessionID, done);
+        if (batch) await this.finishBatch(sessionID, done, left, kept);
+        else if (done.length > 0) await this.finish(sessionID, done, undefined, kept);
+        else if (problems.length === 0) this.discardedAlready(sessionID, changes);
       } finally {
         this.warnAll(problems);
         this.running.delete(sessionID);
       }
     }
+  }
+
+  /**
+   * A row Discard that took nothing out, of a file whose main session's change is discarded already
+   * while a subagent's part of it under the main session is open (#333, review 1 of #335, M2): says
+   * so, instead of doing nothing without a word. Only Accept resolves that part.
+   */
+  private discardedAlready(sessionID: string, changes: readonly ChangeRef[]): void {
+    const { source, ui, t } = this.deps;
+    const found = changes.find(
+      (one) =>
+        one.subagentToo === true &&
+        source.stateOf(ownerOf(sessionID, one), one.turn, one.path) === 'discarded',
+    );
+    if (!found) return;
+    void ui.info(
+      t(
+        'The main session’s change to {0} is discarded already, but a subagent’s change to it is still to review: accept it.',
+        nameOf(found.path),
+      ),
+    );
   }
 
   /** The root of the session's tree (#303): a subagent's discard is one state with its root's. */
@@ -1364,12 +1396,13 @@ export class ReviewActions {
     sessionID: string,
     done: readonly Discarded[],
     left: readonly string[],
+    kept: ReadonlySet<string>,
   ): Promise<void> {
     // Each path once (#303: a task row has a change per source); one not taken by every source
     // stays "not discarded".
     const unique = [...new Set(left)];
     if (done.length > 0) {
-      await this.finish(sessionID, done, unique);
+      await this.finish(sessionID, done, unique, kept);
       return;
     }
     void this.deps.ui.info(this.batchMessage(0, unique, false));
@@ -1408,6 +1441,11 @@ export class ReviewActions {
     done: readonly Discarded[],
     /** Discard all (#235): the paths left; its message says how many. */
     left?: readonly string[],
+    /**
+     * Paths a subagent with no change of its own here (deleted since, or one of "N more") changed
+     * too (#333): the message says what stays of them.
+     */
+    kept: ReadonlySet<string> = new Set(),
   ): Promise<void> {
     const { ui, log } = this.deps;
     const t = this.deps.t;
@@ -1444,7 +1482,7 @@ export class ReviewActions {
     }
     const undoable = done.some((each) => each.undo !== undefined);
     const first = own[0];
-    const message = left
+    const said = left
       ? this.batchMessage(own.length, left, undoable)
       : own.length === 1 && first
         ? first.step?.kind === 'edit' && undoable
@@ -1468,6 +1506,11 @@ export class ReviewActions {
                 },
             language,
           );
+    const note = this.keptNote(
+      own.filter((each) => kept.has(each.path)),
+      !left && own.length === 1,
+    );
+    const message = note === undefined ? said : `${said} ${note}`;
     if (!undoable) {
       void ui.info(message);
       return;
@@ -1478,6 +1521,40 @@ export class ReviewActions {
     void Promise.resolve(ui.info(message, undo)).then(async (chosen) => {
       if (chosen === undo) await this.undo(sessionID, done, signature);
     });
+  }
+
+  /**
+   * What a discard left of subagents whose part of a file lives under the main session (#333: one
+   * deleted since, or one of "N more subagents"): their changes to these files are not known, so
+   * their rows stay to review until Accept. `single`: the message names one file. Undefined if
+   * none. The sentence counts files, whatever the number of subagents (review 1 of #335, N2).
+   */
+  private keptNote(kept: readonly Discarded[], single: boolean): string | undefined {
+    const t = this.deps.t;
+    const [one] = kept;
+    if (!one) return undefined;
+    if (single) {
+      return t(
+        'A subagent changed {0} too, and its change is not known: the row stays to review until you accept it.',
+        nameOf(one.path),
+      );
+    }
+    const language = this.deps.language ?? 'en';
+    const count = exact(kept.length, language);
+    return plural(
+      kept.length,
+      {
+        one: t(
+          '{0} of these files was also changed by a subagent whose change is not known: its row stays to review until you accept it.',
+          count,
+        ),
+        other: t(
+          '{0} of these files were also changed by a subagent whose change is not known: their rows stay to review until you accept them.',
+          count,
+        ),
+      },
+      language,
+    );
   }
 
   /**

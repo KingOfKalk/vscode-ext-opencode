@@ -400,6 +400,18 @@ export interface ChatEditorDeps {
   tasks?: TaskResultSource;
 }
 
+/**
+ * A change a row's Accept or Discard takes (#303): `session` a subagent's; `reverted` (#322) and
+ * `subagentToo` (#333) as the task results name them (`RowRef`).
+ */
+export interface RowChange {
+  session?: string;
+  turn: string;
+  path: string;
+  reverted?: true;
+  subagentToo?: true;
+}
+
 /** What the chat editors need of the task results (`TaskResults` has all of it; #235). */
 export interface TaskResultSource {
   placements(
@@ -428,16 +440,22 @@ export interface TaskResultSource {
    * The changes behind a task row (#303): each source of the task (the root, its subagents) whose
    * set has the path; `listedOnly`: only those a diff lists. Undefined: the row's own change (no such
    * task); empty: nothing to act on (#322: a task a revert took back never takes the root's own).
-   * `reverted` (#322): a Discard that conflicts writes nothing.
+   * `reverted` (#322): a Discard that conflicts writes nothing. `subagentToo` (#333): a subagent
+   * with no change of its own here (deleted since, or one of "N more") changed the path too; a
+   * Discard leaves its change, and its message says so.
    */
   rowRefs?(
     rootID: string,
     key: string,
     path: string,
     options?: { listedOnly?: boolean },
-  ): Promise<
-    readonly { session?: string; turn: string; path: string; reverted?: true }[] | undefined
-  >;
+  ): Promise<readonly RowChange[] | undefined>;
+  /**
+   * The row Accept of a task row (#333): the parts of subagents with no change of their own here
+   * (deleted since, or one of "N more") that changed the path count as accepted, also where the
+   * main session's Discard left them open.
+   */
+  acceptParts?(rootID: string, key: string, path: string): void;
   /**
    * Whether the turn of the subagent session lies in a source of a task its root's revert took back
    * (#322, review 2 R2-M1): its own row's Discard then offers no restore.
@@ -463,14 +481,8 @@ export interface TaskResultSource {
 /** What the chat editors need for Accept and Discard (`ReviewActions` has both; #233). */
 export interface ChangeReview {
   /** `session` (#303): a subagent's change of a task row, in its own session. */
-  accept(
-    sessionID: string,
-    changes: readonly { session?: string; turn: string; path: string; reverted?: true }[],
-  ): Promise<void>;
-  discard(
-    sessionID: string,
-    changes: readonly { session?: string; turn: string; path: string; reverted?: true }[],
-  ): Promise<void>;
+  accept(sessionID: string, changes: readonly RowChange[]): Promise<void>;
+  discard(sessionID: string, changes: readonly RowChange[]): Promise<void>;
 }
 
 /** What the chat editors need for Open diff and Open all (`DiffOpener` has both; #232). */
@@ -2224,7 +2236,7 @@ export class ChatEditors implements vscode.Disposable {
   private async refsOf(
     change: { sessionID: string; turn: string; path: string; task?: true },
     listedOnly: boolean,
-  ): Promise<{ session?: string; turn: string; path: string; reverted?: true }[]> {
+  ): Promise<RowChange[]> {
     const { tasks } = this.deps;
     // #322 (review 2 R2-M1): a subagent's own change inside a source of a task its root's revert took
     // back: a Discard that conflicts writes nothing (no restore of the root's reverted change).
@@ -2237,12 +2249,15 @@ export class ChatEditors implements vscode.Disposable {
     const found = await tasks.rowRefs(change.sessionID, change.turn, change.path, { listedOnly });
     // #322 (review 1 M1): empty is nothing to act on (a task a revert took back), not the row's own.
     if (found === undefined) return own;
-    return found.map(({ session, turn, path, reverted }) => {
-      const ref: { session?: string; turn: string; path: string; reverted?: true } =
+    return found.map(({ session, turn, path, reverted, subagentToo }) => {
+      const ref: RowChange =
         session === undefined || session === change.sessionID
           ? { turn, path }
           : { session, turn, path };
       if (reverted === true) ref.reverted = true;
+      // #333: a subagent with no change of its own here (deleted since, or one of "N more") changed
+      // it too; a Discard's message says its change stays.
+      if (subagentToo === true) ref.subagentToo = true;
       return ref;
     });
   }
@@ -2315,7 +2330,13 @@ export class ChatEditors implements vscode.Disposable {
       if (answer === 'cancel') return;
     }
     // A task row (#303): every source's change; Discard only what a diff lists.
-    await reviewActions[action](change.sessionID, await this.refsOf(change, action === 'discard'));
+    const refs = await this.refsOf(change, action === 'discard');
+    // #333: a part of a subagent with no change of its own here (deleted since, or one of "N more")
+    // has no change to write; the summary takes it as accepted.
+    if (action === 'accept' && change.task === true) {
+      tasks?.acceptParts?.(change.sessionID, change.turn, change.path);
+    }
+    await reviewActions[action](change.sessionID, refs);
   }
 
   /**
