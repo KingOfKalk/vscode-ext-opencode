@@ -43,7 +43,14 @@
 //   subagents' changes: the record keeps only its sources, which stay open until each is resolved
 //   (in the subagent's own chat), and counts what no chat can resolve in `moreSubagents` and
 //   `moreFiles` (#331). A write of the same task that does not name it keeps it; any
-//   other value is kept as it came and reads as a task whose root turns count (over-mark).
+//   other value is kept as it came and reads as a task whose root turns count (over-mark). Its
+//   list names at most `MAX_DROPPED_SOURCES` (#337, N6), those past `MAX_TASK_SUBAGENTS` with
+//   `again: true` instead of a list (over-mark), which bounds its size.
+//   `carriedSubagents` and `carriedFiles` (#337): what the commits of earlier tasks of the session
+//   left counted, which the end of this task took over from their records, so that its Accept all
+//   clears them. They count as `moreSubagents` and `moreFiles` do, but apart from them: windows
+//   that see the same task end join each pair with the larger value, and one window's take-over
+//   must not hide behind another window's larger count of its own descendants.
 // - Task-level states (#293): `ranges: {[from + \u0001 + to]: {at, files}}`, the shape of a turn, for a
 //   write on a task's row (Accept, Discard, Accept all): its paths, in the same write as the
 //   states of the turns that list them. A task-level state decides the task's row for the whole
@@ -87,6 +94,20 @@ export const MAX_AGAIN_CHARS = 2_048;
  * rows of those, and the paths of any other as rows no diff lists (Accept and Open file only).
  */
 export const MAX_TASK_SUBAGENTS = 50;
+
+/**
+ * A task a commit took back (`dropped`, #331) names at most this many sources (#337, review 1 of
+ * #336, N6): its own and the descendants past `MAX_TASK_SUBAGENTS` the commit made sources, so that
+ * a reload and another window still know them (`knows`, and no restore from a Discard in their own
+ * chats). Those past `MAX_TASK_SUBAGENTS` are written with `again: true` instead of a list
+ * (`boundAgain`), so each adds its three IDs and about 50 bytes (about 140 bytes with OpenCode's
+ * IDs): at most about 7 KB per record, 700 KB for `MAX_REVIEW_TASKS` records.
+ */
+export const MAX_DROPPED_SOURCES = 2 * MAX_TASK_SUBAGENTS;
+
+/** How many sources a task record names: more of a `dropped` one (#337, N6). */
+const sourceCap = (dropped: boolean): number =>
+  dropped ? MAX_DROPPED_SOURCES : MAX_TASK_SUBAGENTS;
 
 /** A subagent session a task took turns of (#303): its first and last user turn in the task. */
 export interface StoredSource {
@@ -158,7 +179,10 @@ export interface StoredTask {
    * written back as it came until a write sets `again`.
    */
   otherAgain?: unknown;
-  /** The subagent sessions whose turns the task took (#303), at most `MAX_TASK_SUBAGENTS`. */
+  /**
+   * The subagent sessions whose turns the task took (#303), at most `MAX_TASK_SUBAGENTS`
+   * (`MAX_DROPPED_SOURCES` of a `dropped` one, #337).
+   */
   subagents?: readonly StoredSource[];
   /** A `subagents` this version cannot read whole (#303), written back as it came. */
   otherSubagents?: unknown;
@@ -174,6 +198,13 @@ export interface StoredTask {
    * write of the same task.
    */
   dropped?: true;
+  /**
+   * What the commits of earlier tasks of the session left counted (`moreSubagents`, `moreFiles`
+   * of their `dropped` records), taken over by this task's end (#337): open as those are, until
+   * Accept all writes them as 0.
+   */
+  carriedSubagents?: number;
+  carriedFiles?: number;
   /** The record's other keys (a later version's), written back as they came. */
   rest?: Json;
 }
@@ -182,9 +213,16 @@ export interface StoredTask {
  * A record to write: the whole of it (`rest` is kept from the one there), or null to remove it.
  * `mergeAgain`: a task end (#295): its `again` is joined with that of the record of the same
  * `from` and `to` instead of replacing it, so windows that each know part of it keep all of it.
+ * (A `done` write of a task this window found resolved joins so too.) `taskEnd`: the write of a
+ * task end itself (`TaskResults.record`; review 2 of #342, M1), never stored: its `done` is no
+ * `done` over counts of the same task, and its counts end a `done` (B1, P1).
  */
 export type TaskPatch =
-  (Omit<StoredTask, 'rest' | 'otherAgain' | 'otherSubagents'> & { mergeAgain?: true }) | null;
+  | (Omit<StoredTask, 'rest' | 'otherAgain' | 'otherSubagents'> & {
+      mergeAgain?: true;
+      taskEnd?: true;
+    })
+  | null;
 
 const isStored = (value: unknown): value is StoredState =>
   value === 'accepted' || value === 'discarded';
@@ -300,7 +338,7 @@ function readTasks(raw: Json, review: StoredReview): void {
       stored.otherAgain = again;
     }
     if (task.subagents !== undefined) {
-      const sources = sourcesOf(task.subagents);
+      const sources = sourcesOf(task.subagents, sourceCap(task.dropped === true));
       if (sources.length > 0) stored.subagents = sources;
       if (!isSourceList(task.subagents, sources)) stored.otherSubagents = task.subagents;
     }
@@ -309,6 +347,11 @@ function readTasks(raw: Json, review: StoredReview): void {
     if (moreSubagents !== undefined) stored.moreSubagents = moreSubagents;
     const moreFiles = countOf(task.moreFiles);
     if (moreFiles !== undefined) stored.moreFiles = moreFiles;
+    // #337: the same for what this task took over from earlier tasks' commits.
+    const carriedSubagents = countOf(task.carriedSubagents);
+    if (carriedSubagents !== undefined) stored.carriedSubagents = carriedSubagents;
+    const carriedFiles = countOf(task.carriedFiles);
+    if (carriedFiles !== undefined) stored.carriedFiles = carriedFiles;
     // #322: only `true` is read; another value stays in `rest` (its root turns count: over-mark).
     if (task.dropped === true) stored.dropped = true;
     const rest = restOf(task, [
@@ -319,6 +362,8 @@ function readTasks(raw: Json, review: StoredReview): void {
       'subagents',
       'moreSubagents',
       'moreFiles',
+      'carriedSubagents',
+      'carriedFiles',
       ...(task.dropped === true ? ['dropped'] : []),
     ]);
     if (rest) stored.rest = rest;
@@ -337,14 +382,15 @@ function countOf(raw: unknown): number | undefined {
 
 /**
  * The subagent sources of a task record (#303) as far as they have the shape: an array of
- * `{session, from, to?, again?}` with keys, each session once, at most `MAX_TASK_SUBAGENTS`.
+ * `{session, from, to?, again?}` with keys, each session once, at most `cap` (`MAX_TASK_SUBAGENTS`;
+ * `MAX_DROPPED_SOURCES` of a `dropped` task, #337).
  */
-function sourcesOf(raw: unknown): StoredSource[] {
+function sourcesOf(raw: unknown, cap: number): StoredSource[] {
   if (!Array.isArray(raw)) return [];
   const sources: StoredSource[] = [];
   const seen = new Set<string>();
   for (const entry of raw as unknown[]) {
-    if (sources.length >= MAX_TASK_SUBAGENTS) break;
+    if (sources.length >= cap) break;
     if (!isRecord(entry)) continue;
     const { session, from, to, again } = entry;
     if (typeof session !== 'string' || !isKey(session) || seen.has(session)) continue;
@@ -397,12 +443,14 @@ function withoutDropped(
 }
 
 /**
- * The subagent sources of two writes of one task (#303): each session once, at most
- * `MAX_TASK_SUBAGENTS`; the same source twice joins its `again`.
+ * The subagent sources of two writes of one task (#303): each session once, at most `cap`
+ * (`MAX_TASK_SUBAGENTS`; `MAX_DROPPED_SOURCES` of a `dropped` task, #337); the same source twice
+ * joins its `again`. Those past `MAX_TASK_SUBAGENTS` keep `again` only as `true` (`boundAgain`).
  */
 export function joinSources(
   a: readonly StoredSource[] | undefined,
   b: readonly StoredSource[] | undefined,
+  cap = MAX_TASK_SUBAGENTS,
 ): StoredSource[] | undefined {
   const joined = new Map<string, StoredSource>();
   for (const source of [...(a ?? []), ...(b ?? [])]) {
@@ -410,7 +458,7 @@ export function joinSources(
     if (source.to !== undefined && !isKey(source.to)) continue;
     const was = joined.get(source.session);
     if (!was) {
-      if (joined.size >= MAX_TASK_SUBAGENTS) continue;
+      if (joined.size >= cap) continue;
       const one: StoredSource = { session: source.session, from: source.from };
       if (source.to !== undefined) one.to = source.to;
       const again = joinAgain(source.again, undefined);
@@ -432,7 +480,20 @@ export function joinSources(
     const again = joinAgain(was.again, source.again);
     if (again !== undefined) joined.set(source.session, { ...was, again });
   }
-  return joined.size === 0 ? undefined : [...joined.values()];
+  return joined.size === 0 ? undefined : boundAgain([...joined.values()]);
+}
+
+/**
+ * The size bound of a `dropped` record's list (#337, N6): a source past `MAX_TASK_SUBAGENTS` keeps
+ * an `again` list as `true` (every path of it counts as changed again: over-mark), so the 50 more
+ * a `dropped` record names add their IDs only.
+ */
+function boundAgain(sources: StoredSource[]): StoredSource[] {
+  return sources.map((source, index) =>
+    index >= MAX_TASK_SUBAGENTS && Array.isArray(source.again)
+      ? { ...source, again: true }
+      : source,
+  );
 }
 
 /** Two lists of subagent sources say the same (#303). */
@@ -503,6 +564,9 @@ export function joinAgain(
 
 type Patch = Exclude<TaskPatch, null>;
 
+/** The counts of a task record (review 1 of #303, M2; #337): each joins and keeps alike. */
+const COUNTS = ['moreSubagents', 'moreFiles', 'carriedSubagents', 'carriedFiles'] as const;
+
 /**
  * Two patches of one task in one burst (#295, M1): the later one wins, but its `done` joins the
  * earlier one's, and its `again` joins the earlier one's when it is a task end (`mergeAgain`) or
@@ -510,9 +574,12 @@ type Patch = Exclude<TaskPatch, null>;
  */
 function combinePatches(earlier: Patch, later: Patch): Patch {
   if (earlier.to !== later.to) return later;
-  const { again, mergeAgain, subagents, ...rest } = later;
+  const { again, mergeAgain, subagents, taskEnd, ...rest } = later;
   const out: Patch = rest;
   if (earlier.done === true) out.done = true;
+  // A task end and a later write of the same burst: a task end, unless that write is a `done` of
+  // this window, which found the task resolved (review 2 of #342, M1).
+  if (taskEnd === true || (earlier.taskEnd === true && later.done !== true)) out.taskEnd = true;
   // #322: a task whose root turns a commit took back stays so.
   if (earlier.dropped === true) out.dropped = true;
   // #303: the subagent sources of a task end stay with a later write of the same burst.
@@ -520,11 +587,11 @@ function combinePatches(earlier: Patch, later: Patch): Patch {
     subagents === undefined
       ? earlier.subagents
       : mergeAgain === true
-        ? joinSources(earlier.subagents, subagents)
+        ? joinSources(earlier.subagents, subagents, sourceCap(out.dropped === true))
         : subagents;
   if (sources !== undefined) out.subagents = sources;
   // Review 1 of #303, M2: the counts of the later write, else the earlier one's; a task end joins.
-  for (const key of ['moreSubagents', 'moreFiles'] as const) {
+  for (const key of COUNTS) {
     const value =
       later[key] === undefined
         ? earlier[key]
@@ -624,6 +691,12 @@ const taskJson = (task: StoredTask): Json => {
     json.moreSubagents = task.moreSubagents;
   }
   if (task.moreFiles !== undefined && task.moreFiles > 0) json.moreFiles = task.moreFiles;
+  if (task.carriedSubagents !== undefined && task.carriedSubagents > 0) {
+    json.carriedSubagents = task.carriedSubagents;
+  }
+  if (task.carriedFiles !== undefined && task.carriedFiles > 0) {
+    json.carriedFiles = task.carriedFiles;
+  }
   if (task.dropped === true) json.dropped = true;
   return json;
 };
@@ -651,9 +724,20 @@ function patchedTasks(
     }
     const task: StoredTask = { at: patch.at };
     if (patch.to !== undefined) task.to = patch.to;
-    // The same task recorded again (another window) stays done (review 1, M1).
-    if (patch.done || (was?.done === true && was.to === patch.to)) task.done = true;
     const sameTask = was !== undefined && was.to === patch.to;
+    // The same task recorded again (another window) stays done (review 1, M1). But a task end
+    // (`taskEnd`) that found nothing to review is no `done` over counts another window's task end
+    // wrote, and a `done` written first is none once a task end of the same task counts something
+    // (#337, review 1 of #342, B1; review 2, P1: what it took over from a commit, or descendants
+    // the window that wrote `done` did not see): that view was narrower (over-mark, never
+    // under-mark). A `done` write of a window that found the task resolved (`finish`, Accept all)
+    // is no task end (review 2 of #342, M1).
+    const taskEnd = patch.taskEnd === true;
+    const counted = (one: Patch | StoredTask) => COUNTS.some((key) => (one[key] ?? 0) > 0);
+    const keepsDone = was?.done === true && sameTask && !(taskEnd && counted(patch));
+    if ((patch.done && !(taskEnd && sameTask && !was.done && counted(was))) || keepsDone) {
+      task.done = true;
+    }
     // #322: once a commit took its root turns back, every write of the same task keeps it so.
     if (patch.dropped === true || (sameTask && was.dropped === true)) task.dropped = true;
     // #286: a list past the caps is written as `true` (every listed path counts), below them
@@ -684,9 +768,10 @@ function patchedTasks(
     // a write that names none keeps the record's (also a raw list this version cannot read).
     if (patch.subagents !== undefined) {
       const merge = patch.mergeAgain === true && sameTask;
+      const cap = sourceCap(task.dropped === true);
       const sources = merge
-        ? joinSources(was.subagents, patch.subagents)
-        : joinSources(patch.subagents, undefined);
+        ? joinSources(was.subagents, patch.subagents, cap)
+        : joinSources(patch.subagents, undefined, cap);
       if (sources !== undefined) task.subagents = sources;
       // A task end keeps a raw list of a later version (review 1 of #303, N5); `taskJson` adds to
       // it the sources it does not name.
@@ -703,7 +788,7 @@ function patchedTasks(
     }
     // Review 1 of #303, M2: a write that names a count sets it (a task end joins, 0 removes it); one
     // that names none keeps the record's.
-    for (const key of ['moreSubagents', 'moreFiles'] as const) {
+    for (const key of COUNTS) {
       const named = patch[key];
       const kept = sameTask ? was[key] : undefined;
       const value =
@@ -722,6 +807,8 @@ function patchedTasks(
       sameSources(was.subagents, task.subagents) &&
       was.moreSubagents === task.moreSubagents &&
       was.moreFiles === task.moreFiles &&
+      was.carriedSubagents === task.carriedSubagents &&
+      was.carriedFiles === task.carriedFiles &&
       was.dropped === task.dropped
     )
       continue;
