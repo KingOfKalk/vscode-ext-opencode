@@ -1537,7 +1537,9 @@ describe.each(TARGETS)('OpenCode $version', ({ binary }) => {
     toolTurn(mock, 'T2', [{ name: 'write', args: { path: 'f2.txt', content: 'f2\n' } }]);
     const u2 = await send(instance, stream, id, 'T2');
     // The stream lags behind the API (#41): the new prompt goes out only once the stage is
-    // published, so it meets the staged revert and not a session that is still being staged (#311).
+    // published. The extension does not wait for that; a prompt sent right after the stage's
+    // answer was not shown to be safe (the flake of #311: the request still held T2). This probe
+    // covers the prompt after the stage is published, not the one right after the answer.
     const staging = stream.mark();
     const staged = await instance.api('POST', `/api/session/${id}/revert/stage`, {
       messageID: u2,
