@@ -213,9 +213,16 @@ export interface StoredTask {
  * A record to write: the whole of it (`rest` is kept from the one there), or null to remove it.
  * `mergeAgain`: a task end (#295): its `again` is joined with that of the record of the same
  * `from` and `to` instead of replacing it, so windows that each know part of it keep all of it.
+ * (A `done` write of a task this window found resolved joins so too.) `taskEnd`: the write of a
+ * task end itself (`TaskResults.record`; review 2 of #342, M1), never stored: its `done` is no
+ * `done` over counts of the same task, and its counts end a `done` (B1, P1).
  */
 export type TaskPatch =
-  (Omit<StoredTask, 'rest' | 'otherAgain' | 'otherSubagents'> & { mergeAgain?: true }) | null;
+  | (Omit<StoredTask, 'rest' | 'otherAgain' | 'otherSubagents'> & {
+      mergeAgain?: true;
+      taskEnd?: true;
+    })
+  | null;
 
 const isStored = (value: unknown): value is StoredState =>
   value === 'accepted' || value === 'discarded';
@@ -567,9 +574,12 @@ const COUNTS = ['moreSubagents', 'moreFiles', 'carriedSubagents', 'carriedFiles'
  */
 function combinePatches(earlier: Patch, later: Patch): Patch {
   if (earlier.to !== later.to) return later;
-  const { again, mergeAgain, subagents, ...rest } = later;
+  const { again, mergeAgain, subagents, taskEnd, ...rest } = later;
   const out: Patch = rest;
   if (earlier.done === true) out.done = true;
+  // A task end and a later write of the same burst: a task end, unless that write is a `done` of
+  // this window, which found the task resolved (review 2 of #342, M1).
+  if (taskEnd === true || (earlier.taskEnd === true && later.done !== true)) out.taskEnd = true;
   // #322: a task whose root turns a commit took back stays so.
   if (earlier.dropped === true) out.dropped = true;
   // #303: the subagent sources of a task end stay with a later write of the same burst.
@@ -716,14 +726,15 @@ function patchedTasks(
     if (patch.to !== undefined) task.to = patch.to;
     const sameTask = was !== undefined && was.to === patch.to;
     // The same task recorded again (another window) stays done (review 1, M1). But a task end
-    // (`mergeAgain`) that found nothing to review is no `done` over counts another window's task
-    // end wrote, and a `done` such a task end wrote is none once another window's task end takes
-    // counts over from a commit (#337, review 1 of #342, B1): its view was narrower (over-mark,
-    // never under-mark).
-    const taskEnd = patch.mergeAgain === true;
-    const counted = (one: StoredTask) => COUNTS.some((key) => (one[key] ?? 0) > 0);
-    const carried = (patch.carriedSubagents ?? 0) > 0 || (patch.carriedFiles ?? 0) > 0;
-    const keepsDone = was?.done === true && sameTask && !(taskEnd && carried);
+    // (`taskEnd`) that found nothing to review is no `done` over counts another window's task end
+    // wrote, and a `done` written first is none once a task end of the same task counts something
+    // (#337, review 1 of #342, B1; review 2, P1: what it took over from a commit, or descendants
+    // the window that wrote `done` did not see): that view was narrower (over-mark, never
+    // under-mark). A `done` write of a window that found the task resolved (`finish`, Accept all)
+    // is no task end (review 2 of #342, M1).
+    const taskEnd = patch.taskEnd === true;
+    const counted = (one: Patch | StoredTask) => COUNTS.some((key) => (one[key] ?? 0) > 0);
+    const keepsDone = was?.done === true && sameTask && !(taskEnd && counted(patch));
     if ((patch.done && !(taskEnd && sameTask && !was.done && counted(was))) || keepsDone) {
       task.done = true;
     }

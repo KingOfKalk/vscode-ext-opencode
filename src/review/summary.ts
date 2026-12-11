@@ -274,6 +274,8 @@ interface Carry {
   tasks: {
     task: TaskRecord;
     gone: readonly TaskSource[];
+    /** Listed sources the store lacks whose delete is not sure, counted (review 2 of #342, N-b). */
+    unsure: readonly TaskSource[];
     held: { sessions: number; files: number };
   }[];
 }
@@ -481,10 +483,11 @@ interface LiveTask {
   held?: { sessions: number; files: number };
   /**
    * Of a `dropped` task (review 1 of #342, N7): its record was read back holding what this window
-   * counted, so the record counts from then on, and its removal (another window took the counts
-   * over) ends this window's task too.
+   * counted (kept here), so the record counts from then on, and its removal (another window took
+   * the counts over) ends this window's task too; not a removal past `MAX_REVIEW_TASKS` (review 2,
+   * N-e), after which this count is this window's again.
    */
-  readBack?: true;
+  readBack?: { sessions: number; files: number };
 }
 
 /** What the row Accept of a path that changed again after its task does (#286). */
@@ -646,6 +649,13 @@ export class TaskResults implements TaskLookup {
   private readonly takenOver = new Map<string, { before: string; settled: boolean }>();
   /** Sessions this window saw go (review 1 of #342, N6), at most `MAX_GONE_SEEN`, oldest first. */
   private readonly goneSeen = new Set<string>();
+  /**
+   * The listed sources of tasks a commit took back, by root, task and session (`unsureKey`), that
+   * the store lacks without a sure delete and whose count a task end of this window took over
+   * (review 2 of #342, N-b): `pastRows` counts them no more. At most `MAX_GONE_SEEN`, oldest
+   * first; one forgotten counts again (over-mark) until the next task end takes it over again.
+   */
+  private readonly carriedUnsure = new Set<string>();
   /** `turnsGone` by session and range key, until the session changes (review 2, N-c). */
   private readonly gone = new Map<string, Map<string, boolean>>();
   /** The checks of #332 by root and task (`from`), each for a staged revert's boundary. */
@@ -864,7 +874,8 @@ export class TaskResults implements TaskLookup {
     // Written in both modes. `again` (#286, review 1, I1): what changed again, so that a reload or
     // another window still marks the rows and asks; past `MAX_AGAIN_PATHS` paths, `true`.
     // `mergeAgain` (#295): another window that saw the same task end joins its paths with these.
-    const patch: Exclude<TaskPatch, null> = { at, mergeAgain: true };
+    // `taskEnd` (review 2 of #342, M1): this is the task end itself, not a `done` of a resolved task.
+    const patch: Exclude<TaskPatch, null> = { at, mergeAgain: true, taskEnd: true };
     if (to !== undefined) patch.to = to;
     if (!named) patch.done = true;
     const again = againRecord(task);
@@ -898,6 +909,11 @@ export class TaskResults implements TaskLookup {
       (error: unknown) => {
         // Not taken over: the counts stay where they were (over-mark), for the next task end.
         for (const key of taken) this.takenOver.delete(key);
+        for (const { task: one, unsure } of carry?.tasks ?? []) {
+          for (const source of unsure) {
+            this.carriedUnsure.delete(unsureKey(rootID, one.from, source.sessionID));
+          }
+        }
         this.deps.log.warn(
           `Could not save a task result of session ${rootID}: ${error instanceof Error ? error.message : String(error)}`,
         );
@@ -2151,12 +2167,13 @@ export class TaskResults implements TaskLookup {
           // this window counted, the record counts (another window's take-over may lower it, or
           // remove it).
           if (
+            task.readBack === undefined &&
             (stored.dropped === true || stored.droppedClaim === true) &&
             (task.counted === undefined ||
               ((stored.moreSubagents ?? 0) >= task.counted.sessions &&
                 (stored.moreFiles ?? 0) >= task.counted.files))
           ) {
-            task.readBack = true;
+            task.readBack = task.counted ?? { sessions: 0, files: 0 };
             delete task.counted;
           }
           stored.dropped = true;
@@ -2165,10 +2182,16 @@ export class TaskResults implements TaskLookup {
         continue;
       }
       // Review 1 of #342, N7: a record of a commit this window read back is gone: another window
-      // took its counts over and its sources resolved or went. So does this window's task.
-      if (task.dropped && task.readBack === true) {
-        this.live.get(sessionID)?.delete(task.from);
-        continue;
+      // took its counts over and its sources resolved or went. So does this window's task. Unless
+      // the record may have gone past `MAX_REVIEW_TASKS` (review 2, N-e): it keeps what it counted
+      // (over-mark).
+      if (task.dropped && task.readBack !== undefined) {
+        if (Object.keys(review.tasks).length < MAX_REVIEW_TASKS) {
+          this.live.get(sessionID)?.delete(task.from);
+          continue;
+        }
+        if (task.readBack.sessions > 0) task.counted = task.readBack;
+        delete task.readBack;
       }
       const record: TaskRecord = { from: task.from, at: task.at };
       if (task.to !== undefined) record.to = task.to;
@@ -2579,6 +2602,16 @@ export class TaskResults implements TaskLookup {
     );
   }
 
+  /** Adds to `carriedUnsure`, at most `MAX_GONE_SEEN` (the oldest goes). */
+  private unsureCarried(key: string): void {
+    this.carriedUnsure.delete(key);
+    this.carriedUnsure.add(key);
+    if (this.carriedUnsure.size > MAX_GONE_SEEN) {
+      const oldest = this.carriedUnsure.values().next().value;
+      if (oldest !== undefined) this.carriedUnsure.delete(oldest);
+    }
+  }
+
   /**
    * What the root's next task end takes over from its tasks a commit took back (#337; the owner's
    * option a.1 for review 1 of #336, M1): what such a task keeps counted (`moreSubagents`,
@@ -2614,9 +2647,21 @@ export class TaskResults implements TaskLookup {
       const gone = this.reviewSources(rootID, task).filter(
         (source) => source.cleared !== true && this.goneForSure(source.sessionID, complete),
       );
+      // Review 2 of #342, N-b: one the store lacks whose delete is not sure stays listed, but its
+      // count is taken over once, so that Accept all clears it (`carriedUnsure`).
+      const sure = new Set(gone.map((source) => source.sessionID));
+      const unsure = this.reviewSources(rootID, task).filter(
+        (source) =>
+          source.cleared !== true &&
+          this.deps.store.session(source.sessionID) === undefined &&
+          !sure.has(source.sessionID) &&
+          !this.carriedUnsure.has(unsureKey(rootID, task.from, source.sessionID)),
+      );
       const moved = { sessions: 0, files: 0 };
-      for (const source of gone) {
-        const files = this.deletedOpen(source, restored);
+      for (const source of [...gone, ...unsure]) {
+        const files = this.carriedUnsure.has(unsureKey(rootID, task.from, source.sessionID))
+          ? 0
+          : this.deletedOpen(source, restored);
         if (files > 0) {
           moved.sessions = plus(moved.sessions, 1);
           moved.files = plus(moved.files, files);
@@ -2639,7 +2684,7 @@ export class TaskResults implements TaskLookup {
       if (moved.sessions === 0) continue;
       carry.sessions = plus(carry.sessions, moved.sessions);
       carry.files = plus(carry.files, moved.files);
-      carry.tasks.push({ task, gone, held });
+      carry.tasks.push({ task, gone, unsure, held });
     }
     return carry.sessions > 0 ? carry : undefined;
   }
@@ -2655,7 +2700,9 @@ export class TaskResults implements TaskLookup {
   private carry(rootID: string, carry: Carry): Map<string, TaskPatch> {
     const patches = new Map<string, TaskPatch>();
     const review = this.reviewOf(rootID);
-    for (const { task, gone, held } of carry.tasks) {
+    for (const { task, gone, unsure, held } of carry.tasks) {
+      for (const source of unsure)
+        this.unsureCarried(unsureKey(rootID, task.from, source.sessionID));
       this.takenOver.set(`${rootID}\u0000${task.from}`, {
         before: snapshotOf(task),
         settled: false,
@@ -2723,6 +2770,8 @@ export class TaskResults implements TaskLookup {
       let open = 0;
       for (const source of sources) {
         if (source.cleared === true || this.deps.store.session(source.sessionID)) continue;
+        // Taken over by a task end of this window, still listed (review 2 of #342, N-b).
+        if (this.carriedUnsure.has(unsureKey(rootID, task.from, source.sessionID))) continue;
         open += this.deletedOpen(source, restored);
       }
       // This window's count until its write is read back; the record's, which another window may
@@ -4338,6 +4387,10 @@ const snapshotOf = (task: TaskRecord): string =>
     task.moreSubagents ?? 0,
     task.moreFiles ?? 0,
   ]);
+
+/** The key of a source in `carriedUnsure` (review 2 of #342, N-b). */
+const unsureKey = (rootID: string, from: string, sessionID: string): string =>
+  `${rootID}\u0000${from}\u0000${sessionID}`;
 
 /** At most this many sessions this window saw go are kept (review 1 of #342, N6). */
 const MAX_GONE_SEEN = 1_000;
