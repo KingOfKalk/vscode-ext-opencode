@@ -42,20 +42,29 @@ export { SHOWN_CHANGES };
  * The change of a row and the turn of a block, by their element: what Open diff and Open all of
  * the Command Palette act on, the row or block that has the focus (app.tsx, issue 232).
  */
-export const CHANGE_OF = new WeakMap<Element, { turn: string; path: string; task?: true }>();
+export const CHANGE_OF = new WeakMap<
+  Element,
+  { turn: string; path: string; task?: true; reverted?: true }
+>();
 export const TURN_OF = new WeakMap<Element, string>();
 
 /**
  * The change a command names: `{turn, path}`, and for a task result's row (issue 235), whose turn
  * is the task's key (`rangeKey`), the task's last user turn as `to`; a task row with subagents
- * (issue 303, `task`) asks the host to act on every source of the task that changed the file.
+ * (issue 303, `task`) asks the host to act on every source of the task that changed the file. A
+ * task row of a result shown reverted (issue 334, `reverted`): the host does nothing once Undo
+ * revert brought the task back meanwhile.
  */
 export function changeRef(
   turn: string,
   path: string,
   task?: boolean,
-): { turn: string; path: string; to?: string; task?: true } {
-  return task === true ? { ...splitRange(turn), path, task: true } : { ...splitRange(turn), path };
+  reverted?: boolean,
+): { turn: string; path: string; to?: string; task?: true; reverted?: true } {
+  if (task !== true) return { ...splitRange(turn), path };
+  return reverted === true
+    ? { ...splitRange(turn), path, task: true, reverted: true }
+    : { ...splitRange(turn), path, task: true };
 }
 
 /** Why Open diff of a change is disabled, if it is: a binary file, or no content before it. */
@@ -148,11 +157,14 @@ export function ReviewButtons({
   turn,
   running,
   context,
+  reverted = false,
 }: {
   change: ViewChange;
   turn: string;
   running: boolean;
   context: PartsContext;
+  /** A row of a task result shown reverted (issue 334). */
+  reverted?: boolean;
 }) {
   const strings = context.strings.changes;
   if (!strings?.accept || !strings.discard || running) return null;
@@ -172,7 +184,7 @@ export function ReviewButtons({
     blocked === undefined && change.changedAgain === true
       ? strings.task?.discardTaskOnly
       : undefined;
-  const ref = changeRef(turn, change.path, change.sources !== undefined);
+  const ref = changeRef(turn, change.path, change.sources !== undefined, reverted);
   return (
     <>
       {change.state !== 'discarded' && (
@@ -307,12 +319,15 @@ export function ChangeRow({
   messageID,
   running,
   context,
+  reverted = false,
 }: {
   change: ViewChange;
   turn: string;
   messageID: string;
   running: boolean;
   context: PartsContext;
+  /** A row of a task result shown reverted (issue 334): its actions say so. */
+  reverted?: boolean;
 }) {
   const strings = context.strings.changes;
   if (!strings) return null;
@@ -430,7 +445,11 @@ export function ChangeRow({
         if (element) {
           CHANGE_OF.set(
             element,
-            task ? { turn, path: change.path, task: true } : { turn, path: change.path },
+            !task
+              ? { turn, path: change.path }
+              : reverted
+                ? { turn, path: change.path, task: true, reverted: true }
+                : { turn, path: change.path, task: true },
           );
         }
       }}
@@ -462,7 +481,13 @@ export function ChangeRow({
           </div>
         )}
         <OpenDiffButton change={change} turn={turn} context={context} />
-        <ReviewButtons change={change} turn={turn} running={running} context={context} />
+        <ReviewButtons
+          change={change}
+          turn={turn}
+          running={running}
+          context={context}
+          reverted={reverted}
+        />
       </div>
       {open && !task && (
         <DiffPanel

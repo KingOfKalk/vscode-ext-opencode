@@ -7796,6 +7796,128 @@ describe('ChatEditors', () => {
         expect(review.accept).toHaveBeenCalledTimes(2);
       });
 
+      it("#334 (N3): an answer's row of a file a subagent with no change of its own changed too: its Discard says so (`subagentToo`); not a task row's, not where the summary says no", async () => {
+        const subagentToo = vi.fn<(...args: string[]) => boolean>(() => true);
+        const review = {
+          accept: vi.fn<(...args: unknown[]) => Promise<void>>(() => Promise.resolve()),
+          discard: vi.fn<(...args: unknown[]) => Promise<void>>(() => Promise.resolve()),
+        };
+        make(undefined, review, false, { ...tasks, subagentToo });
+        await openers.open('ses_a');
+        const row = { turn: 'msg_1', path: 'src/a.ts' };
+        await mock.commands.get(COMMANDS.reviewDiscard)?.('ses_a', row);
+        expect(subagentToo.mock.calls).toEqual([['ses_a', 'msg_1', 'src/a.ts']]);
+        expect(review.discard).toHaveBeenLastCalledWith('ses_a', [{ ...row, subagentToo: true }]);
+        subagentToo.mockReturnValue(false);
+        await mock.commands.get(COMMANDS.reviewDiscard)?.('ses_a', row);
+        expect(review.discard).toHaveBeenLastCalledWith('ses_a', [row]);
+        // A task row takes the summary's refs (`rowRefs`), not this.
+        await mock.commands.get(COMMANDS.reviewDiscard)?.('ses_a', {
+          ...row,
+          to: 'msg_5',
+          task: true,
+        });
+        expect(subagentToo).toHaveBeenCalledTimes(2);
+      });
+
+      it.each([['accept'], ['discard'], ['acceptAll'], ['discardAll']] as const)(
+        '#334 (N-e): %s of a result shown reverted, after Undo revert brought the task back or with the task gone: nothing, a message; still taken back: done',
+        async (action) => {
+          let back: boolean | undefined = false;
+          const takenBack = vi.fn<(...args: string[]) => boolean | undefined>(() => back);
+          const rowRefs = vi.fn(() =>
+            Promise.resolve([{ session: 'ses_c1', turn: 'msg_c1', path: 'src/a.ts' }]),
+          );
+          const review = {
+            accept: vi.fn<(...args: unknown[]) => Promise<void>>(() => Promise.resolve()),
+            discard: vi.fn<(...args: unknown[]) => Promise<void>>(() => Promise.resolve()),
+          };
+          const acceptAll = vi.fn<(...args: unknown[]) => Promise<void>>(() => Promise.resolve());
+          const discardAll = vi.fn<(...args: unknown[]) => Promise<void>>(() => Promise.resolve());
+          make(undefined, review, false, { ...tasks, acceptAll, discardAll, rowRefs, takenBack });
+          await openers.open('ses_a');
+          const bar = action === 'acceptAll' || action === 'discardAll';
+          const id = {
+            accept: COMMANDS.reviewAccept,
+            discard: COMMANDS.reviewDiscard,
+            acceptAll: COMMANDS.reviewAcceptAll,
+            discardAll: COMMANDS.reviewDiscardAll,
+          }[action];
+          const run = (reverted: boolean) =>
+            mock.commands.get(id)?.(
+              'ses_a',
+              bar
+                ? { turn: 'msg_1', to: 'msg_5', ...(reverted ? { reverted: true } : {}) }
+                : {
+                    turn: 'msg_1',
+                    path: 'src/a.ts',
+                    to: 'msg_5',
+                    task: true,
+                    ...(reverted ? { reverted: true } : {}),
+                  },
+            );
+          const done = () =>
+            ({
+              accept: review.accept,
+              discard: review.discard,
+              acceptAll,
+              discardAll,
+            })[action].mock.calls.length;
+          const infos = () =>
+            mock.notifications.filter((each) => each.kind === 'info').map((each) => each.message);
+          await run(true);
+          expect(done()).toBe(0);
+          expect(takenBack).toHaveBeenCalledWith('ses_a', KEY);
+          expect(infos()).toEqual([
+            'The revert of this task was undone meanwhile, so nothing was done. Look at it again.',
+          ]);
+          // No such task any more (review 1 of #340, Nit 6): nothing either, another message.
+          back = undefined;
+          await run(true);
+          expect(done()).toBe(0);
+          expect(infos().at(-1)).toBe(
+            'This task result changed meanwhile, so nothing was done. Look at it again.',
+          );
+          // Still taken back: done.
+          back = true;
+          await run(true);
+          expect(done()).toBe(1);
+          // A result not shown reverted asks nothing.
+          back = false;
+          takenBack.mockClear();
+          await run(false);
+          expect(takenBack).not.toHaveBeenCalled();
+          expect(done()).toBe(2);
+          expect(infos()).toHaveLength(2);
+        },
+      );
+
+      it('#334 (N-e): Undo revert while the row Accept looked its refs up: nothing is accepted', async () => {
+        let back = true;
+        const takenBack = vi.fn(() => back);
+        const rowRefs = vi.fn(() => {
+          // The revert is undone while the summary reads the sets.
+          back = false;
+          return Promise.resolve([{ session: 'ses_a', turn: KEY, path: 'src/a.ts' }]);
+        });
+        const review = {
+          accept: vi.fn<(...args: unknown[]) => Promise<void>>(() => Promise.resolve()),
+          discard: vi.fn<(...args: unknown[]) => Promise<void>>(() => Promise.resolve()),
+        };
+        make(undefined, review, false, { ...tasks, rowRefs, takenBack });
+        await openers.open('ses_a');
+        await mock.commands.get(COMMANDS.reviewAccept)?.('ses_a', {
+          turn: 'msg_1',
+          path: 'src/a.ts',
+          to: 'msg_5',
+          task: true,
+          reverted: true,
+        });
+        expect(rowRefs).toHaveBeenCalledTimes(1);
+        expect(review.accept).not.toHaveBeenCalled();
+        expect(mock.notifications.filter((each) => each.kind === 'info')).toHaveLength(1);
+      });
+
       it("a diff query of a row reads the task's set and names the row as asked; an unrecorded task is gone without a read", async () => {
         diff.mockImplementation(() =>
           Promise.resolve({

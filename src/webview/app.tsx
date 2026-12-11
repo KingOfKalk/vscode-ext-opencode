@@ -1265,7 +1265,7 @@ function run(
       const shown = shownChange(state, change)?.file;
       if (shown !== undefined && openDiffBlock(shown) !== undefined) return;
       postCommand(api, sessionID, WEBVIEW_ACTIONS.openDiff, {
-        change: changeRef(change.turn, change.path, change.task),
+        change: changeRef(change.turn, change.path, change.task, change.reverted),
       });
       return;
     }
@@ -1285,7 +1285,7 @@ function run(
           : discardBlock(shown, false) !== undefined;
       if (blocked) return;
       postCommand(api, sessionID, WEBVIEW_ACTIONS[message.action], {
-        change: changeRef(change.turn, change.path, change.task),
+        change: changeRef(change.turn, change.path, change.task, change.reverted),
       });
       return;
     }

@@ -457,6 +457,18 @@ export interface TaskResultSource {
    */
   acceptParts?(rootID: string, key: string, path: string): void;
   /**
+   * Whether a Discard of the main session's own change of a path in a turn (an answer's row,
+   * outside the task result) leaves a subagent's part of it under the main session open (#334,
+   * review 1 of #335, N3): its message then says so (`subagentToo`).
+   */
+  subagentToo?(rootID: string, turn: string, path: string): boolean;
+  /**
+   * Whether a revert takes the task `key` back now (#334, review 2 of #322, N-e): an action the
+   * webview sent from a reverted task result is refused once Undo revert brought the task back.
+   * Undefined for no such task.
+   */
+  takenBack?(rootID: string, key: string): boolean | undefined;
+  /**
    * Whether the turn of the subagent session lies in a source of a task its root's revert took back
    * (#322, review 2 R2-M1): its own row's Discard then offers no restore.
    */
@@ -2208,7 +2220,10 @@ export class ChatEditors implements vscode.Disposable {
   private changeOf(
     sessionID: unknown,
     args: unknown,
-  ): { sessionID: string; turn: string; path: string; task?: true } | 'focused' | undefined {
+  ):
+    | { sessionID: string; turn: string; path: string; task?: true; reverted?: true }
+    | 'focused'
+    | undefined {
     const turn = isRecord(args) ? args.turn : undefined;
     const path = isRecord(args) ? args.path : undefined;
     if (turn === undefined && path === undefined) return 'focused';
@@ -2222,10 +2237,32 @@ export class ChatEditors implements vscode.Disposable {
     }
     const key = this.taskKey(sessionID, turn, isRecord(args) ? args.to : undefined);
     if (key === undefined) return undefined;
-    // A task row (#303): its actions take the changes of every source of the task.
-    return isRecord(args) && args.task === true
-      ? { sessionID, turn: key, path, task: true }
-      : { sessionID, turn: key, path };
+    // A task row (#303): its actions take the changes of every source of the task. One of a result
+    // the webview showed reverted (#334, N-e) says so.
+    if (!isRecord(args) || args.task !== true) return { sessionID, turn: key, path };
+    return args.reverted === true
+      ? { sessionID, turn: key, path, task: true, reverted: true }
+      : { sessionID, turn: key, path, task: true };
+  }
+
+  /**
+   * Whether an action the webview sent from a task result it showed reverted (`reverted`) comes
+   * after Undo revert brought the task back (#334, review 2 of #322, N-e): the user saw the main
+   * session's rows dimmed, so Accept or Discard of a row, Accept all and Discard all must not take
+   * the main session's change now. Says so; nothing is done. So too where the task is no longer
+   * known (its record went meanwhile; review 1 of #340, Nit 6): a row's own change would be the
+   * main session's.
+   */
+  private undoneMeanwhile(sessionID: string, key: string, reverted: boolean): boolean {
+    if (!reverted) return false;
+    const back = this.deps.tasks?.takenBack?.(sessionID, key);
+    if (back === true) return false;
+    void vscode.window.showInformationMessage(
+      back === false
+        ? t('The revert of this task was undone meanwhile, so nothing was done. Look at it again.')
+        : t('This task result changed meanwhile, so nothing was done. Look at it again.'),
+    );
+    return true;
   }
 
   /**
@@ -2240,12 +2277,22 @@ export class ChatEditors implements vscode.Disposable {
     const { tasks } = this.deps;
     // #322 (review 2 R2-M1): a subagent's own change inside a source of a task its root's revert took
     // back: a Discard that conflicts writes nothing (no restore of the root's reverted change).
-    const own: { turn: string; path: string; reverted?: true }[] = [
+    const mine: RowChange =
       tasks?.revertedSource?.(change.sessionID, change.turn) === true
         ? { turn: change.turn, path: change.path, reverted: true }
-        : { turn: change.turn, path: change.path },
-    ];
-    if (change.task !== true || !tasks?.rowRefs) return own;
+        : { turn: change.turn, path: change.path };
+    const own = [mine];
+    if (change.task !== true || !tasks?.rowRefs) {
+      // #334 (review 1 of #335, N3): an answer's row of a file a subagent with no change of its own
+      // here changed too: a Discard's message says its change is not known, as on the task row.
+      if (
+        change.task !== true &&
+        tasks?.subagentToo?.(change.sessionID, change.turn, change.path)
+      ) {
+        mine.subagentToo = true;
+      }
+      return own;
+    }
     const found = await tasks.rowRefs(change.sessionID, change.turn, change.path, { listedOnly });
     // #322 (review 1 M1): empty is nothing to act on (a task a revert took back), not the row's own.
     if (found === undefined) return own;
@@ -2319,6 +2366,9 @@ export class ChatEditors implements vscode.Disposable {
     }
     const { reviewActions, tasks } = this.deps;
     if (!reviewActions || !change) return;
+    // #334 (N-e): the row of a result shown reverted, whose revert Undo revert took back meanwhile.
+    const reverted = change.reverted === true;
+    if (this.undoneMeanwhile(change.sessionID, change.turn, reverted)) return;
     // #286: a path that changed again after its task: a modal names the later change first, with
     // Open diff (the file before this row's changes against the file now) and Accept anyway.
     if (action === 'accept' && tasks?.askAccept) {
@@ -2331,6 +2381,8 @@ export class ChatEditors implements vscode.Disposable {
     }
     // A task row (#303): every source's change; Discard only what a diff lists.
     const refs = await this.refsOf(change, action === 'discard');
+    // Also while the modal or the look-up waited.
+    if (this.undoneMeanwhile(change.sessionID, change.turn, reverted)) return;
     // #333: a part of a subagent with no change of its own here (deleted since, or one of "N more")
     // has no change to write; the summary takes it as accepted.
     if (action === 'accept' && change.task === true) {
@@ -2413,6 +2465,10 @@ export class ChatEditors implements vscode.Disposable {
       return;
     }
     if (to !== undefined && (!isId(to) || to.includes(RANGE_SEPARATOR))) return;
+    // #334 (N-e): the bar of a result shown reverted, whose revert Undo revert took back meanwhile.
+    // The summary decides once, when it starts, whether the task is taken back.
+    const reverted = isRecord(args) && args.reverted === true;
+    if (this.undoneMeanwhile(sessionID, rangeKey(turn, to), reverted)) return;
     await tasks[action](sessionID, turn, to);
   }
 
@@ -3650,6 +3706,7 @@ export class ChatEditors implements vscode.Disposable {
             path: message.change.path,
             ...(message.change.to === undefined ? {} : { to: message.change.to }),
             ...(message.change.task === true ? { task: true } : {}),
+            ...(message.change.reverted === true ? { reverted: true } : {}),
           });
         else if (message.subagent !== undefined)
           // #303: checked above (`hasSubagent`); the host looks the subagent up again.
@@ -3663,6 +3720,7 @@ export class ChatEditors implements vscode.Disposable {
             turn: message.turn,
             ...(message.to === undefined ? {} : { to: message.to }),
             ...(message.task === true ? { task: true } : {}),
+            ...(message.reverted === true ? { reverted: true } : {}),
           });
         else await vscode.commands.executeCommand(command, sessionID);
         return;

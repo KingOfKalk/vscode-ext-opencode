@@ -476,6 +476,11 @@ export function parseWebviewMessage(raw: unknown): WebviewMessage | undefined {
           if (raw.change.task !== true) return undefined;
           command.change.task = true;
         }
+        // The row of a task result shown reverted (#334): only `true`, only of a task row.
+        if (raw.change.reverted !== undefined) {
+          if (raw.change.reverted !== true || command.change.task !== true) return undefined;
+          command.change.reverted = true;
+        }
       }
       // Open of a subagent's line in a task result (#303): the task and the subagent's session.
       if (raw.subagent !== undefined) {
@@ -507,6 +512,12 @@ export function parseWebviewMessage(raw: unknown): WebviewMessage | undefined {
       if (raw.task !== undefined) {
         if (raw.task !== true || command.turn === undefined) return undefined;
         command.task = true;
+      }
+      // Accept all and Discard all of a task result shown reverted (#334): only `true`, only with
+      // `turn`.
+      if (raw.reverted !== undefined) {
+        if (raw.reverted !== true || command.turn === undefined) return undefined;
+        command.reverted = true;
       }
       return command;
     }

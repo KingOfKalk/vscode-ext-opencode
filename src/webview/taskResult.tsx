@@ -34,11 +34,18 @@ import { format } from './state';
  * The task of a task result, by its element: what Accept all and Discard all of the Command
  * Palette act on, the task result that has the focus (app.tsx).
  */
-export const TASK_OF = new WeakMap<Element, { turn: string; to?: string }>();
+export const TASK_OF = new WeakMap<Element, { turn: string; to?: string; reverted?: true }>();
 
 /** The task's command arguments: its first user turn, and its last if it differs. */
 const taskArgs = (task: ViewTaskResult): { turn: string; to?: string } =>
   task.to === undefined ? { turn: task.from } : { turn: task.from, to: task.to };
+
+/**
+ * The arguments of Accept all and Discard all: the task's, and `reverted` for a result shown
+ * reverted (issue 334): the host does nothing once Undo revert brought the task back meanwhile.
+ */
+const barArgs = (task: ViewTaskResult): { turn: string; to?: string; reverted?: true } =>
+  task.reverted === true ? { ...taskArgs(task), reverted: true } : taskArgs(task);
 
 /**
  * Whether a row names a subagent's change apart from the main session's (issue 322): a subagent's
@@ -86,7 +93,9 @@ function UnlistedRow({
   const change =
     row.sources === undefined
       ? { ...taskArgs(task), path: row.path }
-      : { ...taskArgs(task), path: row.path, task: true as const };
+      : task.reverted === true
+        ? { ...taskArgs(task), path: row.path, task: true as const, reverted: true as const }
+        : { ...taskArgs(task), path: row.path, task: true as const };
   const by = changedBy(row.sources, changes, context.language);
   return (
     <li {...elementProps('chat.task-unlisted')} class="oc-change">
@@ -275,7 +284,7 @@ export function TaskResultBlock({
       ref={(element) => {
         if (!element) return;
         TURN_OF.set(element, key);
-        TASK_OF.set(element, taskArgs(task));
+        TASK_OF.set(element, barArgs(task));
       }}
       {...elementProps(
         'chat.task-result',
@@ -309,7 +318,7 @@ export function TaskResultBlock({
               aria-disabled={task.unresolved === 0 ? 'true' : undefined}
               onClick={() => {
                 if (task.unresolved > 0) {
-                  context.command(WEBVIEW_ACTIONS.acceptAll, taskArgs(task));
+                  context.command(WEBVIEW_ACTIONS.acceptAll, barArgs(task));
                 }
               }}
             >
@@ -324,7 +333,7 @@ export function TaskResultBlock({
                 title={busy ? changes.stopToDiscard : undefined}
                 aria-disabled={busy ? 'true' : undefined}
                 onClick={() => {
-                  if (!busy) context.command(WEBVIEW_ACTIONS.discardAll, taskArgs(task));
+                  if (!busy) context.command(WEBVIEW_ACTIONS.discardAll, barArgs(task));
                 }}
               >
                 <Codicon id="chat.task-discard-all-icon" name="discard" />
@@ -388,6 +397,7 @@ export function TaskResultBlock({
               messageID={messageID}
               running={!rowReviews(task, change.sources)}
               context={context}
+              reverted={task.reverted === true}
             />
           ))}
         </ul>
