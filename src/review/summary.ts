@@ -586,6 +586,12 @@ export class TaskResults implements TaskLookup {
   private readonly gone = new Map<string, Map<string, boolean>>();
   /** The checks of #332 by root and task (`from`), each for a staged revert's boundary. */
   private readonly restoredChecks = new Map<string, Restored>();
+  /**
+   * The staged revert (boundary and snapshot) of each session that has one, as this window last
+   * saw it (review 2 of #338, M1): a descendant's revert staged, undone or committed writes files
+   * back, so the checks of its root start over.
+   */
+  private readonly reverts = new Map<string, string>();
   /** Reads of subagents' sets waiting, and how many run (`MAX_SOURCE_READS`; #303). */
   private readonly toRead: { sessionID: string; key: string }[] = [];
   private readonly readQueued = new Set<string>();
@@ -1439,6 +1445,53 @@ export class TaskResults implements TaskLookup {
       for (const task of this.tasksOf(rootID)) {
         if (froms.has(task.from)) this.emit(rootID, rangeKey(task.from, task.to));
       }
+    }
+  }
+
+  /**
+   * A revert staged, undone or committed in a session below a root (review 2 of #338, M1): OpenCode
+   * writes that session's files back, which may put a subagent's lines into a file a check of the
+   * root's staged revert found them out of, and no file event need come (the file is not open). So
+   * every check of that root starts over: its changes count until the next look checks them again
+   * (over-mark). The root's own revert is the checks' identity (`checkRestored`); a reset of the
+   * store starts every check over.
+   */
+  private revertsChanged(change: StoreChange): void {
+    if (this.disposed) return;
+    const roots = new Set<string>();
+    const ids = change.reset ? [...this.reverts.keys(), ...change.sessionIDs] : change.sessionIDs;
+    for (const id of ids) {
+      const revert = this.deps.store.session(id)?.revert;
+      const now = revert === undefined ? '' : `${revert.messageID}\u0000${revert.snapshot ?? ''}`;
+      const was = this.reverts.get(id) ?? '';
+      if (now === '') this.reverts.delete(id);
+      else this.reverts.set(id, now);
+      if (now === was) continue;
+      const rootID = this.rootOf(id);
+      if (rootID !== undefined && rootID !== id) roots.add(rootID);
+    }
+    if (change.reset) {
+      for (const id of this.restoredChecks.keys()) roots.add(id.slice(0, id.indexOf('\u0000')));
+    }
+    for (const rootID of roots) this.checkAgain(rootID);
+  }
+
+  /** Every check of the root's staged revert starts over (review 2 of #338, M1). */
+  private checkAgain(rootID: string): void {
+    const prefix = `${rootID}\u0000`;
+    const froms = new Set<string>();
+    for (const [id, check] of this.restoredChecks) {
+      if (!id.startsWith(prefix) || check.checked.size === 0) continue;
+      // A read that runs finds its keys gone: what it found does not count.
+      check.checked.clear();
+      check.out.clear();
+      froms.add(id.slice(prefix.length));
+    }
+    if (froms.size === 0) return;
+    this.deps.log.debug(`A revert below session ${rootID} changed files: checked again`);
+    this.refresh(rootID);
+    for (const task of this.tasksOf(rootID)) {
+      if (froms.has(task.from)) this.emit(rootID, rangeKey(task.from, task.to));
     }
   }
 
@@ -3306,6 +3359,8 @@ export class TaskResults implements TaskLookup {
     for (const commit of change.committed) this.committed(commit);
     // Review 1 of #338, N2: a file a check found a subagent's change out of may hold it again.
     for (const { file } of change.filesystem) this.fileChanged(file);
+    // Review 2 of #338, M1: so may every file after a revert in a subagent's own chat.
+    this.revertsChanged(change);
     if (change.reset) {
       this.later(...this.roots());
       return;

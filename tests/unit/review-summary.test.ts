@@ -5576,6 +5576,15 @@ describe("a reverted task keeps its subagents' changes reviewable (#322, SPEC-CH
     }
     const row = (summary: TaskResults, path: string) =>
       view(summary).files.find((file) => file.path === path);
+    /** A revert staged in the subagent `ses_c00`'s own chat, or none (Undo revert, a commit). */
+    const ownRevert = (store: FakeStore, revert?: { messageID: string }, emit = true) => {
+      const record = store.session('ses_c00');
+      if (!record) throw new Error('no session');
+      const next = { ...record } as SessionRecord & { revert?: unknown };
+      delete next.revert;
+      store.records.set('ses_c00', (revert ? { ...next, revert } : next) as SessionRecord);
+      if (emit) store.emit(['ses_c00']);
+    };
 
     it('0 subagents: nothing is checked, nothing to review (as before)', async () => {
       const { store, summary, check } = await shared(0, () => true);
@@ -5879,6 +5888,46 @@ describe("a reverted task keeps its subagents' changes reviewable (#322, SPEC-CH
       expect(flagged(store)).toBe(false);
     });
 
+    it('M1 (review 2 of #338): a revert staged in the subagent’s own chat, or its Undo revert, while the main session’s is staged: its files may hold its lines again, so its changes are checked again and count until then, also after the main session’s commit', async () => {
+      for (const how of ['staged', 'undone'] as const) {
+        let back = false;
+        const env = await shared(1, (_one, path) => path === 'a.ts' && !back);
+        const { store, review, summary, check } = env;
+        if (how === 'undone') {
+          ownRevert(store, { messageID: 'msg_c00' });
+          await settle();
+        }
+        stage(store);
+        await settle();
+        expect(check.calls).toHaveLength(1);
+        expect(row(summary, 'a.ts')?.sources?.[1]?.restored).toBe(true);
+        expect(view(summary).unresolved).toBe(1);
+        // OpenCode writes the subagent's files back: no file event comes (the file is not open).
+        back = true;
+        ownRevert(store, how === 'staged' ? { messageID: 'msg_c00' } : undefined);
+        await settle();
+        expect(check.calls).toHaveLength(2);
+        expect(row(summary, 'a.ts')?.sources).toEqual([{}, { child: 'ses_c00', name: 'explore' }]);
+        expect(view(summary).unresolved).toBe(2);
+        expect(flagged(store)).toBe(true);
+        // The same revert seen again checks nothing again.
+        store.emit(['ses_c00']);
+        await settle();
+        expect(check.calls).toHaveLength(2);
+        commit(env);
+        await settle();
+        await accept(env, 'ses_c00', 'msg_c00', ['b0.ts']);
+        review.emit('ses_c00', 'msg_c00');
+        await settle();
+        expect(flagged(store)).toBe(true);
+        expect(tasks(store).msg_u1).toMatchObject({
+          dropped: true,
+          subagents: [{ session: 'ses_c00', from: 'msg_c00' }],
+        });
+        summary.dispose();
+      }
+    });
+
     it(`${String(MAX_TASK_SUBAGENTS + 1)} subagents that all changed a.ts: the ${String(MAX_TASK_SUBAGENTS)} sources are checked, the one past them is not (a row of "N more subagents", pinned)`, async () => {
       const { store, summary, check } = await shared(
         MAX_TASK_SUBAGENTS + 1,
@@ -5953,10 +6002,11 @@ describe("a reverted task keeps its subagents' changes reviewable (#322, SPEC-CH
       const key = (from: string, to?: string) => (to === undefined ? from : `${from}${RANGE}${to}`);
       /**
        * When the root's revert comes, around the commit in the subagent's chat: committed before it
-       * (`root first`), staged before it and committed after it (`staged`, review 1 of #338, M1),
+       * (`root first`), staged before it and committed after it (`staged`, review 1 of #338, M1;
+       * `own staged`: the subagent's revert is staged in its chat first, review 2 of #338, M1),
        * after it (`after`), or never (`never`).
        */
-      type Order = 'root first' | 'staged' | 'after' | 'never';
+      type Order = 'root first' | 'staged' | 'own staged' | 'after' | 'never';
       /**
        * A task whose subagent's source is three user turns, then a commit in its chat to `to`.
        * `add` adds more before the task end.
@@ -5984,8 +6034,12 @@ describe("a reverted task keeps its subagents' changes reviewable (#322, SPEC-CH
         add?.(env);
         summary.ended('ses_a', 100);
         await settle();
-        if (order === 'root first' || order === 'staged') {
+        if (order === 'root first' || order === 'staged' || order === 'own staged') {
           stage(store);
+          await settle();
+        }
+        if (order === 'own staged') {
+          ownRevert(store, { messageID: to });
           await settle();
         }
         if (order === 'root first') {
@@ -6004,20 +6058,21 @@ describe("a reverted task keeps its subagents' changes reviewable (#322, SPEC-CH
         store.turns.set('ses_c00', turns);
         review.set('ses_c00', key('msg_c00', 'msg_c02'), [], 'unavailable');
         const listed = vi.spyOn(review, 'listed');
+        if (order === 'own staged') ownRevert(store, undefined, false);
         store.emit(['ses_c00'], [{ sessionID: 'ses_c00', to }]);
         await settle();
         if (order === 'after') {
           stage(store);
           await settle();
         }
-        if (order === 'staged' || order === 'after') {
+        if (order === 'staged' || order === 'own staged' || order === 'after') {
           commit(env);
           await settle();
         }
         return { ...env, listed };
       }
 
-      it.each(['staged', 'after', 'never'] as const)(
+      it.each(['staged', 'own staged', 'after', 'never'] as const)(
         'M1 (review 1 of #338): the root’s revert %s: keyed to the turns left all the same, and resolved by its states there',
         async (order) => {
           const env = await cut(

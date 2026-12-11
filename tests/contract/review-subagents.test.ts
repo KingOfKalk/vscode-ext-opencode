@@ -264,7 +264,7 @@ describe.each(TARGETS)(
       await until('the main session waits again', () => setup.store.hasFlag(root, 'review'));
     });
 
-    it('#332: the subagent writes a.ts before the main session’s step that writes it: the main session’s range still has the file before the task as its "before" side (not the subagent’s write), the revert restores that, and the subagent’s change is out of the file', async () => {
+    it('#332 (a P8 variant): the subagent writes a.ts during an earlier step of the main session that did not write it, then a later step writes it: the main session’s range has the file before the task as its "before" side, the revert restores that, and the subagent’s change is out of the file', async () => {
       const w = await world(binary, version, { 'a.ts': 'base\n' });
       const { setup, stack, root, work } = w;
       const release = gate();
