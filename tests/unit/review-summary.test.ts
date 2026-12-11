@@ -5580,6 +5580,59 @@ describe("a reverted task keeps its subagents' changes reviewable (#322, SPEC-CH
         return { store, results };
       };
 
+      it.each([
+        0,
+        1,
+        MAX_TASK_SUBAGENTS,
+        MAX_TASK_SUBAGENTS + 1,
+        MAX_DROPPED_SOURCES,
+        MAX_DROPPED_SOURCES + 1,
+      ])(
+        'subagents: %i committed: the record names up to 100, counts the rest; after a reload each named one is known, the next task takes the count over, and the flag goes once all are resolved',
+        async (count) => {
+          const env = await ended(count);
+          stage(env.store);
+          await settle();
+          await commitLoaded(env);
+          const named = Math.min(count, MAX_DROPPED_SOURCES);
+          if (count === 0) {
+            expect(tasks(env.store).msg_u1).toBeUndefined();
+            expect(flagged(env.store)).toBe(false);
+            return;
+          }
+          expect(tasks(env.store).msg_u1?.subagents).toHaveLength(named);
+          expect(tasks(env.store).msg_u1?.moreSubagents).toBe(
+            count > named ? count - named : undefined,
+          );
+          const reloaded = reload(env);
+          const id = (i: number) => String(i).padStart(2, '0');
+          expect(reloaded.summary.knows(`ses_c${id(named - 1)}`, `msg_c${id(named - 1)}`)).toBe(
+            true,
+          );
+          // Nothing to take over up to 100: the next task, which changed no file, does not wait.
+          expect(next(reloaded, [])).toBe(count > named);
+          await settle();
+          expect(tasks(reloaded.store).msg_u2?.carriedSubagents).toBe(
+            count > named ? count - named : undefined,
+          );
+          expect(tasks(reloaded.store).msg_u1?.moreSubagents).toBeUndefined();
+          reloaded.review.set('ses_a', 'msg_u2', []);
+          await reloaded.summary.acceptAll('ses_a', 'msg_u2');
+          for (let i = 0; i < named; i++) {
+            const files = i === 0 ? ['a.ts', 'b0.ts'] : [`b${String(i)}.ts`];
+            reloaded.review.set(
+              `ses_c${id(i)}`,
+              `msg_c${id(i)}`,
+              files.map((path) => change(path)),
+            );
+            await accept(reloaded, `ses_c${id(i)}`, `msg_c${id(i)}`, files);
+          }
+          reloaded.summary.refreshAll();
+          await settle();
+          expect(flagged(reloaded.store)).toBe(false);
+          expect(tasks(reloaded.store).msg_u1).toMatchObject({ done: true, dropped: true });
+        },
+      );
       it('0: nothing counted (its one source is there): the next task takes nothing over, the record stays', async () => {
         const env = await task((one) => child(one, 'ses_c01', 'msg_c01', 101, ['c.ts']));
         const { store } = env;
