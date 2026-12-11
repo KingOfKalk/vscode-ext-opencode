@@ -7763,9 +7763,9 @@ describe('ChatEditors', () => {
         ]);
       });
 
-      it("#333: a task row's Accept takes a deleted subagent's part too (not Discard, not a turn's row, not a cancelled Accept); `deletedToo` reaches Discard", async () => {
-        type Refs = readonly { session?: string; turn: string; path: string; deletedToo?: true }[];
-        const ref = { turn: KEY, path: 'src/a.ts', deletedToo: true as const };
+      it("#333: a task row's Accept takes a deleted subagent's part too (not Discard, not a turn's row, not a cancelled Accept); `subagentToo` reaches Discard", async () => {
+        type Refs = readonly { session?: string; turn: string; path: string; subagentToo?: true }[];
+        const ref = { turn: KEY, path: 'src/a.ts', subagentToo: true as const };
         const rowRefs = vi.fn<(...args: unknown[]) => Promise<Refs | undefined>>(() =>
           Promise.resolve([{ session: 'ses_a', ...ref }]),
         );

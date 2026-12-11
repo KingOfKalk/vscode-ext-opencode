@@ -865,7 +865,10 @@
   "No subagents are working": "Es arbeitet kein Subagent",
   "Level {0}": "Ebene {0}",
   "Select a subagent to open": "Subagent zum Öffnen auswählen",
-  "A deleted subagent changed {0} too: its change is not known, so the row stays to review until you accept it.": "Ein gelöschter Subagent hat {0} ebenfalls geändert: Seine Änderung ist nicht bekannt, daher bleibt die Zeile zu prüfen, bis Sie sie annehmen.",
-  "A deleted subagent changed {0} of these files too: its change is not known, so the row stays to review until you accept it.": "Ein gelöschter Subagent hat {0} dieser Dateien ebenfalls geändert: Seine Änderung ist nicht bekannt, daher bleibt die Zeile zu prüfen, bis Sie sie annehmen.",
-  "Deleted subagents changed {0} of these files too: their changes are not known, so the rows stay to review until you accept them.": "Gelöschte Subagenten haben {0} dieser Dateien ebenfalls geändert: Ihre Änderungen sind nicht bekannt, daher bleiben die Zeilen zu prüfen, bis Sie sie annehmen."
+  "A subagent changed {0} too, and its change is not known: the row stays to review until you accept it.": "Ein Subagent hat {0} ebenfalls geändert, und seine Änderung ist nicht bekannt: Die Zeile bleibt zu prüfen, bis Sie sie annehmen.",
+  "{0} of these files was also changed by a subagent whose change is not known: its row stays to review until you accept it.": "{0} dieser Dateien wurde auch von einem Subagenten geändert, dessen Änderung nicht bekannt ist: Ihre Zeile bleibt zu prüfen, bis Sie sie annehmen.",
+  "{0} of these files were also changed by a subagent whose change is not known: their rows stay to review until you accept them.": "{0} dieser Dateien wurden auch von einem Subagenten geändert, dessen Änderung nicht bekannt ist: Ihre Zeilen bleiben zu prüfen, bis Sie sie annehmen.",
+  "The main session’s change to {0} is discarded already, but a subagent’s change to it is still to review: accept it.": "Die Änderung der Hauptsitzung an {0} ist bereits verworfen, die Änderung eines Subagenten daran ist aber noch zu prüfen: Nehmen Sie sie an.",
+  "The main session’s change to {0} file of this task is discarded already, but a subagent’s change to it is still to review: accept it.": "Die Änderung der Hauptsitzung an {0} Datei dieser Aufgabe ist bereits verworfen, die Änderung eines Subagenten daran ist aber noch zu prüfen: Nehmen Sie sie an.",
+  "The main session’s changes to {0} files of this task are discarded already, but a subagent’s change to each of them is still to review: accept them.": "Die Änderungen der Hauptsitzung an {0} Dateien dieser Aufgabe sind bereits verworfen, die Änderung eines Subagenten an jeder davon ist aber noch zu prüfen: Nehmen Sie sie an."
 }

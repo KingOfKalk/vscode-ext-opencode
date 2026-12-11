@@ -402,14 +402,14 @@ export interface ChatEditorDeps {
 
 /**
  * A change a row's Accept or Discard takes (#303): `session` a subagent's; `reverted` (#322) and
- * `deletedToo` (#333) as the task results name them (`RowRef`).
+ * `subagentToo` (#333) as the task results name them (`RowRef`).
  */
 export interface RowChange {
   session?: string;
   turn: string;
   path: string;
   reverted?: true;
-  deletedToo?: true;
+  subagentToo?: true;
 }
 
 /** What the chat editors need of the task results (`TaskResults` has all of it; #235). */
@@ -440,7 +440,7 @@ export interface TaskResultSource {
    * The changes behind a task row (#303): each source of the task (the root, its subagents) whose
    * set has the path; `listedOnly`: only those a diff lists. Undefined: the row's own change (no such
    * task); empty: nothing to act on (#322: a task a revert took back never takes the root's own).
-   * `reverted` (#322): a Discard that conflicts writes nothing. `deletedToo` (#333): a subagent
+   * `reverted` (#322): a Discard that conflicts writes nothing. `subagentToo` (#333): a subagent
    * deleted since changed the path too; a Discard leaves its change, and its message says so.
    */
   rowRefs?(
@@ -2247,14 +2247,14 @@ export class ChatEditors implements vscode.Disposable {
     const found = await tasks.rowRefs(change.sessionID, change.turn, change.path, { listedOnly });
     // #322 (review 1 M1): empty is nothing to act on (a task a revert took back), not the row's own.
     if (found === undefined) return own;
-    return found.map(({ session, turn, path, reverted, deletedToo }) => {
+    return found.map(({ session, turn, path, reverted, subagentToo }) => {
       const ref: RowChange =
         session === undefined || session === change.sessionID
           ? { turn, path }
           : { session, turn, path };
       if (reverted === true) ref.reverted = true;
       // #333: a subagent deleted since changed it too; a Discard's message says its change stays.
-      if (deletedToo === true) ref.deletedToo = true;
+      if (subagentToo === true) ref.subagentToo = true;
       return ref;
     });
   }

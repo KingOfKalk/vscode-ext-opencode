@@ -46,6 +46,7 @@
 import { isBinary, isConfinedPath, parsePatch, reverseApply, sides } from './patch';
 import type { FilePatch } from './patch';
 import { plural } from '../plural';
+import { exact } from '../webview/format';
 import type { WorkspaceFile } from './files';
 import { isBefore } from '../store/state';
 import { splitRange } from '../chat/protocol';
@@ -212,7 +213,7 @@ export interface ChangeRef {
    * A subagent deleted since changed the path too (#333): nothing takes its change out, so the
    * message says that it is not known and that the file stays to review until it is accepted.
    */
-  deletedToo?: true;
+  subagentToo?: true;
 }
 
 /**
@@ -758,7 +759,7 @@ export class ReviewActions {
     const problems: string[] = [];
     const left: string[] = [...(batch?.skipped ?? [])];
     // #333: paths a subagent deleted since changed too; the message names what stays of them.
-    const kept = new Set(changes.filter((one) => one.deletedToo === true).map((one) => one.path));
+    const kept = new Set(changes.filter((one) => one.subagentToo === true).map((one) => one.path));
     try {
       await this.discardAll(
         sessionID,
@@ -771,11 +772,33 @@ export class ReviewActions {
       try {
         if (batch) await this.finishBatch(sessionID, done, left, kept);
         else if (done.length > 0) await this.finish(sessionID, done, undefined, kept);
+        else if (problems.length === 0) this.discardedAlready(sessionID, changes);
       } finally {
         this.warnAll(problems);
         this.running.delete(sessionID);
       }
     }
+  }
+
+  /**
+   * A row Discard that took nothing out, of a file whose main session's change is discarded already
+   * while a subagent's part of it under the main session is open (#333, review 1 of #335, M2): says
+   * so, instead of doing nothing without a word. Only Accept resolves that part.
+   */
+  private discardedAlready(sessionID: string, changes: readonly ChangeRef[]): void {
+    const { source, ui, t } = this.deps;
+    const found = changes.find(
+      (one) =>
+        one.subagentToo === true &&
+        source.stateOf(ownerOf(sessionID, one), one.turn, one.path) === 'discarded',
+    );
+    if (!found) return;
+    void ui.info(
+      t(
+        'The main session’s change to {0} is discarded already, but a subagent’s change to it is still to review: accept it.',
+        nameOf(found.path),
+      ),
+    );
   }
 
   /** The root of the session's tree (#303): a subagent's discard is one state with its root's. */
@@ -1478,7 +1501,10 @@ export class ReviewActions {
                 },
             language,
           );
-    const note = this.keptNote(own.filter((each) => kept.has(each.path)));
+    const note = this.keptNote(
+      own.filter((each) => kept.has(each.path)),
+      !left && own.length === 1,
+    );
     const message = note === undefined ? said : `${said} ${note}`;
     if (!undoable) {
       void ui.info(message);
@@ -1493,32 +1519,36 @@ export class ReviewActions {
   }
 
   /**
-   * What a discard left of subagents deleted since (#333): their changes to these files are not
-   * known, so their rows stay to review until Accept. Undefined if none.
+   * What a discard left of subagents whose part of a file lives under the main session (#333: one
+   * deleted since, or one of "N more subagents"): their changes to these files are not known, so
+   * their rows stay to review until Accept. `single`: the message names one file. Undefined if
+   * none. The sentence counts files, whatever the number of subagents (review 1 of #335, N2).
    */
-  private keptNote(kept: readonly Discarded[]): string | undefined {
+  private keptNote(kept: readonly Discarded[], single: boolean): string | undefined {
     const t = this.deps.t;
     const [one] = kept;
     if (!one) return undefined;
-    if (kept.length === 1) {
+    if (single) {
       return t(
-        'A deleted subagent changed {0} too: its change is not known, so the row stays to review until you accept it.',
+        'A subagent changed {0} too, and its change is not known: the row stays to review until you accept it.',
         nameOf(one.path),
       );
     }
+    const language = this.deps.language ?? 'en';
+    const count = exact(kept.length, language);
     return plural(
       kept.length,
       {
         one: t(
-          'A deleted subagent changed {0} of these files too: its change is not known, so the row stays to review until you accept it.',
-          kept.length,
+          '{0} of these files was also changed by a subagent whose change is not known: its row stays to review until you accept it.',
+          count,
         ),
         other: t(
-          'Deleted subagents changed {0} of these files too: their changes are not known, so the rows stay to review until you accept them.',
-          kept.length,
+          '{0} of these files were also changed by a subagent whose change is not known: their rows stay to review until you accept them.',
+          count,
         ),
       },
-      this.deps.language ?? 'en',
+      language,
     );
   }
 
