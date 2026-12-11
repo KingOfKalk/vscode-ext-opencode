@@ -213,7 +213,8 @@ interface TaskSource {
 
 /**
  * The root's messages a task's `subagent` calls are read from (#334, review 1 of #340, B1): from
- * its first user turn (`from`) up to the next user message after its last one (`last`).
+ * its first user turn (`from`) up to the next user turn after its last one (`last`; a message
+ * steered into a running turn starts none, review 2 of #340, M1).
  */
 interface CallRange {
   from: string;
@@ -1072,7 +1073,7 @@ export class TaskResults implements TaskLookup {
    * it (the stream was down, a history load's batch). It is a deleted source whose files are not
    * known (`unknown`: one file until Accept all), named by the call's agent, keyed by the message
    * that holds the call. The calls are those of the root's assistant messages from the task's first
-   * user turn up to the next user message after its last one (`calls`, by message ID: IDs ascend;
+   * user turn up to the next user turn after its last one (`calls`, by message ID: IDs ascend;
    * review 1 of #340, B1: the index does not hold the steps of a call made before a reload or
    * during an outage). Without names yet (a task end that waits for them), the steps of its turns in
    * the index; the record, once they have names, reads by ID. Only as far as the store holds the
@@ -1089,8 +1090,12 @@ export class TaskResults implements TaskLookup {
     const messages = store.messages(rootID);
     let holds: (message: Message) => number | undefined;
     if (calls) {
-      const next = messages.find(
-        (message) => message.kind === 'user' && isBefore(calls.last, message.id),
+      // The next user turn after the task's last one: a message steered into a running turn
+      // ("Send queue now") is a user message, but no turn (review 2 of #340, M1). The history's
+      // turns as the index starts them (`turnsOf`).
+      const starts = new Set(store.reviewTurns(rootID).map((turn) => turn.id));
+      const next = turnsOf(messages, starts).find(
+        (turn) => turn.synthetic !== true && isBefore(calls.last, turn.id),
       );
       holds = (message) =>
         !isBefore(message.id, calls.from) && (next === undefined || isBefore(message.id, next.id))

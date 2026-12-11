@@ -6293,6 +6293,21 @@ describe('the leftovers of the task result reviews (#334, SPEC-CHG-10)', () => {
     complete: true,
     incomplete: false,
   });
+  /** The end-of-turn marker of the history (`idle`), and a subagent's result (`synthetic`). */
+  const idle = (id: string, at: number): Message => ({
+    kind: 'other',
+    id,
+    type: 'idle',
+    time: { created: at },
+    raw: {},
+  });
+  const synthetic = (id: string, at: number): Message => ({
+    kind: 'other',
+    id,
+    type: 'synthetic',
+    time: { created: at },
+    raw: {},
+  });
   const user = (id: string, at: number): Message => ({
     kind: 'user',
     id,
@@ -6405,7 +6420,7 @@ describe('the leftovers of the task result reviews (#334, SPEC-CHG-10)', () => {
       expect(view(env.summary).unresolved).toBe(1);
     });
 
-    it('B1 (review 1 of #340): the calls of the task by message ID, from its first user turn up to the next user message: not of an earlier task, nor of a later one', async () => {
+    it('B1 (review 1 of #340): the calls of the task by message ID, from its first user turn up to the next user turn: not of an earlier task, nor of a later one; a message steered into the task’s turn starts none (M1 of review 2)', async () => {
       const env = setup();
       const { store, review, summary } = env;
       store.turns.set('ses_a', [
@@ -6415,21 +6430,79 @@ describe('the leftovers of the task result reviews (#334, SPEC-CHG-10)', () => {
       store.history.set('ses_a', [
         user('msg_u0', 50),
         step('msg_t1', 50, [call('ses_d0')]),
+        idle('msg_t9', 60),
         user('msg_u1', 5000),
         step('msg_v1', 5000, [call('ses_d1')]),
+        // "Send queue now": a user message steered into the running turn.
+        user('msg_u2', 5050),
+        step('msg_v2', 5060, [call('ses_d4')]),
         // A subagent's result after the last user turn: still the task's.
+        synthetic('msg_w0', 5090),
         step('msg_w1', 5100, [call('ses_d2')]),
         step('msg_w9', 5200),
+        idle('msg_w99', 5300),
+        // The next task.
         user('msg_x1', 6000),
         step('msg_x2', 6000, [call('ses_d3')]),
+        user('msg_x3', 6100),
+        step('msg_x4', 6100, [call('ses_d5')]),
       ]);
       review.set('ses_a', 'msg_u1', [change('a.ts')]);
       expect(summary.ended('ses_a', 5000)).toBe(true);
       await settle();
       expect(childTasks(store)).toEqual([
         { session: 'ses_d1', from: 'msg_v1' },
+        { session: 'ses_d4', from: 'msg_v2' },
         { session: 'ses_d2', from: 'msg_w1' },
       ]);
+    });
+
+    it('B1 (Nit 3 of review 2 of #340): a named task with no message in its range (0): none counted; the calls around it are not the task’s', async () => {
+      const env = setup();
+      const { store, review, summary } = env;
+      store.turns.set('ses_a', [indexed('msg_u1', 5000, ['a.ts'])]);
+      store.history.set('ses_a', [
+        user('msg_u0', 50),
+        step('msg_t1', 50, [call('ses_d0')]),
+        idle('msg_t9', 60),
+        user('msg_u1', 5000),
+        idle('msg_u9', 5100),
+        user('msg_x1', 6000),
+        step('msg_x2', 6000, [call('ses_d3')]),
+      ]);
+      review.set('ses_a', 'msg_u1', [change('a.ts')]);
+      expect(summary.ended('ses_a', 5000)).toBe(true);
+      await settle();
+      expect(childTasks(store)).toBeUndefined();
+      expect(view(summary).unresolved).toBe(1);
+    });
+
+    it('B1 (Nit 3 of review 2 of #340): a history of 10,000 messages, the task in its middle with calls on both sides: only the task’s are counted', async () => {
+      const env = setup();
+      const { store, review, summary } = env;
+      const id = (i: number) => `msg_${String(i).padStart(6, '0')}`;
+      const history: Message[] = [];
+      const inTask: string[] = [];
+      for (let i = 0; i < 10_000; i++) {
+        const turn = Math.floor(i / 100);
+        if (i % 100 === 0) history.push(user(id(i), i));
+        else if (i % 100 === 99) history.push(idle(id(i), i));
+        else if (i % 10 === 5) {
+          const child = `ses_d${String(i).padStart(6, '0')}`;
+          history.push(step(id(i), i, [call(child)]));
+          if (turn === 50) inTask.push(child);
+        } else history.push(step(id(i), i));
+      }
+      store.turns.set('ses_a', [indexed(id(5000), 5000, ['a.ts'])]);
+      store.history.set('ses_a', history);
+      review.set('ses_a', id(5000), [change('a.ts')]);
+      expect(summary.ended('ses_a', 5000)).toBe(true);
+      await settle();
+      const recorded = (
+        reviewOf(store.metadata('ses_a')).tasks[id(5000)] as { subagents?: { session: string }[] }
+      ).subagents;
+      expect(recorded?.map((one) => one.session)).toEqual(inTask);
+      expect(inTask).toHaveLength(10);
     });
 
     it('B1: a task end that waits for the names of its turns (none in the index holds the call): the record, once they have names, counts the call', async () => {
