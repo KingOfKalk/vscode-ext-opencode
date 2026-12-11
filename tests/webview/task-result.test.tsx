@@ -618,6 +618,27 @@ describe('the task result (SPEC-CHG-10, #235)', () => {
         expect(actions('src/x.ts')).toEqual(['Accept', 'Discard']);
       });
 
+      it('a subagent whose change the revert took out of the file (#332, `restored`): its row stays dimmed; with another subagent’s change still there, the row keeps its review', async () => {
+        const out = { ...explore, restored: true as const };
+        const other = { child: 'ses_e', name: 'general' };
+        await show(
+          task({
+            reverted: true,
+            reviewSubagents: true,
+            files: [
+              row('src/a.ts', { sources: [{}, out] }),
+              row('src/b.ts', { sources: [{}, out, other] }),
+              row('src/c.ts', { sources: [{}, out, { ...other, restored: true as const }] }),
+            ],
+            unresolved: 1,
+            bySubagents: 3,
+          }),
+        );
+        expect(actions('src/a.ts')).toEqual([]);
+        expect(actions('src/b.ts')).toEqual(['Accept', 'Discard']);
+        expect(actions('src/c.ts')).toEqual([]);
+      });
+
       it('5 subagents and 1,000 rows: each subagent row keeps its review', async () => {
         const many = paths(1_000).map((path, i) =>
           row(path, {
