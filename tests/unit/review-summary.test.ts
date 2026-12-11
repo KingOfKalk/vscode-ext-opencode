@@ -3441,6 +3441,52 @@ describe('a subagent deleted before the task end (#323, SPEC-CHG-10)', () => {
     });
   });
 
+  it('M3: a second window that did not see the delete keeps the task open by the record, and writes no `done`', async () => {
+    const { store, review, states, summary } = setup();
+    seen(store, 'ses_c1', [indexed('msg_c1', 105, ['c.ts'])]);
+    gone(store, 'ses_c1');
+    // Window B connects after the delete: it never saw ses_c1.
+    const other = new TaskResults({
+      store,
+      review,
+      states,
+      mode: () => 'perTask',
+      log: { debug: vi.fn(), warn: vi.fn() },
+      t: (message) => message,
+      now: () => 1_000_000,
+      defer: (run) => queueMicrotask(run),
+    });
+    try {
+      seen(store, 'ses_c2', [indexed('msg_c2', 106, ['d.ts'])]);
+      store.turns.set('ses_a', [indexed('msg_u1', 100, ['a.ts'])]);
+      review.set('ses_a', 'msg_u1', [change('a.ts')]);
+      review.set('ses_c2', 'msg_c2', [change('d.ts')]);
+      summary.ended('ses_a', 100);
+      other.ended('ses_a', 100);
+      await settle();
+      // The record joins both windows' lists.
+      expect(childTasks(store)).toEqual([
+        { session: 'ses_c1', from: 'msg_c1' },
+        { session: 'ses_c2', from: 'msg_c2' },
+      ]);
+      // Everything window B has rows for is accepted.
+      await states.set('ses_a', 'msg_u1', 1, new Map([['a.ts', 'accepted' as const]]));
+      await states.set('ses_c2', 'msg_c2', 1, new Map([['d.ts', 'accepted' as const]]));
+      other.refreshAll();
+      await settle();
+      // B takes the deleted one from the record: one file it does not know, open until Accept all.
+      const seenByB = other.view('ses_a', { task: { from: 'msg_u1', at: 1 }, key: 'msg_u1' });
+      expect(seenByB.subagents).toContainEqual({ id: 'ses_c1', files: 0, deleted: true });
+      expect(seenByB.unresolved).toBe(1);
+      expect(tasks(store).msg_u1?.done).toBeUndefined();
+      expect(flagged(store)).toBe(true);
+      // Window A shows its row.
+      expect(view(summary).unlisted?.map((row) => row.path)).toEqual(['c.ts']);
+    } finally {
+      other.dispose();
+    }
+  });
+
   it(`${String(MAX_TASK_SUBAGENTS + 5)} deleted ones and 3 live ones: the live ones get source slots first (N3)`, async () => {
     const { store, review, summary } = setup();
     for (let i = 0; i < MAX_TASK_SUBAGENTS + 5; i++) {

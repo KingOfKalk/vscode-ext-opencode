@@ -966,14 +966,18 @@ export class TaskResults implements TaskLookup {
    * The subagent sources of a task: those this window saw end, else its record's. A recorded one
    * counts only if its session is a descendant of the root in the store (review 1 of #303, M4: the
    * record is not taken as it is); one the store does not have is a deleted one, a name with no
-   * actions, whose paths are not known.
+   * actions, whose paths are not known. This window's list is joined with the record's sources it
+   * lacks (review 1 of #323, M3): another window may have seen a subagent this one did not, such
+   * as one deleted before this window connected.
    */
   private sourcesOf(rootID: string, task: { from: string; to?: string }): TaskSource[] {
     const live = this.live.get(rootID)?.get(task.from);
-    if (live && live.to === task.to && live.subagents) return live.subagents;
+    const mine = live !== undefined && live.to === task.to ? (live.subagents ?? []) : undefined;
     const stored = this.reviewOf(rootID).tasks[task.from];
-    if (!stored || stored.to !== task.to || !stored.subagents) return [];
-    return stored.subagents.flatMap((one) => {
+    if (!stored || stored.to !== task.to || !stored.subagents) return mine ?? [];
+    const known = new Set((mine ?? []).map((source) => source.sessionID));
+    const recorded = stored.subagents.flatMap((one) => {
+      if (known.has(one.session)) return [];
       const alive = this.deps.store.session(one.session) !== undefined;
       if (alive) {
         if (one.session === rootID || this.treeRoot(one.session) !== rootID) return [];
@@ -994,6 +998,8 @@ export class TaskResults implements TaskLookup {
       if (name !== undefined && name !== '') source.name = name;
       return [source];
     });
+    if (mine === undefined) return recorded;
+    return recorded.length === 0 ? mine : [...mine, ...recorded];
   }
 
   /** The root of a session: the last of its ancestry, or the root its task took it under. */
