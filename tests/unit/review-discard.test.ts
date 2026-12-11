@@ -1725,6 +1725,48 @@ describe('ReviewActions.discard (SPEC-CHG-05)', () => {
     release(false);
     await first;
   });
+
+  it('#333: a file a deleted subagent changed too: the message says its change is not known and stays to review (1 named; n and 30 counted; one not discarded is not)', async () => {
+    const one = setup();
+    modified(one, 'src/a.ts');
+    await one.actions.discard('ses_a', [{ turn: 'msg_u1', path: 'src/a.ts', deletedToo: true }]);
+    expect(one.files.disk.get('/ws/src/a.ts')).toBe('old\n');
+    expect(one.ui.infos[0]?.message).toBe(
+      'Discarded the changes to a.ts. Undo, or Ctrl+Z in its editor, puts them back. A deleted subagent changed a.ts too: its change is not known, so the row stays to review until you accept it.',
+    );
+    for (const count of [3, 30]) {
+      const s = setup();
+      const refs = Array.from({ length: count + 2 }, (_, i) => {
+        const path = `src/f${String(i)}.ts`;
+        modified(s, path);
+        return i < count
+          ? { turn: 'msg_u1', path, deletedToo: true as const }
+          : { turn: 'msg_u1', path };
+      });
+      // One of them conflicts: not discarded, not named in the note.
+      s.files.disk.set('/ws/src/f0.ts', 'mine\n');
+      await s.actions.discard('ses_a', refs, { batch: { skipped: [] } });
+      expect(s.ui.infos[0]?.message).toBe(
+        `${String(count + 1)} files discarded, 1 not discarded: f0.ts. Undo puts them back. Deleted subagents changed ${String(count - 1)} of these files too: their changes are not known, so the rows stay to review until you accept them.`,
+      );
+    }
+    // Two, one of them not discarded: the one left is named.
+    const two = setup();
+    modified(two, 'src/a.ts');
+    modified(two, 'src/b.ts');
+    two.files.disk.set('/ws/src/b.ts', 'mine\n');
+    await two.actions.discard(
+      'ses_a',
+      [
+        { turn: 'msg_u1', path: 'src/a.ts', deletedToo: true },
+        { turn: 'msg_u1', path: 'src/b.ts', deletedToo: true },
+      ],
+      { batch: { skipped: [] } },
+    );
+    expect(two.ui.infos[0]?.message).toBe(
+      '1 file discarded, 1 not discarded: b.ts. Undo puts them back. A deleted subagent changed a.ts too: its change is not known, so the row stays to review until you accept it.',
+    );
+  });
 });
 
 describe('ReviewActions.accept (SPEC-CHG-05, decision 5 of #16)', () => {

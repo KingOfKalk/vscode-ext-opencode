@@ -2989,7 +2989,7 @@ describe('a subagent deleted before the task end (#323, SPEC-CHG-10)', () => {
     expect(flagged(store)).toBe(false);
   });
 
-  it('a deleted subagent that changed the same file as the main session: one row naming both, resolved by the main session', async () => {
+  it("a deleted subagent that changed the same file as the main session: one row naming both, resolved by the main session's Accept, not by its Discard (#333)", async () => {
     const { store, review, summary, states, discarded } = setup();
     seen(store, 'ses_c1', [indexed('msg_c1', 105, ['a.ts', 'b.ts'])]);
     gone(store, 'ses_c1');
@@ -3003,16 +3003,17 @@ describe('a subagent deleted before the task end (#323, SPEC-CHG-10)', () => {
     expect(result.unlisted).toEqual([{ path: 'b.ts', state: 'unreviewed', sources: [mark] }]);
     expect(result.bySubagents).toBe(2);
     expect(result.unresolved).toBe(2);
-    // No action reaches the deleted session: the row acts on the main session's change alone.
+    // No action reaches the deleted session: the row acts on the main session's change alone, and
+    // its Discard's message says that the subagent's change stays (#333).
     expect(await summary.rowRefs('ses_a', 'msg_u1', 'a.ts')).toEqual([
-      { session: 'ses_a', turn: 'msg_u1', path: 'a.ts' },
+      { session: 'ses_a', turn: 'msg_u1', path: 'a.ts', deletedToo: true },
     ]);
     expect(summary.sourceOf('ses_a', 'msg_u1', 'ses_c1')).toBeUndefined();
     expect(summary.sources('ses_a', 'msg_u1')).toEqual([{ sessionID: 'ses_a', key: 'msg_u1' }]);
     expect(summary.hasRow('ses_a', 'msg_u1', 'b.ts', () => false)).toBe(true);
     // Discard all takes only the main session's change; b.ts has no change to take out.
     await summary.discardAll('ses_a', 'msg_u1');
-    expect(discarded.at(-1)?.changes).toEqual([{ turn: 'msg_u1', path: 'a.ts' }]);
+    expect(discarded.at(-1)?.changes).toEqual([{ turn: 'msg_u1', path: 'a.ts', deletedToo: true }]);
     await states.set('ses_a', 'msg_u1', 1, new Map([['a.ts', 'accepted' as const]]));
     await settle();
     expect(view(summary).files[0]?.state).toBe('accepted');
@@ -3022,6 +3023,205 @@ describe('a subagent deleted before the task end (#323, SPEC-CHG-10)', () => {
     await settle();
     expect(view(summary).unresolved).toBe(0);
     expect(flagged(store)).toBe(false);
+  });
+
+  describe("the main session's Discard of a file a deleted subagent changed too (#333; review 1 of #323, M2)", () => {
+    /** The main session discards its change of these paths, as `ReviewActions.discard` writes it. */
+    const discard = (states: ReturnType<typeof setup>['states'], ...files: string[]) =>
+      states.set('ses_a', 'msg_u1', 1, new Map(files.map((path) => [path, 'discarded' as const])));
+
+    it('0, 1 and 3 deleted subagents on one path: the row stays open after the Discard, the row Accept resolves it', async () => {
+      for (const count of [0, 1, 3]) {
+        const { store, review, summary, states } = setup();
+        const ids = Array.from({ length: count }, (_, i) => `ses_c${String(i)}`);
+        ids.forEach((id, i) => {
+          seen(store, id, [indexed(`msg_c${String(i)}`, 101 + i, ['a.ts'])]);
+        });
+        gone(store, ...ids);
+        store.turns.set('ses_a', [indexed('msg_u1', 100, ['a.ts'])]);
+        review.set('ses_a', 'msg_u1', [change('a.ts')]);
+        summary.ended('ses_a', 100);
+        await settle();
+        expect(view(summary).files[0]?.sources?.length ?? 1).toBe(1 + count);
+        await discard(states, 'a.ts');
+        await settle();
+        // The main session's state is discarded, the deleted part's is open (over-mark).
+        const after = view(summary);
+        expect(after.files[0]?.state).toBe(count === 0 ? 'discarded' : 'unreviewed');
+        expect(after.unresolved).toBe(count === 0 ? 0 : 1);
+        expect(flagged(store)).toBe(count > 0);
+        expect(tasks(store).msg_u1?.done).toBe(count === 0 ? true : undefined);
+        // The row Accept: no change of the main session to write (it stays discarded), the deleted
+        // parts are taken.
+        summary.acceptDeleted('ses_a', 'msg_u1', 'a.ts');
+        await settle();
+        expect(view(summary).files[0]?.state).toBe('discarded');
+        expect(view(summary).unresolved).toBe(0);
+        expect(flagged(store)).toBe(false);
+        expect(tasks(store).msg_u1?.done).toBe(true);
+        results?.dispose();
+      }
+    });
+
+    it('a subagent whose write the main session diff holds too (P8, "foreground") and one that wrote after the main session step ("background"): both stay open (nothing tells them apart)', async () => {
+      for (const [at, after] of [
+        // During the main session's step: the main session's index names its write too.
+        [101, false],
+        // After it: a turn its result started follows.
+        [105, true],
+      ] as const) {
+        const { store, review, summary, states } = setup();
+        seen(store, 'ses_c1', [indexed('msg_c1', at, ['a.ts'])]);
+        gone(store, 'ses_c1');
+        store.turns.set('ses_a', [
+          indexed('msg_u1', 100, ['a.ts']),
+          ...(after ? [indexed('msg_r1', 110, [], { synthetic: true })] : []),
+        ]);
+        review.set('ses_a', 'msg_u1', [change('a.ts')]);
+        summary.ended('ses_a', 100);
+        await settle();
+        await discard(states, 'a.ts');
+        await settle();
+        expect(view(summary).files[0]?.state).toBe('unreviewed');
+        expect(flagged(store)).toBe(true);
+        results?.dispose();
+      }
+    });
+
+    it('Accept all after the Discard takes the deleted parts (none of the main session is written again); a path changed again is skipped and stays open', async () => {
+      const { store, review, summary, states, accepted, infos } = setup();
+      seen(store, 'ses_c1', [indexed('msg_c1', 105, ['a.ts', 'b.ts', 'c.ts'])]);
+      gone(store, 'ses_c1');
+      // c.ts changed again after the task (#286): Accept all skips it everywhere.
+      store.turns.set('ses_a', [
+        indexed('msg_u1', 100, ['a.ts', 'c.ts']),
+        indexed('msg_r1', 110, ['c.ts'], { synthetic: true }),
+      ]);
+      review.set('ses_a', 'msg_u1', [change('a.ts'), change('c.ts')]);
+      summary.ended('ses_a', 100);
+      await settle();
+      await discard(states, 'a.ts');
+      await settle();
+      expect(view(summary).unresolved).toBe(3);
+      await summary.acceptAll('ses_a', 'msg_u1');
+      await settle();
+      // b.ts under the main session (no session of the subagent is left); a.ts has nothing to write.
+      expect(accepted.at(-1)).toEqual([{ turn: 'msg_u1', path: 'b.ts' }]);
+      expect(infos.at(-1)).toMatch(/^Accept all skipped 1 file /);
+      const result = view(summary);
+      expect(result.files.map((file) => [file.path, file.state])).toEqual([
+        ['a.ts', 'discarded'],
+        ['c.ts', 'unreviewed'],
+      ]);
+      expect(result.unresolved).toBe(1);
+      expect(flagged(store)).toBe(true);
+      summary.acceptDeleted('ses_a', 'msg_u1', 'c.ts');
+      await states.set('ses_a', 'msg_u1', 1, new Map([['c.ts', 'accepted' as const]]));
+      await settle();
+      expect(view(summary).unresolved).toBe(0);
+      expect(flagged(store)).toBe(false);
+    });
+
+    it(`30 and ${String(MAX_VIEW_CHANGES + 5)} shared paths, all discarded: each one kept of the subagent stays open, those past them count one file, until Accept all`, async () => {
+      for (const count of [30, MAX_VIEW_CHANGES + 5]) {
+        const { store, review, summary, states } = setup();
+        const all = paths(count);
+        seen(store, 'ses_c1', [indexed('msg_c1', 105, all)]);
+        gone(store, 'ses_c1');
+        store.turns.set('ses_a', [indexed('msg_u1', 100, all)]);
+        review.set(
+          'ses_a',
+          'msg_u1',
+          all.map((path) => change(path)),
+        );
+        summary.ended('ses_a', 100);
+        await settle();
+        await discard(states, ...all);
+        await settle();
+        const result = view(summary);
+        expect(result.files.length).toBe(Math.min(count, MAX_VIEW_CHANGES));
+        expect(result.files.every((file) => file.state === 'unreviewed')).toBe(true);
+        // Past the paths kept of it (the cap of its rows), its part is not known: one file more.
+        expect(result.unresolved).toBe(count > MAX_VIEW_CHANGES ? MAX_VIEW_CHANGES + 1 : count);
+        expect(flagged(store)).toBe(true);
+        await summary.acceptAll('ses_a', 'msg_u1');
+        await settle();
+        expect(view(summary).unresolved).toBe(0);
+        expect(flagged(store)).toBe(false);
+        results?.dispose();
+      }
+    });
+
+    it('a subagent deleted after the task end (#303): the same, its part under the main session stays open after the Discard', async () => {
+      const { store, review, summary, states } = setup();
+      seen(store, 'ses_c1', [indexed('msg_c1', 105, ['a.ts'])]);
+      review.set('ses_c1', 'msg_c1', [change('a.ts')]);
+      store.turns.set('ses_a', [indexed('msg_u1', 100, ['a.ts'])]);
+      review.set('ses_a', 'msg_u1', [change('a.ts')]);
+      summary.ended('ses_a', 100);
+      await settle();
+      // Its own chat accepted its change, then it was deleted: its states went with it.
+      await states.set('ses_c1', 'msg_c1', 1, new Map([['a.ts', 'accepted' as const]]));
+      gone(store, 'ses_c1');
+      await discard(states, 'a.ts');
+      await settle();
+      expect(view(summary).files[0]).toMatchObject({ path: 'a.ts', state: 'unreviewed' });
+      expect(flagged(store)).toBe(true);
+      expect(await summary.rowRefs('ses_a', 'msg_u1', 'a.ts', { listedOnly: true })).toEqual([
+        { session: 'ses_a', turn: 'msg_u1', path: 'a.ts', deletedToo: true },
+      ]);
+      summary.acceptDeleted('ses_a', 'msg_u1', 'a.ts');
+      await settle();
+      expect(flagged(store)).toBe(false);
+    });
+
+    it('a reload after the Discard: the deleted subagent counts as one file, open until Accept all', async () => {
+      const first = setup();
+      seen(first.store, 'ses_c1', [indexed('msg_c1', 105, ['a.ts'])]);
+      gone(first.store, 'ses_c1');
+      first.store.turns.set('ses_a', [indexed('msg_u1', 100, ['a.ts'])]);
+      first.review.set('ses_a', 'msg_u1', [change('a.ts')]);
+      first.summary.ended('ses_a', 100);
+      await settle();
+      await discard(first.states, 'a.ts');
+      await settle();
+      expect(flagged(first.store)).toBe(true);
+      const metadata = first.store.metadata('ses_a');
+      first.summary.dispose();
+      const { store, review, summary } = setup({ metadata });
+      review.set('ses_a', 'msg_u1', [change('a.ts')]);
+      summary.refreshAll();
+      await settle();
+      const result = view(summary);
+      expect(result.files[0]?.state).toBe('discarded');
+      expect(result.unresolved).toBe(1);
+      expect(flagged(store)).toBe(true);
+      // The row Accept has no rows of the deleted subagent to take here: Accept all does.
+      summary.acceptDeleted('ses_a', 'msg_u1', 'a.ts');
+      await settle();
+      expect(flagged(store)).toBe(true);
+      await summary.acceptAll('ses_a', 'msg_u1');
+      await settle();
+      expect(view(summary).unresolved).toBe(0);
+      expect(flagged(store)).toBe(false);
+    });
+
+    it('Discard all names the shared paths for its message; a path the main session discarded already is not taken again', async () => {
+      const { store, review, summary, states, discarded } = setup();
+      seen(store, 'ses_c1', [indexed('msg_c1', 105, ['a.ts', 'b.ts'])]);
+      gone(store, 'ses_c1');
+      store.turns.set('ses_a', [indexed('msg_u1', 100, ['a.ts', 'b.ts', 'c.ts'])]);
+      review.set('ses_a', 'msg_u1', [change('a.ts'), change('b.ts'), change('c.ts')]);
+      summary.ended('ses_a', 100);
+      await settle();
+      await discard(states, 'b.ts');
+      await settle();
+      await summary.discardAll('ses_a', 'msg_u1');
+      expect(discarded.at(-1)?.changes).toEqual([
+        { turn: 'msg_u1', path: 'a.ts', deletedToo: true },
+        { turn: 'msg_u1', path: 'c.ts' },
+      ]);
+    });
   });
 
   it('a reload after the task end: the record names it, one file counted, open until Accept all', async () => {
@@ -4246,6 +4446,42 @@ describe("a reverted task keeps its subagents' changes reviewable (#322, SPEC-CH
     await settle();
     expect(view(summary).files[0]).toMatchObject({ path: 'a.ts', state: 'unreviewed' });
     expect(flagged(store)).toBe(true);
+  });
+
+  it('#333 (I5 of #323): the main session discarded a file a deleted subagent changed too, then a revert: dimmed while staged (the revert restored the file), open again after Undo revert until Accept', async () => {
+    const env = setup();
+    const { store, review, summary, states, accepted } = env;
+    store.turns.set('ses_a', [indexed('msg_u1', 100, ['a.ts'])]);
+    review.set('ses_a', 'msg_u1', [change('a.ts')]);
+    subagent(store, 'ses_d1', [indexed('msg_d1', 106, ['a.ts', 'd.ts'])]);
+    review.set('ses_d1', 'msg_d1', [change('a.ts'), change('d.ts')]);
+    summary.ended('ses_a', 100);
+    await settle();
+    store.records.delete('ses_d1');
+    store.emit(['ses_d1']);
+    await states.set('ses_a', 'msg_u1', 1, new Map([['a.ts', 'discarded' as const]]));
+    await settle();
+    expect(view(summary).unresolved).toBe(2);
+    stage(store);
+    await settle();
+    // Only d.ts is the subagent's alone; a.ts is the main session's, dimmed.
+    expect(view(summary).unresolved).toBe(1);
+    summary.acceptDeleted('ses_a', 'msg_u1', 'a.ts');
+    await summary.acceptAll('ses_a', 'msg_u1');
+    expect(accepted.at(-1)).toEqual([{ turn: 'msg_u1', path: 'd.ts' }]);
+    await settle();
+    expect(view(summary).unresolved).toBe(0);
+    expect(flagged(store)).toBe(false);
+    // Undo revert: the subagent's part of a.ts is open again, the main session's stays discarded.
+    undo(store);
+    await settle();
+    expect(view(summary).files[0]).toMatchObject({ path: 'a.ts', state: 'unreviewed' });
+    expect(view(summary).unresolved).toBe(1);
+    expect(flagged(store)).toBe(true);
+    summary.acceptDeleted('ses_a', 'msg_u1', 'a.ts');
+    await settle();
+    expect(view(summary).files[0]).toMatchObject({ path: 'a.ts', state: 'discarded' });
+    expect(flagged(store)).toBe(false);
   });
 
   it('a nested source and a file only a subagent changed: reviewable while staged, each change in its own session', async () => {

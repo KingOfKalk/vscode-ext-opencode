@@ -864,5 +864,8 @@
   "Running subagents": "Running subagents",
   "No subagents are working": "No subagents are working",
   "Level {0}": "Level {0}",
-  "Select a subagent to open": "Select a subagent to open"
+  "Select a subagent to open": "Select a subagent to open",
+  "A deleted subagent changed {0} too: its change is not known, so the row stays to review until you accept it.": "A deleted subagent changed {0} too: its change is not known, so the row stays to review until you accept it.",
+  "A deleted subagent changed {0} of these files too: its change is not known, so the row stays to review until you accept it.": "A deleted subagent changed {0} of these files too: its change is not known, so the row stays to review until you accept it.",
+  "Deleted subagents changed {0} of these files too: their changes are not known, so the rows stay to review until you accept them.": "Deleted subagents changed {0} of these files too: their changes are not known, so the rows stay to review until you accept them."
 }

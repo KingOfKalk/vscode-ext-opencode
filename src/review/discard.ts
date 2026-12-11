@@ -208,6 +208,11 @@ export interface ChangeRef {
    * is, no restore is offered.
    */
   reverted?: true;
+  /**
+   * A subagent deleted since changed the path too (#333): nothing takes its change out, so the
+   * message says that it is not known and that the file stays to review until it is accepted.
+   */
+  deletedToo?: true;
 }
 
 /**
@@ -752,6 +757,8 @@ export class ReviewActions {
     const done: Discarded[] = [];
     const problems: string[] = [];
     const left: string[] = [...(batch?.skipped ?? [])];
+    // #333: paths a subagent deleted since changed too; the message names what stays of them.
+    const kept = new Set(changes.filter((one) => one.deletedToo === true).map((one) => one.path));
     try {
       await this.discardAll(
         sessionID,
@@ -762,8 +769,8 @@ export class ReviewActions {
       );
     } finally {
       try {
-        if (batch) await this.finishBatch(sessionID, done, left);
-        else if (done.length > 0) await this.finish(sessionID, done);
+        if (batch) await this.finishBatch(sessionID, done, left, kept);
+        else if (done.length > 0) await this.finish(sessionID, done, undefined, kept);
       } finally {
         this.warnAll(problems);
         this.running.delete(sessionID);
@@ -1364,12 +1371,13 @@ export class ReviewActions {
     sessionID: string,
     done: readonly Discarded[],
     left: readonly string[],
+    kept: ReadonlySet<string>,
   ): Promise<void> {
     // Each path once (#303: a task row has a change per source); one not taken by every source
     // stays "not discarded".
     const unique = [...new Set(left)];
     if (done.length > 0) {
-      await this.finish(sessionID, done, unique);
+      await this.finish(sessionID, done, unique, kept);
       return;
     }
     void this.deps.ui.info(this.batchMessage(0, unique, false));
@@ -1408,6 +1416,8 @@ export class ReviewActions {
     done: readonly Discarded[],
     /** Discard all (#235): the paths left; its message says how many. */
     left?: readonly string[],
+    /** Paths a subagent deleted since changed too (#333): the message says what stays of them. */
+    kept: ReadonlySet<string> = new Set(),
   ): Promise<void> {
     const { ui, log } = this.deps;
     const t = this.deps.t;
@@ -1444,7 +1454,7 @@ export class ReviewActions {
     }
     const undoable = done.some((each) => each.undo !== undefined);
     const first = own[0];
-    const message = left
+    const said = left
       ? this.batchMessage(own.length, left, undoable)
       : own.length === 1 && first
         ? first.step?.kind === 'edit' && undoable
@@ -1468,6 +1478,8 @@ export class ReviewActions {
                 },
             language,
           );
+    const note = this.keptNote(own.filter((each) => kept.has(each.path)));
+    const message = note === undefined ? said : `${said} ${note}`;
     if (!undoable) {
       void ui.info(message);
       return;
@@ -1478,6 +1490,36 @@ export class ReviewActions {
     void Promise.resolve(ui.info(message, undo)).then(async (chosen) => {
       if (chosen === undo) await this.undo(sessionID, done, signature);
     });
+  }
+
+  /**
+   * What a discard left of subagents deleted since (#333): their changes to these files are not
+   * known, so their rows stay to review until Accept. Undefined if none.
+   */
+  private keptNote(kept: readonly Discarded[]): string | undefined {
+    const t = this.deps.t;
+    const [one] = kept;
+    if (!one) return undefined;
+    if (kept.length === 1) {
+      return t(
+        'A deleted subagent changed {0} too: its change is not known, so the row stays to review until you accept it.',
+        nameOf(one.path),
+      );
+    }
+    return plural(
+      kept.length,
+      {
+        one: t(
+          'A deleted subagent changed {0} of these files too: its change is not known, so the row stays to review until you accept it.',
+          kept.length,
+        ),
+        other: t(
+          'Deleted subagents changed {0} of these files too: their changes are not known, so the rows stay to review until you accept them.',
+          kept.length,
+        ),
+      },
+      this.deps.language ?? 'en',
+    );
   }
 
   /**
