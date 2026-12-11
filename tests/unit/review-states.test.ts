@@ -1561,6 +1561,48 @@ describe('a write that replaces the list of sources takes in what changed in the
     expect(merged).toHaveLength(MAX_DROPPED_SOURCES);
     expect(merged?.at(-1)).toEqual(one('ses_new'));
     expect(merged?.some((source) => source.session === 'ses_c0')).toBe(false);
+    // What the cap cuts that only another window named goes to `cut` (review 1 of #344, N3).
+    const cut: { session: string; from: string }[] = [];
+    mergeSources(base, base, stored, MAX_DROPPED_SOURCES, cut);
+    expect(cut).toEqual([one('ses_new')]);
+    const none: { session: string; from: string }[] = [];
+    mergeSources(base, base.slice(1), stored, MAX_DROPPED_SOURCES, none);
+    expect(none).toEqual([]);
+  });
+
+  it(`N3 (review 1 of #344): the merge at exactly the cap (${String(MAX_TASK_SUBAGENTS)}) cuts nothing; one past it is counted (moreSubagents, moreFiles), not lost`, () => {
+    const full = list(MAX_TASK_SUBAGENTS);
+    // Another window removed ses_c0 and added ses_other; this window removed ses_c0 and ses_c1
+    // and added ses_mine: 48 + 1 + 1 = the cap.
+    const stored = [...full.slice(1), one('ses_other')];
+    const at = withStates(
+      record(stored, { moreFiles: 4 }),
+      new Map(),
+      1,
+      new Map([['u1', { at: 1, subagents: [...full.slice(2), one('ses_mine')], base: full }]]),
+    );
+    expect(read(at)?.subagents).toHaveLength(MAX_TASK_SUBAGENTS);
+    expect(read(at)?.subagents?.at(-1)).toEqual(one('ses_other'));
+    expect(read(at)).toMatchObject({ moreFiles: 4 });
+    expect(read(at)?.moreSubagents).toBeUndefined();
+    // This window removed only ses_c0: 49 + 1 + 1 is one past the cap: ses_other is cut and counted.
+    const past = withStates(
+      record(stored, { moreFiles: 4 }),
+      new Map(),
+      1,
+      new Map([['u1', { at: 1, subagents: [...full.slice(1), one('ses_mine')], base: full }]]),
+    );
+    expect(read(past)?.subagents).toHaveLength(MAX_TASK_SUBAGENTS);
+    expect(read(past)?.subagents?.some((one) => one.session === 'ses_other')).toBe(false);
+    expect(read(past)).toMatchObject({ moreSubagents: 1, moreFiles: 5 });
+    // 0: nothing cut, nothing counted (a write without a merge).
+    const plain = withStates(
+      record(stored),
+      new Map(),
+      1,
+      new Map([['u1', { at: 1, subagents: [...full.slice(1), one('ses_mine')] }]]),
+    );
+    expect(read(plain)?.moreSubagents).toBeUndefined();
   });
 
   it('through the write: `base` is never stored; without it (or for another task) the list is replaced as before; two writes in one burst take the later one’s `base`', async () => {
@@ -1607,8 +1649,11 @@ describe('a write that replaces the list of sources takes in what changed in the
     expect(JSON.stringify(opencode.metadata())).not.toContain('base');
   });
 
-  it('a removal made so (`orGone`): the record goes, unless another window named a source in it since (0, 1, n)', () => {
-    const gone = (base: { session: string; from: string }[]) => ({
+  it('a removal made so (`orGone`): the record goes, unless another window named a source or wrote a count in it since (0, 1, n)', () => {
+    type Counts = Partial<
+      Record<'moreSubagents' | 'moreFiles' | 'carriedSubagents' | 'carriedFiles', number>
+    >;
+    const gone = (base: { session: string; from: string }[], baseCounts: Counts = {}) => ({
       at: 1,
       dropped: true as const,
       again: [],
@@ -1619,6 +1664,7 @@ describe('a write that replaces the list of sources takes in what changed in the
       carriedSubagents: 0,
       carriedFiles: 0,
       orGone: true as const,
+      baseCounts,
     });
     const after = (start: Json, patch: ReturnType<typeof gone>) =>
       withStates(start, new Map(), 1, new Map([['u1', patch]]));
@@ -1630,10 +1676,23 @@ describe('a write that replaces the list of sources takes in what changed in the
     expect(
       read(after(record([one('ses_a'), one('ses_b')], { done: true }), gone([one('ses_a')]))),
     ).toBeUndefined();
-    // 1: counts another window wrote are taken by this removal too (it read them).
-    expect(
-      read(after(record([one('ses_a')], { moreFiles: 2, moreSubagents: 1 }), gone([one('ses_a')]))),
-    ).toBeUndefined();
+    // 1: counts this window read (`baseCounts` names them) go with the record.
+    const counts = { moreFiles: 2, moreSubagents: 1 };
+    const readAll = after(record([one('ses_a')], counts), gone([one('ses_a')], counts));
+    expect(read(readAll)).toBeUndefined();
+    expect(JSON.stringify(readAll ?? {})).not.toContain('baseCounts');
+    // 1 (review 1 of #344, N2): counts another window wrote since are kept, and so is the record.
+    const moved = read(
+      after(record([one('ses_a')], { ...counts, carriedFiles: 3 }), gone([one('ses_a')])),
+    );
+    expect(moved).toMatchObject({ dropped: true, moreFiles: 2, moreSubagents: 1, carriedFiles: 3 });
+    expect(moved?.subagents).toBeUndefined();
+    // n: one count moved since, one read: the moved one stays, the read one goes.
+    const half = read(
+      after(record([one('ses_a')], counts), gone([one('ses_a')], { moreSubagents: 1 })),
+    );
+    expect(half).toMatchObject({ dropped: true, moreFiles: 2 });
+    expect(half?.moreSubagents).toBeUndefined();
     // n: another window named one more since: the record stays with it alone, `dropped`.
     const kept = read(
       after(record([one('ses_a'), one('ses_b'), one('ses_c')]), gone([one('ses_a'), one('ses_b')])),

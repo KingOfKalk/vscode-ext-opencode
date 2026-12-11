@@ -33,7 +33,7 @@ import { workspaceFiles } from './review/files';
 import { RevertActions } from './review/revertCommands';
 import { SaveRecorder } from './review/saves';
 import { OpenEditorGuard } from './review/openEditors';
-import { vscodeOpenEditorsHost } from './review/openEditorsHost';
+import { vscodeOpenEditorsHost, watchWorkspaceFiles } from './review/openEditorsHost';
 import { ReviewStates } from './review/states';
 import { TaskResults } from './review/summary';
 import {
@@ -300,23 +300,7 @@ export function activate(context: vscode.ExtensionContext): void {
     treeBusy: (sessionID) => instance.store.treeBusy(sessionID),
     // #339: while a check of a staged revert holds changes, a write by any tool to a file of the
     // workspace folders (where VS Code watches anyway) is heard, also of a file no editor has open.
-    watchFiles: (listener) => {
-      const watcher = vscode.workspace.createFileSystemWatcher('**/*');
-      const take = (uri: vscode.Uri) => {
-        if (uri.scheme === 'file') listener(uri.fsPath);
-      };
-      const events = [
-        watcher.onDidCreate(take),
-        watcher.onDidChange(take),
-        watcher.onDidDelete(take),
-      ];
-      return {
-        dispose: () => {
-          for (const event of events) event.dispose();
-          watcher.dispose();
-        },
-      };
-    },
+    watchFiles: watchWorkspaceFiles,
     info: (message) => void discardUi.info(message),
     log: instance.logger,
     t: vscode.l10n.t,

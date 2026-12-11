@@ -177,3 +177,22 @@ export function vscodeOpenEditorsHost(): OpenEditorsHost & Disposable {
     },
   };
 }
+
+/**
+ * A watch of the files of the workspace folders (where VS Code watches anyway) for writes, creates
+ * and deletes, of `file` URIs only (#339, review 2 of #338, Nit 1): the task results start it while
+ * a check of a staged revert holds changes (`SummaryDeps.watchFiles`), and end it with `dispose`.
+ */
+export function watchWorkspaceFiles(listener: (file: string) => void): Disposable {
+  const watcher = vscode.workspace.createFileSystemWatcher('**/*');
+  const take = (uri: vscode.Uri) => {
+    if (uri.scheme === 'file') listener(uri.fsPath);
+  };
+  const events = [watcher.onDidCreate(take), watcher.onDidChange(take), watcher.onDidDelete(take)];
+  return {
+    dispose: () => {
+      for (const event of events) event.dispose();
+      watcher.dispose();
+    },
+  };
+}

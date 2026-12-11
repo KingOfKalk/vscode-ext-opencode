@@ -222,7 +222,9 @@ export interface StoredTask {
  * was made from (#339, review 1 of #338, P1), never stored: the write takes in what another window
  * changed in the record since (`mergeSources`) instead of writing this window's stale copy.
  * `orGone`: a removal made so (never stored): the record goes if the merge leaves no source and no
- * count (or it is `done`), else it is written with what the merge kept.
+ * count (or it is `done`), else it is written with what the merge kept. `baseCounts`: the counts
+ * of the record it was made from (never stored): a count another window changed since is kept as
+ * it is now, not set to the value the write names (#339, review 1 of #344, N2; over-mark).
  */
 export type TaskPatch =
   | (Omit<StoredTask, 'rest' | 'otherAgain' | 'otherSubagents'> & {
@@ -230,6 +232,12 @@ export type TaskPatch =
       taskEnd?: true;
       base?: readonly StoredSource[];
       orGone?: true;
+      baseCounts?: {
+        moreSubagents?: number;
+        moreFiles?: number;
+        carriedSubagents?: number;
+        carriedFiles?: number;
+      };
     })
   | null;
 
@@ -504,13 +512,16 @@ const sameSource = (a: StoredSource, b: StoredSource): boolean =>
  * not hear that commit, and one it removed (resolved, counted) stays removed where this window
  * changed nothing of it. Where both changed the same source, `joinSources` joins them (the widest
  * range with `again: true`: over-mark); where this window changed one another window removed, this
- * window's stays (over-mark). In this window's order, then the others'; at most `cap`.
+ * window's stays (over-mark). In this window's order, then the others'; at most `cap`. `cut`
+ * gets the sources past the cap that only another window named (review 1 of #344, N3): no count
+ * of the record holds them, so the write counts them (`moreSubagents`, `moreFiles`).
  */
 export function mergeSources(
   base: readonly StoredSource[],
   mine: readonly StoredSource[],
   stored: readonly StoredSource[] | undefined,
   cap = MAX_TASK_SUBAGENTS,
+  cut?: StoredSource[],
 ): StoredSource[] | undefined {
   const bySession = (list: readonly StoredSource[]) => {
     const map = new Map<string, StoredSource>();
@@ -548,7 +559,15 @@ export function mergeSources(
     if (before !== undefined && sameSource(now, before)) continue;
     out.push(now);
   }
-  return joinSources(out, undefined, cap);
+  const joined = joinSources(out, undefined, cap);
+  if (cut !== undefined) {
+    const kept = new Set((joined ?? []).map((one) => one.session));
+    const own = new Set(mine.map((one) => one.session));
+    for (const one of out) {
+      if (!kept.has(one.session) && !own.has(one.session) && isKey(one.session)) cut.push(one);
+    }
+  }
+  return joined;
 }
 
 /**
@@ -671,6 +690,14 @@ function combinePatches(earlier: Patch, later: Patch): Patch {
           : later[key];
     if (value === undefined) delete out[key];
     else out[key] = value;
+  }
+  // #339 (N2): the counts the earlier write's were made from, while the later one names none.
+  if (
+    out.baseCounts === undefined &&
+    earlier.baseCounts !== undefined &&
+    COUNTS.every((key) => later[key] === undefined)
+  ) {
+    out.baseCounts = earlier.baseCounts;
   }
   if (again === undefined) {
     if (earlier.again !== undefined) out.again = earlier.again;
@@ -837,6 +864,8 @@ function patchedTasks(
     }
     // #303: the subagent sources. A task end of another window joins its list with the record's;
     // a write that names none keeps the record's (also a raw list this version cannot read).
+    // #339 (review 1 of #344, N3): what the merge cut past the cap that only another window named.
+    const cut: StoredSource[] = [];
     if (patch.subagents !== undefined) {
       const merge = patch.mergeAgain === true && sameTask;
       const cap = sourceCap(task.dropped === true);
@@ -844,7 +873,7 @@ function patchedTasks(
       const sources = merge
         ? joinSources(was.subagents, patch.subagents, cap)
         : sameTask && patch.base !== undefined
-          ? mergeSources(patch.base, patch.subagents, was.subagents, cap)
+          ? mergeSources(patch.base, patch.subagents, was.subagents, cap, cut)
           : joinSources(patch.subagents, undefined, cap);
       if (sources !== undefined) task.subagents = sources;
       // A task end keeps a raw list of a later version (review 1 of #303, N5); `taskJson` adds to
@@ -865,12 +894,27 @@ function patchedTasks(
     }
     // Review 1 of #303, M2: a write that names a count sets it (a task end joins, 0 removes it); one
     // that names none keeps the record's.
+    // #339 (review 1 of #344, N2): a count another window changed since the copy the write was made
+    // from (`baseCounts`) stays as it is now.
     for (const key of COUNTS) {
       const named = patch[key];
       const kept = sameTask ? was[key] : undefined;
+      const moved =
+        patch.baseCounts !== undefined && sameTask && (kept ?? 0) !== (patch.baseCounts[key] ?? 0);
       const value =
-        named === undefined ? kept : patch.mergeAgain === true ? Math.max(named, kept ?? 0) : named;
+        named === undefined || moved
+          ? kept
+          : patch.mergeAgain === true
+            ? Math.max(named, kept ?? 0)
+            : named;
       if (value !== undefined && value > 0) task[key] = value;
+    }
+    // #339 (review 1 of #344, N3): each source the merge cut counts one subagent and one file.
+    if (cut.length > 0) {
+      const add = (value: number | undefined) =>
+        Math.min(Number.MAX_SAFE_INTEGER, (value ?? 0) + cut.length);
+      task.moreSubagents = add(task.moreSubagents);
+      task.moreFiles = add(task.moreFiles);
     }
     // #339 (P1): a removal made from an earlier copy of the record: it goes, unless another window
     // named a source in it since that this window did not know (`mergeSources`; over-mark).
