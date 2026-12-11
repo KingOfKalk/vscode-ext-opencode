@@ -24,6 +24,7 @@ import {
   type StoredReview,
 } from '../../src/review/states';
 import {
+  CHECK_TIMEOUT_MS,
   type HistoryPage,
   MAX_CALL_DEPTH,
   MAX_CALL_PAGES,
@@ -5469,9 +5470,16 @@ describe("a reverted task keeps its subagents' changes reviewable (#322, SPEC-CH
         await settle();
         remove(env, 'ses_c01');
         await settle();
+        // This window found the change out of its file: its own view counts it no more, but no
+        // write takes that over (review 1 of #346, M2; #339, N3): the record stays, never `done`.
         expect(flagged(store), name).toBe(name !== 'out');
-        if (name === 'out') expect(tasks(store).msg_u1?.done, name).not.toBe(false);
-        else expect(tasks(store).msg_u1, name).toMatchObject({ dropped: true });
+        expect(tasks(store).msg_u1, name).toMatchObject({ dropped: true });
+        expect(tasks(store).msg_u1?.done, name).toBeUndefined();
+        // Another window, or this one after a reload, did not check: it counts.
+        const next = reload(env);
+        next.summary.refreshAll();
+        await settle();
+        expect(flagged(next.store), name).toBe(true);
         results?.dispose();
       }
     });
@@ -8526,7 +8534,8 @@ describe('the leftovers of the task result reviews (#334, SPEC-CHG-10)', () => {
         rootTask(env, ['ses_c1']);
         expect(summary.ended('ses_a', 100)).toBe(true);
         await settleLong();
-        expect(reads.map((read) => read.session)).toEqual(['ses_c1']);
+        // The root's history too: no record before, so from its start (B1 of review 1 of #346).
+        expect(reads.map((read) => read.session)).toEqual(['ses_a', 'ses_c1']);
         expect(childTasks(store) ?? [], String(count)).toEqual(
           grandchildren.map((session) => ({ session, from: 'msg_c1b' })),
         );
@@ -8707,7 +8716,7 @@ describe('the leftovers of the task result reviews (#334, SPEC-CHG-10)', () => {
       rootTask(env, []);
       summary.ended('ses_a', 100);
       await settleLong();
-      expect(reads).toHaveLength(MAX_CALL_SESSIONS);
+      expect(reads.filter((read) => read.session !== 'ses_a')).toHaveLength(MAX_CALL_SESSIONS);
       expect(childTasks(store)).toHaveLength(MAX_TASK_SUBAGENTS);
       expect(view(summary).unresolved).toBe(1 + MAX_CALL_SESSIONS + 1);
     });
@@ -8726,6 +8735,75 @@ describe('the leftovers of the task result reviews (#334, SPEC-CHG-10)', () => {
         expect(view(summary).moreChanges ?? 0, String(atResync)).toBe(atResync ? 1 : 0);
         expect(view(summary).unresolved, String(atResync)).toBe(atResync ? 2 : 1);
         results?.dispose();
+      }
+    });
+
+    it('B1 (review 1 of #346): an open chat whose history did not load (only live messages, no older cursor) is not taken as whole: the root’s messages are read from OpenCode', async () => {
+      const full = [
+        user('msg_u1', 100),
+        step('msg_v1', 100, [call('ses_d1')]),
+        step('msg_w9', 101),
+      ];
+      const { history, reads } = histories({ ses_a: full });
+      const env = setup({ history });
+      const { store, summary } = env;
+      rootTask(env, []);
+      // The load failed (or is still on its way): the store holds only a live message.
+      store.history.set('ses_a', [step('msg_w9', 101)]);
+      summary.ended('ses_a', 100);
+      await settleLong();
+      expect(reads.map((read) => read.session)).toEqual(['ses_a']);
+      expect(childTasks(store)).toEqual([{ session: 'ses_d1', from: 'msg_v1' }]);
+      expect(view(summary).unresolved).toBe(2);
+    });
+
+    it('a history read that fails (rejects, or no connection: undefined) counts one file, and the record is written', async () => {
+      for (const answer of ['reject', 'undefined'] as const) {
+        const env = setup({
+          history: () =>
+            answer === 'reject' ? Promise.reject(new Error('down')) : Promise.resolve(undefined),
+        });
+        const { store, summary } = env;
+        rootTask(env, [], false);
+        summary.ended('ses_a', 100);
+        await settleLong();
+        expect(tasks(store).msg_u1, answer).toBeDefined();
+        expect(view(summary).moreChanges, answer).toBe(1);
+        expect(view(summary).unresolved, answer).toBe(2);
+        results?.dispose();
+      }
+    });
+
+    it(`M1 (review 1 of #346): a check that takes longer than ${String(CHECK_TIMEOUT_MS)} ms: the record waits until then, then is written with one file for what was not read; a late answer is dropped`, async () => {
+      vi.useFakeTimers();
+      try {
+        let answer: ((page: HistoryPage) => void) | undefined;
+        const env = setup({
+          history: () =>
+            new Promise<HistoryPage>((resolve) => {
+              answer = resolve;
+            }),
+        });
+        const { store, summary } = env;
+        rootTask(env, [], false);
+        expect(summary.ended('ses_a', 100)).toBe(true);
+        await settleLong();
+        expect(tasks(store).msg_u1).toBeUndefined();
+        expect(flagged(store)).toBe(true);
+        vi.advanceTimersByTime(CHECK_TIMEOUT_MS - 1);
+        await settleLong();
+        expect(tasks(store).msg_u1).toBeUndefined();
+        vi.advanceTimersByTime(1);
+        await settleLong();
+        expect(tasks(store).msg_u1).toBeDefined();
+        expect(view(summary).moreChanges).toBe(1);
+        expect(view(summary).unresolved).toBe(2);
+        answer?.({ messages: [user('msg_u1', 100), step('msg_v1', 100, [call('ses_d1')])] });
+        await settleLong();
+        expect(childTasks(store)).toBeUndefined();
+        expect(view(summary).unresolved).toBe(2);
+      } finally {
+        vi.useRealTimers();
       }
     });
   });

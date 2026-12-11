@@ -248,6 +248,8 @@ interface CallCheck {
   live: Set<string>;
   /** What the checks could not read: each counts one file (unknown) until Accept all. */
   unknown: number;
+  /** A run that ran out of time (`CHECK_TIMEOUT_MS`): it reads no further. */
+  stopped?: true;
 }
 
 /**
@@ -268,6 +270,13 @@ export const MAX_CALL_SESSIONS = 100;
  * check reads (#341); a history read no further counts one file (unknown).
  */
 export const MAX_CALL_PAGES = 20;
+
+/**
+ * A check of a task end's calls takes at most this long (#341, review 1 of #346, M1): then the
+ * record is written, with one file (unknown) for what it did not read, so that a reload during a
+ * slow check does not lose the task's record. A late result is dropped.
+ */
+export const CHECK_TIMEOUT_MS = 15_000;
 
 /** A page of a session's history (#341), its messages oldest first; `older`: the next older page. */
 export interface HistoryPage {
@@ -732,6 +741,8 @@ export class TaskResults implements TaskLookup {
   private readonly blindGone = new Map<string, Set<string>>();
   /** The checks of the calls of each root's task ends that wait for them (#341), by root. */
   private readonly checks = new Map<string, CallCheck>();
+  /** The time limits of the checks on their way (`CHECK_TIMEOUT_MS`). */
+  private readonly checkTimers = new Set<ReturnType<typeof setTimeout>>();
   /**
    * Roots with a record that says `dropped` (#322): a change of their messages, or of a source's,
    * may make it count or resolve a source, so the flag looks again (review 2, R2-M3).
@@ -804,6 +815,8 @@ export class TaskResults implements TaskLookup {
     for (const subscription of this.subscriptions) subscription.dispose();
     this.listeners.clear();
     this.fileWatch?.dispose();
+    for (const timer of this.checkTimers) clearTimeout(timer);
+    this.checkTimers.clear();
     this.fileWatch = undefined;
   }
 
@@ -1436,7 +1449,10 @@ export class TaskResults implements TaskLookup {
     );
   }
 
-  /** Starts a check of the root's calls (`checkCalls`); the root's records wait for it (#341). */
+  /**
+   * Starts a check of the root's calls (`checkCalls`); the root's records wait for it (#341), at most
+   * `CHECK_TIMEOUT_MS` (review 1 of #346, M1): a check that fails or runs out of time counts one file.
+   */
   private startCheck(rootID: string, lo: number, taskStart: number, blind: boolean): void {
     let check = this.checks.get(rootID);
     if (!check) {
@@ -1445,18 +1461,43 @@ export class TaskResults implements TaskLookup {
     }
     check.running++;
     const into = check;
-    void this.checkCalls(rootID, lo, taskStart, blind, into)
-      .catch((error: unknown) => {
-        // Not read: one file (over-mark).
+    // This run's findings, joined into the root's only when it ends in time (review 1 of #346, M1).
+    const run: CallCheck = { running: 0, calls: new Map(), live: new Set(), unknown: 0 };
+    let settled = false;
+    const settle = (found: boolean) => {
+      if (settled) return;
+      settled = true;
+      clearTimeout(timer);
+      this.checkTimers.delete(timer);
+      if (found) {
+        for (const [child, call] of run.calls)
+          if (!into.calls.has(child)) into.calls.set(child, call);
+        for (const child of run.live) into.live.add(child);
+        into.unknown = plus(into.unknown, run.unknown);
+      } else {
+        // Not read in time, or not at all: one file (over-mark), and the record is written.
+        run.stopped = true;
         into.unknown = plus(into.unknown, 1);
+      }
+      into.running--;
+      if (!this.disposed && this.checks.get(rootID) === into) this.retry(rootID);
+    };
+    const timer = setTimeout(() => {
+      this.deps.log.warn(
+        `The check of the subagent calls of a task of session ${rootID} took too long: counted as not read`,
+      );
+      settle(false);
+    }, CHECK_TIMEOUT_MS);
+    this.checkTimers.add(timer);
+    void this.checkCalls(rootID, lo, taskStart, blind, run).then(
+      () => settle(true),
+      (error: unknown) => {
         this.deps.log.warn(
           `Could not check the subagent calls of a task of session ${rootID}: ${error instanceof Error ? error.message : String(error)}`,
         );
-      })
-      .finally(() => {
-        into.running--;
-        if (!this.disposed && this.checks.get(rootID) === into) this.retry(rootID);
-      });
+        settle(false);
+      },
+    );
   }
 
   /**
@@ -1561,7 +1602,7 @@ export class TaskResults implements TaskLookup {
     // A few at a time (`MAX_SOURCE_READS`), as the reads of the subagents' sets.
     let next = 0;
     const worker = async () => {
-      while (next < toRead.length && !this.disposed) {
+      while (next < toRead.length && !this.disposed && into.stopped !== true) {
         const one = toRead[next++];
         if (one) await readOne(one.id);
       }
@@ -1596,7 +1637,7 @@ export class TaskResults implements TaskLookup {
 
   /**
    * A session's messages for a check (#341): the store's where its chat editor is open and they
-   * reach back far enough (`reached` holds for a loaded message, or there is no older page), else
+   * reach back far enough (`reached` holds for a loaded message), else
    * read from OpenCode page by page until a page reaches back that far, there is no older one, or
    * `MAX_CALL_PAGES` (`complete` false then, and without `SummaryDeps.history` or a connection).
    * Oldest first.
@@ -1608,7 +1649,9 @@ export class TaskResults implements TaskLookup {
     const { store } = this.deps;
     const loaded = store.messages(sessionID);
     const open = store.isOpen?.(sessionID) ?? loaded.length > 0;
-    if (open && (store.olderCursor?.(sessionID) === undefined || loaded.some(reached))) {
+    // Review 1 of #346, B1: only where a loaded message proves it: a history still loading, or
+    // whose load failed, has no older cursor either.
+    if (open && loaded.some(reached)) {
       return { messages: loaded, complete: true };
     }
     const history = this.deps.history?.bind(this.deps);
@@ -3137,7 +3180,8 @@ export class TaskResults implements TaskLookup {
    * check of the staged revert found this source's change no longer in its file (`out`, by
    * `outKey`; #341, P1 of review 1 of #344): the revert restored the file to the start of the
    * root's step, which keeps a write of the subagent before it. Without that check (it was deleted
-   * before, or a reload came), the path counts (over-mark).
+   * before, or a reload came), the path counts (over-mark); so it does for every write (the record,
+   * `done`, the counts taken over): `out` is this window's view only (review 1 of #346, M2; #339, N3).
    */
   private deletedOpen(
     source: TaskSource,
@@ -3225,7 +3269,7 @@ export class TaskResults implements TaskLookup {
       for (const source of [...gone, ...unsure]) {
         const files = this.carriedUnsure.has(unsureKey(rootID, task.from, source.sessionID))
           ? 0
-          : this.deletedOpen(source, restored, this.restoredOf(rootID, task));
+          : this.deletedOpen(source, restored, undefined);
         if (files > 0) {
           moved.sessions = plus(moved.sessions, 1);
           moved.files = plus(moved.files, files);
@@ -3328,7 +3372,12 @@ export class TaskResults implements TaskLookup {
    * review 2, R2-N4: its states went with it, and nothing else could take it), unless this
    * window's last look found it resolved (`reviewedGone`, R2-M1).
    */
-  private pastRows(rootID: string, task: TaskRecord, sources: readonly TaskSource[]): number {
+  private pastRows(
+    rootID: string,
+    task: TaskRecord,
+    sources: readonly TaskSource[],
+    own = true,
+  ): number {
     if (task.dropped === true) {
       const mine = this.liveOf(rootID, task);
       const restored = this.restoredBy(rootID, task);
@@ -3337,7 +3386,9 @@ export class TaskResults implements TaskLookup {
         if (source.cleared === true || this.deps.store.session(source.sessionID)) continue;
         // Taken over by a task end of this window, still listed (review 2 of #342, N-b).
         if (this.carriedUnsure.has(unsureKey(rootID, task.from, source.sessionID))) continue;
-        open += this.deletedOpen(source, restored, this.restoredOf(rootID, task));
+        // #341 (review 1 of #346, M2): this window's check counts only for its own view, never for
+        // a write (#339, N3).
+        open += this.deletedOpen(source, restored, own ? this.restoredOf(rootID, task) : undefined);
       }
       // This window's count until its write is read back; the record's, which another window may
       // have written higher.
@@ -4120,7 +4171,7 @@ export class TaskResults implements TaskLookup {
     const out = root || !mine ? undefined : this.restoredOf(sessionID, task);
     const own = dropped ? this.sourcesResolved(sources, true, out, mine) : undefined;
     // Review 1 of #303, M2 and M3: open past its rows until Accept all.
-    if (this.pastRows(sessionID, task, sources) > 0) return false;
+    if (this.pastRows(sessionID, task, sources, mine) > 0) return false;
     const key = rangeKey(task.from, task.to);
     if (dropped && sources.length === 0) return undefined;
     if (root) {
@@ -4722,7 +4773,8 @@ export class TaskResults implements TaskLookup {
     const since = { sessions: 0, files: 0 };
     for (const source of all) {
       if (store.session(source.sessionID) !== undefined) continue;
-      const files = this.deletedOpen(source, restored, out);
+      // #341 (review 1 of #346, M2): what this window's check found does not go into the record.
+      const files = this.deletedOpen(source, restored, undefined);
       if (files === 0) continue;
       const into = listed.has(source.sessionID) ? since : left;
       into.sessions = plus(into.sessions, 1);
