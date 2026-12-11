@@ -4,7 +4,8 @@
 // file of the task's combined set (the rows of changes.tsx, keyed by the task: `rangeKey`), each
 // with Open diff, Accept and Discard. Files a root turn started by a subagent's result changed and
 // no diff lists get a row of their own: Open file and Accept only, Discard disabled with a note
-// (Revert does it). A task a staged revert took back is dimmed and offers no review. A task that
+// (Revert does it). A task a staged revert took back is dimmed and offers no review, except on the
+// rows its subagents changed (issue 322: the revert does not take those back). A task that
 // changed no file says so. A row whose path changed again after the task (issue 286) is marked,
 // its Discard says it takes out only the task's changes, and a note counts them. A task whose
 // subagents changed files (issue 303) takes their changes in: the heading adds "M by subagents",
@@ -14,6 +15,7 @@ import {
   type TaskResultStrings,
   rangeKey,
   SHOWN_CHANGES,
+  type ViewChangeSource,
   type ViewTaskResult,
   type ViewTaskSubagent,
   type ViewUnlistedChange,
@@ -38,6 +40,30 @@ export const TASK_OF = new WeakMap<Element, { turn: string; to?: string }>();
 const taskArgs = (task: ViewTaskResult): { turn: string; to?: string } =>
   task.to === undefined ? { turn: task.from } : { turn: task.from, to: task.to };
 
+/**
+ * Whether a row names a subagent's change apart from the main session's (issue 322): a subagent's
+ * own; a deleted one's or "N more" (states under the main session) only where the main session did
+ * not change the file too, as they share its state, which the revert took back (review 1, M2).
+ */
+const bySubagent = (sources: readonly ViewChangeSource[] | undefined): boolean => {
+  if (!sources) return false;
+  const main = sources.some((source) => source.child === undefined && source.more === undefined);
+  return sources.some(
+    (source) =>
+      (source.child !== undefined && source.deleted !== true) ||
+      (!main && (source.deleted === true || source.more !== undefined)),
+  );
+};
+
+/**
+ * Whether a row offers review (issue 322): not in a reverted task, except a row a subagent changed
+ * where the host keeps those reviewable (the revert of the root does not take them back).
+ */
+export const rowReviews = (
+  task: ViewTaskResult,
+  sources: readonly ViewChangeSource[] | undefined,
+): boolean => task.reverted !== true || (task.reviewSubagents === true && bySubagent(sources));
+
 /** A file of the task that no diff lists: its path, its state, Open file and Accept. */
 function UnlistedRow({
   row,
@@ -54,7 +80,7 @@ function UnlistedRow({
   if (!changes) return null;
   const { folder, name } = splitPath(row.path);
   const state = changes.states[row.state];
-  const reviews = task.reverted !== true && changes.accept !== undefined;
+  const reviews = rowReviews(task, row.sources) && changes.accept !== undefined;
   const accepted = row.state === 'accepted';
   const change =
     row.sources === undefined
@@ -227,7 +253,9 @@ export function TaskResultBlock({
   const all = context.showAll.has(block);
   const shown = all ? task.files : task.files.slice(0, SHOWN_CHANGES);
   const reverted = task.reverted === true;
-  const reviews = !reverted && changes.accept !== undefined && total > 0;
+  // Issue 322: a reverted task's subagents' changes stay reviewable, in the bar too.
+  const reviews =
+    (!reverted || task.reviewSubagents === true) && changes.accept !== undefined && total > 0;
   const nothing = task.state !== 'loading' && task.state !== 'failed' && total === 0;
   const busy = context.treeBusy;
   // Issue 303: "(M by subagents)" after the count, one line per subagent below the bar.
@@ -357,7 +385,7 @@ export function TaskResultBlock({
               change={change}
               turn={key}
               messageID={messageID}
-              running={reverted}
+              running={!rowReviews(task, change.sources)}
               context={context}
             />
           ))}
@@ -396,7 +424,7 @@ export function TaskResultBlock({
       {task.changedAgain !== undefined &&
         task.changedAgain > 0 &&
         strings.changedAgainNote !== undefined &&
-        !reverted && (
+        (!reverted || task.reviewSubagents === true) && (
           // Issue 286: files that changed again after the task; Accept asks first, Accept all
           // skips them, Discard takes out only the task's changes.
           <p {...elementProps('chat.task-note', 'again')} class="oc-note">

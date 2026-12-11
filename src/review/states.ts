@@ -39,6 +39,10 @@
 //   `moreSubagents` and `moreFiles` (review 1 of #303, M2): the descendants with changes that are no
 //   source (past the cap, no user turn in the task) and their files, counted where not all are
 //   known. While set the task stays open; Accept all writes them as 0, which removes them.
+//   `dropped: true` (#322): a committed revert took the task's root turns back, but not its
+//   subagents' changes: the record keeps only its sources, which stay open until each is resolved
+//   (in the subagent's own chat). A write of the same task that does not name it keeps it; any
+//   other value is kept as it came and reads as a task whose root turns count (over-mark).
 // - Task-level states (#293): `ranges: {[from + \u0001 + to]: {at, files}}`, the shape of a turn, for a
 //   write on a task's row (Accept, Discard, Accept all): its paths, in the same write as the
 //   states of the turns that list them. A task-level state decides the task's row for the whole
@@ -163,6 +167,11 @@ export interface StoredTask {
    */
   moreSubagents?: number;
   moreFiles?: number;
+  /**
+   * A committed revert took its root turns back (#322): only its subagents' sources are left, open
+   * until each is resolved. Never unset by a write of the same task.
+   */
+  dropped?: true;
   /** The record's other keys (a later version's), written back as they came. */
   rest?: Json;
 }
@@ -298,6 +307,8 @@ function readTasks(raw: Json, review: StoredReview): void {
     if (moreSubagents !== undefined) stored.moreSubagents = moreSubagents;
     const moreFiles = countOf(task.moreFiles);
     if (moreFiles !== undefined) stored.moreFiles = moreFiles;
+    // #322: only `true` is read; another value stays in `rest` (its root turns count: over-mark).
+    if (task.dropped === true) stored.dropped = true;
     const rest = restOf(task, [
       'to',
       'at',
@@ -306,6 +317,7 @@ function readTasks(raw: Json, review: StoredReview): void {
       'subagents',
       'moreSubagents',
       'moreFiles',
+      ...(task.dropped === true ? ['dropped'] : []),
     ]);
     if (rest) stored.rest = rest;
     review.tasks[from] = stored;
@@ -499,6 +511,8 @@ function combinePatches(earlier: Patch, later: Patch): Patch {
   const { again, mergeAgain, subagents, ...rest } = later;
   const out: Patch = rest;
   if (earlier.done === true) out.done = true;
+  // #322: a task whose root turns a commit took back stays so.
+  if (earlier.dropped === true) out.dropped = true;
   // #303: the subagent sources of a task end stay with a later write of the same burst.
   const sources =
     subagents === undefined
@@ -608,6 +622,7 @@ const taskJson = (task: StoredTask): Json => {
     json.moreSubagents = task.moreSubagents;
   }
   if (task.moreFiles !== undefined && task.moreFiles > 0) json.moreFiles = task.moreFiles;
+  if (task.dropped === true) json.dropped = true;
   return json;
 };
 
@@ -637,6 +652,8 @@ function patchedTasks(
     // The same task recorded again (another window) stays done (review 1, M1).
     if (patch.done || (was?.done === true && was.to === patch.to)) task.done = true;
     const sameTask = was !== undefined && was.to === patch.to;
+    // #322: once a commit took its root turns back, every write of the same task keeps it so.
+    if (patch.dropped === true || (sameTask && was.dropped === true)) task.dropped = true;
     // #286: a list past the caps is written as `true` (every listed path counts), below them
     // sorted, once each (#295). A path this version would not read back (empty, too long) counts
     // as unknown too.
@@ -702,7 +719,8 @@ function patchedTasks(
       Object.is(was.otherSubagents, task.otherSubagents) &&
       sameSources(was.subagents, task.subagents) &&
       was.moreSubagents === task.moreSubagents &&
-      was.moreFiles === task.moreFiles
+      was.moreFiles === task.moreFiles &&
+      was.dropped === task.dropped
     )
       continue;
     next.set(from, task);

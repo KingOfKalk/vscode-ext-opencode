@@ -177,7 +177,9 @@ export async function rowRefs(
   path: string,
   listedOnly = true,
 ): Promise<{ session?: string; turn: string; path: string }[]> {
-  const found: RowRef[] = await stack.summary.rowRefs(root, key, path, { listedOnly });
+  const found: RowRef[] | undefined = await stack.summary.rowRefs(root, key, path, { listedOnly });
+  // None found (#322): the row's own change, as `refsOf` takes it.
+  if (found === undefined) return [{ turn: key, path }];
   return found.map(({ session, turn, path: file }) =>
     session === undefined || session === root
       ? { turn, path: file }

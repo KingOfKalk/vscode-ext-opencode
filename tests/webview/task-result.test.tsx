@@ -530,6 +530,136 @@ describe('the task result (SPEC-CHG-10, #235)', () => {
       );
     });
 
+    describe("a reverted task keeps its subagents' changes reviewable (#322)", () => {
+      /** The labels of the Accept and Discard buttons of the row of `path`. */
+      const actions = (path: string) => {
+        const item = [...byID('chat.change'), ...byID('chat.task-unlisted')].find(
+          (one) =>
+            one.querySelector('[data-oc-id="chat.change-path"]')?.getAttribute('title') === path,
+        );
+        if (!item) throw new Error(`no row ${path}`);
+        return within(item)
+          .queryAllByRole('button')
+          .map((button) => button.getAttribute('aria-label'))
+          .filter((label) => label === 'Accept' || label === 'Discard');
+      };
+      const explore = { child: 'ses_c', name: 'explore' };
+
+      it('0 subagent rows: the main session’s rows offer no review, also with the host flag', async () => {
+        await show(task({ reverted: true, reviewSubagents: true, files: [row('src/a.ts')] }));
+        expect(region().dataset.ocState).toBe('reverted');
+        expect(actions('src/a.ts')).toEqual([]);
+      });
+
+      it('1 subagent: its rows keep Accept and Discard, the main session’s own rows none, the bar Accept all and Discard all', async () => {
+        await show(
+          task({
+            reverted: true,
+            reviewSubagents: true,
+            files: [
+              row('src/a.ts', { sources: [{}, explore] }),
+              row('src/b.ts', { sources: [explore] }),
+              row('src/c.ts', { sources: [{}] }),
+            ],
+            unlisted: [
+              { path: 'src/u.ts', state: 'unreviewed', sources: [{ more: 2 }] },
+              { path: 'src/v.ts', state: 'unreviewed', sources: [{}] },
+            ],
+            unresolved: 3,
+            bySubagents: 3,
+            subagents: [{ id: 'ses_c', name: 'explore', files: 2 }],
+          }),
+        );
+        expect(region().dataset.ocState).toBe('reverted');
+        expect(within(region()).getByRole('heading').textContent).toBe(
+          'Task result: 5 files changed, reverted (3 files by subagents)',
+        );
+        expect(actions('src/a.ts')).toEqual(['Accept', 'Discard']);
+        expect(actions('src/b.ts')).toEqual(['Accept', 'Discard']);
+        expect(actions('src/c.ts')).toEqual([]);
+        // Rows no diff lists: Accept, and Discard disabled as ever, for "N more subagents" only.
+        expect(actions('src/u.ts')).toEqual(['Accept', 'Discard']);
+        expect(actions('src/v.ts')).toEqual([]);
+        await click(within(region()).getByRole('button', { name: 'Accept all' }));
+        await click(within(region()).getByRole('button', { name: 'Discard all' }));
+        await click(byID('chat.change-accept')[1] as HTMLElement);
+        expect(commands().slice(-3)).toEqual([
+          expect.objectContaining({ command: WEBVIEW_ACTIONS.acceptAll.command, turn: 'msg_1' }),
+          expect.objectContaining({ command: WEBVIEW_ACTIONS.discardAll.command, turn: 'msg_1' }),
+          expect.objectContaining({
+            command: WEBVIEW_ACTIONS.accept.command,
+            change: expect.objectContaining({ path: 'src/b.ts', task: true }) as unknown,
+          }),
+        ]);
+      });
+
+      it('a row the main session changed whose other sources are a deleted subagent or "N more" stays dimmed (review 1, M2); alone they keep Accept', async () => {
+        const deleted = { child: 'ses_d', name: 'review', deleted: true as const };
+        await show(
+          task({
+            reverted: true,
+            reviewSubagents: true,
+            files: [row('src/a.ts', { sources: [{}, deleted] })],
+            unlisted: [
+              { path: 'src/m.ts', state: 'unreviewed', sources: [{}, { more: 2 }] },
+              { path: 'src/d.ts', state: 'unreviewed', sources: [deleted] },
+              { path: 'src/u.ts', state: 'unreviewed', sources: [{ more: 2 }] },
+              { path: 'src/x.ts', state: 'unreviewed', sources: [{}, deleted, explore] },
+            ],
+            unresolved: 3,
+            bySubagents: 5,
+          }),
+        );
+        expect(actions('src/a.ts')).toEqual([]);
+        expect(actions('src/m.ts')).toEqual([]);
+        expect(actions('src/d.ts')).toEqual(['Accept', 'Discard']);
+        expect(actions('src/u.ts')).toEqual(['Accept', 'Discard']);
+        // A subagent whose session is there: its own change, apart from the main session's.
+        expect(actions('src/x.ts')).toEqual(['Accept', 'Discard']);
+      });
+
+      it('5 subagents and 1,000 rows: each subagent row keeps its review', async () => {
+        const many = paths(1_000).map((path, i) =>
+          row(path, {
+            sources: [{ child: `ses_c${String(i % 5)}`, name: `agent${String(i % 5)}` }],
+          }),
+        );
+        await show(
+          task({
+            reverted: true,
+            reviewSubagents: true,
+            files: many,
+            unresolved: 1_000,
+            bySubagents: 1_000,
+          }),
+        );
+        await click(screen.getByRole('button', { name: /^Show all/ }));
+        expect(byID('chat.change-accept')).toHaveLength(1_000);
+      });
+
+      it('every subagent change resolved: Accept all is disabled; without the host flag no review at all', async () => {
+        await show(
+          task({
+            reverted: true,
+            reviewSubagents: true,
+            files: [row('src/b.ts', { sources: [explore], state: 'accepted' })],
+            unresolved: 0,
+          }),
+        );
+        expect(
+          within(region())
+            .getByRole('button', { name: 'Accept all' })
+            .getAttribute('aria-disabled'),
+        ).toBe('true');
+        stop?.();
+        stop = undefined;
+        root.replaceChildren();
+        await show(task({ reverted: true, files: [row('src/b.ts', { sources: [explore] })] }));
+        expect(within(region()).queryByRole('button', { name: 'Accept all' })).toBeNull();
+        expect(actions('src/b.ts')).toEqual([]);
+      });
+    });
+
     it('German: "Changed by", the subagent lines, "N more subagents" and the count by subagents', async () => {
       await show(
         task({

@@ -7714,6 +7714,55 @@ describe('ChatEditors', () => {
         },
       );
 
+      it("a task row's Accept and Discard take the summary's refs, `reverted` kept; none is nothing, not the row's own (#322, review 1 M1); no task is the row's own", async () => {
+        type Refs = readonly { session?: string; turn: string; path: string; reverted?: true }[];
+        const rowRefs = vi.fn<(...args: unknown[]) => Promise<Refs | undefined>>(() =>
+          Promise.resolve([]),
+        );
+        const review = {
+          accept: vi.fn<(...args: unknown[]) => Promise<void>>(() => Promise.resolve()),
+          discard: vi.fn<(...args: unknown[]) => Promise<void>>(() => Promise.resolve()),
+        };
+        const revertedSource = vi.fn<(childID: string, turn: string) => boolean>(() => false);
+        make(undefined, review, false, { ...tasks, rowRefs, revertedSource });
+        await openers.open('ses_a');
+        const change = { turn: 'msg_1', path: 'src/a.ts', to: 'msg_5', task: true };
+        // A reverted task's row the main session alone changed: nothing to act on.
+        await mock.commands.get(COMMANDS.reviewAccept)?.('ses_a', change);
+        await mock.commands.get(COMMANDS.reviewDiscard)?.('ses_a', change);
+        expect(review.accept).toHaveBeenLastCalledWith('ses_a', []);
+        expect(review.discard).toHaveBeenLastCalledWith('ses_a', []);
+        expect(rowRefs.mock.calls).toEqual([
+          ['ses_a', KEY, 'src/a.ts', { listedOnly: false }],
+          ['ses_a', KEY, 'src/a.ts', { listedOnly: true }],
+        ]);
+        // A subagent's change of it: its session, and `reverted` for Discard.
+        const ref = {
+          session: 'ses_c1',
+          turn: 'msg_c1',
+          path: 'src/a.ts',
+          reverted: true as const,
+        };
+        rowRefs.mockImplementation(() => Promise.resolve([ref]));
+        await mock.commands.get(COMMANDS.reviewDiscard)?.('ses_a', change);
+        expect(review.discard).toHaveBeenLastCalledWith('ses_a', [ref]);
+        // No such task: the row's own change.
+        rowRefs.mockImplementation(() => Promise.resolve(undefined));
+        await mock.commands.get(COMMANDS.reviewAccept)?.('ses_a', change);
+        expect(review.accept).toHaveBeenLastCalledWith('ses_a', [{ turn: KEY, path: 'src/a.ts' }]);
+        // Review 2, R2-M1: a row of a turn inside a source of a task its root's revert took back (a
+        // subagent's own chat): its own change, with `reverted`.
+        revertedSource.mockReturnValue(true);
+        await mock.commands.get(COMMANDS.reviewDiscard)?.('ses_a', {
+          turn: 'msg_1',
+          path: 'src/a.ts',
+        });
+        expect(revertedSource).toHaveBeenLastCalledWith('ses_a', 'msg_1');
+        expect(review.discard).toHaveBeenLastCalledWith('ses_a', [
+          { turn: 'msg_1', path: 'src/a.ts', reverted: true },
+        ]);
+      });
+
       it("a diff query of a row reads the task's set and names the row as asked; an unrecorded task is gone without a read", async () => {
         diff.mockImplementation(() =>
           Promise.resolve({

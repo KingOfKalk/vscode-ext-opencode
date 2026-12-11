@@ -46,6 +46,24 @@
 //   turns (`subtree`), and the task end takes those of a deleted one. The record keeps the sources
 //   (`StoredTask.subagents`), so a reload and another window show them; the root waits for review
 //   while any row of any source is open.
+// - A reverted task (#322): OpenCode's revert of the root takes back the root's turns, not its
+//   subagents' own changes (P8). While a staged revert takes back the task's first turn, the
+//   result is dimmed and the root's own rows offer no review, but every row a subagent changed
+//   (also of a deleted one, and of descendants that are no source) keeps Accept, Discard and Open
+//   diff, which act on the subagents' changes alone, and so do Accept all and Discard all; the task
+//   waits for review while one of them is open, and never gets `done` meanwhile (Undo revert brings
+//   the root's rows back). Never the root's own change (review 1): a row with nothing else to act
+//   on takes nothing, a state under the root counts only on a path the root's own set lacks, and a
+//   Discard that conflicts writes nothing (no restore: the revert may have taken the change out
+//   already). A row the root changed too was restored by the revert, yet stays to review: an
+//   over-mark. A commit of the revert keeps the record (`dropped`) with its sources whose sessions
+//   are still there, until each is resolved in the subagent's own chat: the result no longer shows
+//   (its messages are gone), a change in such a subagent reads its set. `dropped` counts only once
+//   the root's turns are gone from the store (its history loaded back past them), and a source
+//   OpenCode no longer has only once its turns are gone too (over-mark); a record that only says
+//   so still reads its sources and keeps a Discard in a subagent's own chat from restoring (review
+//   2). Counts of descendants that are no source and deleted subagents go with the commit: nothing
+//   could review them any more (#331).
 // Logs name session IDs and counts, never a path. No VS Code API here: the unit tests drive it with
 // a real store, a fake manager and a fake writer.
 import type { Json } from '../api/json';
@@ -99,7 +117,15 @@ export interface RowRef {
   session?: string;
   turn: string;
   path: string;
+  /**
+   * A change of a row of a task a revert took back (#322, review 1 B1): a Discard that conflicts
+   * writes nothing (no restore; the revert may have taken the change out already).
+   */
+  reverted?: true;
 }
+
+/** At most this many reads of subagents' sets a commit starts (#322, review 1 N3). */
+export const MAX_DROP_READS = 20;
 
 /** A subagent session a task took turns of (#303), with what this window saw of it. */
 interface TaskSource {
@@ -209,6 +235,8 @@ export interface SummaryStore {
   onDidChange(listener: (change: StoreChange) => void): { dispose(): void };
   /** Every session below `id` (#303: a task's subagents); without it a task takes none. */
   descendants?(id: string): readonly { id: string }[];
+  /** The cursor of the next older page of its history, if any (review 2 of #322, R2-M2). */
+  olderCursor?(id: string): string | undefined;
   /** The sessions from `id` up to its root, `id` first (#303). */
   ancestry?(id: string): readonly string[];
 }
@@ -301,6 +329,8 @@ interface LiveTask {
   subagents?: TaskSource[];
   /** Descendants with changes that are no source (review 1 of #303, M2). */
   others?: Others;
+  /** A committed revert took its root turns back (#322): only `subagents` are left. */
+  dropped?: true;
 }
 
 /** What the row Accept of a path that changed again after its task does (#286). */
@@ -319,6 +349,14 @@ export interface TaskRecord {
   /** Descendants with changes that are no source, and their files (review 1 of #303, M2). */
   moreSubagents?: number;
   moreFiles?: number;
+  /** A committed revert took its root turns back (#322; `StoredTask.dropped`). */
+  dropped?: true;
+  /**
+   * The record says `dropped`, but the store cannot tell yet that the root's turns are gone (review 2
+   * of #322, R2-M1 and R2-M3): read as a live task, yet a Discard in a subagent's own chat offers no
+   * restore, and a change there reads its source's set.
+   */
+  droppedClaim?: true;
 }
 
 /** Where a task's result shows: the last assistant message of its turns in the history. */
@@ -410,6 +448,12 @@ export class TaskResults implements TaskLookup {
   private readonly lost = new Map<string, Lost>();
   /** When the last task end of each root that this window recorded ended (#323, N2). */
   private readonly lastEnd = new Map<string, number>();
+   * Roots with a record that says `dropped` (#322): a change of their messages, or of a source's,
+   * may make it count or resolve a source, so the flag looks again (review 2, R2-M3).
+   */
+  private readonly droppedRoots = new Set<string>();
+  /** `turnsGone` by session and range key, until the session changes (review 2, N-c). */
+  private readonly gone = new Map<string, Map<string, boolean>>();
   /** Reads of subagents' sets waiting, and how many run (`MAX_SOURCE_READS`; #303). */
   private readonly toRead: { sessionID: string; key: string }[] = [];
   private readonly readQueued = new Set<string>();
@@ -479,7 +523,10 @@ export class TaskResults implements TaskLookup {
         subagents.sources.length > 0 ||
         subagents.others !== undefined) &&
       this.deps.mode(rootID) === 'perTask' &&
-      !this.reverted(rootID, turns[0]?.id ?? '');
+      // #322: a revert of the root does not take back its subagents' changes.
+      (!this.reverted(rootID, turns[0]?.id ?? '') ||
+        subagents.sources.length > 0 ||
+        subagents.others !== undefined);
     if (turns.some((turn) => isUnnamed(turn.id))) {
       // The flag first (the notifier decides right after this), the record once the turns have
       // names; the flag stays meanwhile (review 2, R2-1).
@@ -1042,6 +1089,120 @@ export class TaskResults implements TaskLookup {
       : undefined;
   }
 
+  /** The task this window saw end, if it is `task` (same `to`). */
+  private liveOf(rootID: string, task: { from: string; to?: string }): LiveTask | undefined {
+    const live = this.live.get(rootID)?.get(task.from);
+    return live !== undefined && live.to === task.to ? live : undefined;
+  }
+
+  /**
+   * A revert took the task's root turns back (#322): staged (its first turn), or committed
+   * (`dropped`). Its subagents' changes stay.
+   */
+  private back(rootID: string, task: TaskRecord): boolean {
+    return task.dropped === true || this.reverted(rootID, task.from);
+  }
+
+  /**
+   * Whether the task took in subagents' changes (#303): a source, descendants that are no source,
+   * or their counts. A reverted task keeps these reviewable (#322).
+   */
+  private hasSubagents(rootID: string, task: TaskRecord): boolean {
+    return (
+      this.sourcesOf(rootID, task).length > 0 ||
+      this.liveOf(rootID, task)?.others !== undefined ||
+      task.moreFiles !== undefined ||
+      task.moreSubagents !== undefined
+    );
+  }
+
+  /**
+   * The root's rows no diff lists that are subagents' changes (#322), states under the root: of
+   * descendants that are no source (review 1 of #303, M2) and of subagents deleted since. This
+   * window's only, as `unlisted`. A path the root's own change has too shares its state with it,
+   * which the revert took back (review 1 of #322, M2): it is left out, and so, for a write
+   * (`write`), is every path while the root's set is not known; otherwise it counts (over-mark).
+   */
+  private subagentUnlisted(rootID: string, task: TaskRecord, write: boolean): ReadonlySet<string> {
+    const live = this.liveOf(rootID, task);
+    if (!live) return NO_PATHS;
+    const gone = (live.subagents ?? []).filter(
+      (source) => !this.deps.store.session(source.sessionID),
+    );
+    if (gone.length === 0 && !live.others) return NO_PATHS;
+    const root = this.rootPaths(rootID, task);
+    if (root === undefined && write) return NO_PATHS;
+    const all = new Set<string>();
+    const add = (path: string) => {
+      if (root === undefined || !root.has(path)) all.add(path);
+    };
+    for (const path of live.others?.paths ?? []) add(path);
+    for (const source of gone) for (const path of source.paths) add(path);
+    return all;
+  }
+
+  /**
+   * The paths of the root's own change of the task (#322, review 1 M2): its set as the cache holds
+   * it and this window's paths no diff lists; none once a commit took its turns. Undefined while the
+   * cache does not hold the set.
+   */
+  private rootPaths(rootID: string, task: TaskRecord): ReadonlySet<string> | undefined {
+    if (task.dropped === true) return NO_PATHS;
+    const changes = this.deps.review.cachedChanges(rootID, rangeKey(task.from, task.to));
+    if (
+      !changes ||
+      changes.reading ||
+      (changes.state !== 'ready' && changes.state !== 'snapshotsOff')
+    ) {
+      return undefined;
+    }
+    const all = new Set(changes.changes.map((change) => change.path));
+    for (const path of this.liveOf(rootID, task)?.unlisted ?? []) all.add(path);
+    return all;
+  }
+
+  /**
+   * Whether every message of the range `key` (its first turn up to its last) is gone from the
+   * session (#322, review 1 M3 and M4): the store holds the session's messages, none of them is in
+   * the range (IDs ascend), and its history reaches back past the range: no older page, or a loaded
+   * message before its first turn (review 2, R2-M2: a message not loaded is not gone). False while
+   * it does not know: over-mark. Kept until the session changes (review 2, N-c).
+   */
+  private turnsGone(sessionID: string, key: string): boolean {
+    let known = this.gone.get(sessionID);
+    const was = known?.get(key);
+    if (was !== undefined) return was;
+    const { turn: from, to } = splitRange(key);
+    const messages = this.deps.store.messages(sessionID);
+    const oldest = messages[0];
+    const last = to ?? from;
+    const gone =
+      oldest !== undefined &&
+      (this.deps.store.olderCursor?.(sessionID) === undefined || isBefore(oldest.id, from)) &&
+      !messages.some((message) => !isBefore(message.id, from) && !isBefore(last, message.id));
+    if (!known) {
+      known = new Map();
+      this.gone.set(sessionID, known);
+    }
+    known.set(key, gone);
+    return gone;
+  }
+
+  /**
+   * A record as read from the metadata, its `dropped` only if the root's turns of it are gone from
+   * the store (#322, review 1 M4): another window, client or version may have written it. Read as a
+   * live task otherwise (over-mark), with `droppedClaim` (review 2, R2-M1 and R2-M3).
+   */
+  private trusted(rootID: string, record: TaskRecord): TaskRecord {
+    if (record.dropped !== true) return record;
+    this.droppedRoots.add(rootID);
+    if (!this.turnsGone(rootID, rangeKey(record.from, record.to))) {
+      delete record.dropped;
+      record.droppedClaim = true;
+    }
+    return record;
+  }
+
   /** The task of the root with this rows' key, if it has one. */
   private taskOf(rootID: string, key: string): TaskRecord | undefined {
     const { turn: from, to } = splitRange(key);
@@ -1077,31 +1238,48 @@ export class TaskResults implements TaskLookup {
   /**
    * The changes behind a task row (#303): each source of the task whose set lists `path` (or holds
    * it as a path no diff lists, unless `listedOnly`), the root first, then its subagents by start.
-   * Reads the sets it does not have. Empty if the root has no such task.
+   * Reads the sets it does not have. Undefined if the root has no such task, or none of a task no
+   * revert took back is found (the caller takes the row's own change). Of a task a revert took back
+   * (#322), never the root's own change (review 1 M1): each ref is `reverted`, and none is none.
    */
   async rowRefs(
     rootID: string,
     key: string,
     path: string,
     options: { listedOnly?: boolean } = {},
-  ): Promise<RowRef[]> {
+  ): Promise<RowRef[] | undefined> {
     const task = this.taskOf(rootID, key);
-    if (!task) return [];
+    if (!task) return undefined;
     const refs: RowRef[] = [];
-    const unlisted = !options.listedOnly && this.unlisted(rootID, key).has(path);
-    const root = await this.deps.review.listed(rootID, key);
-    if (unlisted || root?.some((change) => change.path === path) === true) {
-      refs.push({ session: rootID, turn: key, path });
+    const back = this.back(rootID, task);
+    if (back) {
+      // #322: the root's turns are taken back; its rows no diff lists that are subagents' alone
+      // stay (its set tells which: review 1 M2).
+      if (!options.listedOnly) {
+        if (task.dropped !== true)
+          await this.deps.review.listed(rootID, key).catch(() => undefined);
+        if (this.subagentUnlisted(rootID, task, true).has(path)) {
+          refs.push({ session: rootID, turn: key, path, reverted: true });
+        }
+      }
+    } else {
+      const unlisted = !options.listedOnly && this.unlisted(rootID, key).has(path);
+      const root = await this.deps.review.listed(rootID, key);
+      if (unlisted || root?.some((change) => change.path === path) === true) {
+        refs.push({ session: rootID, turn: key, path });
+      }
     }
     for (const source of this.sourcesOf(rootID, task)) {
       if (!this.deps.store.session(source.sessionID)) continue;
       const list = await this.deps.review.listed(source.sessionID, source.key);
       const listed = list?.some((change) => change.path === path) === true;
       if (listed || (!options.listedOnly && source.unlisted.has(path))) {
-        refs.push({ session: source.sessionID, turn: source.key, path });
+        const ref: RowRef = { session: source.sessionID, turn: source.key, path };
+        if (back) ref.reverted = true;
+        refs.push(ref);
       }
     }
-    return refs;
+    return back || refs.length > 0 ? refs : undefined;
   }
 
   /**
@@ -1145,17 +1323,23 @@ export class TaskResults implements TaskLookup {
     const review = this.reviewOf(sessionID);
     const tasks = new Map<string, TaskRecord>();
     for (const [from, stored] of Object.entries(review.tasks))
-      tasks.set(from, recordOf(from, stored));
+      tasks.set(from, this.trusted(sessionID, recordOf(from, stored)));
     for (const task of this.live.get(sessionID)?.values() ?? []) {
       const stored = tasks.get(task.from);
       if (stored) {
         // The record read back may still lack the `done` this window knows (B1).
         if (task.done && stored.to === task.to) stored.done = true;
+        // So may its `dropped` of a commit (#322).
+        if (task.dropped && stored.to === task.to) {
+          stored.dropped = true;
+          delete stored.droppedClaim;
+        }
         continue;
       }
       const record: TaskRecord = { from: task.from, at: task.at };
       if (task.to !== undefined) record.to = task.to;
       if (task.done) record.done = true;
+      if (task.dropped) record.dropped = true;
       const again = againRecord(task);
       if (again !== undefined) record.again = again;
       if (task.subagents) record.subagents = task.subagents.map(storedSource);
@@ -1187,6 +1371,22 @@ export class TaskResults implements TaskLookup {
   knows(sessionID: string, turn: string): boolean {
     return this.sourceTasks(sessionID).some(
       ({ source }) => source.from === turn || source.to === turn,
+    );
+  }
+
+  /**
+   * Whether the turn `turn` (or the range it starts) of the subagent session `childID` lies in a
+   * source of a task a revert of its root took back (#322, review 2 R2-M1): staged, committed, or a
+   * record that says so. Its Discard in the subagent's own chat then offers no restore, which would
+   * write the root's reverted change back (P8).
+   */
+  revertedSource(childID: string, turn: string): boolean {
+    const { turn: first } = splitRange(turn);
+    return this.sourceTasks(childID).some(
+      ({ rootID, task, source }) =>
+        !isBefore(first, source.from) &&
+        !isBefore(source.to ?? source.from, first) &&
+        (this.back(rootID, task) || task.droppedClaim === true),
     );
   }
 
@@ -1321,7 +1521,8 @@ export class TaskResults implements TaskLookup {
     }
     const { turn: first, to } = splitRange(turn);
     const tasks = this.tasksOf(sessionID).filter((task) => {
-      if (!this.againOf(sessionID, task)(path)) return false;
+      // #322: a reverted task's root turns, its later ones too, are taken back.
+      if (!this.againOf(sessionID, task)(path) || this.back(sessionID, task)) return false;
       if (to !== undefined) return task.from === first && task.to === to;
       // A user turn of the task, whose own row's state resolves the task's path too, if no other
       // turn that changed it is left.
@@ -1375,6 +1576,8 @@ export class TaskResults implements TaskLookup {
     const turns = turnsOf(messages, starts);
     const kinds = new Map(messages.map((message) => [message.id, message.kind]));
     for (const task of tasks) {
+      // #322: a task a commit took back has no messages left to show under.
+      if (task.dropped === true) continue;
       const messageID = placementOf(turns, kinds, task);
       if (messageID === undefined) continue;
       const before = placed.get(messageID);
@@ -1502,9 +1705,11 @@ export class TaskResults implements TaskLookup {
   /**
    * What a task has open past its rows (review 1 of #303): the files of descendants that are no
    * source and have no row (M2: past the paths kept, or after a reload), and each source that adds
-   * no rows of its own (`pastSource`, M3: at least one file). 0 once Accept all took them.
+   * no rows of its own (`pastSource`, M3: at least one file). 0 once Accept all took them, and of a
+   * task a commit took back (#322: no Accept all could take them any more; the commit drops them).
    */
   private pastRows(rootID: string, task: TaskRecord, sources: readonly TaskSource[]): number {
+    if (task.dropped === true) return 0;
     const live = this.live.get(rootID)?.get(task.from);
     const others = live !== undefined && live.to === task.to ? live.others : undefined;
     let open = 0;
@@ -1537,19 +1742,34 @@ export class TaskResults implements TaskLookup {
     const key = rangeKey(task.from, task.to);
     const rootAgain = this.changedAgain(rootID, key);
     const rootState = review.statesOf(rootID, key);
+    // #322: a revert took the root's turns back: a row is the subagents' changes alone, and only
+    // rows a subagent changed count; the root's own rows stay as they are, dimmed.
+    const back = result.reverted === true;
     interface Row {
       file: ViewChange;
       sources: ViewChangeSource[];
+      /** The states of the root's own change (#322: apart, so that a revert can leave it out). */
+      own: ReviewState[];
+      /** The states of the subagents' changes (those under the root too: deleted, no source). */
       states: ReviewState[];
       again: boolean;
     }
+    /** A row's state: of all its sources; of a reverted task, of its subagents' (#322). */
+    const stateOf = (row: Row): ReviewState =>
+      back && row.states.length > 0
+        ? joinStates(row.states)
+        : joinStates([...row.own, ...row.states]);
+    /** Whether a row counts: of a reverted task, only one a subagent changed (#322). */
+    const counts = (row: Row): boolean => !back || row.states.length > 0;
     const rows = new Map<string, Row>();
     for (const file of result.files) {
       rows.set(file.path, {
         file,
         sources: [{}],
-        states: [file.state],
-        again: file.changedAgain === true,
+        own: [file.state],
+        states: [],
+        // #322: of a reverted task, the root's later turns are taken back with it.
+        again: !back && file.changedAgain === true,
       });
     }
     // Paths of the root past its rows, as far as the cache knows them: counted, not shown.
@@ -1573,7 +1793,9 @@ export class TaskResults implements TaskLookup {
       unlisted.set(row.path, {
         file: { path: row.path, kind: 'modified', added: 0, removed: 0, state: row.state },
         sources: rowSources,
-        states: [row.state],
+        own: own ? [row.state] : [],
+        // #322 (review 1 M2): of a reverted task, a state the root's own change shares is not apart.
+        states: other && !(back && own) ? [row.state] : [],
         again: false,
       });
     }
@@ -1610,13 +1832,15 @@ export class TaskResults implements TaskLookup {
           const row = rows.get(path) ?? unlisted.get(path);
           if (row) {
             row.sources.push(mark);
-            row.states.push(state(path));
+            // #322 (review 1 M2): one state with the root's own change, which the revert took back.
+            if (!back || row.own.length === 0) row.states.push(state(path));
             continue;
           }
           if (!pastRows.has(path)) recounted++;
           unlisted.set(path, {
             file: { path, kind: 'modified', added: 0, removed: 0, state: state(path) },
             sources: [mark],
+            own: [],
             states: [state(path)],
             again: false,
           });
@@ -1657,6 +1881,7 @@ export class TaskResults implements TaskLookup {
             ),
             mark,
           ],
+          own: moved?.own ?? [],
           states: [...(moved?.states ?? []), file.state],
           again: again(file.path),
         });
@@ -1674,6 +1899,7 @@ export class TaskResults implements TaskLookup {
         unlisted.set(path, {
           file: { path, kind: 'modified', added: 0, removed: 0, state: sourceState(path) },
           sources: [mark],
+          own: [],
           states: [sourceState(path)],
           again: false,
         });
@@ -1685,7 +1911,13 @@ export class TaskResults implements TaskLookup {
     let pastOpen = 0;
     for (const path of pastRows) {
       const row = rows.get(path) ?? unlisted.get(path);
-      if (row && joinStates(row.states) === 'unreviewed' && rootState(path) !== 'unreviewed') {
+      // #322: of a reverted task, the root's count is not shown: a subagent's open change counts.
+      if (
+        row &&
+        counts(row) &&
+        stateOf(row) === 'unreviewed' &&
+        (back || rootState(path) !== 'unreviewed')
+      ) {
         pastOpen++;
       }
       rows.delete(path);
@@ -1700,10 +1932,11 @@ export class TaskResults implements TaskLookup {
     let bySubagents = 0;
     const showAll = options.all === true;
     for (const row of rows.values()) {
-      const state = joinStates(row.states);
-      const marked = row.again || rootAgain(row.file.path);
-      if (state === 'unreviewed') unresolved++;
-      if (state === 'unreviewed' && marked) changedAgain++;
+      const state = stateOf(row);
+      // #322: the root's later turns are taken back with it.
+      const marked = row.again || (!back && rootAgain(row.file.path));
+      if (state === 'unreviewed' && counts(row)) unresolved++;
+      if (state === 'unreviewed' && counts(row) && marked) changedAgain++;
       if (row.sources.some((one) => one.child !== undefined)) bySubagents++;
       if (files.length >= MAX_VIEW_CHANGES) {
         more++;
@@ -1725,8 +1958,8 @@ export class TaskResults implements TaskLookup {
     }
     const unlistedRows: ViewUnlistedChange[] = [];
     for (const row of unlisted.values()) {
-      const state = joinStates(row.states);
-      if (state === 'unreviewed') unresolved++;
+      const state = stateOf(row);
+      if (state === 'unreviewed' && counts(row)) unresolved++;
       if (row.sources.some((one) => one.child !== undefined)) bySubagents++;
       if (files.length + unlistedRows.length >= MAX_VIEW_CHANGES) {
         more++;
@@ -1742,10 +1975,13 @@ export class TaskResults implements TaskLookup {
     else delete result.moreChanges;
     // The root's own count of what its rows do not show (past them, past the cap), and the files of
     // subagents past their rows, which count as open (over-mark).
+    // #322: of a reverted task, only the subagents' (the root's own are taken back).
     result.unresolved =
-      unresolved + childMore + Math.max(0, rootOpen - rootShownOpen - recounted) + pastOpen + open;
+      unresolved + childMore + (back ? 0 : Math.max(0, rootOpen - rootShownOpen - recounted)) + pastOpen + open;
     if (changedAgain > 0) result.changedAgain = changedAgain;
     else delete result.changedAgain;
+    // #322: a reverted task keeps its subagents' changes reviewable.
+    if (back) result.reviewSubagents = true;
     // What is open past the rows counts as rows: snapshots off still offers Accept all (review 2
     // of #303, M2).
     result.state = joinViewStates(states, files.length + unlistedRows.length + open);
@@ -1756,29 +1992,47 @@ export class TaskResults implements TaskLookup {
 
   // Accept all and Discard all (SPEC-CHG-10, FR-CHG-11)
 
-  /** Accept all: every file of the task not reviewed yet, in one burst (one metadata write). */
+  /**
+   * Accept all: every file of the task not reviewed yet, in one burst (one metadata write). Of a
+   * task a revert took back, only its subagents' changes (#322); none: nothing.
+   */
   async acceptAll(sessionID: string, from: string, to?: string): Promise<void> {
     const { actions } = this.deps;
-    if (!actions || !this.known(sessionID, from, to) || this.reverted(sessionID, from)) return;
+    if (!actions || !this.known(sessionID, from, to)) return;
     const key = rangeKey(from, to);
-    const list = await this.deps.review.listed(sessionID, key);
-    if (!list) return;
+    const task = this.taskOf(sessionID, key);
+    const back = task !== undefined && this.back(sessionID, task);
+    if (back && !this.hasSubagents(sessionID, task)) return;
     const state = this.deps.review.statesOf(sessionID, key);
     // A listed path that changed again after the task is never accepted here (#286): no diff of
-    // the task shows its later change; its row's Accept asks first.
-    const again = this.changedAgain(sessionID, key);
-    const listedPaths = new Set(list.map((change) => change.path));
-    const open = list.map((change) => change.path).filter((path) => state(path) === 'unreviewed');
-    // #303: a path marked in any source is skipped in all of them (its row stays open).
-    const marked = new Set(open.filter((path) => again(path)));
-    const refs: RowRef[] = [
-      ...open.map((path) => ({ turn: key, path })),
-      ...[...this.unlisted(sessionID, key)]
-        .filter((path) => !listedPaths.has(path) && state(path) === 'unreviewed')
-        .map((path) => ({ turn: key, path })),
-    ];
+    // the task shows its later change; its row's Accept asks first. The root's later turns go with
+    // a revert (#322).
+    const again = back ? () => false : this.changedAgain(sessionID, key);
+    const marked = new Set<string>();
+    const refs: RowRef[] = [];
+    if (back) {
+      // #322: of the root's rows, only those no diff lists that are subagents' changes alone (its
+      // set tells which: review 1 M2).
+      if (task.dropped !== true)
+        await this.deps.review.listed(sessionID, key).catch(() => undefined);
+      for (const path of this.subagentUnlisted(sessionID, task, true)) {
+        if (state(path) === 'unreviewed') refs.push({ turn: key, path });
+      }
+    } else {
+      const list = await this.deps.review.listed(sessionID, key);
+      if (!list) return;
+      const listedPaths = new Set(list.map((change) => change.path));
+      const open = list.map((change) => change.path).filter((path) => state(path) === 'unreviewed');
+      // #303: a path marked in any source is skipped in all of them (its row stays open).
+      for (const path of open) if (again(path)) marked.add(path);
+      refs.push(
+        ...open.map((path) => ({ turn: key, path })),
+        ...[...this.unlisted(sessionID, key)]
+          .filter((path) => !listedPaths.has(path) && state(path) === 'unreviewed')
+          .map((path) => ({ turn: key, path })),
+      );
+    }
     // #303: the subagents' open changes, each in its own session.
-    const task = this.taskOf(sessionID, key);
     const sources = task ? this.sourcesOf(sessionID, task) : [];
     for (const source of sources) {
       if (!this.deps.store.session(source.sessionID)) continue;
@@ -1843,27 +2097,33 @@ export class TaskResults implements TaskLookup {
    * Discard all: a modal names the count first (decision 7 of #16): the files it tries, and those
    * Revert must restore (binary, no content before), which it does not try (review 1, M3); then the
    * tried ones in one burst, where those that conflict or have unsaved changes are skipped, not
-   * asked about one by one. A task a staged revert took back offers no review.
+   * asked about one by one. Of a task a revert took back, only its subagents' changes (#322); none:
+   * nothing.
    */
   async discardAll(sessionID: string, from: string, to?: string): Promise<void> {
     const { actions, confirm, t } = this.deps;
     if (!actions || !confirm || !this.known(sessionID, from, to)) return;
-    if (this.reverted(sessionID, from)) return;
+    const key = rangeKey(from, to);
+    const task = this.taskOf(sessionID, key);
+    const back = task !== undefined && this.back(sessionID, task);
+    if (back && !this.hasSubagents(sessionID, task)) return;
     if (this.deps.treeBusy?.(sessionID) === true) {
       this.deps.info?.(t('Stop the agent first to discard.'));
       return;
     }
-    const key = rangeKey(from, to);
-    const list = await this.deps.review.wholeChanges(sessionID, key);
-    if (!list) return;
-    const state = this.deps.review.statesOf(sessionID, key);
-    const ownOpen = list.filter((change) => state(change.path) !== 'discarded');
-    // #303: the subagents' changes too, each in its own session; a path counts once.
-    const all: { change: Change; ref: RowRef }[] = ownOpen.map((change) => ({
-      change,
-      ref: { turn: key, path: change.path },
-    }));
-    const task = this.taskOf(sessionID, key);
+    // #303: the subagents' changes too, each in its own session; a path counts once. #322: the
+    // root's own are taken back by a revert.
+    const all: { change: Change; ref: RowRef }[] = [];
+    if (!back) {
+      const list = await this.deps.review.wholeChanges(sessionID, key);
+      if (!list) return;
+      const state = this.deps.review.statesOf(sessionID, key);
+      for (const change of list) {
+        if (state(change.path) !== 'discarded') {
+          all.push({ change, ref: { turn: key, path: change.path } });
+        }
+      }
+    }
     for (const source of task ? this.sourcesOf(sessionID, task) : []) {
       if (!this.deps.store.session(source.sessionID)) continue;
       const own = await this.deps.review.wholeChanges(source.sessionID, source.key);
@@ -1897,9 +2157,14 @@ export class TaskResults implements TaskLookup {
     }
     const language = this.deps.language ?? 'en';
     const detail = [
-      t(
-        'Each file goes back to its content before the task. Files that changed since or have unsaved changes are skipped.',
-      ),
+      // #322 (review 1 N1): of a reverted task, only the subagents' changes are taken out.
+      back
+        ? t(
+            'Only the changes of the subagents are taken out; those of the main session are reverted already. Files that changed since or have unsaved changes are skipped.',
+          )
+        : t(
+            'Each file goes back to its content before the task. Files that changed since or have unsaved changes are skipped.',
+          ),
     ];
     if (skipped.length > 0) {
       detail.push(
@@ -1989,8 +2254,9 @@ export class TaskResults implements TaskLookup {
     const done = new Map<string, TaskPatch>();
     for (const [from, stored] of Object.entries(review.tasks)) {
       if (taskDone(review, stored)) continue;
-      const record = recordOf(from, stored);
-      if (this.resolved(sessionID, record, review) !== true) continue;
+      const record = this.trusted(sessionID, recordOf(from, stored));
+      // The root's set counts also while a revert is staged (#322: Undo revert brings it back).
+      if (this.resolved(sessionID, record, review, record.dropped !== true) !== true) continue;
       done.set(from, { ...patchOf(record), done: true });
     }
     return done.size === 0 ? undefined : withStates(metadata, new Map(), this.now(), done);
@@ -2039,8 +2305,15 @@ export class TaskResults implements TaskLookup {
       task.at <= review.acceptedBefore
     )
       return false;
-    if (this.reverted(rootID, task.from)) return false;
-    if (this.resolved(rootID, task, review) === true) {
+    if (this.reverted(rootID, task.from)) {
+      // #322: a staged revert takes back the root's turns, not its subagents' changes: the task
+      // waits while one of those is open. No `done`: Undo revert brings the root's rows back.
+      return this.hasSubagents(rootID, task) && this.resolved(rootID, task, review, false) !== true;
+    }
+    // A task a commit took back (#322): its subagents' changes alone. With no source it has nothing
+    // to review, and no `done` either: only a write this version never makes has it (review 1 M4).
+    if (task.dropped === true && this.sourcesOf(rootID, task).length === 0) return false;
+    if (this.resolved(rootID, task, review, task.dropped !== true) === true) {
       this.writeDone(rootID, task);
       return false;
     }
@@ -2049,24 +2322,41 @@ export class TaskResults implements TaskLookup {
 
   /**
    * Whether every file of the task is resolved, as far as the cache knows its set: undefined if it
-   * does not hold it (no diff read for the flag).
+   * does not hold it (no diff read for the flag). Without `root` (#322: a revert took the root's
+   * turns back), only the subagents' changes: of a staged revert also those under the root (of
+   * descendants that are no source, of deleted subagents, on paths the root's own change lacks); of
+   * a commit (`dropped`), only the sources left, where a set OpenCode no longer has leaves nothing to
+   * review once its turns are gone too. Never true for a `dropped` task with no source (review 1 M4).
    */
-  private resolved(sessionID: string, task: TaskRecord, review: StoredReview): boolean | undefined {
+  private resolved(
+    sessionID: string,
+    task: TaskRecord,
+    review: StoredReview,
+    root: boolean,
+  ): boolean | undefined {
     // Review 1 of #303, M2 and M3: open past its rows until Accept all.
     if (this.pastRows(sessionID, task, this.sourcesOf(sessionID, task)) > 0) return false;
     const key = rangeKey(task.from, task.to);
-    const changes = this.deps.review.cachedChanges(sessionID, key);
-    if (
-      !changes ||
-      changes.reading ||
-      (changes.state !== 'ready' && changes.state !== 'snapshotsOff')
-    ) {
-      return undefined;
+    const dropped = task.dropped === true;
+    if (dropped && this.sourcesOf(sessionID, task).length === 0) return undefined;
+    if (root) {
+      const changes = this.deps.review.cachedChanges(sessionID, key);
+      if (
+        !changes ||
+        changes.reading ||
+        (changes.state !== 'ready' && changes.state !== 'snapshotsOff')
+      ) {
+        return undefined;
+      }
+      const state = this.deps.review.statesOf(sessionID, key, review);
+      for (const change of changes.changes) if (state(change.path) === 'unreviewed') return false;
+      for (const path of this.unlisted(sessionID, key))
+        if (state(path) === 'unreviewed') return false;
+    } else if (!dropped) {
+      const state = this.deps.review.statesOf(sessionID, key, review);
+      for (const path of this.subagentUnlisted(sessionID, task, false))
+        if (state(path) === 'unreviewed') return false;
     }
-    const state = this.deps.review.statesOf(sessionID, key, review);
-    for (const change of changes.changes) if (state(change.path) === 'unreviewed') return false;
-    for (const path of this.unlisted(sessionID, key))
-      if (state(path) === 'unreviewed') return false;
     // #303: every subagent's set too, from the cache and its own states (a deleted one's paths are
     // the root's unlisted ones above).
     let unknown = false;
@@ -2074,6 +2364,16 @@ export class TaskResults implements TaskLookup {
       // Taken by Accept all (deleted, or its changes `unavailable`; review 2 of #303, M3).
       if (source.cleared === true || !this.deps.store.session(source.sessionID)) continue;
       const own = this.deps.review.cachedChanges(source.sessionID, source.key);
+      // A set OpenCode no longer has: resolved only once its turns are gone too (review 1 M3).
+      if (
+        dropped &&
+        own !== undefined &&
+        !own.reading &&
+        own.state === 'unavailable' &&
+        this.turnsGone(source.sessionID, source.key)
+      ) {
+        continue;
+      }
       if (!own || own.reading || (own.state !== 'ready' && own.state !== 'snapshotsOff')) {
         unknown = true;
         continue;
@@ -2142,7 +2442,7 @@ export class TaskResults implements TaskLookup {
     const tasks = this.tasksOf(rootID)
       .map(
         (task) =>
-          `${task.from}\u0001${task.to ?? ''}\u0001${String(task.at)}\u0001${task.done ? 1 : 0}`,
+          `${task.from}\u0001${task.to ?? ''}\u0001${String(task.at)}\u0001${task.done ? 1 : 0}${task.dropped ? 1 : 0}`,
       )
       .join('\u0000');
     const revert = this.deps.store.session(rootID)?.revert?.messageID ?? '';
@@ -2200,6 +2500,16 @@ export class TaskResults implements TaskLookup {
           ? !isBefore(first, source.from) && !isBefore(source.to ?? source.from, first)
           : first === source.from && last === source.to;
       if (!inside) continue;
+      // #322: a task a commit took back shows nowhere, so no view reads its sources: a change in
+      // the subagent (its chat read a turn, a state was set there) reads the source's set, so that
+      // its states can resolve the task. A read emits only its own key, which is then cached. Also
+      // while the store cannot tell yet that the root's turns are gone (review 2, R2-M3).
+      if (
+        (task.dropped === true || task.droppedClaim === true) &&
+        this.deps.review.cachedChanges(sessionID, source.key) === undefined
+      ) {
+        this.readSoon(sessionID, source.key);
+      }
       // The rows its result shows keep up with each read (review 1 of #303, M5).
       const seen = `${sessionID}\u0000${source.key}`;
       const read = this.seen.has(seen)
@@ -2232,6 +2542,11 @@ export class TaskResults implements TaskLookup {
     else if (change.kinds.has('changes') || change.kinds.has('sessions')) {
       this.track(change.sessionIDs);
     }
+    // #322 (review 2, N-c): what the store holds of a session's messages may have changed.
+    if (change.reset || change.kinds.has('messages') || change.committed.length > 0) {
+      this.gone.clear();
+    }
+    for (const id of change.sessionIDs) this.gone.delete(id);
     for (const commit of change.committed) this.committed(commit);
     if (change.reset) {
       this.later(...this.roots());
@@ -2239,6 +2554,14 @@ export class TaskResults implements TaskLookup {
     }
     // A task end waits for the names of its turns (M2): any change of its root may bring them.
     for (const id of change.sessionIDs) if (this.pending.has(id)) this.later(id);
+    // #322 (review 2, R2-M2, R2-M3): the messages of a root with a `dropped` record, or of one of
+    // its sources, may make the record count or resolve a source: the flag looks again.
+    if (change.kinds.has('messages')) {
+      for (const id of change.sessionIDs) {
+        const root = this.droppedRoots.has(id) ? id : this.sourceRoots.get(id);
+        if (root !== undefined && this.droppedRoots.has(root)) this.later(root);
+      }
+    }
     if (!change.kinds.has('sessions')) return;
     for (const id of change.sessionIDs) {
       // #303: a subagent a task took changed (its states, its title) or went: its root's results.
@@ -2281,14 +2604,20 @@ export class TaskResults implements TaskLookup {
     const patches = new Map<string, TaskPatch>();
     const touched: string[] = [];
     const live = this.live.get(sessionID);
+    const reads = { left: MAX_DROP_READS };
     const users = this.deps.store
       .reviewTurns(sessionID)
       .filter((turn) => turn.synthetic !== true && !isUnnamed(turn.id) && isBefore(turn.id, to));
     for (const task of this.tasksOf(sessionID)) {
       if (!isBefore(task.from, to)) {
-        patches.set(task.from, null);
-        live?.delete(task.from);
         this.seen.delete(`${sessionID}\u0000${rangeKey(task.from, task.to)}`);
+        // #322: the commit takes the task's root turns, not its subagents' changes.
+        const kept = this.dropTask(sessionID, task, reads);
+        patches.set(task.from, kept?.patch ?? null);
+        if (kept) {
+          this.keepLive(sessionID, kept.task);
+          this.droppedRoots.add(sessionID);
+        } else live?.delete(task.from);
         continue;
       }
       if (task.to === undefined || isBefore(task.to, to)) {
@@ -2349,6 +2678,62 @@ export class TaskResults implements TaskLookup {
       void this.deps.states.setTasks(sessionID, patches).catch(() => undefined);
     }
     this.later(sessionID);
+  }
+
+  /**
+   * A task whose root turns a commit took back (#322): the record (`dropped`) and this window's
+   * task that keep its sources whose sessions are still there, while one of them is open; the
+   * counts of descendants that are no source and the root's `again` go. Undefined if nothing is
+   * left (done, no source left, all resolved): the record goes. Reads the sources not cached.
+   */
+  private dropTask(
+    rootID: string,
+    task: TaskRecord,
+    reads: { left: number },
+  ): { patch: Exclude<TaskPatch, null>; task: LiveTask } | undefined {
+    if (task.done) return undefined;
+    const sources = this.sourcesOf(rootID, task).filter(
+      (source) =>
+        source.cleared !== true && this.deps.store.session(source.sessionID) !== undefined,
+    );
+    if (sources.length === 0) return undefined;
+    const subagents = sources.map(storedSource);
+    const record: TaskRecord = { from: task.from, at: task.at, dropped: true, subagents };
+    const live: LiveTask = {
+      from: task.from,
+      at: task.at,
+      unlisted: NO_PATHS,
+      dropped: true,
+      subagents: sources,
+    };
+    // Without `mergeAgain`: the list is replaced by the sources left; 0 removes the counts, and
+    // `again: []` the root's marks (its later turns are gone too).
+    const patch: Exclude<TaskPatch, null> = {
+      at: task.at,
+      dropped: true,
+      again: [],
+      subagents,
+      moreSubagents: 0,
+      moreFiles: 0,
+    };
+    if (task.to !== undefined) {
+      record.to = task.to;
+      live.to = task.to;
+      patch.to = task.to;
+    }
+    // Resolved already (every source's set known and reviewed, or no longer there): nothing left.
+    // Its sources are still those of the task (deleted and cleared ones count for nothing).
+    if (this.resolved(rootID, record, this.reviewOf(rootID), false) === true) return undefined;
+    // At most `MAX_DROP_READS` per commit (review 1 N3): the cache would let most of them go again
+    // before the flag looks; the rest read on a change in their subagent (`sourceChanged`).
+    for (const source of sources) {
+      if (reads.left <= 0) break;
+      if (this.deps.review.cachedChanges(source.sessionID, source.key) === undefined) {
+        reads.left--;
+        this.readSoon(source.sessionID, source.key);
+      }
+    }
+    return { patch, task: live };
   }
 
   /**
@@ -2463,6 +2848,7 @@ const recordOf = (from: string, stored: StoredTask): TaskRecord => {
   if (stored.subagents !== undefined) record.subagents = stored.subagents;
   if (stored.moreSubagents !== undefined) record.moreSubagents = stored.moreSubagents;
   if (stored.moreFiles !== undefined) record.moreFiles = stored.moreFiles;
+  if (stored.dropped === true) record.dropped = true;
   return record;
 };
 

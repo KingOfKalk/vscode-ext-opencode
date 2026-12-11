@@ -29,7 +29,7 @@ import type { DisplayStatus } from '../store/status';
 import { UnattendedBadge } from './approval';
 import { blockKey, panelTarget } from './blocks';
 import { CHANGE_OF, changeRef, discardBlock, openDiffBlock, TURN_OF } from './changes';
-import { TASK_OF } from './taskResult';
+import { rowReviews, TASK_OF } from './taskResult';
 import { CHANGES_PANEL_ID, ChangesPanel } from './changesPanel';
 import { postCommand } from './commands';
 import { elementProps } from './elements';
@@ -1127,8 +1127,9 @@ function shownChange(
     const task = message.taskResult;
     if (!task || rangeKey(task.from, task.to) !== change.turn) continue;
     const file = task.files.find((one) => one.path === change.path);
-    // A task a staged revert took back offers no review: as a running turn.
-    if (file) return { running: task.reverted === true, file };
+    // A task a staged revert took back offers no review: as a running turn; but the rows its
+    // subagents changed do (issue 322).
+    if (file) return { running: !rowReviews(task, file.sources), file };
   }
   return undefined;
 }
