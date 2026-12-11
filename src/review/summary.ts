@@ -68,10 +68,11 @@
 //   OpenCode no longer has only once its turns are gone too (over-mark); a record that only says
 //   so still reads its sources and keeps a Discard in a subagent's own chat from restoring (review
 //   2). The commit keeps what only the task result listed (#331): this window's descendants past
-//   `MAX_TASK_SUBAGENTS` whose sessions are there become sources (those past the record's cap
-//   stay this window's, counted in the record), and what no chat can resolve (deleted subagents,
-//   descendants with no user turn in the task, the folded ones) stays counted (`moreSubagents`,
-//   `moreFiles`), open for good (over-mark; "No review" ends the wait).
+//   `MAX_TASK_SUBAGENTS` whose sessions are there become sources (the record names up to
+//   `MAX_DROPPED_SOURCES`; past it they stay this window's, counted in the record), and what no
+//   chat can resolve (deleted subagents, descendants with no user turn in the task, the folded
+//   ones) stays counted (`moreSubagents`, `moreFiles`); so does a source deleted after the commit.
+//   Open for good (over-mark; "No review" mutes the wait).
 // Logs name session IDs and counts, never a path. No VS Code API here: the unit tests drive it with
 // a real store, a fake manager and a fake writer.
 import type { Json } from '../api/json';
@@ -102,6 +103,7 @@ import {
 import type { Change, TaskLookup, TurnChanges } from './manager';
 import {
   joinAgain,
+  MAX_DROPPED_SOURCES,
   MAX_REVIEW_TASKS,
   MAX_TASK_SUBAGENTS,
   normalAgain,
@@ -385,7 +387,7 @@ interface LiveTask {
    */
   counted?: { sessions: number; files: number };
   /**
-   * Of a `dropped` task (#331): its sources past `MAX_TASK_SUBAGENTS`, which the record cannot
+   * Of a `dropped` task (#331): its sources past `MAX_DROPPED_SOURCES`, which the record cannot
    * name and counts instead. This window holds them in `subagents`, so their own chats resolve them.
    */
   held?: { sessions: number; files: number };
@@ -1945,18 +1947,25 @@ export class TaskResults implements TaskLookup {
    * did not, such as a deleted one or those folded past `MAX_KEPT_DELETED` (review 2 of #323,
    * Major 2). So does each source past the joined list's cap (Nit 1). Of a task a commit took back
    * (#331), the counts the commit left (`dropTask`), beyond the sources this window holds past the
-   * record's cap (`LiveTask.held`), which their own chats resolve.
+   * record's cap (`LiveTask.held`), which their own chats resolve; and each of its sources deleted
+   * since, one file at least, as a commit counts one deleted before it (review 1 of #336, N2: its
+   * states went with it, and nothing else could take it).
    */
   private pastRows(rootID: string, task: TaskRecord, sources: readonly TaskSource[]): number {
     if (task.dropped === true) {
       const mine = this.liveOf(rootID, task);
+      let open = 0;
+      for (const source of sources) {
+        if (source.cleared === true || this.deps.store.session(source.sessionID)) continue;
+        open += Math.max(1, source.paths.size);
+      }
       // This window's count until its write is read back; the record's, which another window may
       // have written higher.
       const sessions = Math.max(task.moreSubagents ?? 0, mine?.counted?.sessions ?? 0);
       const files = Math.max(task.moreFiles ?? 0, mine?.counted?.files ?? 0);
       const held = mine?.held ?? { sessions: 0, files: 0 };
-      if (sessions <= held.sessions && files <= held.files) return 0;
-      return Math.max(1, files - held.files);
+      if (sessions <= held.sessions && files <= held.files) return open;
+      return open + Math.max(1, files - held.files);
     }
     const live = this.live.get(rootID)?.get(task.from);
     const others = live !== undefined && live.to === task.to ? live.others : undefined;
@@ -3080,6 +3089,10 @@ export class TaskResults implements TaskLookup {
       );
       count(open.length, source.unknown === true || source.paths.size === 0);
     }
+    // A record another window's commit wrote (review 1 of #336, N5): its counts are what that
+    // window could not resolve, mostly the same subagents as this window's (its deleted sources
+    // too), so the larger of the two counts, never their sum.
+    const theirs = (task.dropped === true || task.droppedClaim === true) && mine?.dropped !== true;
     const others = mine?.others;
     if (others) {
       if (others.accepted !== true) {
@@ -3098,23 +3111,27 @@ export class TaskResults implements TaskLookup {
             this.sourceRoots.set(source.sessionID, rootID);
           }
         }
+        // The paths kept, less those taken or restored; and, whole, what is counted past them (the
+        // paths past the `MAX_VIEW_CHANGES` kept, `more` of the index, the folded ones): no row
+        // could take those (review 1 of #336, N7; over-mark).
         const { rest } = others;
         const files = rest ? open(rest.paths) + rest.files - rest.paths.size : 0;
         if (rest && files > 0) {
           left.sessions += rest.sessions;
           left.files += files;
         }
-        // The record's counts beyond this window's: another window saw more (review 2 of #323).
+        // The counts of a task end's record beyond this window's: another window saw more (review
+        // 2 of #323).
         const sessions = task.moreSubagents ?? 0;
         const more = task.moreFiles ?? 0;
-        if (sessions > others.sessions || more > others.files) {
+        if (!theirs && (sessions > others.sessions || more > others.files)) {
           left.sessions += Math.max(1, sessions - others.sessions);
           left.files += Math.max(1, more - others.files);
         }
       }
-    } else {
-      // Not a task this window saw end (a reload, another window's), or one a commit took back
-      // already: the counts, but not the sources this window holds past the record's cap.
+    } else if (!theirs) {
+      // Not a task this window saw end (a reload, another window's), or one this window's commit
+      // took back already: the counts, but not the sources this window holds past the record's cap.
       const held = mine?.held ?? { sessions: 0, files: 0 };
       const sessions = Math.max(task.moreSubagents ?? 0, mine?.counted?.sessions ?? 0);
       const files = Math.max(task.moreFiles ?? 0, mine?.counted?.files ?? 0);
@@ -3123,19 +3140,28 @@ export class TaskResults implements TaskLookup {
         left.files += Math.max(1, files - held.files);
       }
     }
+    if (theirs) {
+      left.sessions = Math.max(left.sessions, task.moreSubagents ?? 0);
+      left.files = Math.max(left.files, task.moreFiles ?? 0);
+    }
     if (sources.length === 0 && left.sessions === 0) return undefined;
     // Resolved already (every source's set known and reviewed, or no longer there), nothing counted:
     // nothing left.
     if (left.sessions === 0 && this.sourcesResolved(sources, true) === true) return undefined;
-    // The record names at most `MAX_TASK_SUBAGENTS`; it counts those past it, which this window
-    // holds (#331).
-    const beyond = sources.slice(MAX_TASK_SUBAGENTS);
+    // The record names at most `MAX_DROPPED_SOURCES` (review 1 of #336, N6); it counts those past
+    // it (another window's sources joined with this window's), which this window holds (#331).
+    const beyond = sources.slice(MAX_DROPPED_SOURCES);
     const held = {
       sessions: beyond.length,
       files: beyond.reduce((sum, source) => sum + Math.max(1, source.paths.size), 0),
     };
-    const counted = { sessions: left.sessions + held.sessions, files: left.files + held.files };
-    const subagents = sources.slice(0, MAX_TASK_SUBAGENTS).map(storedSource);
+    // At most `Number.MAX_SAFE_INTEGER`: the record reads a larger count as 1 (a poisoned record's
+    // counts, review 1 of #336, N4).
+    const counted = {
+      sessions: Math.min(Number.MAX_SAFE_INTEGER, left.sessions + held.sessions),
+      files: Math.min(Number.MAX_SAFE_INTEGER, left.files + held.files),
+    };
+    const subagents = sources.slice(0, MAX_DROPPED_SOURCES).map(storedSource);
     const live: LiveTask = {
       from: task.from,
       at: task.at,

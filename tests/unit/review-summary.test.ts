@@ -4559,7 +4559,7 @@ describe("a reverted task keeps its subagents' changes reviewable (#322, SPEC-CH
     expect(tasks(store)).toEqual({});
   });
 
-  it(`${String(MAX_TASK_SUBAGENTS + 1)} subagents: staged, every one reviewable; the commit keeps ${String(MAX_TASK_SUBAGENTS)} sources in the record and the one past the cap as this window's source, counted in the record, until its own chat resolves it (#331)`, async () => {
+  it(`${String(MAX_TASK_SUBAGENTS + 1)} subagents: staged, every one reviewable; the commit makes the one past the cap a source of the record too, until its own chat resolves it (#331)`, async () => {
     const env = await ended(MAX_TASK_SUBAGENTS + 1);
     const { store, summary } = env;
     expect(tasks(store).msg_u1).toMatchObject({ moreSubagents: 1, moreFiles: 1 });
@@ -4570,18 +4570,19 @@ describe("a reverted task keeps its subagents' changes reviewable (#322, SPEC-CH
     await settle();
     const record = tasks(store).msg_u1;
     expect(record?.dropped).toBe(true);
-    expect(record?.subagents).toHaveLength(MAX_TASK_SUBAGENTS);
-    expect(record?.subagents?.some((one) => one.session === 'ses_c50')).toBe(false);
-    // The record cannot name the 51st: it counts it.
-    expect(record).toMatchObject({ moreSubagents: 1, moreFiles: 1 });
+    // A `dropped` record names up to `MAX_DROPPED_SOURCES` (review 1 of #336, N6).
+    expect(record?.subagents).toHaveLength(MAX_TASK_SUBAGENTS + 1);
+    expect(record?.subagents?.at(-1)).toEqual({ session: 'ses_c50', from: 'msg_c50' });
+    expect(record?.moreSubagents).toBeUndefined();
     expect(flagged(store)).toBe(true);
     // Its own chat knows its turns as the task's, and a Discard there offers no restore.
     expect(summary.knows('ses_c50', 'msg_c50')).toBe(true);
     expect(summary.revertedSource('ses_c50', 'msg_c50')).toBe(true);
-    // A second commit further back counts it once still.
+    // A second commit further back keeps it as it is.
     env.store.emit(['ses_a'], [{ sessionID: 'ses_a', to: 'msg_u0' }]);
     await settle();
-    expect(tasks(store).msg_u1).toMatchObject({ moreSubagents: 1, moreFiles: 1 });
+    expect(tasks(store).msg_u1?.subagents).toHaveLength(MAX_TASK_SUBAGENTS + 1);
+    expect(tasks(store).msg_u1?.moreSubagents).toBeUndefined();
     await accept(env, 'ses_c00', 'msg_c00', ['a.ts', 'b0.ts']);
     for (let i = 1; i < MAX_TASK_SUBAGENTS; i++) {
       const at = String(i).padStart(2, '0');
@@ -4999,7 +5000,7 @@ describe("a reverted task keeps its subagents' changes reviewable (#322, SPEC-CH
     expect(flagged(store)).toBe(false);
   });
 
-  it('I7 (#323): a `dropped` record that still names a source deleted after the commit: it counts for nothing (its delete ends the wait)', async () => {
+  it('I7 (#323): a `dropped` record that still names a source deleted after the commit (or an ID the store does not know): it counts, as one deleted before the commit does (review 1 of #336, N2)', async () => {
     const env = setup({
       metadata: {
         'vscodeExt.review': {
@@ -5015,10 +5016,9 @@ describe("a reverted task keeps its subagents' changes reviewable (#322, SPEC-CH
     summary.refreshAll();
     await settle();
     expect(summary.tasksOf('ses_a')[0]?.dropped).toBe(true);
-    // The commit counts a subagent deleted before it (#331, below); one deleted after it was a
-    // source whose chat could review it, and its delete ends the wait (R2-M4's way out).
-    expect(flagged(store)).toBe(false);
-    expect(tasks(store).msg_u1?.done).toBe(true);
+    // Its states went with it, and nothing else can take it: open, never `done` (over-mark).
+    expect(flagged(store)).toBe(true);
+    expect(tasks(store).msg_u1?.done).toBeUndefined();
   });
 
   describe('the commit keeps what only the task result listed (#331; M5 of review 1 of #322, I6 of review 2 of #323)', () => {
@@ -5100,9 +5100,14 @@ describe("a reverted task keeps its subagents' changes reviewable (#322, SPEC-CH
         await settle();
         expect(next.summary.tasksOf('ses_a')[0]?.dropped).toBe(true);
         expect(flagged(next.store)).toBe(true);
+        // "No review" mutes the wait; "Per task" again brings it back: the record is unchanged
+        // (review 1 of #336, M1: a way to clear the count is the owner's choice).
         next.setMode('none');
         await settle();
         expect(flagged(next.store)).toBe(false);
+        next.setMode('perTask');
+        await settle();
+        expect(flagged(next.store)).toBe(true);
         next.summary.dispose();
       }
     });
@@ -5195,12 +5200,44 @@ describe("a reverted task keeps its subagents' changes reviewable (#322, SPEC-CH
       expect(flagged(store)).toBe(true);
     });
 
-    it(`a reload after a commit of ${String(MAX_TASK_SUBAGENTS + 1)} subagents: the record counts the one it cannot name, so the flag stays once its ${String(MAX_TASK_SUBAGENTS)} sources are resolved (over-mark)`, async () => {
+    it(`a reload after a commit of ${String(MAX_TASK_SUBAGENTS + 1)} subagents: the record names all of them, so the flag goes once their own chats resolve them (review 1 of #336, N6)`, async () => {
+      const count = MAX_TASK_SUBAGENTS + 1;
+      const env = await ended(count);
+      stage(env.store);
+      await settle();
+      commit(env);
+      await settle();
+      const next = reload(env);
+      next.summary.refreshAll();
+      await settle();
+      expect(flagged(next.store)).toBe(true);
+      // Its own chat still knows the 51st's turns as the task's: a Discard there offers no restore.
+      expect(next.summary.revertedSource('ses_c50', 'msg_c50')).toBe(true);
+      for (let i = 0; i < count; i++) {
+        const at = String(i).padStart(2, '0');
+        const files = i === 0 ? ['a.ts', 'b0.ts'] : [`b${String(i)}.ts`];
+        next.review.set(
+          `ses_c${at}`,
+          `msg_c${at}`,
+          files.map((path) => change(path)),
+        );
+        await accept(next, `ses_c${at}`, `msg_c${at}`, files);
+      }
+      next.summary.refreshAll();
+      await settle();
+      expect(flagged(next.store)).toBe(false);
+    });
+
+    it(`a promoted source deleted after the commit, then a reload: it counts, the flag stays once the others are resolved`, async () => {
       const env = await ended(MAX_TASK_SUBAGENTS + 1);
       stage(env.store);
       await settle();
       commit(env);
       await settle();
+      expect(tasks(env.store).msg_u1?.subagents).toHaveLength(MAX_TASK_SUBAGENTS + 1);
+      remove(env, 'ses_c50');
+      await settle();
+      expect(flagged(env.store)).toBe(true);
       const next = reload(env);
       for (let i = 0; i < MAX_TASK_SUBAGENTS; i++) {
         const at = String(i).padStart(2, '0');
@@ -5218,7 +5255,7 @@ describe("a reverted task keeps its subagents' changes reviewable (#322, SPEC-CH
       expect(tasks(next.store).msg_u1?.done).toBeUndefined();
     });
 
-    it(`very large: ${String(2 * MAX_TASK_SUBAGENTS + 1)} subagents: the record names ${String(MAX_TASK_SUBAGENTS)}, this window holds ${String(MAX_TASK_SUBAGENTS)} more, and the last one is counted for good`, async () => {
+    it(`very large: ${String(2 * MAX_TASK_SUBAGENTS + 1)} subagents: the record names ${String(2 * MAX_TASK_SUBAGENTS)}, and the last one (past the descendants this window holds) is counted`, async () => {
       const total = 2 * MAX_TASK_SUBAGENTS + 1;
       const env = await ended(total);
       const { store, summary } = env;
@@ -5226,11 +5263,8 @@ describe("a reverted task keeps its subagents' changes reviewable (#322, SPEC-CH
       await settle();
       commit(env);
       await settle();
-      expect(tasks(store).msg_u1?.subagents).toHaveLength(MAX_TASK_SUBAGENTS);
-      expect(tasks(store).msg_u1).toMatchObject({
-        moreSubagents: MAX_TASK_SUBAGENTS + 1,
-        moreFiles: MAX_TASK_SUBAGENTS + 1,
-      });
+      expect(tasks(store).msg_u1?.subagents).toHaveLength(2 * MAX_TASK_SUBAGENTS);
+      expect(tasks(store).msg_u1).toMatchObject({ moreSubagents: 1, moreFiles: 1 });
       expect(
         summary.knows(
           `ses_c${String(2 * MAX_TASK_SUBAGENTS - 1)}`,
@@ -5249,6 +5283,128 @@ describe("a reverted task keeps its subagents' changes reviewable (#322, SPEC-CH
       }
       await settle();
       expect(flagged(store)).toBe(true);
+    });
+
+    it('N2 (review 1 of #336): a source deleted after the commit counts, and a commit further back counts it once', async () => {
+      const env = await task((one) => child(one, 'ses_c01', 'msg_c01', 101, ['c.ts']));
+      const { store } = env;
+      stage(store);
+      await settle();
+      commit(env);
+      await settle();
+      expect(tasks(store).msg_u1).toMatchObject({
+        dropped: true,
+        subagents: [{ session: 'ses_c01', from: 'msg_c01' }],
+      });
+      remove(env, 'ses_c01');
+      await settle();
+      expect(flagged(store)).toBe(true);
+      for (let i = 0; i < 2; i++) {
+        store.emit(['ses_a'], [{ sessionID: 'ses_a', to: 'msg_u0' }]);
+        await settle();
+        expect(tasks(store).msg_u1).toMatchObject({
+          dropped: true,
+          moreSubagents: 1,
+          moreFiles: 1,
+        });
+        expect(tasks(store).msg_u1?.subagents).toBeUndefined();
+        expect(flagged(store)).toBe(true);
+      }
+    });
+
+    it('a poisoned record at the commit (an ID the store does not know, counts at `Number.MAX_SAFE_INTEGER`): counted, capped there, the flag stays', async () => {
+      const env = setup({
+        metadata: {
+          'vscodeExt.review': {
+            turns: {},
+            tasks: {
+              msg_u1: {
+                at: 1,
+                subagents: [{ session: 'ses_x9', from: 'msg_x9' }],
+                moreSubagents: Number.MAX_SAFE_INTEGER,
+                moreFiles: Number.MAX_SAFE_INTEGER,
+              },
+            },
+          },
+        },
+      });
+      const { store, summary } = env;
+      store.turns.set('ses_a', [indexed('msg_u1', 100, ['a.ts'])]);
+      summary.refreshAll();
+      await settle();
+      commit(env);
+      await settle();
+      expect(tasks(store).msg_u1).toMatchObject({
+        dropped: true,
+        moreSubagents: Number.MAX_SAFE_INTEGER,
+        moreFiles: Number.MAX_SAFE_INTEGER,
+      });
+      expect(flagged(store)).toBe(true);
+    });
+
+    describe('N4, N5 (review 1 of #336): two windows commit, in both orders; A saw the task end, B did not', () => {
+      /** Window B: the same sessions and manager, its own store events and writes. */
+      const windowB = (env: ReturnType<typeof setup>) => {
+        const store = Object.create(env.store) as FakeStore;
+        Object.defineProperty(store, 'listeners', { value: new Set() });
+        const results = new TaskResults({
+          store,
+          review: env.review,
+          states: new ReviewStates(fakeWriter(store)),
+          mode: () => 'perTask',
+          log: { debug: vi.fn(), warn: vi.fn() },
+          t: (message) => message,
+          now: () => 1_000_000,
+          defer: (run) => queueMicrotask(run),
+        });
+        return { store, results };
+      };
+      const committed = [{ sessionID: 'ses_a', to: 'msg_u1' }];
+
+      it.each([
+        ['d1', 'A first', { sessions: 1, files: 1 }],
+        ['d1', 'B first', { sessions: 1, files: 1 }],
+        // A took o.ts on its row: its record counts d1 alone. B cannot know: over-mark, no sum.
+        ['d1 and o1', 'A first', { sessions: 1, files: 1 }],
+        ['d1 and o1', 'B first', { sessions: 2, files: 2 }],
+      ] as const)('%s, %s: counted %o', async (which, order, expected) => {
+        const env = await task((one) => {
+          child(one, 'ses_d1', 'msg_d1', 106, ['d.ts']);
+          if (which === 'd1 and o1') orphan(one, 'ses_o1', ['o.ts']);
+        });
+        const { store, review, summary } = env;
+        remove(env, 'ses_d1');
+        stage(store);
+        await settle();
+        if (which === 'd1 and o1') summary.acceptParts('ses_a', 'msg_u1', 'o.ts');
+        await settle();
+        const b = windowB(env);
+        try {
+          b.results.refreshAll();
+          await settle();
+          if (order === 'A first') {
+            commit(env);
+            await settle();
+            b.store.emit(['ses_a'], committed);
+          } else {
+            store.records.set('ses_a', unstaged(store));
+            store.turns.set('ses_a', []);
+            review.cached.delete('msg_u1');
+            b.store.emit(['ses_a'], committed);
+            await settle();
+            store.emit(['ses_a'], committed);
+          }
+          await settle();
+          expect(tasks(store).msg_u1).toMatchObject({
+            dropped: true,
+            moreSubagents: expected.sessions,
+            moreFiles: expected.files,
+          });
+          expect(flagged(store)).toBe(true);
+        } finally {
+          b.results.dispose();
+        }
+      });
     });
   });
 });

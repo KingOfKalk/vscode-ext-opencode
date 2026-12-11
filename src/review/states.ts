@@ -88,6 +88,17 @@ export const MAX_AGAIN_CHARS = 2_048;
  */
 export const MAX_TASK_SUBAGENTS = 50;
 
+/**
+ * A task a commit took back (`dropped`, #331) names at most this many: its sources and the
+ * descendants past `MAX_TASK_SUBAGENTS` the commit made sources, each reviewed in its own chat
+ * (review 1 of #336, N6: so a reload keeps them, and a Discard in their chats offers no restore).
+ */
+export const MAX_DROPPED_SOURCES = 2 * MAX_TASK_SUBAGENTS;
+
+/** How many sources a task record names: more of a `dropped` one (#331). */
+const sourceCap = (dropped: boolean): number =>
+  dropped ? MAX_DROPPED_SOURCES : MAX_TASK_SUBAGENTS;
+
 /** A subagent session a task took turns of (#303): its first and last user turn in the task. */
 export interface StoredSource {
   session: string;
@@ -300,7 +311,7 @@ function readTasks(raw: Json, review: StoredReview): void {
       stored.otherAgain = again;
     }
     if (task.subagents !== undefined) {
-      const sources = sourcesOf(task.subagents);
+      const sources = sourcesOf(task.subagents, sourceCap(task.dropped === true));
       if (sources.length > 0) stored.subagents = sources;
       if (!isSourceList(task.subagents, sources)) stored.otherSubagents = task.subagents;
     }
@@ -337,14 +348,15 @@ function countOf(raw: unknown): number | undefined {
 
 /**
  * The subagent sources of a task record (#303) as far as they have the shape: an array of
- * `{session, from, to?, again?}` with keys, each session once, at most `MAX_TASK_SUBAGENTS`.
+ * `{session, from, to?, again?}` with keys, each session once, at most `cap` (`MAX_TASK_SUBAGENTS`;
+ * `MAX_DROPPED_SOURCES` of a `dropped` task, #331).
  */
-function sourcesOf(raw: unknown): StoredSource[] {
+function sourcesOf(raw: unknown, cap: number): StoredSource[] {
   if (!Array.isArray(raw)) return [];
   const sources: StoredSource[] = [];
   const seen = new Set<string>();
   for (const entry of raw as unknown[]) {
-    if (sources.length >= MAX_TASK_SUBAGENTS) break;
+    if (sources.length >= cap) break;
     if (!isRecord(entry)) continue;
     const { session, from, to, again } = entry;
     if (typeof session !== 'string' || !isKey(session) || seen.has(session)) continue;
@@ -398,11 +410,13 @@ function withoutDropped(
 
 /**
  * The subagent sources of two writes of one task (#303): each session once, at most
- * `MAX_TASK_SUBAGENTS`; the same source twice joins its `again`.
+ * `cap` (`MAX_TASK_SUBAGENTS`; `MAX_DROPPED_SOURCES` of a `dropped` task, #331); the same source
+ * twice joins its `again`.
  */
 export function joinSources(
   a: readonly StoredSource[] | undefined,
   b: readonly StoredSource[] | undefined,
+  cap = MAX_TASK_SUBAGENTS,
 ): StoredSource[] | undefined {
   const joined = new Map<string, StoredSource>();
   for (const source of [...(a ?? []), ...(b ?? [])]) {
@@ -410,7 +424,7 @@ export function joinSources(
     if (source.to !== undefined && !isKey(source.to)) continue;
     const was = joined.get(source.session);
     if (!was) {
-      if (joined.size >= MAX_TASK_SUBAGENTS) continue;
+      if (joined.size >= cap) continue;
       const one: StoredSource = { session: source.session, from: source.from };
       if (source.to !== undefined) one.to = source.to;
       const again = joinAgain(source.again, undefined);
@@ -520,7 +534,7 @@ function combinePatches(earlier: Patch, later: Patch): Patch {
     subagents === undefined
       ? earlier.subagents
       : mergeAgain === true
-        ? joinSources(earlier.subagents, subagents)
+        ? joinSources(earlier.subagents, subagents, sourceCap(out.dropped === true))
         : subagents;
   if (sources !== undefined) out.subagents = sources;
   // Review 1 of #303, M2: the counts of the later write, else the earlier one's; a task end joins.
@@ -684,9 +698,10 @@ function patchedTasks(
     // a write that names none keeps the record's (also a raw list this version cannot read).
     if (patch.subagents !== undefined) {
       const merge = patch.mergeAgain === true && sameTask;
+      const cap = sourceCap(task.dropped === true);
       const sources = merge
-        ? joinSources(was.subagents, patch.subagents)
-        : joinSources(patch.subagents, undefined);
+        ? joinSources(was.subagents, patch.subagents, cap)
+        : joinSources(patch.subagents, undefined, cap);
       if (sources !== undefined) task.subagents = sources;
       // A task end keeps a raw list of a later version (review 1 of #303, N5); `taskJson` adds to
       // it the sources it does not name.
