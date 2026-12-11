@@ -3133,13 +3133,23 @@ export class TaskResults implements TaskLookup {
    * The files a deleted source of a task a commit took back leaves to review (#331): its paths not
    * accepted (`TaskSource.accepted`) and not restored by the revert, and one more while not all of
    * them are known; at least one file if any is left, 0 if none (review 2 of #336, R2-N4: the same
-   * for `dropTask` and `pastRows`).
+   * for `dropTask` and `pastRows`). A path the root's set lists counts as restored only where the
+   * check of the staged revert found this source's change no longer in its file (`out`, by
+   * `outKey`; #341, P1 of review 1 of #344): the revert restored the file to the start of the
+   * root's step, which keeps a write of the subagent before it. Without that check (it was deleted
+   * before, or a reload came), the path counts (over-mark).
    */
-  private deletedOpen(source: TaskSource, restored: (path: string) => boolean): number {
+  private deletedOpen(
+    source: TaskSource,
+    restored: (path: string) => boolean,
+    out: ReadonlySet<string> | undefined,
+  ): number {
     const unknown = source.unknown === true || source.paths.size === 0;
     let open = 0;
     for (const path of source.paths) {
-      if (source.accepted?.has(path) !== true && !restored(path)) open++;
+      if (source.accepted?.has(path) === true) continue;
+      if (restored(path) && out?.has(outKey(source.sessionID, source.key, path)) === true) continue;
+      open++;
     }
     if (open === 0 && !unknown) return 0;
     return Math.max(1, open + (unknown ? 1 : 0));
@@ -3215,7 +3225,7 @@ export class TaskResults implements TaskLookup {
       for (const source of [...gone, ...unsure]) {
         const files = this.carriedUnsure.has(unsureKey(rootID, task.from, source.sessionID))
           ? 0
-          : this.deletedOpen(source, restored);
+          : this.deletedOpen(source, restored, this.restoredOf(rootID, task));
         if (files > 0) {
           moved.sessions = plus(moved.sessions, 1);
           moved.files = plus(moved.files, files);
@@ -3327,7 +3337,7 @@ export class TaskResults implements TaskLookup {
         if (source.cleared === true || this.deps.store.session(source.sessionID)) continue;
         // Taken over by a task end of this window, still listed (review 2 of #342, N-b).
         if (this.carriedUnsure.has(unsureKey(rootID, task.from, source.sessionID))) continue;
-        open += this.deletedOpen(source, restored);
+        open += this.deletedOpen(source, restored, this.restoredOf(rootID, task));
       }
       // This window's count until its write is read back; the record's, which another window may
       // have written higher.
@@ -4712,7 +4722,7 @@ export class TaskResults implements TaskLookup {
     const since = { sessions: 0, files: 0 };
     for (const source of all) {
       if (store.session(source.sessionID) !== undefined) continue;
-      const files = this.deletedOpen(source, restored);
+      const files = this.deletedOpen(source, restored, out);
       if (files === 0) continue;
       const into = listed.has(source.sessionID) ? since : left;
       into.sessions = plus(into.sessions, 1);

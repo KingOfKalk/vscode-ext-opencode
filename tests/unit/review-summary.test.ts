@@ -5110,8 +5110,11 @@ describe("a reverted task keeps its subagents' changes reviewable (#322, SPEC-CH
 
   describe('the commit keeps what only the task result listed (#331; M5 of review 1 of #322, I6 of review 2 of #323)', () => {
     /** The task `msg_u1`: the root changed a.ts; `add` adds its subagents before the task end. */
-    async function task(add: (env: ReturnType<typeof setup>) => void) {
-      const env = setup();
+    async function task(
+      add: (env: ReturnType<typeof setup>) => void,
+      options: Parameters<typeof setup>[0] = {},
+    ) {
+      const env = setup(options);
       env.store.turns.set('ses_a', [indexed('msg_u1', 100, ['a.ts'])]);
       env.review.set('ses_a', 'msg_u1', [change('a.ts')]);
       add(env);
@@ -5234,12 +5237,13 @@ describe("a reverted task keeps its subagents' changes reviewable (#322, SPEC-CH
       // The commit drops the main session's set from the cache first (the manager hears of it first).
       commit(env);
       await settle();
-      expect(tasks(store).msg_u1).toMatchObject({ dropped: true, moreSubagents: 1, moreFiles: 1 });
+      // Before #341: 1 subagent, 1 file (a.ts of both counted as restored without a check).
+      expect(tasks(store).msg_u1).toMatchObject({ dropped: true, moreSubagents: 2, moreFiles: 3 });
       expect(tasks(store).msg_u1?.subagents).toBeUndefined();
       expect(flagged(store)).toBe(true);
     });
 
-    it('0 left: a subagent deleted after the task end whose only file the main session changed too: the record goes', async () => {
+    it('a subagent deleted after the task end whose only file the main session changed too: counted after the commit, as no check found its change out of the file (#341; before: the record went)', async () => {
       const env = await task((one) => child(one, 'ses_d2', 'msg_d2', 107, ['a.ts']));
       const { store } = env;
       remove(env, 'ses_d2');
@@ -5247,8 +5251,8 @@ describe("a reverted task keeps its subagents' changes reviewable (#322, SPEC-CH
       await settle();
       commit(env);
       await settle();
-      expect(tasks(store)).toEqual({});
-      expect(flagged(store)).toBe(false);
+      expect(tasks(store).msg_u1).toMatchObject({ dropped: true, moreSubagents: 1, moreFiles: 1 });
+      expect(flagged(store)).toBe(true);
     });
 
     it(`I6: ${String(MAX_KEPT_DELETED + 1)} subagents deleted before the task end (two folded past the cap) and a deleted one with no user turn: all counted after the commit`, async () => {
@@ -5436,24 +5440,40 @@ describe("a reverted task keeps its subagents' changes reviewable (#322, SPEC-CH
       }
     });
 
-    it('R2-N4 (review 2 of #336): a source deleted after the commit whose only file the main session changed too (the revert restored it): nothing left, the record gets `done`', async () => {
-      const env = await task((one) => child(one, 'ses_c01', 'msg_c01', 101, ['a.ts']));
-      const { store, summary } = env;
-      stage(store);
-      await settle();
-      // The dimmed result shows: this window finds the main session's set (`rootSeen`).
-      expect(view(summary).reverted).toBe(true);
-      commit(env);
-      await settle();
-      expect(tasks(store).msg_u1).toMatchObject({
-        dropped: true,
-        subagents: [{ session: 'ses_c01', from: 'msg_c01' }],
-      });
-      expect(flagged(store)).toBe(true);
-      remove(env, 'ses_c01');
-      await settle();
-      expect(flagged(store)).toBe(false);
-      expect(tasks(store).msg_u1).toMatchObject({ done: true, dropped: true });
+    it('R2-N4 (review 2 of #336): a source deleted after the commit whose only file the main session changed too: nothing left once the check of the staged revert found its change out of the file; without that check it counts (#341, P1 of review 1 of #344)', async () => {
+      const checks = [
+        { name: 'none', options: {} },
+        {
+          name: 'out',
+          options: {
+            outOfFile: (_rootID: string, _key: string, changes: readonly unknown[]) =>
+              Promise.resolve(changes.map(() => true)),
+          },
+        },
+        {
+          name: 'still in',
+          options: {
+            outOfFile: (_rootID: string, _key: string, changes: readonly unknown[]) =>
+              Promise.resolve(changes.map(() => false)),
+          },
+        },
+      ];
+      for (const { name, options } of checks) {
+        const env = await task((one) => child(one, 'ses_c01', 'msg_c01', 101, ['a.ts']), options);
+        const { store, summary } = env;
+        stage(store);
+        await settle();
+        // The dimmed result shows: this window finds the main session's set (`rootSeen`).
+        expect(view(summary).reverted, name).toBe(true);
+        commit(env);
+        await settle();
+        remove(env, 'ses_c01');
+        await settle();
+        expect(flagged(store), name).toBe(name !== 'out');
+        if (name === 'out') expect(tasks(store).msg_u1?.done, name).not.toBe(false);
+        else expect(tasks(store).msg_u1, name).toMatchObject({ dropped: true });
+        results?.dispose();
+      }
     });
 
     it('R2-N1 (review 2 of #336, #337): a reload, then a commit further back: a source deleted after the first commit adds to the count of a descendant with no user turn', async () => {
