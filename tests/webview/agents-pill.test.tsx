@@ -331,6 +331,52 @@ describe('the agents pill and the list of the running subagents (SPEC-SUB-04, is
       },
     );
 
+    // The tree connector "╰" (issue 327) is CSS (agents.css): jsdom draws no pseudo-element, so these
+    // check that it is no content of the DOM, which a screen reader would read; the drawn connector
+    // (content, colour, place at 320 px) is checked in the E2E fixture `agents-pill`.
+    it.each([1, 5, 50])(
+      '%i rows: every row has the connector class, no text of it, and its accessible text is unchanged',
+      async (count) => {
+        const rows = Array.from({ length: count }, (_, index) =>
+          row(index, { level: (index % 3) + 1 }),
+        );
+        await open(view({ subagents: count, ...running(count, rows) }));
+        fireEvent.click(pill()!);
+        const rowElements = byId('chat.agents-option-row');
+        expect(rowElements).toHaveLength(count);
+        for (const [index, each] of rowElements.entries()) {
+          expect(each.classList.contains('oc-agents-row')).toBe(true);
+          expect(each.textContent).not.toContain('╰');
+          expect(each.querySelector('img, svg')).toBeNull();
+          // The agent, the level in words (from the second level), the task, the status.
+          const level = (index % 3) + 1;
+          expect(each.textContent).toBe(
+            `explore${level > 1 ? `Level ${String(level)}` : ''}Task ${String(index)}Working...`,
+          );
+        }
+      },
+    );
+
+    it('a row of level 3 (the cap of any depth) keeps its indent and connector; a task and an agent of 300 characters stay whole', async () => {
+      const agent = 'A'.repeat(300);
+      const task = 'T'.repeat(300);
+      await open(
+        view({
+          subagents: 2,
+          ...running(2, [row(0, { level: 3, agent, task }), row(1, { level: 3 })]),
+        }),
+      );
+      fireEvent.click(pill()!);
+      const rowElements = byId('chat.agents-option-row');
+      expect(rowElements.map((each) => each.className)).toEqual([
+        'oc-agents-row oc-agents-level-3',
+        'oc-agents-row oc-agents-level-3',
+      ]);
+      expect(rowElements[0]?.textContent).not.toContain('╰');
+      expect(byId('chat.agents-option-agent')[0]?.textContent).toBe(agent);
+      expect(byId('chat.agents-option-task')[0]?.textContent).toBe(task);
+    });
+
     it('260 characters of agent and task are text: whole, one text node, never markup', async () => {
       const agent = `<img src=x onerror=alert(1)>${'A'.repeat(232)}`;
       const task = `<b>bold</b>${'T'.repeat(249)}`;
