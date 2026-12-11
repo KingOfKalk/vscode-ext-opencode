@@ -15,6 +15,8 @@ export const PAGE_SIZE = 200;
 export const HISTORY_PAGE_SIZE = 50;
 /** Guards against a server that never stops giving a `next` cursor. */
 const MAX_PAGES = 100;
+/** The most sessions `sessions()` reads (review 1 of #342, N6): a list this long may lack some. */
+export const MAX_SESSIONS = MAX_PAGES * PAGE_SIZE;
 
 export type CreateSessionBody =
   operations['session.create']['requestBody']['content']['application/json'];

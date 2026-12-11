@@ -1316,6 +1316,63 @@ describe('the subagent sources of a task record (#303, review 1 M8, M9, N5)', ()
     expect(joinSources(many, undefined, MAX_DROPPED_SOURCES)).toHaveLength(MAX_DROPPED_SOURCES);
   });
 
+  it('review 1 of #342, B1: a task end writes no `done` over a record of the same task with counts (0, 1, Number.MAX_SAFE_INTEGER), and a task end that took counts over ends a `done`; Accept all still writes it', () => {
+    const end = { at: 1, mergeAgain: true as const, done: true as const };
+    const after = (start: Json | undefined, patch: Parameters<typeof withStates>[3]) =>
+      // Undefined: nothing to write, the record stays as it was.
+      written(withStates(start ?? {}, new Map(), 1, patch) ?? start);
+    expect(after(record(sources(1)), new Map([['u1', end]]))?.done).toBe(true);
+    for (const key of ['moreSubagents', 'moreFiles', 'carriedSubagents', 'carriedFiles']) {
+      expect(after(record(sources(1), { [key]: 0 }), new Map([['u1', end]]))?.done).toBe(true);
+      for (const value of [1, Number.MAX_SAFE_INTEGER]) {
+        const out = after(record(sources(1), { [key]: value }), new Map([['u1', end]]));
+        expect(out?.done).toBeUndefined();
+        expect(out?.[key]).toBe(value);
+      }
+    }
+    // Another task (`to`) over a record with counts: `done` as before.
+    expect(
+      after(
+        record(sources(1), { moreSubagents: 1, to: 'u2' }),
+        new Map([['u1', { ...end, to: 'u3' }]]),
+      )?.done,
+    ).toBe(true);
+    // `done` first, then a task end that took counts over: no `done`.
+    const done = withStates(record(sources(1)), new Map(), 1, new Map([['u1', end]]));
+    const carried = after(
+      done,
+      new Map([['u1', { at: 1, mergeAgain: true as const, carriedSubagents: 2, carriedFiles: 3 }]]),
+    );
+    expect(carried).toMatchObject({ carriedSubagents: 2, carriedFiles: 3 });
+    expect(carried?.done).toBeUndefined();
+    // `done` first, then a task end with only its own count: `done` stays (as before).
+    expect(
+      after(
+        done,
+        new Map([['u1', { at: 1, mergeAgain: true as const, moreSubagents: 2, moreFiles: 2 }]]),
+      )?.done,
+    ).toBe(true);
+    // Accept all (no task end) over counts: `done`, the counts 0.
+    const accepted = after(
+      record(sources(1), { moreSubagents: 1, carriedFiles: 2 }),
+      new Map([
+        [
+          'u1',
+          {
+            at: 1,
+            done: true as const,
+            moreSubagents: 0,
+            moreFiles: 0,
+            carriedSubagents: 0,
+            carriedFiles: 0,
+          },
+        ],
+      ]),
+    );
+    expect(accepted?.done).toBe(true);
+    expect(accepted?.moreSubagents).toBeUndefined();
+  });
+
   it('#337: `carriedSubagents` and `carriedFiles` are read (0 or none: none; another value: 1), written, kept by a write that names none, set to 0 by Accept all; task ends join them with the larger value apart from `moreSubagents`', async () => {
     const counts = (extra: Record<string, unknown>) => read(record(sources(1), extra));
     expect(counts({ carriedSubagents: 0 })?.carriedSubagents).toBeUndefined();
@@ -1330,14 +1387,16 @@ describe('the subagent sources of a task record (#303, review 1 M8, M9, N5)', ()
       Number.MAX_SAFE_INTEGER,
     );
     const start = record(sources(1), { carriedSubagents: 2, carriedFiles: 2 });
-    // A `done` write keeps them; Accept all (0) removes them.
+    // A task end's `done` keeps them and is not written (review 1 of #342, B1); Accept all (0)
+    // removes them.
     const done = withStates(
       start,
       new Map(),
       1,
       new Map([['u1', { at: 1, mergeAgain: true as const, done: true as const }]]),
     );
-    expect(written(done)).toMatchObject({ carriedSubagents: 2, carriedFiles: 2, done: true });
+    // Nothing to write: the record stays as it was.
+    expect(done).toBeUndefined();
     const cleared = withStates(
       start,
       new Map(),

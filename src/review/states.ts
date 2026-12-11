@@ -714,9 +714,19 @@ function patchedTasks(
     }
     const task: StoredTask = { at: patch.at };
     if (patch.to !== undefined) task.to = patch.to;
-    // The same task recorded again (another window) stays done (review 1, M1).
-    if (patch.done || (was?.done === true && was.to === patch.to)) task.done = true;
     const sameTask = was !== undefined && was.to === patch.to;
+    // The same task recorded again (another window) stays done (review 1, M1). But a task end
+    // (`mergeAgain`) that found nothing to review is no `done` over counts another window's task
+    // end wrote, and a `done` such a task end wrote is none once another window's task end takes
+    // counts over from a commit (#337, review 1 of #342, B1): its view was narrower (over-mark,
+    // never under-mark).
+    const taskEnd = patch.mergeAgain === true;
+    const counted = (one: StoredTask) => COUNTS.some((key) => (one[key] ?? 0) > 0);
+    const carried = (patch.carriedSubagents ?? 0) > 0 || (patch.carriedFiles ?? 0) > 0;
+    const keepsDone = was?.done === true && sameTask && !(taskEnd && carried);
+    if ((patch.done && !(taskEnd && sameTask && !was.done && counted(was))) || keepsDone) {
+      task.done = true;
+    }
     // #322: once a commit took its root turns back, every write of the same task keeps it so.
     if (patch.dropped === true || (sameTask && was.dropped === true)) task.dropped = true;
     // #286: a list past the caps is written as `true` (every listed path counts), below them
