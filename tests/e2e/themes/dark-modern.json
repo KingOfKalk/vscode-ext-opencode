@@ -1,5 +1,5 @@
 {
-  "$comment": "Variables of the chat editor from VS Code theme Dark Modern (extensions/theme-defaults/themes, with its includes), and for the colours the theme file leaves out, the defaults of the colour registry (gitDecoration.*: of the git extension, extensions/git/package.json), at microsoft/vscode commit 580c6898801f2febf379fb219e4b398defe13749. Not set, as VS Code leaves them: `unset`. --vscode-checkbox-foreground is the registry default, dropdown.foreground, which the theme file sets.",
+  "$comment": "Variables of the chat editor from VS Code theme Dark Modern (extensions/theme-defaults/themes, with its includes), and for the colours the theme file leaves out, the defaults of the colour registry (gitDecoration.*: of the git extension, extensions/git/package.json), at microsoft/vscode commit 580c6898801f2febf379fb219e4b398defe13749. Not set, as VS Code leaves them: `unset`. --vscode-checkbox-foreground is the registry default, dropdown.foreground, which the theme file sets. --vscode-tree-indentGuidesStroke is the registry default (tree.indentGuidesStroke, listColors.ts), which the theme file leaves out.",
   "variables": {
     "--vscode-button-background": "#0078D4",
     "--vscode-button-border": "#ffffff1a",
@@ -55,7 +55,8 @@
     "--vscode-textCodeBlock-background": "#2B2B2B",
     "--vscode-textLink-activeForeground": "#4daafc",
     "--vscode-textLink-foreground": "#4daafc",
-    "--vscode-toolbar-hoverBackground": "#5a5d5e50"
+    "--vscode-toolbar-hoverBackground": "#5a5d5e50",
+    "--vscode-tree-indentGuidesStroke": "#585858"
   },
   "unset": [
     "--vscode-contrastActiveBorder",

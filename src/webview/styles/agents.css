@@ -146,6 +146,26 @@
   min-width: 0;
 }
 
+/*
+ * The tree connector (issue 327): "╰" before the icon of every row, at the row's indent, as a
+ * session tree draws it. Decoration only: generated content with an empty alternative text, so a
+ * screen reader reads the row as before (its depth stays in its accessible name). It keeps its
+ * width and its place on the first line of the row, whatever the task or the width of the list. Its
+ * colour is that of the tree's indent guides (every theme defines it, high contrast too), and the
+ * text colour of the selection while the row is active.
+ */
+.oc-agents-row::before {
+  flex: none;
+  width: var(--oc-indent);
+  color: var(--vscode-tree-indentGuidesStroke, var(--vscode-descriptionForeground));
+  white-space: nowrap;
+  content: '╰' / '';
+}
+
+[data-oc-state='active'] > .oc-agents-row::before {
+  color: inherit;
+}
+
 /* The depth below the chat's session: one unit of the grid for each level. */
 .oc-agents-level-2 {
   padding-left: var(--oc-indent);
