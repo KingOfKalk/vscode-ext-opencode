@@ -441,7 +441,8 @@ export interface TaskResultSource {
    * set has the path; `listedOnly`: only those a diff lists. Undefined: the row's own change (no such
    * task); empty: nothing to act on (#322: a task a revert took back never takes the root's own).
    * `reverted` (#322): a Discard that conflicts writes nothing. `subagentToo` (#333): a subagent
-   * deleted since changed the path too; a Discard leaves its change, and its message says so.
+   * with no change of its own here (deleted since, or one of "N more") changed the path too; a
+   * Discard leaves its change, and its message says so.
    */
   rowRefs?(
     rootID: string,
@@ -450,10 +451,11 @@ export interface TaskResultSource {
     options?: { listedOnly?: boolean },
   ): Promise<readonly RowChange[] | undefined>;
   /**
-   * The row Accept of a task row (#333): the part of each subagent deleted since that changed the
-   * path counts as accepted, also where the main session's Discard left it open.
+   * The row Accept of a task row (#333): the parts of subagents with no change of their own here
+   * (deleted since, or one of "N more") that changed the path count as accepted, also where the
+   * main session's Discard left them open.
    */
-  acceptDeleted?(rootID: string, key: string, path: string): void;
+  acceptParts?(rootID: string, key: string, path: string): void;
   /**
    * Whether the turn of the subagent session lies in a source of a task its root's revert took back
    * (#322, review 2 R2-M1): its own row's Discard then offers no restore.
@@ -2253,7 +2255,8 @@ export class ChatEditors implements vscode.Disposable {
           ? { turn, path }
           : { session, turn, path };
       if (reverted === true) ref.reverted = true;
-      // #333: a subagent deleted since changed it too; a Discard's message says its change stays.
+      // #333: a subagent with no change of its own here (deleted since, or one of "N more") changed
+      // it too; a Discard's message says its change stays.
       if (subagentToo === true) ref.subagentToo = true;
       return ref;
     });
@@ -2328,9 +2331,10 @@ export class ChatEditors implements vscode.Disposable {
     }
     // A task row (#303): every source's change; Discard only what a diff lists.
     const refs = await this.refsOf(change, action === 'discard');
-    // #333: a deleted subagent's part has no change to write; the summary takes it as accepted.
+    // #333: a part of a subagent with no change of its own here (deleted since, or one of "N more")
+    // has no change to write; the summary takes it as accepted.
     if (action === 'accept' && change.task === true) {
-      tasks?.acceptDeleted?.(change.sessionID, change.turn, change.path);
+      tasks?.acceptParts?.(change.sessionID, change.turn, change.path);
     }
     await reviewActions[action](change.sessionID, refs);
   }

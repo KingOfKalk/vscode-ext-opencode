@@ -7769,18 +7769,18 @@ describe('ChatEditors', () => {
         const rowRefs = vi.fn<(...args: unknown[]) => Promise<Refs | undefined>>(() =>
           Promise.resolve([{ session: 'ses_a', ...ref }]),
         );
-        const acceptDeleted = vi.fn<(...args: string[]) => void>();
+        const acceptParts = vi.fn<(...args: string[]) => void>();
         let answer: 'accept' | 'cancel' = 'accept';
         const askAccept = vi.fn(() => Promise.resolve(answer));
         const review = {
           accept: vi.fn<(...args: unknown[]) => Promise<void>>(() => Promise.resolve()),
           discard: vi.fn<(...args: unknown[]) => Promise<void>>(() => Promise.resolve()),
         };
-        make(undefined, review, false, { ...tasks, rowRefs, acceptDeleted, askAccept });
+        make(undefined, review, false, { ...tasks, rowRefs, acceptParts, askAccept });
         await openers.open('ses_a');
         const change = { turn: 'msg_1', path: 'src/a.ts', to: 'msg_5', task: true };
         await mock.commands.get(COMMANDS.reviewAccept)?.('ses_a', change);
-        expect(acceptDeleted.mock.calls).toEqual([['ses_a', KEY, 'src/a.ts']]);
+        expect(acceptParts.mock.calls).toEqual([['ses_a', KEY, 'src/a.ts']]);
         expect(review.accept).toHaveBeenLastCalledWith('ses_a', [ref]);
         await mock.commands.get(COMMANDS.reviewDiscard)?.('ses_a', change);
         expect(review.discard).toHaveBeenLastCalledWith('ses_a', [ref]);
@@ -7792,7 +7792,7 @@ describe('ChatEditors', () => {
         });
         answer = 'cancel';
         await mock.commands.get(COMMANDS.reviewAccept)?.('ses_a', change);
-        expect(acceptDeleted).toHaveBeenCalledTimes(1);
+        expect(acceptParts).toHaveBeenCalledTimes(1);
         expect(review.accept).toHaveBeenCalledTimes(2);
       });
 

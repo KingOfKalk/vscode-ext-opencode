@@ -210,8 +210,9 @@ export interface ChangeRef {
    */
   reverted?: true;
   /**
-   * A subagent deleted since changed the path too (#333): nothing takes its change out, so the
-   * message says that it is not known and that the file stays to review until it is accepted.
+   * A subagent with no change of its own here (deleted since, or one of "N more") changed the path
+   * too (#333): nothing takes its change out, so the message says that it is not known and that
+   * the file stays to review until it is accepted.
    */
   subagentToo?: true;
 }
@@ -758,7 +759,8 @@ export class ReviewActions {
     const done: Discarded[] = [];
     const problems: string[] = [];
     const left: string[] = [...(batch?.skipped ?? [])];
-    // #333: paths a subagent deleted since changed too; the message names what stays of them.
+    // #333: paths a subagent with no change of its own here (deleted since, or one of "N more")
+    // changed too; the message names what stays of them.
     const kept = new Set(changes.filter((one) => one.subagentToo === true).map((one) => one.path));
     try {
       await this.discardAll(
@@ -1439,7 +1441,10 @@ export class ReviewActions {
     done: readonly Discarded[],
     /** Discard all (#235): the paths left; its message says how many. */
     left?: readonly string[],
-    /** Paths a subagent deleted since changed too (#333): the message says what stays of them. */
+    /**
+     * Paths a subagent with no change of its own here (deleted since, or one of "N more") changed
+     * too (#333): the message says what stays of them.
+     */
     kept: ReadonlySet<string> = new Set(),
   ): Promise<void> {
     const { ui, log } = this.deps;
