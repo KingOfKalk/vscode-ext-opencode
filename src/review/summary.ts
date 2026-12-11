@@ -57,9 +57,11 @@
 //   over-mark. A commit of the revert keeps the record (`dropped`) with its sources whose sessions
 //   are still there, until each is resolved in the subagent's own chat: the result no longer shows
 //   (its messages are gone), a change in such a subagent reads its set. `dropped` counts only once
-//   the root's turns are gone from the store, and a source OpenCode no longer has only once its
-//   turns are gone too (over-mark). Counts of descendants that are no source and deleted subagents
-//   go with the commit: nothing could review them any more.
+//   the root's turns are gone from the store (its history loaded back past them), and a source
+//   OpenCode no longer has only once its turns are gone too (over-mark); a record that only says
+//   so still reads its sources and keeps a Discard in a subagent's own chat from restoring (review
+//   2). Counts of descendants that are no source and deleted subagents go with the commit: nothing
+//   could review them any more (#331).
 // Logs name session IDs and counts, never a path. No VS Code API here: the unit tests drive it with
 // a real store, a fake manager and a fake writer.
 import type { Json } from '../api/json';
@@ -199,6 +201,8 @@ export interface SummaryStore {
   onDidChange(listener: (change: StoreChange) => void): { dispose(): void };
   /** Every session below `id` (#303: a task's subagents); without it a task takes none. */
   descendants?(id: string): readonly { id: string }[];
+  /** The cursor of the next older page of its history, if any (review 2 of #322, R2-M2). */
+  olderCursor?(id: string): string | undefined;
   /** The sessions from `id` up to its root, `id` first (#303). */
   ancestry?(id: string): readonly string[];
 }
@@ -313,6 +317,12 @@ export interface TaskRecord {
   moreFiles?: number;
   /** A committed revert took its root turns back (#322; `StoredTask.dropped`). */
   dropped?: true;
+  /**
+   * The record says `dropped`, but the store cannot tell yet that the root's turns are gone (review 2
+   * of #322, R2-M1 and R2-M3): read as a live task, yet a Discard in a subagent's own chat offers no
+   * restore, and a change there reads its source's set.
+   */
+  droppedClaim?: true;
 }
 
 /** Where a task's result shows: the last assistant message of its turns in the history. */
@@ -391,6 +401,13 @@ export class TaskResults implements TaskLookup {
   private readonly listeners = new Set<(sessionID: string, key?: string) => void>();
   /** The root of each subagent session a task took (#303): its root after a delete, too. */
   private readonly sourceRoots = new Map<string, string>();
+  /**
+   * Roots with a record that says `dropped` (#322): a change of their messages, or of a source's,
+   * may make it count or resolve a source, so the flag looks again (review 2, R2-M3).
+   */
+  private readonly droppedRoots = new Set<string>();
+  /** `turnsGone` by session and range key, until the session changes (review 2, N-c). */
+  private readonly gone = new Map<string, Map<string, boolean>>();
   /** Reads of subagents' sets waiting, and how many run (`MAX_SOURCE_READS`; #303). */
   private readonly toRead: { sessionID: string; key: string }[] = [];
   private readonly readQueued = new Set<string>();
@@ -884,25 +901,42 @@ export class TaskResults implements TaskLookup {
 
   /**
    * Whether every message of the range `key` (its first turn up to its last) is gone from the
-   * session (#322, review 1 M3 and M4): the store holds the session's messages, and none of them is
-   * in the range (IDs ascend). False while it does not know (no messages): over-mark.
+   * session (#322, review 1 M3 and M4): the store holds the session's messages, none of them is in
+   * the range (IDs ascend), and its history reaches back past the range: no older page, or a loaded
+   * message before its first turn (review 2, R2-M2: a message not loaded is not gone). False while
+   * it does not know: over-mark. Kept until the session changes (review 2, N-c).
    */
   private turnsGone(sessionID: string, key: string): boolean {
+    let known = this.gone.get(sessionID);
+    const was = known?.get(key);
+    if (was !== undefined) return was;
     const { turn: from, to } = splitRange(key);
     const messages = this.deps.store.messages(sessionID);
-    if (messages.length === 0) return false;
+    const oldest = messages[0];
     const last = to ?? from;
-    return !messages.some((message) => !isBefore(message.id, from) && !isBefore(last, message.id));
+    const gone =
+      oldest !== undefined &&
+      (this.deps.store.olderCursor?.(sessionID) === undefined || isBefore(oldest.id, from)) &&
+      !messages.some((message) => !isBefore(message.id, from) && !isBefore(last, message.id));
+    if (!known) {
+      known = new Map();
+      this.gone.set(sessionID, known);
+    }
+    known.set(key, gone);
+    return gone;
   }
 
   /**
    * A record as read from the metadata, its `dropped` only if the root's turns of it are gone from
    * the store (#322, review 1 M4): another window, client or version may have written it. Read as a
-   * live task otherwise (over-mark).
+   * live task otherwise (over-mark), with `droppedClaim` (review 2, R2-M1 and R2-M3).
    */
   private trusted(rootID: string, record: TaskRecord): TaskRecord {
-    if (record.dropped === true && !this.turnsGone(rootID, rangeKey(record.from, record.to))) {
+    if (record.dropped !== true) return record;
+    this.droppedRoots.add(rootID);
+    if (!this.turnsGone(rootID, rangeKey(record.from, record.to))) {
       delete record.dropped;
+      record.droppedClaim = true;
     }
     return record;
   }
@@ -1034,7 +1068,10 @@ export class TaskResults implements TaskLookup {
         // The record read back may still lack the `done` this window knows (B1).
         if (task.done && stored.to === task.to) stored.done = true;
         // So may its `dropped` of a commit (#322).
-        if (task.dropped && stored.to === task.to) stored.dropped = true;
+        if (task.dropped && stored.to === task.to) {
+          stored.dropped = true;
+          delete stored.droppedClaim;
+        }
         continue;
       }
       const record: TaskRecord = { from: task.from, at: task.at };
@@ -1072,6 +1109,22 @@ export class TaskResults implements TaskLookup {
   knows(sessionID: string, turn: string): boolean {
     return this.sourceTasks(sessionID).some(
       ({ source }) => source.from === turn || source.to === turn,
+    );
+  }
+
+  /**
+   * Whether the turn `turn` (or the range it starts) of the subagent session `childID` lies in a
+   * source of a task a revert of its root took back (#322, review 2 R2-M1): staged, committed, or a
+   * record that says so. Its Discard in the subagent's own chat then offers no restore, which would
+   * write the root's reverted change back (P8).
+   */
+  revertedSource(childID: string, turn: string): boolean {
+    const { turn: first } = splitRange(turn);
+    return this.sourceTasks(childID).some(
+      ({ rootID, task, source }) =>
+        !isBefore(first, source.from) &&
+        !isBefore(source.to ?? source.from, first) &&
+        (this.back(rootID, task) || task.droppedClaim === true),
     );
   }
 
@@ -2183,9 +2236,10 @@ export class TaskResults implements TaskLookup {
       if (!inside) continue;
       // #322: a task a commit took back shows nowhere, so no view reads its sources: a change in
       // the subagent (its chat read a turn, a state was set there) reads the source's set, so that
-      // its states can resolve the task. A read emits only its own key, which is then cached.
+      // its states can resolve the task. A read emits only its own key, which is then cached. Also
+      // while the store cannot tell yet that the root's turns are gone (review 2, R2-M3).
       if (
-        task.dropped === true &&
+        (task.dropped === true || task.droppedClaim === true) &&
         this.deps.review.cachedChanges(sessionID, source.key) === undefined
       ) {
         this.readSoon(sessionID, source.key);
@@ -2217,6 +2271,11 @@ export class TaskResults implements TaskLookup {
 
   private storeChanged(change: StoreChange): void {
     if (this.disposed) return;
+    // #322 (review 2, N-c): what the store holds of a session's messages may have changed.
+    if (change.reset || change.kinds.has('messages') || change.committed.length > 0) {
+      this.gone.clear();
+    }
+    for (const id of change.sessionIDs) this.gone.delete(id);
     for (const commit of change.committed) this.committed(commit);
     if (change.reset) {
       this.later(...this.roots());
@@ -2224,6 +2283,14 @@ export class TaskResults implements TaskLookup {
     }
     // A task end waits for the names of its turns (M2): any change of its root may bring them.
     for (const id of change.sessionIDs) if (this.pending.has(id)) this.later(id);
+    // #322 (review 2, R2-M2, R2-M3): the messages of a root with a `dropped` record, or of one of
+    // its sources, may make the record count or resolve a source: the flag looks again.
+    if (change.kinds.has('messages')) {
+      for (const id of change.sessionIDs) {
+        const root = this.droppedRoots.has(id) ? id : this.sourceRoots.get(id);
+        if (root !== undefined && this.droppedRoots.has(root)) this.later(root);
+      }
+    }
     if (!change.kinds.has('sessions')) return;
     for (const id of change.sessionIDs) {
       // #303: a subagent a task took changed (its states, its title) or went: its root's results.
@@ -2275,8 +2342,10 @@ export class TaskResults implements TaskLookup {
         // #322: the commit takes the task's root turns, not its subagents' changes.
         const kept = this.dropTask(sessionID, task, reads);
         patches.set(task.from, kept?.patch ?? null);
-        if (kept) this.keepLive(sessionID, kept.task);
-        else live?.delete(task.from);
+        if (kept) {
+          this.keepLive(sessionID, kept.task);
+          this.droppedRoots.add(sessionID);
+        } else live?.delete(task.from);
         continue;
       }
       if (task.to === undefined || isBefore(task.to, to)) {

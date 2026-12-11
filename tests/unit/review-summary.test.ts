@@ -48,6 +48,8 @@ class FakeStore implements SummaryStore {
   readonly records = new Map<string, SessionRecord>();
   readonly turns = new Map<string, IndexedTurn[]>();
   readonly history = new Map<string, Message[]>();
+  /** The cursor of an older page of the history, by session (review 2 of #322, R2-M2). */
+  readonly older = new Map<string, string>();
   readonly flags = new Set<string>();
   readonly listeners = new Set<(change: StoreChange) => void>();
   readonly flagSets: { id: string; on: boolean }[] = [];
@@ -71,6 +73,9 @@ class FakeStore implements SummaryStore {
   }
   messages(id: string) {
     return this.history.get(id) ?? [];
+  }
+  olderCursor(id: string) {
+    return this.older.get(id);
   }
   reviewTurns(id: string) {
     return this.turns.get(id) ?? [];
@@ -3549,5 +3554,120 @@ describe("a reverted task keeps its subagents' changes reviewable (#322, SPEC-CH
     expect(listed.mock.calls.filter(([id]) => id !== 'ses_a')).toHaveLength(MAX_DROP_READS);
     expect(tasks(store).msg_u1?.subagents).toHaveLength(MAX_TASK_SUBAGENTS);
     expect(flagged(store)).toBe(true);
+  });
+
+  // Review 2 of #322.
+  /** A page of 50 messages, all after `after` (IDs ascend): what a chat loads first. */
+  const page = (prefix: string) =>
+    Array.from({ length: 50 }, (_, i) => user(`${prefix}${String(i).padStart(2, '0')}`, 200 + i));
+
+  it("a subagent's own turn inside a source of a reverted task: staged, committed, and a record that says so (R2-M1)", async () => {
+    const env = await ended(1);
+    const { store, summary } = env;
+    expect(summary.revertedSource('ses_c00', 'msg_c00')).toBe(false);
+    stage(store);
+    await settle();
+    expect(summary.revertedSource('ses_c00', 'msg_c00')).toBe(true);
+    // A turn of the subagent outside the source, the root, an unknown session: no.
+    expect(summary.revertedSource('ses_c00', 'msg_c99')).toBe(false);
+    expect(summary.revertedSource('ses_a', 'msg_u1')).toBe(false);
+    expect(summary.revertedSource('ses_x', 'msg_c00')).toBe(false);
+    undo(store);
+    await settle();
+    expect(summary.revertedSource('ses_c00', 'msg_c00')).toBe(false);
+    stage(store);
+    await settle();
+    commit(env);
+    await settle();
+    expect(summary.revertedSource('ses_c00', 'msg_c00')).toBe(true);
+    // Another window, the root's messages not loaded: the record says so; no restore either.
+    const metadata = store.metadata('ses_a');
+    const children = [...store.records.values()].filter((one) => one.id !== 'ses_a');
+    summary.dispose();
+    const other = setup({ metadata });
+    for (const child of children) other.store.records.set(child.id, child);
+    expect(other.summary.tasksOf('ses_a')[0]).toMatchObject({ droppedClaim: true });
+    expect(other.summary.revertedSource('ses_c00', 'msg_c00')).toBe(true);
+  });
+
+  it('a page of 50 messages with an older page left proves nothing gone: a poisoned `dropped` reads as live; the whole history does (R2-M2, M4)', async () => {
+    const env = setup({ metadata: droppedRecord(true) });
+    const { store, review, summary } = env;
+    subagent(store, 'ses_c00', [indexed('msg_c00', 101, ['b0.ts'])]);
+    review.set('ses_a', 'msg_u1', [change('a.ts')]);
+    review.set('ses_c00', 'msg_c00', [change('b0.ts')]);
+    // msg_u1 is older than the page, which has more before it.
+    store.history.set('ses_a', page('msg_v'));
+    store.older.set('ses_a', 'cursor');
+    summary.refreshAll();
+    await settle();
+    expect(summary.tasksOf('ses_a')[0]).toMatchObject({ droppedClaim: true });
+    expect(summary.tasksOf('ses_a')[0]?.dropped).toBeUndefined();
+    await accept(env, 'ses_c00', 'msg_c00', ['b0.ts']);
+    review.emit('ses_c00', 'msg_c00');
+    await settle();
+    expect(flagged(store)).toBe(true);
+    expect(tasks(store).msg_u1?.done).toBeUndefined();
+    // The whole history is loaded: none of the task's messages is in it.
+    store.older.delete('ses_a');
+    store.emit(['ses_a']);
+    await settle();
+    expect(summary.tasksOf('ses_a')[0]?.dropped).toBe(true);
+    expect(flagged(store)).toBe(false);
+  });
+
+  it('a page of 50 messages with an older page left: an `unavailable` dropped source stays open until the history reaches back past it (R2-M2, M3)', async () => {
+    const env = await ended(1);
+    const { store, review } = env;
+    stage(store);
+    await settle();
+    commit(env);
+    await settle();
+    review.set('ses_c00', 'msg_c00', [], 'unavailable');
+    store.history.set('ses_c00', page('msg_d'));
+    store.older.set('ses_c00', 'cursor');
+    store.emit(['ses_c00']);
+    review.emit('ses_c00', 'msg_c00');
+    await settle();
+    expect(flagged(store)).toBe(true);
+    // An older page loaded: a message before the source, none in it.
+    store.history.set('ses_c00', [user('msg_b00', 99), ...page('msg_d')]);
+    store.emit(['ses_c00']);
+    review.emit('ses_c00', 'msg_c00');
+    await settle();
+    expect(flagged(store)).toBe(false);
+  });
+
+  it('a reload after the commit, the subagent’s chat opened before the main session’s: its set is read, and the flag goes once the main session’s messages arrive (R2-M3)', async () => {
+    const first = await ended(1);
+    stage(first.store);
+    await settle();
+    commit(first);
+    await settle();
+    const metadata = first.store.metadata('ses_a');
+    const children = [...first.store.records.values()].filter((one) => one.id !== 'ses_a');
+    first.summary.dispose();
+    const env = setup({ metadata });
+    const { store, review, summary } = env;
+    for (const child of children) store.records.set(child.id, child);
+    const listed = vi.spyOn(review, 'listed');
+    summary.refreshAll();
+    await settle();
+    expect(flagged(store)).toBe(true);
+    // The main session's messages are not in the store: the record only says `dropped`.
+    expect(summary.tasksOf('ses_a')[0]).toMatchObject({ droppedClaim: true });
+    review.emit('ses_c00', 'msg_c00');
+    await settle();
+    expect(listed).toHaveBeenCalledWith('ses_c00', 'msg_c00');
+    review.set('ses_c00', 'msg_c00', [change('a.ts'), change('b0.ts')]);
+    await accept(env, 'ses_c00', 'msg_c00', ['a.ts', 'b0.ts']);
+    review.emit('ses_c00', 'msg_c00');
+    await settle();
+    expect(flagged(store)).toBe(true);
+    // The main session's chat opens: its messages, none of the task's.
+    store.history.set('ses_a', [user('msg_u0', 50)]);
+    store.emit(['ses_a']);
+    await settle();
+    expect(flagged(store)).toBe(false);
   });
 });
