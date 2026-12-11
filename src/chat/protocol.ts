@@ -270,6 +270,14 @@ export type ViewConnectionState = ConnectionState | 'restricted';
  * Discard and Open diff of a row act on the root's change alone (no `task` sent). A `source` or a
  * `subagent` names a subagent the host looks up among the task's own sources in its store (a
  * descendant of the chat's session), never taken as it is. Saved state is unchanged.
+ * 5 (v0.6.0, #322): a reverted task result keeps its subagents' changes reviewable
+ * (`ViewTaskResult.reviewSubagents`; SPEC-CHG-10, FR-CHG-11): with it, the rows a subagent changed
+ * keep Accept and Discard, and the bar Accept all and Discard all, while the root's own rows stay
+ * dimmed with none; `unresolved` then counts the subagents' changes alone. A deleted subagent's or
+ * "N more" source counts only on a row the root did not change too. Absent: the webview shows the
+ * reverted result without review, as before (an older host sends none). The actions name the task's
+ * row as before; the host looks up the subagents' changes in its store, never takes the root's own,
+ * and offers no restore when a Discard conflicts. Saved state is unchanged.
  * 5 (v0.6.0, issue 300): the subagent block (`ViewTool.subagentBlock`, `ViewSubagentBlock`,
  * `ViewSubagentResult`, `ChatStrings.subagentBlock`, `SubagentBlockStrings`, `CommandMessage.call`,
  * the action `openSubagentCall`; SPEC-SUB-02, SPEC-CHAT-04, FR-SUB-01, -02): a `subagent` call is
@@ -2357,6 +2365,15 @@ export interface ViewTaskResult {
   changedAgain?: number;
   /** A staged revert took the task's first turn back (SPEC-CHG-07): shown dimmed, no review. */
   reverted?: true;
+  /**
+   * A reverted task whose subagents changed files (#322): the revert of the root does not take
+   * their changes back, so the rows a subagent changed keep Accept, Discard and Open diff, and the
+   * bar Accept all and Discard all, all acting on the subagents' changes alone; `unresolved`
+   * counts those. The root's own rows stay dimmed without review, and so does a row the root changed
+   * whose other sources are deleted subagents or "N more" (their states are the root's). Only with
+   * `reverted`.
+   */
+  reviewSubagents?: true;
   /**
    * The subagents whose changes the task took (#303), in the order they started, with the files
    * each changed; at most `MAX_TASK_SUBAGENTS` of review/states.ts. Never set for none.

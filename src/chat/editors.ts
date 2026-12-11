@@ -426,14 +426,23 @@ export interface TaskResultSource {
   forget?(sessionID: string): void;
   /**
    * The changes behind a task row (#303): each source of the task (the root, its subagents) whose
-   * set has the path; `listedOnly`: only those a diff lists. Empty for no such task.
+   * set has the path; `listedOnly`: only those a diff lists. Undefined: the row's own change (no such
+   * task); empty: nothing to act on (#322: a task a revert took back never takes the root's own).
+   * `reverted` (#322): a Discard that conflicts writes nothing.
    */
   rowRefs?(
     rootID: string,
     key: string,
     path: string,
     options?: { listedOnly?: boolean },
-  ): Promise<readonly { session?: string; turn: string; path: string }[]>;
+  ): Promise<
+    readonly { session?: string; turn: string; path: string; reverted?: true }[] | undefined
+  >;
+  /**
+   * Whether the turn of the subagent session lies in a source of a task its root's revert took back
+   * (#322, review 2 R2-M1): its own row's Discard then offers no restore.
+   */
+  revertedSource?(childID: string, turn: string): boolean;
   /** Whether a task row of the root names the path (#303), its own or a subagent's. */
   hasRow?(
     rootID: string,
@@ -456,11 +465,11 @@ export interface ChangeReview {
   /** `session` (#303): a subagent's change of a task row, in its own session. */
   accept(
     sessionID: string,
-    changes: readonly { session?: string; turn: string; path: string }[],
+    changes: readonly { session?: string; turn: string; path: string; reverted?: true }[],
   ): Promise<void>;
   discard(
     sessionID: string,
-    changes: readonly { session?: string; turn: string; path: string }[],
+    changes: readonly { session?: string; turn: string; path: string; reverted?: true }[],
   ): Promise<void>;
 }
 
@@ -2215,17 +2224,27 @@ export class ChatEditors implements vscode.Disposable {
   private async refsOf(
     change: { sessionID: string; turn: string; path: string; task?: true },
     listedOnly: boolean,
-  ): Promise<{ session?: string; turn: string; path: string }[]> {
-    const own = [{ turn: change.turn, path: change.path }];
+  ): Promise<{ session?: string; turn: string; path: string; reverted?: true }[]> {
     const { tasks } = this.deps;
+    // #322 (review 2 R2-M1): a subagent's own change inside a source of a task its root's revert took
+    // back: a Discard that conflicts writes nothing (no restore of the root's reverted change).
+    const own: { turn: string; path: string; reverted?: true }[] = [
+      tasks?.revertedSource?.(change.sessionID, change.turn) === true
+        ? { turn: change.turn, path: change.path, reverted: true }
+        : { turn: change.turn, path: change.path },
+    ];
     if (change.task !== true || !tasks?.rowRefs) return own;
     const found = await tasks.rowRefs(change.sessionID, change.turn, change.path, { listedOnly });
-    if (found.length === 0) return own;
-    return found.map(({ session, turn, path }) =>
-      session === undefined || session === change.sessionID
-        ? { turn, path }
-        : { session, turn, path },
-    );
+    // #322 (review 1 M1): empty is nothing to act on (a task a revert took back), not the row's own.
+    if (found === undefined) return own;
+    return found.map(({ session, turn, path, reverted }) => {
+      const ref: { session?: string; turn: string; path: string; reverted?: true } =
+        session === undefined || session === change.sessionID
+          ? { turn, path }
+          : { session, turn, path };
+      if (reverted === true) ref.reverted = true;
+      return ref;
+    });
   }
 
   /**

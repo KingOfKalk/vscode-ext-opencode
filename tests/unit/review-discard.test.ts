@@ -1954,3 +1954,90 @@ describe('Discard all and Undo with the real review manager and states (#293)', 
     }
   });
 });
+
+describe("a reverted task's row (#322, review 1 B1): a conflict writes nothing, no restore", () => {
+  const NOT =
+    'a.ts is not discarded: it changed since, and the revert may have taken this change out already.';
+  /** The subagent's change of a task row whose root's revert is staged. */
+  const child = (reverted: boolean) => [
+    {
+      session: 'ses_c1',
+      turn: 'msg_v1',
+      path: 'src/a.ts',
+      ...(reverted ? { reverted: true as const } : {}),
+    },
+  ];
+
+  it('the main session wrote first (P8): the revert put the file back to before the task; Discard writes nothing, keeps the state, names the file', async () => {
+    const s = setup();
+    s.turnSessions.set('msg_v1', 'ses_c1');
+    s.patches.set('msg_u1 src/a.ts', patchesOf('src/a.ts', 'a\n', 'a\nr\nc\n'));
+    s.patches.set('msg_v1 src/a.ts', patchesOf('src/a.ts', 'a\nr\n', 'a\nr\nc\n'));
+    s.files.disk.set('/ws/src/a.ts', 'a\n');
+    await s.actions.discard('ses_a', child(true));
+    expect(s.files.disk.get('/ws/src/a.ts')).toBe('a\n');
+    expect(s.files.writes).toEqual([]);
+    expect(s.ui.confirms).toEqual([]);
+    expect(s.ui.warnings).toEqual([NOT]);
+    expect(s.stateOf.get('msg_v1 src/a.ts')).toBeUndefined();
+    expect(s.notes).toEqual([]);
+    // Without `reverted` (a task no revert took back), the restore is offered as before: it would
+    // write the main session's reverted change `r` back.
+    s.ui.confirmAnswer = false;
+    await s.actions.discard('ses_a', child(false));
+    expect(s.ui.confirms).toHaveLength(1);
+    expect(s.files.writes).toEqual([]);
+  });
+
+  it('only the subagent wrote: a file the revert left with its change is discarded as ever; one that changed since is not written; one the revert put back is discarded with nothing to write', async () => {
+    const s = setup();
+    s.turnSessions.set('msg_v1', 'ses_c1');
+    s.patches.set('msg_v1 src/a.ts', patchesOf('src/a.ts', 'a\n', 'a\nc\n'));
+    // A background subagent's write after the main session's step: the revert left it.
+    s.files.disk.set('/ws/src/a.ts', 'a\nc\n');
+    await s.actions.discard('ses_a', child(true));
+    expect(s.files.disk.get('/ws/src/a.ts')).toBe('a\n');
+    expect(s.stateOf.get('msg_v1 src/a.ts')).toBe('discarded');
+    expect(s.ui.confirms).toEqual([]);
+    // The file changed since in a way the change cannot be taken out of: nothing is written.
+    const t2 = setup();
+    t2.turnSessions.set('msg_v1', 'ses_c1');
+    t2.patches.set('msg_v1 src/a.ts', patchesOf('src/a.ts', 'a\n', 'a\nc\n'));
+    t2.files.disk.set('/ws/src/a.ts', 'z\n');
+    await t2.actions.discard('ses_a', child(true));
+    expect(t2.files.disk.get('/ws/src/a.ts')).toBe('z\n');
+    expect(t2.files.writes).toEqual([]);
+    expect(t2.ui.confirms).toEqual([]);
+    expect(t2.ui.warnings).toEqual([NOT]);
+    expect(t2.stateOf.get('msg_v1 src/a.ts')).toBeUndefined();
+    // Review 2, N-a: the revert put the file back to before the subagent's change (its step named
+    // it): nothing to write, and the change counts as discarded.
+    const t3 = setup();
+    t3.turnSessions.set('msg_v1', 'ses_c1');
+    t3.patches.set('msg_v1 src/a.ts', patchesOf('src/a.ts', 'a\n', 'a\nc\n'));
+    t3.files.disk.set('/ws/src/a.ts', 'a\n');
+    await t3.actions.discard('ses_a', child(true));
+    expect(t3.files.disk.get('/ws/src/a.ts')).toBe('a\n');
+    expect(t3.files.writes).toEqual([]);
+    expect(t3.ui.confirms).toEqual([]);
+    expect(t3.ui.warnings).toEqual([]);
+    expect(t3.stateOf.get('msg_v1 src/a.ts')).toBe('discarded');
+    // Nothing was written, so no session is told (as for any file already back to before).
+    expect(t3.notes).toEqual([]);
+  });
+
+  it("Discard in the subagent's own chat (review 2, R2-M1): a change inside a reverted task's source writes nothing on a conflict, no restore", async () => {
+    const s = setup();
+    s.turnSessions.set('msg_v1', 'ses_c1');
+    s.patches.set('msg_v1 src/a.ts', patchesOf('src/a.ts', 'a\nr\n', 'a\nr\nc\n'));
+    // The main session's revert (staged or committed) put the file back to before the task.
+    s.files.disk.set('/ws/src/a.ts', 'a\n');
+    await s.actions.discard('ses_c1', [{ turn: 'msg_v1', path: 'src/a.ts', reverted: true }]);
+    expect(s.files.writes).toEqual([]);
+    expect(s.files.disk.get('/ws/src/a.ts')).toBe('a\n');
+    expect(s.ui.confirms).toEqual([]);
+    expect(s.ui.warnings).toEqual([NOT]);
+    expect(s.stateOf.get('msg_v1 src/a.ts')).toBeUndefined();
+    expect(s.notes).toEqual([]);
+  });
+});
