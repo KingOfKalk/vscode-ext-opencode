@@ -35,7 +35,7 @@ import { SaveRecorder } from './review/saves';
 import { OpenEditorGuard } from './review/openEditors';
 import { vscodeOpenEditorsHost, watchWorkspaceFiles } from './review/openEditorsHost';
 import { ReviewStates } from './review/states';
-import { TaskResults } from './review/summary';
+import { historyDeps, TaskResults } from './review/summary';
 import {
   registerSessionCommands,
   type SessionCommandDeps,
@@ -301,6 +301,9 @@ export function activate(context: vscode.ExtensionContext): void {
     // #339: while a check of a staged revert holds changes, a write by any tool to a file of the
     // workspace folders (where VS Code watches anyway) is heard, also of a file no editor has open.
     watchFiles: watchWorkspaceFiles,
+    // #341: the backstop of a task end that may have missed a subagent reads the calls of the tree
+    // from OpenCode where the store does not hold them, and looks at a child past the session list.
+    ...historyDeps(connectedClient),
     info: (message) => void discardUi.info(message),
     log: instance.logger,
     t: vscode.l10n.t,
