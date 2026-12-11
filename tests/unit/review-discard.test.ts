@@ -2011,7 +2011,7 @@ describe("a reverted task's row (#322, review 1 B1): a conflict writes nothing, 
     expect(t2.ui.warnings).toEqual([NOT]);
     expect(t2.stateOf.get('msg_v1 src/a.ts')).toBeUndefined();
     // Review 2, N-a: the revert put the file back to before the subagent's change (its step named
-    // it): nothing to write, the change counts as discarded, and the sessions are told.
+    // it): nothing to write, and the change counts as discarded.
     const t3 = setup();
     t3.turnSessions.set('msg_v1', 'ses_c1');
     t3.patches.set('msg_v1 src/a.ts', patchesOf('src/a.ts', 'a\n', 'a\nc\n'));
@@ -2022,7 +2022,8 @@ describe("a reverted task's row (#322, review 1 B1): a conflict writes nothing, 
     expect(t3.ui.confirms).toEqual([]);
     expect(t3.ui.warnings).toEqual([]);
     expect(t3.stateOf.get('msg_v1 src/a.ts')).toBe('discarded');
-    expect(t3.notes.map((note) => note.sessionID)).toContain('ses_c1');
+    // Nothing was written, so no session is told (as for any file already back to before).
+    expect(t3.notes).toEqual([]);
   });
 
   it("Discard in the subagent's own chat (review 2, R2-M1): a change inside a reverted task's source writes nothing on a conflict, no restore", async () => {

@@ -7753,7 +7753,10 @@ describe('ChatEditors', () => {
         // Review 2, R2-M1: a row of a turn inside a source of a task its root's revert took back (a
         // subagent's own chat): its own change, with `reverted`.
         revertedSource.mockReturnValue(true);
-        await mock.commands.get(COMMANDS.reviewDiscard)?.('ses_a', { turn: 'msg_1', path: 'src/a.ts' });
+        await mock.commands.get(COMMANDS.reviewDiscard)?.('ses_a', {
+          turn: 'msg_1',
+          path: 'src/a.ts',
+        });
         expect(revertedSource).toHaveBeenLastCalledWith('ses_a', 'msg_1');
         expect(review.discard).toHaveBeenLastCalledWith('ses_a', [
           { turn: 'msg_1', path: 'src/a.ts', reverted: true },
