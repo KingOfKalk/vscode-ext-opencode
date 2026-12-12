@@ -126,6 +126,13 @@ export const MAX_DROPPED_SOURCES = 2 * MAX_TASK_SUBAGENTS;
  */
 export const MAX_TASKS_CHARS = MAX_SSE_BYTES / 8;
 
+/**
+ * The whole metadata a write sends stays within this many characters of JSON where folding the
+ * task records can make it so (#343, review 1 of #350, N2): what the event stream takes in one
+ * message less 64 KiB for the event around it (its type, the session ID).
+ */
+export const MAX_METADATA_CHARS = MAX_SSE_BYTES - 64 * 1024;
+
 /** How many sources a task record names: more of a `dropped` one (#337, N6). */
 const sourceCap = (dropped: boolean): number =>
   dropped ? MAX_DROPPED_SOURCES : MAX_TASK_SUBAGENTS;
@@ -719,8 +726,10 @@ function combinePatches(earlier: Patch, later: Patch): Patch {
       ...(later.priors ?? []),
     ];
   } else if ((subagents === undefined || mergeAgain === true) && earlier.priors !== undefined) {
-    out.priors = earlier.priors;
+    out.priors = [...earlier.priors, ...(later.priors ?? [])];
   }
+  // #343 (review 1 of #350, N6): a cut's old `to` stays with a later write of the new one.
+  if (out.baseTo === undefined && earlier.baseTo !== undefined) out.baseTo = earlier.baseTo;
   // #339 (P1): the record's list that the list to write was made from.
   const from = subagents !== undefined && mergeAgain !== true ? base : earlier.base;
   if (from !== undefined) out.base = from;
@@ -855,18 +864,21 @@ const plusCount = (value: number | undefined, n: number): number =>
 
 /**
  * Keeps the task records `tasks` (with the records this version cannot read, `other`) within
- * `budget` characters of JSON as `withStates` writes them (#343). Past it, the oldest records (by
- * `at`, then `from`) are folded one at a time until the key fits:
+ * `budget` characters of JSON as `withStates` writes them (#343). Past it, records are folded one
+ * at a time until the key fits: `done` records first, then the open ones, then those a commit took
+ * back (`dropped`), each oldest (by `at`, then `from`) first (review 1 of #350, N3):
  * 1. their `again` lists, their own and their sources', become `true` (every listed path of the
  *    task, or of that source, counts as changed again); a raw `again` this version reads as `true`
  *    becomes `true`;
- * 2. then, oldest first again, their sources become counts: each listed source (also each entry
- *    of a raw list) one subagent and one file more in `moreSubagents` and `moreFiles`, so the task
- *    stays open until Accept all, as for the descendants past `MAX_TASK_SUBAGENTS`.
+ * 2. then, in that order again but `dropped` records only last of all, their sources become
+ *    counts: each listed source (also each entry of a later version's raw list) one subagent and
+ *    one file more in `moreSubagents` and `moreFiles`, so the task stays open until Accept all, as
+ *    for the descendants past `MAX_TASK_SUBAGENTS`.
  * Over-mark, never under-mark: no count and no record goes, and a version that reads none of it
  * (v0.5.0 reads `again: true` and keeps the counts as unknown keys) marks more, never less. What
- * this version cannot fold (a record it cannot read, a later version's keys) stays as it came, so
- * the key can stay above the budget. Changes `tasks`; returns how many records it changed.
+ * this version cannot fold (a record it cannot read, a later version's keys but a raw source list)
+ * stays as it came, so the key can stay above the budget. Changes `tasks`; returns how many records
+ * it changed.
  */
 export function foldTasks(
   tasks: Map<string, StoredTask>,
@@ -881,7 +893,12 @@ export function foldTasks(
   let total = 2 + Math.max(0, sizes.size - 1);
   for (const size of sizes.values()) total += size;
   if (total <= budget) return 0;
-  const order = [...tasks].sort(([a, x], [b, y]) => x.at - y.at || (a < b ? -1 : 1));
+  // #343 (review 1 of #350, N3): `done` records first (their marks show nowhere), then the open
+  // ones, then those a commit took back; each oldest first.
+  const rank = (task: StoredTask) => (task.done === true ? 0 : task.dropped === true ? 2 : 1);
+  const order = [...tasks].sort(
+    ([a, x], [b, y]) => rank(x) - rank(y) || x.at - y.at || (a < b ? -1 : 1),
+  );
   const changed = new Set<string>();
   const resize = (from: string, task: StoredTask) => {
     const size = entryChars(from, taskJson(task));
@@ -905,18 +922,24 @@ export function foldTasks(
     }
     resize(from, task);
   }
-  for (const [from, task] of order) {
-    if (total <= budget) break;
-    const listed = taskJson(task).subagents;
-    if (listed === undefined) continue;
-    const count = Array.isArray(listed) ? listed.length : 1;
-    delete task.subagents;
-    delete task.otherSubagents;
-    if (count > 0) {
-      task.moreSubagents = plusCount(task.moreSubagents, count);
-      task.moreFiles = plusCount(task.moreFiles, count);
+  // The sources of a record a commit took back go last, only if all else is not enough: they keep
+  // `knows` and `revertedSource`, so a Discard in a subagent's own chat does not write the reverted
+  // change back, and its commit's count stays as it is (N3, N8).
+  for (const dropped of [false, true]) {
+    for (const [from, task] of order) {
+      if (total <= budget) break;
+      if ((task.dropped === true) !== dropped) continue;
+      const listed = taskJson(task).subagents;
+      if (listed === undefined) continue;
+      const count = Array.isArray(listed) ? listed.length : 1;
+      delete task.subagents;
+      delete task.otherSubagents;
+      if (count > 0) {
+        task.moreSubagents = plusCount(task.moreSubagents, count);
+        task.moreFiles = plusCount(task.moreFiles, count);
+      }
+      resize(from, task);
     }
-    resize(from, task);
   }
   return changed.size;
 }
@@ -1019,7 +1042,9 @@ function patchedTasks(
       if (merge && was.otherSubagents !== undefined) task.otherSubagents = was.otherSubagents;
       // A write that replaces the list of the same task (Accept all, a commit) keeps it too, less
       // the sources it read and dropped (review 2 of #303, N4).
-      if (!merge && sameTask && was.otherSubagents !== undefined) {
+      // #343 (review 1 of #350, N7): so does a cut (`baseTo`), as with its own record.
+      const own = sameTask || (patch.baseTo !== undefined && was?.to === patch.baseTo);
+      if (!merge && own && was?.otherSubagents !== undefined) {
         const left = withoutDropped(was.otherSubagents, patch.base ?? was.subagents, [
           ...patch.subagents,
           ...(task.subagents ?? []),
@@ -1156,7 +1181,23 @@ export function withStates(
   else if (review.otherAcceptedBefore !== undefined) {
     next.acceptedBefore = review.otherAcceptedBefore;
   }
-  return { ...(isRecord(metadata) ? metadata : {}), [REVIEW_KEY]: next };
+  const out: Json = { ...(isRecord(metadata) ? metadata : {}), [REVIEW_KEY]: next };
+  // #343 (review 1 of #350, N2): the whole metadata within what the event stream takes. Past it
+  // (long paths in the states, other clients' keys), the task records fold further, to what is
+  // left; never is anything dropped, so the write may stay above it.
+  const whole = JSON.stringify(out).length;
+  if (whole > MAX_METADATA_CHARS && next.tasks !== undefined) {
+    const tasksChars = JSON.stringify(next.tasks).length;
+    if (
+      foldTasks(kept, review.otherTasks, Math.max(0, tasksChars - (whole - MAX_METADATA_CHARS))) > 0
+    ) {
+      next.tasks = {
+        ...review.otherTasks,
+        ...Object.fromEntries([...kept].map(([from, task]) => [from, taskJson(task)])),
+      };
+    }
+  }
+  return out;
 }
 
 /** Sets `update`'s paths in `turns` (a turn or a range by ID); whether anything changed. */
@@ -1275,29 +1316,59 @@ function trim(
   return before === undefined ? { turns } : { turns, acceptedBefore: before };
 }
 
+/** A caller waiting for a write: settled once a write carried what it set. */
+interface Waiter {
+  resolve: () => void;
+  reject: (error: unknown) => void;
+}
+
 /** What one write of a session carries: states by turn, and task records (#235). */
 interface PendingWrite {
   turns: Map<string, TurnStates>;
   tasks: Map<string, TaskPatch>;
+  /** The callers of `set`: settled with the write that carries their states (#343). */
+  stateWaiters: Waiter[];
   /** The callers of `setTasks` whose records this write carries (#343). */
-  waiters: { resolve: () => void; reject: (error: unknown) => void }[];
+  waiters: Waiter[];
 }
 
+const emptyWrite = (): PendingWrite => ({
+  turns: new Map(),
+  tasks: new Map(),
+  stateWaiters: [],
+  waiters: [],
+});
+
 /**
- * The waits before a failed write of task records is tried again (#343), by try; past the last
- * one, the last one each time.
+ * The waits before a failed write of task records is tried again (#343), by try in a row; past the
+ * last one, the last one each time, without a limit.
  */
 export const TASK_RETRY_MS: readonly number[] = [1_000, 2_000, 5_000, 10_000, 30_000];
 
 /**
- * A write of task records that failed this many times in a row (not counting those while not
- * connected, which cost no request) is given up (#343): its callers hear of the failure.
+ * A failure that a try again cannot mend (#343, review 1 of #350, N1): OpenCode no longer has the
+ * session (404: its records went with it), or refused the write itself (any other 4xx but 408 and
+ * 429). A network error, a timeout, a 5xx, 408, 429 and no connection are tried again.
  */
-export const MAX_TASK_TRIES = 10;
+const givesUp = (error: unknown): boolean =>
+  error instanceof OpenCodeError &&
+  error.status >= 400 &&
+  error.status < 500 &&
+  error.status !== 408 &&
+  error.status !== 429;
 
-/** OpenCode no longer has the session: its records went with it, nothing to try again. */
-const sessionGone = (error: unknown): boolean =>
-  error instanceof OpenCodeError && error.status === 404;
+/**
+ * A patch to try again (#343, review 1 of #350, M2): without a `done` that was not a task end's
+ * (`writeDone`, Accept all). That `done` judged the record as this window read it before the write
+ * failed; another window may have counted more since. The next look at the flag writes it again
+ * from what the record says then (over-mark meanwhile).
+ */
+const retried = (patch: TaskPatch): TaskPatch => {
+  if (patch === null || patch.done !== true || patch.taskEnd === true) return patch;
+  const rest = { ...patch };
+  delete rest.done;
+  return rest;
+};
 
 /**
  * Writes review states, one write per session and burst: the states and task records set while a
@@ -1306,14 +1377,22 @@ const sessionGone = (error: unknown): boolean =>
  * whose last file the write resolves goes with it.
  *
  * A write that fails (#343): its turn states are not kept (their callers hear of it), but its task
- * records are: they go back in front of what was set since and are written again after
- * `TASK_RETRY_MS`, also while not connected (each try then fails at once, without a request), until
- * the write goes through, OpenCode no longer has the session (404), `MAX_TASK_TRIES` tries in a row
- * failed otherwise, or `dispose`. Only then does a caller of `setTasks` hear of the failure; never
- * is a record that was not written treated as written.
+ * records are: they wait, as a batch of their own, and are written again alone and in the order
+ * they failed (never joined with a later write of the same task: review 1 of #350, M1), after
+ * `TASK_RETRY_MS`, at once when the connection comes back (`retryNow`), also while not connected
+ * (each try then fails at once, without a request), until the write goes through, OpenCode refuses
+ * it for good (`givesUp`: 404 and other 4xx), or `dispose`. Only then does a caller of `setTasks`
+ * hear of it; never is a record that was not written treated as written. A `done` that judged the
+ * record before the failure is not tried again (`retried`). Task records set meanwhile wait behind
+ * the failed ones; turn states set meanwhile go in writes of their own, so a failing task write
+ * does not hold them back or fail them (N1).
  */
 export class ReviewStates {
   private readonly pending = new Map<string, PendingWrite>();
+  /** The failed batches of task records by session, oldest first, each written alone (#343). */
+  private readonly retrying = new Map<string, PendingWrite[]>();
+  /** The sessions whose oldest failed batch is due: its wait is over (#343). */
+  private readonly due = new Set<string>();
   private readonly queued = new Map<string, Promise<void>>();
   /** The retries scheduled, and the failed tries in a row, by session (#343). */
   private readonly retries = new Map<string, ReturnType<typeof setTimeout>>();
@@ -1334,13 +1413,18 @@ export class ReviewStates {
     at: number,
     files: ReadonlyMap<string, ReviewState>,
   ): Promise<void> {
+    if (this.disposed) return Promise.reject(new Error('The review states are disposed'));
     const session = this.pendingOf(sessionID);
     const turn = session.turns.get(turnID);
     session.turns.set(turnID, {
       at: turn?.at ?? at,
       files: new Map([...(turn?.files ?? []), ...files]),
     });
-    return this.write(sessionID);
+    const done = new Promise<void>((resolve, reject) => {
+      session.stateWaiters.push({ resolve, reject });
+    });
+    this.write(sessionID);
+    return done;
   }
 
   /**
@@ -1354,105 +1438,172 @@ export class ReviewStates {
     const done = new Promise<void>((resolve, reject) => {
       session.waiters.push({ resolve, reject });
     });
-    void this.write(sessionID).catch(() => undefined);
+    this.write(sessionID);
     return done;
   }
 
-  /** Ends the retries (#343): the callers of `setTasks` still waiting hear of the failure. */
+  /** Tries the failed writes again now (#343, review 1 of #350, N5): the connection is back. */
+  retryNow(): void {
+    if (this.disposed) return;
+    for (const sessionID of [...this.retrying.keys()]) {
+      clearTimeout(this.retries.get(sessionID));
+      this.retries.delete(sessionID);
+      this.failures.delete(sessionID);
+      this.due.add(sessionID);
+      this.write(sessionID);
+    }
+  }
+
+  /**
+   * Ends the retries (#343): the callers still waiting hear of the failure, and what they set is
+   * dropped (review 1 of #350, N4), so no later write carries it.
+   */
   dispose(): void {
     this.disposed = true;
     for (const timer of this.retries.values()) clearTimeout(timer);
     this.retries.clear();
+    this.due.clear();
     const error = new Error('The review states are disposed');
-    for (const session of this.pending.values()) {
-      for (const waiter of session.waiters) waiter.reject(error);
-      session.waiters = [];
+    for (const session of [...this.pending.values(), ...[...this.retrying.values()].flat()]) {
+      for (const waiter of [...session.stateWaiters, ...session.waiters]) waiter.reject(error);
     }
+    this.pending.clear();
+    this.retrying.clear();
   }
 
   private pendingOf(sessionID: string): PendingWrite {
     let session = this.pending.get(sessionID);
     if (!session) {
-      session = { turns: new Map(), tasks: new Map(), waiters: [] };
+      session = emptyWrite();
       this.pending.set(sessionID, session);
     }
     return session;
   }
 
-  private write(sessionID: string): Promise<void> {
-    const queued = this.queued.get(sessionID);
-    if (queued) return queued;
-    // This write takes what a scheduled retry would have taken.
-    clearTimeout(this.retries.get(sessionID));
-    this.retries.delete(sessionID);
-    let taken: PendingWrite | undefined;
+  /** Whether the session has something to write now (`take` would take something). */
+  private writable(sessionID: string): boolean {
+    const failed = this.retrying.has(sessionID);
+    if (failed && this.due.has(sessionID)) return true;
+    const pending = this.pending.get(sessionID);
+    if (pending === undefined) return false;
+    return !failed || pending.turns.size > 0 || pending.stateWaiters.length > 0;
+  }
+
+  /**
+   * Takes what the next write of the session carries: the oldest failed batch of task records once
+   * it is due, alone; else, while failed batches wait, the turn states set; else everything set.
+   */
+  private take(sessionID: string): { batch: PendingWrite; again: boolean } | undefined {
+    const queue = this.retrying.get(sessionID);
+    if (queue !== undefined && this.due.has(sessionID)) {
+      this.due.delete(sessionID);
+      const first = queue.shift();
+      if (queue.length === 0) this.retrying.delete(sessionID);
+      if (first !== undefined) return { batch: first, again: true };
+    }
+    const pending = this.pending.get(sessionID);
+    if (pending === undefined) return undefined;
+    if (!this.retrying.has(sessionID)) {
+      this.pending.delete(sessionID);
+      return { batch: pending, again: false };
+    }
+    if (pending.turns.size === 0 && pending.stateWaiters.length === 0) return undefined;
+    const turns: PendingWrite = {
+      ...emptyWrite(),
+      turns: pending.turns,
+      stateWaiters: pending.stateWaiters,
+    };
+    pending.turns = new Map();
+    pending.stateWaiters = [];
+    if (pending.tasks.size === 0 && pending.waiters.length === 0) this.pending.delete(sessionID);
+    return { batch: turns, again: false };
+  }
+
+  private write(sessionID: string): void {
+    if (this.disposed || this.queued.has(sessionID) || !this.writable(sessionID)) return;
+    let taken: { batch: PendingWrite; again: boolean } | undefined;
     const write = this.writer.update(sessionID, (metadata) => {
       // From here on, new states wait for the next write.
       this.queued.delete(sessionID);
-      taken = this.pending.get(sessionID);
-      this.pending.delete(sessionID);
+      taken = this.take(sessionID);
       if (!taken) return undefined;
-      const next = withStates(metadata, taken.turns, Date.now(), taken.tasks);
+      const { batch } = taken;
+      const next = withStates(metadata, batch.turns, Date.now(), batch.tasks);
       if (next === undefined) return undefined;
       return this.finish?.(sessionID, next) ?? next;
     });
     this.queued.set(sessionID, write);
     write.then(
       () => {
-        this.failures.delete(sessionID);
-        for (const waiter of taken?.waiters ?? []) waiter.resolve();
+        for (const waiter of [
+          ...(taken?.batch.stateWaiters ?? []),
+          ...(taken?.batch.waiters ?? []),
+        ]) {
+          waiter.resolve();
+        }
+        if (taken?.again === true) {
+          // Written: the failed batches after it go now, one by one.
+          this.failures.delete(sessionID);
+          if (this.retrying.has(sessionID)) this.due.add(sessionID);
+        }
+        this.write(sessionID);
       },
       (error: unknown) => {
-        // A write that failed before its change ran (not connected) takes its states along.
+        // A write that failed before its change ran (not connected) fails what is set now.
         if (this.queued.get(sessionID) === write) {
           this.queued.delete(sessionID);
-          taken = this.pending.get(sessionID);
-          this.pending.delete(sessionID);
+          taken = this.take(sessionID);
         }
-        if (taken) this.failed(sessionID, taken, error);
+        this.failed(sessionID, taken, error);
       },
     );
-    return write;
   }
 
   /**
-   * A write failed (#343): its task records go back in front of what was set since, and are tried
-   * again later; or, given up, their callers hear of it. Its turn states are not kept.
+   * A write failed (#343): its turn states are not kept (their callers hear of it); its task
+   * records wait as a batch of their own, in front of the failed ones that came later, or, given
+   * up, their callers hear of it.
    */
-  private failed(sessionID: string, taken: PendingWrite, error: unknown): void {
-    if (taken.tasks.size === 0 && taken.waiters.length === 0) return;
-    const tries =
-      (this.failures.get(sessionID) ?? 0) + (error instanceof NotConnectedError ? 0 : 1);
-    if (this.disposed || sessionGone(error) || tries >= MAX_TASK_TRIES) {
-      this.failures.delete(sessionID);
-      for (const waiter of taken.waiters) waiter.reject(error);
+  private failed(
+    sessionID: string,
+    taken: { batch: PendingWrite; again: boolean } | undefined,
+    error: unknown,
+  ): void {
+    const batch = taken?.batch;
+    for (const waiter of batch?.stateWaiters ?? []) waiter.reject(error);
+    if (batch === undefined || (batch.tasks.size === 0 && batch.waiters.length === 0)) {
+      this.write(sessionID);
       return;
     }
-    this.failures.set(sessionID, tries);
-    const since = this.pending.get(sessionID);
-    const session: PendingWrite = {
-      turns: since?.turns ?? new Map<string, TurnStates>(),
-      tasks: new Map(taken.tasks),
-      waiters: [...taken.waiters, ...(since?.waiters ?? [])],
-    };
-    joinTasks(session.tasks, since?.tasks ?? new Map<string, TaskPatch>());
-    this.pending.set(sessionID, session);
-    // A write queued since takes them along; else the retry does.
-    if (this.queued.has(sessionID) || this.retries.has(sessionID)) return;
-    // While not connected, the longest wait: the try costs no request, but there is no hurry.
-    const last = TASK_RETRY_MS.length - 1;
-    const wait =
-      TASK_RETRY_MS[error instanceof NotConnectedError ? last : Math.min(tries - 1, last)] ??
-      30_000;
-    this.retries.set(
-      sessionID,
-      setTimeout(() => {
-        this.retries.delete(sessionID);
-        if (!this.disposed && this.pending.has(sessionID)) {
-          void this.write(sessionID).catch(() => undefined);
-        }
-      }, wait),
-    );
+    if (this.disposed || givesUp(error)) {
+      for (const waiter of batch.waiters) waiter.reject(error);
+      if (taken?.again === true && this.retrying.has(sessionID)) this.due.add(sessionID);
+      this.write(sessionID);
+      return;
+    }
+    const tasks = new Map<string, TaskPatch>();
+    for (const [from, patch] of batch.tasks) tasks.set(from, retried(patch));
+    const queue = this.retrying.get(sessionID) ?? [];
+    queue.unshift({ ...emptyWrite(), tasks, waiters: batch.waiters });
+    this.retrying.set(sessionID, queue);
+    if (!this.retries.has(sessionID)) {
+      const offline = error instanceof NotConnectedError;
+      const tries = (this.failures.get(sessionID) ?? 0) + (offline ? 0 : 1);
+      this.failures.set(sessionID, tries);
+      // While not connected, the longest wait (the connection coming back tries at once).
+      const last = TASK_RETRY_MS.length - 1;
+      const wait = TASK_RETRY_MS[offline ? last : Math.min(tries - 1, last)] ?? 30_000;
+      this.retries.set(
+        sessionID,
+        setTimeout(() => {
+          this.retries.delete(sessionID);
+          this.due.add(sessionID);
+          this.write(sessionID);
+        }, wait),
+      );
+    }
+    // The turn states set meanwhile do not wait for the retry.
+    this.write(sessionID);
   }
 }
 

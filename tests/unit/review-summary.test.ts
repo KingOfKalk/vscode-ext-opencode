@@ -18,10 +18,10 @@ import {
   MAX_REVIEW_ENTRIES,
   MAX_REVIEW_TASKS,
   MAX_TASK_SUBAGENTS,
-  MAX_TASK_TRIES,
   REVIEW_KEY,
   ReviewStates,
   reviewOf,
+  withStates,
   type ReviewState,
   type StoredReview,
 } from '../../src/review/states';
@@ -2811,6 +2811,64 @@ describe('the subagents of a task (SPEC-CHG-10, #303)', () => {
     expect(childTasks(store)).toBeUndefined();
     expect(view(summary).unresolved).toBe(0);
     expect(flagged(store)).toBe(false);
+  });
+
+  it('#343 (review 1 of #350, M2): Accept all of a counted task keeps the counts another window wrote after this window read the record (over-mark)', async () => {
+    const first = setup();
+    subagent(first.store, 'ses_c1', [indexed('msg_c1', 105, ['c.ts'])]);
+    first.store.turns.set('ses_a', [indexed('msg_u1', 100, ['a.ts'])]);
+    first.review.set('ses_a', 'msg_u1', [change('a.ts')]);
+    first.review.set('ses_c1', 'msg_c1', [change('c.ts')]);
+    first.summary.ended('ses_a', 100);
+    await settle();
+    first.store.records.delete('ses_c1');
+    const { store, review, summary, states, writer } = await reload(first);
+    review.set('ses_a', 'msg_u1', [change('a.ts')]);
+    await states.set('ses_a', 'msg_u1', 1, new Map([['a.ts', 'accepted' as const]]));
+    await settle();
+    expect(view(summary).unresolved).toBe(1);
+    // Right after Accept all read the record, another window counts more of the task; this window
+    // has not read that back when its write runs.
+    let armed = false;
+    let once = true;
+    const setTasks = states.setTasks.bind(states);
+    vi.spyOn(states, 'setTasks').mockImplementation((id, patches) => {
+      armed = once;
+      once = false;
+      return setTasks(id, patches);
+    });
+    const update = writer.update.bind(writer);
+    vi.spyOn(writer, 'update').mockImplementation((id, change) => {
+      if (armed) {
+        armed = false;
+        const root = store.records.get('ses_a');
+        const stored = reviewOf(root?.metadata ?? {}).tasks.msg_u1;
+        if (root && stored) {
+          const metadata = withStates(
+            root.metadata,
+            new Map(),
+            1,
+            new Map([
+              [
+                'msg_u1',
+                {
+                  at: stored.at,
+                  ...(stored.to === undefined ? {} : { to: stored.to }),
+                  moreSubagents: 3,
+                  moreFiles: 4,
+                },
+              ],
+            ]),
+          );
+          if (metadata !== undefined) store.records.set('ses_a', { ...root, metadata });
+        }
+      }
+      return update(id, change);
+    });
+    await summary.acceptAll('ses_a', 'msg_u1');
+    await settle();
+    expect(tasks(store).msg_u1).toMatchObject({ moreSubagents: 3, moreFiles: 4 });
+    expect(tasks(store).msg_u1?.done).toBeUndefined();
   });
 
   it('snapshots off with only counted files after a reload: the result is ready with Accept all, which clears them (review 2, M2)', async () => {
@@ -6218,7 +6276,7 @@ describe("a reverted task keeps its subagents' changes reviewable (#322, SPEC-CH
         }
       });
 
-      it('#343 (review 1 of #342): a take-over write given up keeps the counts on the committed task, and the next task end takes them over', async () => {
+      it('#343 (review 1 of #342): a take-over write given up (OpenCode refuses it: 400) keeps the counts on the committed task, and the next task end takes them over', async () => {
         const env = await task((one) => child(one, 'ses_d1', 'msg_d1', 106, ['d.ts']));
         const { store } = env;
         remove(env, 'ses_d1');
@@ -6228,10 +6286,10 @@ describe("a reverted task keeps its subagents' changes reviewable (#322, SPEC-CH
         vi.useFakeTimers();
         try {
           const update = env.writer.update.bind(env.writer);
-          let failures = MAX_TASK_TRIES;
+          let failures = 1;
           vi.spyOn(env.writer, 'update').mockImplementation((id, change) =>
             failures-- > 0
-              ? Promise.reject(new OpenCodeError(500, 'ServerError', 'down', undefined))
+              ? Promise.reject(new OpenCodeError(400, 'BadRequestError', 'refused', undefined))
               : update(id, change),
           );
           next(env);

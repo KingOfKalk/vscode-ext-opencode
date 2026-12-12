@@ -4078,6 +4078,8 @@ export class TaskResults implements TaskLookup {
     );
     patch.subagents = kept;
     patch.base = task.subagents ?? [];
+    // #343 (review 1 of #350, M2): a count another window wrote since stays (over-mark).
+    patch.baseCounts = countsRead(task, this.reviewOf(rootID).tasks[task.from], mine?.counted);
     void this.deps.states
       .setTasks(rootID, new Map([[task.from, patch]]))
       .catch((error: unknown) => {
