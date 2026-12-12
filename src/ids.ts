@@ -455,6 +455,12 @@ export const WORKSPACE_STATE = {
    * each name, at most 500 (chat/slash.ts).
    */
   allowedCommands: 'opencode.chat.allowedCommands',
+  /**
+   * The review task records not known to be written (SPEC-CHG-06, #352, review/states.ts): by
+   * session and task, retried and replayed after a reload. Session and message IDs, counts and
+   * the paths of `again` lists, at most `MAX_PENDING_CHARS`.
+   */
+  reviewRecords: 'opencode.review.pendingRecords',
 } as const;
 
 /** The user guide in the .vsix (SPEC-DIST-03). */
