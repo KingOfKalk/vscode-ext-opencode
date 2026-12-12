@@ -39,6 +39,7 @@ import {
   settle,
   startWorld,
   waitChildren,
+  waitStarted,
   wrapper,
 } from './subagents';
 import { TARGETS } from './versions';
@@ -259,7 +260,11 @@ describe.each(TARGETS)('OpenCode $version', ({ binary }) => {
       await prompt(world.instance, world.parent, { text: 'PARENT' });
       await asked(world.mock, 'LVL2X');
       await sleep(LAG + 500);
-      const [child, grand] = descendantsOf(world.stream, world.parent);
+      const [child, grand] = await eventually('the child and the grandchild', () => {
+        const found = descendantsOf(world.stream, world.parent);
+        return found.length === 2 ? found : undefined;
+      });
+      await waitStarted(world.stream, [child!, grand!]);
       return { ...world, child: child!, grand: grand! };
     }
     const kinds = (stream: EventStream, id: string, from: number) =>
@@ -350,44 +355,64 @@ describe.each(TARGETS)('OpenCode $version', ({ binary }) => {
     }, 120_000);
 
     it("an interrupt of the root does not reach its subagents either: a busy root stops (`interrupted: true`), an idle one answers `interrupted: false`; the children work on. The cascade is the extension's (SPEC-SUB-05)", async () => {
-      // A busy root with a working child.
-      {
+      // A busy root with 0, 1 and 3 working children, each in the middle of its step.
+      for (const n of [0, 1, 3]) {
         const { mock, instance, stream, parent } = await start();
+        const markers = Array.from({ length: n }, (_, index) => `CH${String(index + 1)}X`);
         mock.script(
-          { kind: 'tools', when: fromParent, calls: [subagentCall('CH1X')] },
-          { kind: 'hang', when: fromUser('CH1X') },
+          n === 0
+            ? { kind: 'hang', when: fromParent }
+            : {
+                kind: 'tools',
+                when: fromParent,
+                calls: markers.map((marker) => subagentCall(marker)),
+              },
+          ...markers.map((marker): Reply => ({ kind: 'hang', when: fromUser(marker) })),
           { kind: 'hang', when: both(fromUser('PARENT'), afterTool) },
         );
         await prompt(instance, parent, { text: 'PARENT' });
-        await eventually('both asked', () =>
-          childRequests(mock).length === 1 &&
+        await eventually(`the root and its ${String(n)} children asked`, () =>
+          childRequests(mock).length === n &&
           mock
             .turns()
             .some(
               (request) =>
-                lastUser(request) === 'PARENT' && request.body.messages!.at(-1)!.role === 'tool',
+                lastUser(request) === 'PARENT' &&
+                (n === 0 || request.body.messages!.at(-1)!.role === 'tool'),
             )
             ? true
             : undefined,
         );
-        const [child] = await waitChildren(stream, parent);
+        const children = n === 0 ? [] : await waitChildren(stream, parent, n);
+        expect(children).toHaveLength(n);
+        // The mock can have the requests before the stream has every start (#349).
+        await waitStarted(stream, [parent, ...children]);
         const from = stream.mark();
         expect(await instance.api('POST', `/api/session/${parent}/interrupt`)).toEqual({
           status: 200,
           body: { interrupted: true },
         });
         await sleep(LAG + 2000);
-        expect(await activity(instance, { root: parent, child: child! })).toEqual({
+        const ids = Object.fromEntries(children.map((id, index) => [`child${String(index)}`, id]));
+        expect(await activity(instance, { root: parent, ...ids })).toEqual({
           root: 'idle',
-          child: 'running',
+          ...Object.fromEntries(Object.keys(ids).map((name) => [name, 'running'])),
         });
         expect(kinds(stream, parent, from)).toEqual(['session.execution.interrupted']);
-        expect(kinds(stream, child!, from)).toEqual([]);
+        for (const child of children) expect(kinds(stream, child, from)).toEqual([]);
         await cleanUp();
       }
-      // An idle root, its child and grandchild work.
-      {
-        const { instance, stream, parent, child, grand } = await tree(true);
+      // An idle root; its child works (in the middle of its second step) or has finished, its
+      // grandchild works.
+      for (const holdL1 of [true, false]) {
+        const { instance, stream, parent, child, grand } = await tree(holdL1);
+        await executionEnd(stream, parent);
+        if (!holdL1) {
+          // The child's end and the root's turn for its result are in the stream before the mark.
+          await executionEnd(stream, child);
+          const result = await eventually('the result', () => resultsOf(stream, parent)[0]);
+          await executionEnd(stream, parent, { from: stream.events.indexOf(result) });
+        }
         const from = stream.mark();
         expect(await instance.api('POST', `/api/session/${parent}/interrupt`)).toEqual({
           status: 200,
@@ -396,11 +421,13 @@ describe.each(TARGETS)('OpenCode $version', ({ binary }) => {
         await sleep(LAG + 1500);
         expect(await activity(instance, { root: parent, child, grand })).toEqual({
           root: 'idle',
-          child: 'running',
+          child: holdL1 ? 'running' : 'idle',
           grand: 'running',
         });
+        expect(kinds(stream, parent, from)).toEqual([]);
         expect(kinds(stream, child, from)).toEqual([]);
         expect(kinds(stream, grand, from)).toEqual([]);
+        await cleanUp();
       }
     }, 180_000);
 
