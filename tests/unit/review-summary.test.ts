@@ -6353,7 +6353,7 @@ describe("a reverted task keeps its subagents' changes reviewable (#322, SPEC-CH
         expect(tasks(store).msg_u4?.carriedSubagents).toBeUndefined();
       });
 
-      it('#343 (review 1 of #342): a failed take-over write keeps the counts on the committed task, and the next task end takes them over (trying the write again is #352)', async () => {
+      it('#343 (review 1 of #342): a failed take-over write keeps the counts on the committed task, and the next task end takes them over (#352: the retry joins the carried counts into the new task too, over-mark)', async () => {
         const env = await task((one) => child(one, 'ses_d1', 'msg_d1', 106, ['d.ts']));
         const { store } = env;
         remove(env, 'ses_d1');
