@@ -7,24 +7,27 @@
 // review cards that answer held requests are #358's; until then a held request stays pending.
 //
 // The rules (editRules.ts): a session in "per change" gets, after its own rules, `edit * ask` and a
-// copy of every edit rule of its agent and of its own rules, `allow` turned into `ask`. They are
+// copy of every edit rule of its agent and of every deny of its own rules (N1: its list may hold an
+// old or altered copy of ours), `allow` turned into `ask`. They are
 // written in one `PATCH` with the marker `vscodeExt.perChange {agent, rules}`, read-modify-write
 // through the shared metadata writer, and the writes of one session (enter, leave, sync) go one
 // after the other here, each checking the mode in the record it reads (M2):
 // - a switch to "per change" writes the rules of the session and of every descendant, parents first,
-//   then the modes (reviewModes.ts, M1); a failed rule write of the session leaves the mode as it
-//   was;
+//   then the modes (reviewModes.ts, M1); a session or new child whose rules failed gets no mode
+//   (a new child's are tried again, held meanwhile: N5);
 // - a switch away writes the mode, then removes our rules (AC-3). Ours are cut out where they are,
-//   also with another client's rule after them (B1); only if they are gone from the list (another
-//   client changed them) are the rules left, and the user is told (F6). A removal that failed is
-//   reported with Retry and tried again after a resync (m3);
+//   also with another client's rule after them (B1). If another client changed ours once (`changed`),
+//   altered copies may stay: a marker without rules stays behind with the flag, so the session stays
+//   held and checked, and the user is told (F6, N1). A removal that failed is reported with Retry
+//   and tried again after a resync, and a new window removes what a removal left (m3, N4);
 // - a session that has the mode (set by another window or client, a child OpenCode copied it into,
 //   a resync) gets its rules written here: on `session.created` (a child's own agent),
 //   `session.agent.selected`, a change of its rules or metadata, `agent.updated` and
 //   `config.updated` (every such session again, at most once a second), and a resync. Only what
 //   differs is written; rules of another window at least as strict as ours are left (M6), and
 //   after repeated overwrites by another window this one stops and says so. A failed write is
-//   tried again with a growing delay (M4) and reported once ("Edits of … are not held"), with Retry.
+//   tried again with a growing delay up to every minute (M4, N5) and reported once ("Edits of …
+//   are not held"), with Retry.
 //
 // The agent's rules come from its `GET /api/agent` entry, which holds the config's rules once the
 // agent catalog has loaded (it loads on demand and then sends `agent.updated`; before that an entry
@@ -41,7 +44,9 @@
 //
 // The race (F5): a child copies its parent's rules, made for the parent's agent, and can ask
 // before its own are written (14–47 ms, P4); an agent switch or a config change leaves the same gap.
-// So every held request is checked here against its agent's and its session's own rules
+// So every held request is checked here against its step's agent (loaded if the store lacks its
+// message; else the strictest of the session's, our rules' and the parent's agent: N6) and its
+// session's own denies
 // (`deniesEdit`, OpenCode's matcher, a deny under either case rule): where they deny the edit it is
 // answered `reject` with "Edits are not allowed for this agent." (the rest of its step goes with
 // it, as with any reject). Until its check has passed, a held request cannot be allowed
@@ -55,7 +60,13 @@
 // No VS Code API here: the unit tests drive it with a real store and fakes.
 import { isRecord, type Json, records, str } from '../api/json';
 import type { UpdateSessionBody } from '../api/client';
-import type { Message, PermissionRequest, SessionRecord, ToolPart } from '../store/model';
+import {
+  type Message,
+  parseMessage,
+  type PermissionRequest,
+  type SessionRecord,
+  type ToolPart,
+} from '../store/model';
 import type { StoreChange } from '../store/state';
 import type { AutoOutcome } from './broker';
 import {
@@ -95,11 +106,14 @@ export const CATALOG_WAIT_MS = 2000;
 /** The first delay of a retry (a rule write, a deny check), doubled each time, in ms. */
 export const RETRY_BASE_MS = 1000;
 
-/** The longest delay between two retries, in ms. */
+/**
+ * The longest delay between two retries, in ms. A failed rule write goes on at this pace for as long
+ * as the session wants its rules (N5), and at once on a resync or Retry.
+ */
 export const RETRY_MAX_MS = 60_000;
 
-/** A failed rule write is tried again this often by itself; then only on a resync or Retry. */
-export const MAX_SYNC_RETRIES = 5;
+/** A deny check that failed this often (or for good) says so to the user: only Reject goes (N8). */
+export const MAX_CHECK_TRIES = 2;
 
 /** Overwrites of another window's rules of one session within a minute before this one stops. */
 export const MAX_OVERWRITES = 2;
@@ -137,6 +151,8 @@ export class RulesError extends Error {
   constructor(
     readonly reason: RulesFailure,
     message: string,
+    /** It cannot go as things are (the agent is not listed, the rules cannot be read; N8). */
+    readonly stuck = false,
   ) {
     super(message);
     this.name = 'RulesError';
@@ -159,13 +175,12 @@ export interface ObservedWriteWithoutReview {
   paths: string[];
 }
 
-/** @deprecated The old name of {@link ObservedWriteWithoutReview}. */
-export type WrittenWithoutReview = ObservedWriteWithoutReview;
-
 /** What is read of OpenCode (`ApiClient` has both). */
 export interface PerChangeClient {
   agents(directory: string): Promise<Json[]>;
   config(directory: string): Promise<Json[]>;
+  /** One message of a session, for the agent of a step the store does not keep (N6). */
+  message?(sessionID: string, messageID: string): Promise<Json | undefined>;
 }
 
 /** What is needed of the session store (`SessionStore` has all of it). */
@@ -199,11 +214,6 @@ export interface PerChangeDeps {
   /** The workspace folder: the location of a session that names none. */
   rootFolder(): string;
   log: { debug(message: string): void; info(message: string): void; warn(message: string): void };
-  /**
-   * Not used any more (m2): the server's case rule is not known here, so a deny under either rule
-   * counts and only denies are copied for actions that match without case.
-   */
-  ignoreCase?: boolean;
   catalogWaitMs?: number;
   recheckMs?: number;
   /** The first delay of a retry (default `RETRY_BASE_MS`). */
@@ -216,6 +226,11 @@ export interface PerChangeDeps {
 interface Catalog {
   agents: Map<string, Rule[]>;
   defaultAgent: string;
+  /**
+   * The denies of a `default_agent` that is named but taken as `build` (hidden, N7): added to the
+   * rules of a session without an agent, in case OpenCode runs it after all (over-restricts only).
+   */
+  defaultDenies: Rule[];
 }
 
 /** What a rule write of a session would do. */
@@ -236,6 +251,8 @@ type Plan =
 interface Check {
   state: 'checking' | 'passed' | 'failed';
   attempts: number;
+  /** It cannot pass as things are (the agent is not listed, the rules cannot be read; N8). */
+  stuck?: boolean;
   timer?: ReturnType<typeof setTimeout>;
 }
 
@@ -252,8 +269,9 @@ function typeOf(error: unknown): string {
 
 /**
  * Whether an agent list agrees with the config documents, so it was read after the catalog loaded:
- * every agent a document names (and does not disable) is listed, and every agent's rules hold every
- * top-level rule of every document. A document whose rules cannot be read never agrees.
+ * every agent a document names (and does not disable) is listed with every rule the document gives
+ * it, and every agent's rules hold every top-level rule of every document. A document whose rules
+ * cannot be read never agrees.
  */
 export function catalogAgrees(agents: readonly Json[], config: readonly Json[]): boolean {
   const listed = new Map<string, Set<string>>();
@@ -268,7 +286,13 @@ export function catalogAgrees(agents: readonly Json[], config: readonly Json[]):
     const { info } = entry;
     for (const [name, agent] of Object.entries(isRecord(info.agents) ? info.agents : {})) {
       if (isRecord(agent) && agent.disabled === true) continue;
-      if (!listed.has(name)) return false;
+      const keys = listed.get(name);
+      if (keys === undefined) return false;
+      // Its own rules too (N2): an entry read before the catalog loaded may lack them.
+      const own =
+        isRecord(agent) && agent.permissions !== undefined ? parseRules(agent.permissions) : [];
+      if (own === undefined) return false;
+      if (!own.every((rule) => keys.has(JSON.stringify(rule)))) return false;
     }
     const rules = info.permissions === undefined ? [] : parseRules(info.permissions);
     if (rules === undefined) return false;
@@ -329,7 +353,24 @@ function catalogOf(agents: readonly Json[], config: readonly Json[], strict = fa
   // m5), hidden or not listed.
   const listed = agents.find((agent) => named !== undefined && str(agent.id) === named);
   const usable = listed !== undefined && listed.mode !== 'subagent' && listed.hidden !== true;
-  return { agents: byID, defaultAgent: usable && named !== undefined ? named : DEFAULT_AGENT };
+  // A hidden one is not probed (N7): its denies go with `build`'s rules.
+  const hidden = listed !== undefined && listed.mode !== 'subagent' && listed.hidden === true;
+  const hiddenRules = hidden && named !== undefined ? byID.get(named) : undefined;
+  return {
+    agents: byID,
+    defaultAgent: usable && named !== undefined ? named : DEFAULT_AGENT,
+    defaultDenies: (hiddenRules ?? []).filter((rule) => rule.effect === 'deny'),
+  };
+}
+
+/**
+ * The rules of the agent a session runs (`agent`, else the default agent, with the denies of a
+ * hidden named default added, N7), or undefined if it is not listed.
+ */
+function rulesOf(catalog: Catalog, agent: string | undefined): Rule[] | undefined {
+  if (agent !== undefined) return catalog.agents.get(agent);
+  const rules = catalog.agents.get(catalog.defaultAgent);
+  return rules === undefined ? undefined : [...rules, ...catalog.defaultDenies];
 }
 
 /** The files a successful edit tool call wrote: its result's `files`, else its input's path. */
@@ -354,6 +395,8 @@ export class PerChangeRules {
   private readonly resolved = new Map<string, Catalog>();
   /** An `agent.updated` came since the last resync: the catalog has loaded. */
   private agentsSeen = false;
+  /** Counts the changes of the agents, the config and resyncs: a check of an older one goes again. */
+  private generation = 0;
   private readonly agentWaiters = new Set<() => void>();
   /** The writes of each session, one after the other (enter, leave, sync; M2). */
   private readonly chains = new Map<string, Promise<void>>();
@@ -395,8 +438,21 @@ export class PerChangeRules {
     queueMicrotask(() => {
       if (this.disposed || !PER_CHANGE.enabled) return;
       for (const session of deps.store.sessions()) this.sync(session.id);
+      this.leaveLeftovers();
       this.scanRequests();
     });
+  }
+
+  /**
+   * Removes our rules from the sessions that carry our marker but do not want them (a removal that
+   * failed, also before a reload; N4). A marker left on purpose (`changed`) is reported once.
+   */
+  private leaveLeftovers(): void {
+    for (const session of this.deps.store.sessions()) {
+      if (markerOf(session.metadata) === undefined) continue;
+      if (this.wantsRules(session.id, session.metadata)) continue;
+      void this.leave(session.id).catch(() => undefined);
+    }
   }
 
   dispose(): void {
@@ -439,16 +495,21 @@ export class PerChangeRules {
     return this.checks.get(request.id)?.state === 'passed';
   }
 
+  /**
+   * Whether the deny check of a held request keeps failing (`MAX_CHECK_TRIES`) or cannot pass as
+   * things are (its agent is not listed, the rules cannot be read): only Reject goes (N8).
+   */
+  checkFailing(request: PermissionRequest): boolean {
+    if (!PER_CHANGE.enabled || !this.held(request)) return false;
+    const check = this.checks.get(request.id);
+    return check?.state === 'failed' && (check.stuck === true || check.attempts >= MAX_CHECK_TRIES);
+  }
+
   /** The observed writes without review of a session, oldest first (copies; a partial source). */
   observedWritesWithoutReview(sessionID: string): ObservedWriteWithoutReview[] {
     return this.recorded
       .filter((write) => write.sessionID === sessionID)
       .map((write) => ({ ...write, paths: [...write.paths] }));
-  }
-
-  /** @deprecated The old name of {@link observedWritesWithoutReview}. */
-  writtenWithoutReview(sessionID: string): ObservedWriteWithoutReview[] {
-    return this.observedWritesWithoutReview(sessionID);
   }
 
   /** Called with each observed write without review as it is recorded (a partial source). */
@@ -457,11 +518,6 @@ export class PerChangeRules {
   } {
     this.recordListeners.add(listener);
     return { dispose: () => this.recordListeners.delete(listener) };
-  }
-
-  /** @deprecated The old name of {@link onDidObserveWriteWithoutReview}. */
-  onDidRecord(listener: (write: ObservedWriteWithoutReview) => void): { dispose(): void } {
-    return this.onDidObserveWriteWithoutReview(listener);
   }
 
   /**
@@ -496,11 +552,20 @@ export class PerChangeRules {
    * session, after a write of it on its way.
    */
   async leave(sessionID: string): Promise<void> {
+    // Nothing of ours can be there (N3): no write on its way, none of this window, no marker.
+    if (
+      !this.chains.has(sessionID) &&
+      !this.wrote.has(sessionID) &&
+      markerOf(this.deps.store.session(sessionID)?.metadata) === undefined
+    ) {
+      return;
+    }
     let removed = false;
+    let kept = false;
     try {
       await this.run(sessionID, () =>
         this.deps.writer.write(sessionID, (record) => {
-          if (this.wantsRules(sessionID, record.metadata)) return undefined;
+          if (this.disposed || this.wantsRules(sessionID, record.metadata)) return undefined;
           const current = record.permissions === undefined ? [] : parseRules(record.permissions);
           if (current === undefined) {
             throw new RulesError('changed', 'The session rules are not readable');
@@ -515,7 +580,25 @@ export class PerChangeRules {
             return { permissions: cut };
           }
           const { own, found } = this.ownOf(sessionID, current, marker);
-          if (!found) throw new RulesError('changed', 'Our rules were changed by another client');
+          // Ours were changed by another client once (N1): altered copies of them may still be in
+          // the list. Ours are cut out where found, and a marker without rules stays behind with
+          // `changed`, so the session stays held and checked, and is never copied from again.
+          if (!found || marker.changed === true) {
+            kept = true;
+            const residue: Marker = {
+              agent: marker.agent,
+              rules: found ? [] : marker.rules,
+              changed: true,
+            };
+            if (!found && marker.changed === true) return undefined;
+            if (found) removed = true;
+            return {
+              ...(found ? { permissions: own } : {}),
+              metadata: withMarker(record.metadata, residue) as NonNullable<
+                UpdateSessionBody['metadata']
+              >,
+            };
+          }
           removed = true;
           return {
             permissions: own,
@@ -530,6 +613,12 @@ export class PerChangeRules {
         this.wrote.delete(sessionID);
         this.told.delete(sessionID);
         this.deps.log.debug(`Removed the review rules of session ${sessionID}`);
+      }
+      if (kept) {
+        this.deps.log.warn(
+          `Review rules of session ${sessionID} were changed elsewhere: parts are left`,
+        );
+        this.fail(sessionID, new RulesError('changed', 'Our rules were changed by another client'));
       }
     } catch (error) {
       this.deps.log.warn(
@@ -620,7 +709,7 @@ export class PerChangeRules {
     catalog: Catalog,
   ): Plan {
     const agent = str(record.agent) ?? catalog.defaultAgent;
-    const agentRules = catalog.agents.get(agent);
+    const agentRules = rulesOf(catalog, str(record.agent));
     if (agentRules === undefined) {
       throw new RulesError('unset', 'The agent of the session is not listed');
     }
@@ -628,10 +717,12 @@ export class PerChangeRules {
     if (current === undefined) throw new RulesError('unset', 'The session rules are not readable');
     const marker = markerOf(record.metadata);
     const { own, found } = this.ownOf(sessionID, current, marker);
-    // Ours not found now or once before (`changed` stays while ours are in the list): the list may
-    // hold an altered old copy of them, whose `edit * ask` must not be copied after a deny (B1).
-    const strict = !found || marker?.changed === true;
-    const ours = editRulesFor(effectiveRules(agentRules, strict ? strictOwn(own) : own));
+    // The session's own edit rules that do not deny are never copied (B1, N1): the list may hold an
+    // old or altered copy of ours, whose `edit * ask` would turn a later agent's deny into an ask.
+    // Over-restricts an own allow after an agent's deny, never under. `changed`: ours were not found
+    // once; it stays while the marker does.
+    const changed = !found || marker?.changed === true;
+    const ours = editRulesFor(effectiveRules(agentRules, strictOwn(own)));
     const mine = this.wrote.get(sessionID);
     const intact =
       marker !== undefined && found && endsWith(current, marker.rules) && marker.agent === agent;
@@ -644,8 +735,9 @@ export class PerChangeRules {
       agent,
       own,
       ours,
-      changed: strict,
-      foreign: foreign && mine !== undefined,
+      changed,
+      // Rules of another window for another agent are a switch, not a fight (N10).
+      foreign: foreign && mine !== undefined && marker?.agent === agent,
     };
   }
 
@@ -657,7 +749,7 @@ export class PerChangeRules {
     let written = undefined as Rule[] | undefined;
     await this.deps.writer.write(sessionID, (record) => {
       // The mode went meanwhile (a switch back, a leave): nothing to write (M2).
-      if (!this.wantsRules(sessionID, record.metadata)) return undefined;
+      if (this.disposed || !this.wantsRules(sessionID, record.metadata)) return undefined;
       const plan = this.plan(sessionID, record, catalog);
       if (plan.kind !== 'write') return undefined;
       // Another window wrote other rules after ours: overwrite them a few times, then stop (M6).
@@ -711,12 +803,16 @@ export class PerChangeRules {
       ]);
       return { agents, config };
     };
+    // Whether the catalog had loaded before the request went (N2): one that loads while it is on its
+    // way may not be in its answer.
+    let seen = this.agentsSeen;
     let { agents, config } = await read();
-    if (this.agentsSeen || catalogAgrees(agents, config)) return catalogOf(agents, config);
+    if (seen || catalogAgrees(agents, config)) return catalogOf(agents, config);
     // Asking for the agents started the load; it ends with `agent.updated`.
     await this.waitForAgents();
+    seen = this.agentsSeen;
     ({ agents, config } = await read());
-    if (this.agentsSeen || catalogAgrees(agents, config)) return catalogOf(agents, config);
+    if (seen || catalogAgrees(agents, config)) return catalogOf(agents, config);
     // Still not loaded, or the entries differ from the config for a harmless reason: the config's
     // denies are added (M4); `agent.updated` reads the catalog again.
     this.deps.log.debug('The agent catalog has not loaded: the config denies are added');
@@ -785,10 +881,10 @@ export class PerChangeRules {
       });
   }
 
-  /** Tries a failed sync again after a growing delay, at most `MAX_SYNC_RETRIES` times (M4). */
+  /** Tries a failed sync again after a growing delay, then every `RETRY_MAX_MS` (M4, N5). */
   private retryLater(sessionID: string): void {
     const attempt = this.attempts.get(sessionID) ?? 0;
-    if (attempt >= MAX_SYNC_RETRIES || this.retryTimers.has(sessionID) || this.disposed) return;
+    if (this.retryTimers.has(sessionID) || this.disposed) return;
     this.attempts.set(sessionID, attempt + 1);
     this.retryTimers.set(
       sessionID,
@@ -840,6 +936,7 @@ export class PerChangeRules {
 
   /** Forgets the catalogs read (the agents or the config changed). */
   private forgetCatalogs(): void {
+    this.generation++;
     this.catalogs = new Map();
     this.resolved.clear();
   }
@@ -864,11 +961,10 @@ export class PerChangeRules {
       this.overwrites.clear();
       for (const id of [...this.wrote.keys()]) if (!store.session(id)) this.wrote.delete(id);
       for (const session of store.sessions()) this.sync(session.id);
-      // Removals that failed (offline) go again (m3).
-      for (const id of [...this.leaveFailed]) {
-        if (!store.session(id)) this.leaveFailed.delete(id);
-        else void this.leave(id).catch(() => undefined);
-      }
+      // Removals that failed (offline) go again (m3), and our rules left in a session that is not in
+      // "per change" any more, also from before a reload (N4): `leave` re-checks the mode.
+      for (const id of [...this.leaveFailed]) if (!store.session(id)) this.leaveFailed.delete(id);
+      this.leaveLeftovers();
     }
     if (change.kinds.has('agents')) {
       this.agentsSeen = true;
@@ -886,6 +982,12 @@ export class PerChangeRules {
           this.wrote.delete(id);
           this.told.delete(id);
           this.leaveFailed.delete(id);
+          this.attempts.delete(id);
+          this.overwrites.delete(id);
+          this.contested.delete(id);
+          const timer = this.retryTimers.get(id);
+          if (timer !== undefined) clearTimeout(timer);
+          this.retryTimers.delete(id);
           continue;
         }
         // A new child (its own agent), an agent switch, the mode or the rules changed elsewhere.
@@ -932,14 +1034,23 @@ export class PerChangeRules {
   private startCheck(requestID: string, attempts: number): void {
     const check: Check = { state: 'checking', attempts };
     this.checks.set(requestID, check);
+    // The agents or the config changed while it ran: its catalog may be old, so it goes again (N2).
+    const generation = this.generation;
     void this.checkAgainstAgent(requestID).then(
       () => {
-        if (this.checks.get(requestID) === check) check.state = 'passed';
+        if (this.checks.get(requestID) !== check || this.disposed) return;
+        if (generation !== this.generation) this.startCheck(requestID, attempts);
+        else check.state = 'passed';
       },
       (error: unknown) => {
         if (this.checks.get(requestID) !== check || this.disposed) return;
+        if (generation !== this.generation) {
+          this.startCheck(requestID, attempts);
+          return;
+        }
         check.state = 'failed';
         check.attempts = attempts + 1;
+        check.stuck = error instanceof RulesError && error.stuck;
         this.deps.log.warn(`Checking held edit request ${requestID} failed: ${typeOf(error)}`);
         check.timer = setTimeout(() => {
           if (this.deps.store.permission(requestID) && this.checks.get(requestID) === check) {
@@ -950,16 +1061,40 @@ export class PerChangeRules {
     );
   }
 
-  /** The agent a request was asked under: that of its step if the store has it, else the session's. */
-  private agentOf(request: PermissionRequest, session: SessionRecord): string | undefined {
+  /**
+   * The agents a request may have been asked under, the first one the one that must be listed: that
+   * of its step if the store has its message. Else the session's, and also the agent our rules were
+   * last made for and the parent's (N6: a switch during a step keeps the old agent, P5; a new child
+   * runs under its parent's copied rules): a deny under any of them counts (over-restricts).
+   */
+  private async agentsOf(
+    request: PermissionRequest,
+    session: SessionRecord,
+  ): Promise<(string | undefined)[]> {
+    const { store } = this.deps;
     const messageID = request.source?.messageID;
-    const message =
+    const kept =
       messageID === undefined
         ? undefined
-        : this.deps.store
+        : store
             .messages(request.sessionID)
             .find((entry) => entry.kind === 'assistant' && entry.id === messageID);
-    return (message?.kind === 'assistant' ? message.agent : undefined) ?? session.agent;
+    let stepAgent = kept?.kind === 'assistant' ? kept.agent : undefined;
+    // Not kept (no open chat editor): its message is loaded once; a failure falls back.
+    if (stepAgent === undefined && messageID !== undefined) {
+      const raw = await this.deps
+        .client()
+        ?.message?.(request.sessionID, messageID)
+        .catch(() => undefined);
+      const loaded = raw === undefined ? undefined : parseMessage(raw);
+      stepAgent = loaded?.kind === 'assistant' ? loaded.agent : undefined;
+    }
+    if (stepAgent !== undefined) return [stepAgent];
+    const parent = session.parentID === undefined ? undefined : store.session(session.parentID);
+    const others = [markerOf(session.metadata)?.agent, parent?.agent].filter(
+      (agent): agent is string => agent !== undefined && agent !== session.agent,
+    );
+    return [session.agent, ...new Set(others)];
   }
 
   /**
@@ -975,17 +1110,29 @@ export class PerChangeRules {
     const session = store.session(request.sessionID);
     if (!session) return;
     const catalog = await this.catalog(session.directory ?? this.deps.rootFolder());
+    if (this.disposed) return;
     const now = store.session(request.sessionID) ?? session;
-    const agentRules = catalog.agents.get(this.agentOf(request, now) ?? catalog.defaultAgent);
-    if (agentRules === undefined) throw new RulesError('unset', 'The agent is not listed');
+    const [first, ...others] = await this.agentsOf(request, now);
+    if (this.disposed) return;
+    const firstRules = rulesOf(catalog, first);
+    if (firstRules === undefined) throw new RulesError('unset', 'The agent is not listed', true);
     const current = parseRules(now.permissions ?? []);
-    if (current === undefined) throw new RulesError('unset', 'The session rules are not readable');
-    const marker = markerOf(now.metadata);
-    const { own, found } = this.ownOf(request.sessionID, current, marker);
-    const strict = !found || marker?.changed === true;
-    const rules = effectiveRules(agentRules, strict ? strictOwn(own) : own);
-    if (!deniesEdit(rules, request.resources)) return;
-    if (!store.permission(request.id)) return;
+    if (current === undefined) {
+      throw new RulesError('unset', 'The session rules are not readable', true);
+    }
+    const { own } = this.ownOf(request.sessionID, current, markerOf(now.metadata));
+    // As the rules are made: the session's own edit rules that do not deny are left out (N1).
+    const strict = strictOwn(own);
+    const lists = [
+      firstRules,
+      ...others.map((agent) => (agent === undefined ? [] : (catalog.agents.get(agent) ?? []))),
+    ];
+    if (
+      !lists.some((agentRules) => deniesEdit(effectiveRules(agentRules, strict), request.resources))
+    ) {
+      return;
+    }
+    if (!store.permission(request.id) || this.disposed) return;
     const outcome = await this.deps.broker.rejectByRule(request.id, AGENT_DENIED);
     if (outcome === 'failed' || outcome === 'offline') {
       throw new RulesError('unset', 'The reject did not go');

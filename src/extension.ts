@@ -305,6 +305,7 @@ export function activate(context: vscode.ExtensionContext): void {
     // #358: the data-loss guard reads the held files again right before Accept sends `once`.
     guard: (request) => heldFiles.check(request),
     allowable: (request) => perChange.rules?.allowable(request) !== false,
+    checkFailing: (request) => perChange.rules?.checkFailing(request) === true,
   });
   // The diffs of held edits (#358): the diff box from the pending request, and Open diff against the
   // proposed content (`opencode-after:`), built from the stored request and the workspace file.

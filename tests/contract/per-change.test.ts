@@ -64,7 +64,16 @@ function windowOf(setup: Setup, beforePatch?: (sessionID: string) => Promise<voi
   const held = (request: PermissionRequest) => box.rules?.held(request) === true;
   const allowable = (request: PermissionRequest) => box.rules?.allowable(request) !== false;
   const actions = new ChatActionRunner({ store, client, log, t: format });
-  const broker = new PermissionBroker({ store, client, log, t: format, held, allowable });
+  const checkFailing = (request: PermissionRequest) => box.rules?.checkFailing(request) === true;
+  const broker = new PermissionBroker({
+    store,
+    client,
+    log,
+    t: format,
+    held,
+    allowable,
+    checkFailing,
+  });
   const writerClient = (): MetadataClient | undefined => {
     const current = client();
     if (!current || !beforePatch) return current;

@@ -51,8 +51,8 @@ export interface Marker {
   rules: Rule[];
   /**
    * Ours were once not found in the session's list (another client changed them, F6): the list may
-   * hold an altered old copy of ours, so its edit rules that do not deny are not copied while ours
-   * are in it (`strictOwn`, B1). Leaving cuts ours out and drops the marker, and with it the flag.
+   * hold an altered old copy of ours. The flag is never dropped (N1): leaving cuts ours out and
+   * keeps the marker without rules, so the session stays held and its requests checked.
    */
   changed?: true;
 }
@@ -87,7 +87,10 @@ export function parseRules(raw: unknown): Rule[] | undefined {
   return rules;
 }
 
-/** How OpenCode's wildcard is matched here: case-insensitively on Windows, as OpenCode does. */
+/**
+ * How a wildcard is matched: `ignoreCase` for the case-insensitive reading (the server's case rule
+ * is not known, m2).
+ */
 export interface MatchOptions {
   ignoreCase?: boolean;
 }
@@ -128,8 +131,7 @@ export function effectiveRules(agentRules: readonly Rule[], sessionRules: readon
  * and `deny` kept. Appended after `rules`, the last match is per resource `deny` where `rules`
  * deny and `ask` everywhere else. Rules of other actions are left alone (FR-PERM-05).
  */
-export function editRulesFor(rules: readonly Rule[], options: MatchOptions = {}): Rule[] {
-  void options;
+export function editRulesFor(rules: readonly Rule[]): Rule[] {
   const ours: Rule[] = [{ action: EDIT_ACTION, resource: '*', effect: 'ask' }];
   for (const rule of rules) {
     // The server's case rule is not known here (m2): an action that matches only without case
@@ -197,12 +199,7 @@ export function editEffect(
 }
 
 /** Whether `rules` deny an edit of any of `resources` (the race of a new child, F5). */
-export function deniesEdit(
-  rules: readonly Rule[],
-  resources: readonly string[],
-  options: MatchOptions = {},
-): boolean {
-  void options;
+export function deniesEdit(rules: readonly Rule[], resources: readonly string[]): boolean {
   // The server's case rule is not known (m2): a deny under either reading counts (the safe side).
   return resources.some(
     (resource) =>

@@ -247,6 +247,86 @@ describe('editRulesFor (SPEC-PERM-06 rule construction)', () => {
     }
   });
 });
+
+describe('strictOwn and atLeastAsStrict: properties (N12)', () => {
+  const actions = ['edit', '*', 'e*', 'E*', 'EDIT', 'edit *', 'write', 'shell'];
+  const patterns = ['*', 'a/*', 'A/*', 'a/b/*', 'b/*', '*.ts', 'c.txt', 'x *'];
+  const resources = ['a/b/c.ts', 'a/x.ts', 'A/1.ts', 'b/y.js', 'c.txt', 'd.ts', 'x', 'x y'];
+  const effects: Rule['effect'][] = ['allow', 'ask', 'deny'];
+  const rank = { allow: 0, ask: 1, deny: 2 } as const;
+
+  it('an agent deny and a deny of the session stay denies after ours, also with an old or altered block of ours in the session rules, for 2,000 random lists', () => {
+    for (let seed = 1; seed <= 2000; seed++) {
+      const next = random(seed);
+      const pick = <T>(list: readonly T[]): T => list[Math.floor(next() * list.length)] as T;
+      const list = (n: number) =>
+        Array.from({ length: n }, () => rule(pick(actions), pick(patterns), pick(effects)));
+      const agent = [ALLOW_ALL, ...list(Math.floor(next() * 5))];
+      // The session's own rules: some of its own, an old block of ours for another agent (one
+      // rule maybe altered), some more.
+      const old = editRulesFor([ALLOW_ALL, ...list(Math.floor(next() * 4))]);
+      if (old.length > 1 && next() < 0.5)
+        old[Math.floor(next() * old.length)] = rule('edit', pick(patterns), pick(effects));
+      const own = [...list(Math.floor(next() * 3)), ...old, ...list(Math.floor(next() * 3))];
+      const ours = editRulesFor(effectiveRules(agent, strictOwn(own)));
+      const real = [...agent, ...own, ...ours];
+      for (const ignoreCase of [false, true]) {
+        for (const resource of resources) {
+          const at = `seed ${String(seed)} ${resource} ignoreCase ${String(ignoreCase)}`;
+          const is = editEffect(real, resource, { ignoreCase });
+          if (editEffect(agent, resource, { ignoreCase }) === 'deny') expect(is, at).toBe('deny');
+          if (editEffect([...agent, ...strictOwn(own)], resource, { ignoreCase }) === 'deny') {
+            expect(is, at).toBe('deny');
+          }
+          // Nothing is allowed.
+          expect(['ask', 'deny'], at).toContain(is);
+        }
+      }
+    }
+  });
+
+  it('rules another window wrote that pass atLeastAsStrict decide at least as strictly as ours, for 2,000 random lists', () => {
+    for (let seed = 1; seed <= 2000; seed++) {
+      const next = random(seed);
+      const pick = <T>(list: readonly T[]): T => list[Math.floor(next() * list.length)] as T;
+      const list = (n: number) =>
+        Array.from({ length: n }, () => rule(pick(actions), pick(patterns), pick(effects)));
+      const ours = editRulesFor([ALLOW_ALL, ...list(Math.floor(next() * 6))]);
+      const asks = Array.from({ length: Math.floor(next() * 3) }, () =>
+        rule('edit', pick(patterns), 'ask'),
+      );
+      const denies = [
+        ...ours.filter((r) => r.effect === 'deny'),
+        ...Array.from({ length: Math.floor(next() * 3) }, () =>
+          rule('edit', pick(patterns), 'deny'),
+        ),
+      ].sort(() => next() - 0.5);
+      const theirs = [rule('edit', '*', 'ask'), ...asks, ...denies];
+      const at = `seed ${String(seed)}`;
+      expect(atLeastAsStrict(theirs, ours), at).toBe(true);
+      const base = [ALLOW_ALL, ...list(Math.floor(next() * 4))];
+      for (const ignoreCase of [false, true]) {
+        for (const resource of resources) {
+          const mine = editEffect([...base, ...ours], resource, { ignoreCase }) ?? 'allow';
+          const other = editEffect([...base, ...theirs], resource, { ignoreCase }) ?? 'allow';
+          expect(rank[other], `${at} ${resource} ${String(ignoreCase)}`).toBeGreaterThanOrEqual(
+            rank[mine],
+          );
+        }
+      }
+      // One deny of ours missing, or an allow, or an ask after a deny: not accepted.
+      if (denies.length > 0 && ours.some((r) => r.effect === 'deny')) {
+        const missing = ours.find((r) => r.effect === 'deny')!;
+        const without = theirs.filter((r) => JSON.stringify(r) !== JSON.stringify(missing));
+        expect(atLeastAsStrict(without, ours), at).toBe(false);
+      }
+      expect(atLeastAsStrict([...theirs, rule('edit', 'q', 'allow')], ours), at).toBe(false);
+      if (denies.length > 0) {
+        expect(atLeastAsStrict([...theirs, rule('edit', 'q', 'ask')], ours), at).toBe(false);
+      }
+    }
+  });
+});
 describe('effectiveRules', () => {
   it("puts the agent's rules first, then the session's own: no config rules are added (they are in the agent's entry, P3)", () => {
     const agent = [ALLOW_ALL, rule('edit', 'cfg/*', 'deny')];

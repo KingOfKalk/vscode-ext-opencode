@@ -27,7 +27,12 @@ import {
   PER_CHANGE,
   reviewOf,
 } from '../../src/permissions/modes';
-import { AGENT_DENIED, PerChangeRules, type RulesFailure } from '../../src/permissions/perChange';
+import {
+  AGENT_DENIED,
+  catalogAgrees,
+  PerChangeRules,
+  type RulesFailure,
+} from '../../src/permissions/perChange';
 import { ReviewModes } from '../../src/permissions/reviewModes';
 import { UnattendedResponder } from '../../src/permissions/unattended';
 import { SessionStore } from '../../src/store/store';
@@ -117,6 +122,8 @@ class FakeOpenCode {
     else deliver();
   }
 
+  /** Messages `GET /api/session/{id}/message/{messageID}` answers, by message ID. */
+  readonly messages = new Map<string, Json>();
   /** Extra fields of an agent entry (`mode`, `hidden`). */
   readonly entries = new Map<string, Json>();
 
@@ -215,6 +222,8 @@ describe('review mode "per change" (gate on)', () => {
           ? {
               agents: () => Promise.resolve(opencode.agentList()),
               config: () => Promise.resolve(structuredClone(opencode.config)),
+              message: (_sessionID: string, messageID: string) =>
+                Promise.resolve(opencode.messages.get(messageID)),
             }
           : undefined,
       writer,
@@ -239,6 +248,7 @@ describe('review mode "per change" (gate on)', () => {
       log,
       defaultMode: () => 'perTask',
       rules,
+      retryMs,
     });
   };
 
@@ -335,7 +345,8 @@ describe('review mode "per change" (gate on)', () => {
         });
         await flush();
       }
-      const again = editRulesFor([...BUILD, foreign, foreign, foreign]);
+      // Its `allow` is not copied (N1): `edit * ask` covers it.
+      const again = editRulesFor(BUILD);
       const list = [foreign, foreign, foreign, ...again];
       expect(opencode.sessions.get('ses_a')?.permissions).toEqual(list);
       expect(editEffect([...BUILD, ...list], 'x')).toBe('ask');
@@ -374,7 +385,7 @@ describe('review mode "per change" (gate on)', () => {
       expect(rejected).toEqual([{ requestID: 'req_1', message: AGENT_DENIED }]);
     });
 
-    it('F6: our rules changed by another client: ours go after them again without copying their non-deny edit rules, and leaving cuts out ours', async () => {
+    it('F6, N1: our rules changed by another client: ours go after them without copying its non-deny edit rules; leaving cuts ours out, keeps a marker without rules, says so, and the session stays held and checked', async () => {
       add('ses_a', { agent: 'build' });
       snapshot();
       start();
@@ -398,13 +409,73 @@ describe('review mode "per change" (gate on)', () => {
       });
       expect(editEffect([...BUILD, ...written], 'cfg/a')).toBe('deny');
       expect(editEffect([...BUILD, ...written], 'free')).toBe('ask');
-      // Leaving cuts out our last block (found) and gives back the other client's list.
+      // A switch to an agent that denies edits: the altered copy's `edit * ask` is not copied after
+      // the deny; the race check rejects.
+      opencode.sessions.get('ses_a')!.agent = 'reviewer';
+      store.applyEvent(ev('session.agent.selected', { sessionID: 'ses_a', agent: 'reviewer' }));
+      await flush();
+      const switched = opencode.sessions.get('ses_a')?.permissions as Rule[];
+      expect(switched).toEqual([
+        ...changed,
+        ...editRulesFor([...REVIEWER, rule('edit', 'cfg/*', 'deny')]),
+      ]);
+      expect(editEffect([...REVIEWER, ...switched], 'free')).toBe('deny');
+      ask('req_1', 'ses_a', ['free']);
+      await flush();
+      expect(rejected).toEqual([{ requestID: 'req_1', message: AGENT_DENIED }]);
+      // Leaving cuts out ours; altered copies of ours may stay, so a marker without rules stays
+      // with `changed` (N1), the user is told, and the session stays held and checked.
       expect(await modes.set('ses_a', 'perTask')).toEqual({ ok: true });
       await flush();
       expect(opencode.sessions.get('ses_a')?.permissions).toEqual(changed);
+      expect(opencode.sessions.get('ses_a')?.metadata?.[MARKER_KEY]).toEqual({
+        agent: 'reviewer',
+        rules: [],
+        changed: true,
+      });
+      expect(failures).toEqual([{ ids: ['ses_a'], reason: 'changed' }]);
+      ask('req_2', 'ses_a', ['free']);
+      await flush();
+      expect(rules.held(store.permission('req_2')!)).toBe(true);
+      expect(rejected.map((each) => each.requestID)).toEqual(['req_1', 'req_2']);
+      // In again: still nothing copied from the list; denied again under reviewer.
+      expect(await modes.set('ses_a', 'perChange')).toEqual({ ok: true });
+      const back = opencode.sessions.get('ses_a')?.permissions as Rule[];
+      expect(back).toEqual([
+        ...changed,
+        ...editRulesFor([...REVIEWER, rule('edit', 'cfg/*', 'deny')]),
+      ]);
+      expect(opencode.sessions.get('ses_a')?.metadata?.[MARKER_KEY]).toMatchObject({
+        changed: true,
+      });
     });
 
-    it('F6: a list changed while this window could not write: leaving leaves it and says so', async () => {
+    it('N1: a marker another client dropped: a new window copies nothing of the old block, and an agent that denies edits stays denied', async () => {
+      add('ses_a', { agent: 'build' });
+      snapshot();
+      start();
+      await modes.set('ses_a', 'perChange');
+      const old = opencode.sessions.get('ses_a')?.permissions as Rule[];
+      // Another client writes the metadata without our key; then a new window (no memory).
+      await opencode.updateSession('ses_a', {
+        metadata: { ...PER_CHANGE_MODE } as unknown as NonNullable<UpdateSessionBody['metadata']>,
+      });
+      rules.dispose();
+      modes.dispose();
+      opencode.sessions.get('ses_a')!.agent = 'reviewer';
+      store.applyEvent(ev('session.agent.selected', { sessionID: 'ses_a', agent: 'reviewer' }));
+      start();
+      await flush();
+      const list = opencode.sessions.get('ses_a')?.permissions as Rule[];
+      // The old block counts as the session's own: only its deny is copied (N1).
+      expect(list).toEqual([...old, ...editRulesFor([...REVIEWER, rule('edit', 'cfg/*', 'deny')])]);
+      expect(editEffect([...REVIEWER, ...list], 'free')).toBe('deny');
+      ask('req_1', 'ses_a', ['free']);
+      await flush();
+      expect(rejected).toEqual([{ requestID: 'req_1', message: AGENT_DENIED }]);
+    });
+
+    it('F6: a list changed while this window could not write: leaving leaves it, marks it `changed` and says so; it stays held', async () => {
       add('ses_a', { agent: 'build' });
       snapshot();
       start();
@@ -418,9 +489,15 @@ describe('review mode "per change" (gate on)', () => {
       failures.length = 0;
       expect(await modes.set('ses_a', 'perTask')).toEqual({ ok: true });
       await flush();
-      expect(kinds(opencode)).toEqual(['mode ses_a']);
+      // The mode, then the marker with `changed` (no rules written).
+      expect(kinds(opencode)).toEqual(['mode ses_a', 'mode ses_a']);
       expect(opencode.sessions.get('ses_a')?.permissions).toEqual(changed);
+      expect(opencode.sessions.get('ses_a')?.metadata?.[MARKER_KEY]).toMatchObject({
+        changed: true,
+      });
       expect(failures).toEqual([{ ids: ['ses_a'], reason: 'changed' }]);
+      ask('req_1', 'ses_a', ['free']);
+      expect(rules.held(store.permission('req_1')!)).toBe(true);
     });
 
     it('a failed rule write (offline, 4xx) leaves the mode as it was and says so', async () => {
@@ -950,6 +1027,158 @@ describe('review mode "per change" (gate on)', () => {
     });
   });
 
+  describe('round 2: catalog trust, leftovers, children, the step agent, checks that cannot pass (N2–N8)', () => {
+    /** Makes every PATCH with rules fail while `on` is true (the mode PATCHes still go). */
+    const failRuleWrites = () => {
+      const state = { on: true };
+      const original = opencode.updateSession.bind(opencode);
+      opencode.updateSession = (sessionID: string, body: UpdateSessionBody) =>
+        state.on && body.permissions !== undefined
+          ? Promise.reject(new OpenCodeError(500, 'InvalidRequestError', 'no', {}))
+          : original(sessionID, body);
+      return state;
+    };
+
+    it('N2: catalogAgrees needs the rules a document gives an agent in its entry', () => {
+      const doc = (permissions: Rule[]): Json => ({
+        type: 'document',
+        info: { agents: { build: { permissions } } },
+      });
+      const secret = rule('edit', 'secret/*', 'deny');
+      expect(catalogAgrees([{ id: 'build', permissions: BUILD }], [doc([secret])])).toBe(false);
+      expect(
+        catalogAgrees([{ id: 'build', permissions: [...BUILD, secret] }], [doc([secret])]),
+      ).toBe(true);
+      expect(catalogAgrees([{ id: 'build', permissions: BUILD }], [doc([])])).toBe(true);
+    });
+
+    it('N2: a deny check in flight when agent.updated comes goes again on the new catalog', async () => {
+      add('ses_a', { agent: 'build' });
+      snapshot();
+      start();
+      await modes.set('ses_a', 'perChange');
+      store.applyEvent(ev('config.updated', {}));
+      // The check reads the old list; the catalog loads while it runs.
+      ask('req_1', 'ses_a', ['src/a.ts']);
+      opencode.agents.set('build', [...BUILD, rule('edit', 'src/*', 'deny')]);
+      store.applyEvent(ev('agent.updated', {}));
+      await flush(10);
+      expect(rejected).toEqual([{ requestID: 'req_1', message: AGENT_DENIED }]);
+    });
+
+    it('N4: our rules left in a session not in "per change" (a removal before a reload failed) are removed by a new window', async () => {
+      add('ses_a', { agent: 'build' });
+      snapshot();
+      start();
+      await modes.set('ses_a', 'perChange');
+      const failing = failRuleWrites();
+      await modes.set('ses_a', 'perTask');
+      await flush();
+      failing.on = false;
+      // A reload: a new window, nothing in memory.
+      rules.dispose();
+      modes.dispose();
+      failures.length = 0;
+      start();
+      await flush();
+      expect(opencode.sessions.get('ses_a')?.permissions).toEqual([]);
+      expect(opencode.sessions.get('ses_a')?.metadata?.[MARKER_KEY]).toBeUndefined();
+      expect(failures).toEqual([]);
+    });
+
+    it('N4: a marker without rules (`changed`) is reported once by a new window; the session stays held', async () => {
+      add('ses_a', {
+        agent: 'build',
+        metadata: { [MARKER_KEY]: { agent: 'build', rules: [], changed: true } },
+      });
+      snapshot();
+      start();
+      await flush();
+      expect(failures).toEqual([{ ids: ['ses_a'], reason: 'changed' }]);
+      expect(kinds(opencode)).toEqual([]);
+      ask('req_1', 'ses_a', ['a.ts']);
+      expect(rules.held(store.permission('req_1')!)).toBe(true);
+    });
+
+    it('N5: a new child whose rules cannot be written gets no mode, stays held, and gets rules then mode once they can be', async () => {
+      add('ses_p', { agent: 'build' });
+      snapshot();
+      start(5);
+      await modes.set('ses_p', 'perChange');
+      opencode.patches.length = 0;
+      opencode.failing.add('ses_c');
+      opencode.sessions.set('ses_c', { agent: 'reviewer', parentID: 'ses_p' });
+      store.applyEvent(
+        ev('session.created', {
+          sessionID: 'ses_c',
+          location: { directory: '/work' },
+          agent: 'reviewer',
+          parentID: 'ses_p',
+        }),
+      );
+      ask('req_1', 'ses_c', ['a.ts']);
+      await new Promise((resolve) => setTimeout(resolve, 40));
+      await flush();
+      expect(rules.held(store.permission('req_1')!)).toBe(true);
+      expect(modes.perChange('ses_c')).toBe(true);
+      expect(opencode.sessions.get('ses_c')?.metadata).toBeUndefined();
+      opencode.failing.delete('ses_c');
+      await new Promise((resolve) => setTimeout(resolve, 200));
+      await flush();
+      expect(kinds(opencode).filter((k) => k.endsWith('ses_c'))).toEqual([
+        'rules ses_c',
+        'mode ses_c',
+      ]);
+    });
+
+    it('N5: a failed rule write keeps being tried after the first five tries', async () => {
+      add('ses_a', { agent: 'build', metadata: PER_CHANGE_MODE });
+      opencode.failing.add('ses_a');
+      snapshot();
+      start(1);
+      await new Promise((resolve) => setTimeout(resolve, 100));
+      const tries = opencode.calls.filter((call) => call === 'PATCH ses_a').length;
+      expect(tries).toBeGreaterThan(6);
+      opencode.failing.delete('ses_a');
+      await new Promise((resolve) => setTimeout(resolve, 300));
+      await flush();
+      expect(opencode.sessions.get('ses_a')?.permissions).toEqual(editRulesFor(BUILD));
+      expect(failures).toEqual([{ ids: ['ses_a'], reason: 'unset' }]);
+    });
+
+    it('N6: the step agent comes from its message, loaded when the store does not keep it; without it the strictest of the session, our rules and the parent counts', async () => {
+      add('ses_p', { agent: 'reviewer' });
+      add('ses_c', { agent: 'general', parentID: 'ses_p' });
+      snapshot();
+      start();
+      await modes.set('ses_p', 'perChange');
+      // Loaded: the step ran under `general`, which allows the edit.
+      opencode.messages.set('msg_ok', { id: 'msg_ok', type: 'assistant', agent: 'general' });
+      ask('req_ok', 'ses_c', ['src/a.ts'], 'edit', 'msg_ok');
+      // Not loadable: the parent's `reviewer` denies it.
+      ask('req_unknown', 'ses_c', ['src/a.ts'], 'edit', 'msg_gone');
+      // Loaded: the step ran under `reviewer` although the session now runs `general` (P5).
+      opencode.messages.set('msg_old', { id: 'msg_old', type: 'assistant', agent: 'reviewer' });
+      ask('req_old', 'ses_c', ['src/a.ts'], 'edit', 'msg_old');
+      await flush(10);
+      expect(rejected.map((each) => each.requestID).sort()).toEqual(['req_old', 'req_unknown']);
+      expect(rules.allowable(store.permission('req_ok')!)).toBe(true);
+    });
+
+    it('N8: a check that cannot pass (the agent is not listed) says so: only Reject', async () => {
+      add('ses_a', { agent: 'build' });
+      snapshot();
+      start();
+      await modes.set('ses_a', 'perChange');
+      opencode.agents.delete('build');
+      store.applyEvent(ev('agent.updated', {}));
+      ask('req_1', 'ses_a', ['src/a.ts']);
+      await flush(10);
+      expect(rules.allowable(store.permission('req_1')!)).toBe(false);
+      expect(rules.checkFailing(store.permission('req_1')!)).toBe(true);
+    });
+  });
+
   describe('held requests (F16, SPEC-PERM-04 AC-3, SPEC-CHG-11)', () => {
     it('an edit request of a session in "per change" is held from its arrival and stays held after a switch away; other actions are not', async () => {
       add('ses_a', { agent: 'build' });
@@ -996,7 +1225,7 @@ describe('review mode "per change" (gate on)', () => {
     snapshot();
     start();
     const recorded: string[] = [];
-    rules.onDidRecord((write) => recorded.push(write.callID));
+    rules.onDidObserveWriteWithoutReview((write) => recorded.push(write.callID));
     store.applyEvent(ev('session.execution.started', { sessionID: 'ses_a' }));
     store.applyEvent(
       ev('session.step.started', {
@@ -1040,7 +1269,7 @@ describe('review mode "per change" (gate on)', () => {
     call('call_read', 'read', { path: 'c.txt' });
     await flush();
     expect(recorded).toEqual(['call_saved', 'call_patch']);
-    const written = rules.writtenWithoutReview('ses_a');
+    const written = rules.observedWritesWithoutReview('ses_a');
     expect(written.map((write) => write.paths.length)).toEqual([1, 1000]);
     expect(lines.join('\n')).not.toMatch(/b\.txt|p999/);
   });
