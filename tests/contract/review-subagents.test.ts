@@ -7,7 +7,8 @@
 import { existsSync, writeFileSync } from 'node:fs';
 import { join } from 'node:path';
 import { afterEach, beforeAll, describe, expect, it } from 'vitest';
-import { cleanUp } from './harness';
+import { reviewOf } from '../../src/review/states';
+import { cleanUp, eventually } from './harness';
 import { both, afterTool, containing, fromUser } from './mock-llm';
 import {
   ask,
@@ -95,7 +96,18 @@ describe.each(TARGETS)(
     }
 
     it('P8 (AC-1): one row per file names the main session and the subagent; each has its own diff of it, the root’s from the file before the task, the subagent’s from the root’s write; Open all and Open diff take the root’s set first', async () => {
-      const { stack, root, child, task } = await foreground();
+      const { setup, stack, root, child, task } = await foreground();
+      // #343 (review 1 of #342): the size bound of a record's source list assumes OpenCode's IDs of
+      // 30 characters; a real record's source, as stored, is at most about 140 characters.
+      const stored = await eventually('the task record names the subagent', () =>
+        reviewOf(setup.store.session(root)?.metadata).tasks[task.task.from]?.subagents?.find(
+          (one) => one.session === child,
+        ),
+      );
+      for (const one of [stored.session, stored.from, stored.to ?? stored.from]) {
+        expect(one).toHaveLength(30);
+      }
+      expect(JSON.stringify(stored).length).toBeLessThanOrEqual(140);
       expect(whoChanged(task.view, { [child]: 'child' })).toEqual({
         'a.ts': ['main', 'child'],
         'b.ts': ['main', 'child'],

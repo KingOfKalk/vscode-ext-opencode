@@ -38,6 +38,7 @@ import {
   type ToolCall,
 } from './mock-llm';
 import { TARGETS } from './versions';
+import { MAX_SSE_BYTES, SseLimitError, SseParser } from '../../src/api/sse';
 
 beforeAll(() => {
   try {
@@ -1892,6 +1893,69 @@ describe.each(TARGETS)('OpenCode $version', ({ binary }) => {
       );
     },
   );
+
+  // #343: the largest write OpenCode takes. It sets no limit of its own: 64 MiB, twice what the
+  // extension's event stream takes in one message (`MAX_SSE_BYTES`), is 204 and comes back whole
+  // (by hand also 140 MB and 300 MB). The event carries the whole object too, so the extension's
+  // parser ends the stream on it (`SseLimitError`): that, not OpenCode, bounds the metadata, and
+  // the budget of the task records (`MAX_TASKS_CHARS`, an eighth of it) is set from it.
+  it(`P12 (#343, SPEC-CHG-06): PATCH with metadata of ${String(2 * MAX_SSE_BYTES)} characters is 204 and GET carries it whole; its event comes whole and is past what the extension's event stream takes`, async () => {
+    const { sandbox } = await prepare();
+    const instance = await startOpencode({ binary, sandbox });
+    const id = (await createSession(instance, sandbox.work)).id as string;
+    const metadata = {
+      other: { kept: true },
+      vscodeExt: { review: 'r'.repeat(2 * MAX_SSE_BYTES) },
+    };
+    // The raw stream, through the extension's parser and one without a limit (the harness's
+    // reader is not made for a message of this size).
+    const controller = new AbortController();
+    const authorization = `Basic ${Buffer.from(`opencode:${instance.password}`).toString('base64')}`;
+    const response = await fetch(`${instance.url}/api/event`, {
+      headers: { authorization, accept: 'text/event-stream' },
+      signal: controller.signal,
+    });
+    const body = response.body;
+    if (!response.ok || !body) throw new Error(`GET /api/event: HTTP ${String(response.status)}`);
+    const reader = body.getReader();
+    const decoder = new TextDecoder();
+    const extension = new SseParser();
+    const whole = new SseParser(Number.MAX_SAFE_INTEGER);
+    let refused: unknown;
+    const updated = (async () => {
+      for (;;) {
+        const { done, value } = await reader.read();
+        if (done) throw new Error('the event stream ended');
+        const text = decoder.decode(value, { stream: true });
+        if (refused === undefined) {
+          try {
+            extension.push(text);
+          } catch (error) {
+            refused = error;
+          }
+        }
+        for (const message of whole.push(text)) {
+          // Small events (the session's creation, heartbeats) are not it.
+          if (message.data.length < MAX_SSE_BYTES) continue;
+          const type = (JSON.parse(message.data) as { type?: unknown }).type;
+          if (type === 'session.metadata.updated') return message.data;
+        }
+      }
+    })();
+    void updated.catch(() => undefined);
+    try {
+      expect((await instance.api('PATCH', `/api/session/${id}`, { metadata })).status).toBe(204);
+      const data = await updated;
+      expect(data.length).toBeGreaterThan(MAX_SSE_BYTES);
+      expect(refused).toBeInstanceOf(SseLimitError);
+      const event = JSON.parse(data) as { data: { sessionID: string; metadata: unknown } };
+      expect(event.data.sessionID).toBe(id);
+      expect(event.data.metadata).toEqual(metadata);
+    } finally {
+      controller.abort();
+    }
+    expect((await instance.api('GET', `/api/session/${id}`)).body.data.metadata).toEqual(metadata);
+  }, 120_000);
 });
 
 /** The last user message of a model request as text. */

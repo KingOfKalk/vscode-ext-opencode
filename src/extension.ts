@@ -456,6 +456,8 @@ export function activate(context: vscode.ExtensionContext): void {
     sessions.follow(chats),
     { dispose: () => actions.dispose() },
     { dispose: () => review.dispose() },
+    // #343: ends the retries of failed writes of task records.
+    { dispose: () => reviewStates.dispose() },
     { dispose: () => openEditors.dispose() },
     editorsHost,
     { dispose: () => pickerCommands.dispose() },

@@ -53,6 +53,11 @@
 //   clears them. They count as `moreSubagents` and `moreFiles` do, but apart from them: windows
 //   that see the same task end join each pair with the larger value, and one window's take-over
 //   must not hide behind another window's larger count of its own descendants.
+//   Size (#343): the `tasks` key stays within `MAX_TASKS_CHARS` characters of JSON. Past it, the
+//   oldest records' lists are folded (`foldTasks`): first their `again` lists become `true`, then
+//   their sources become counts (`moreSubagents`, `moreFiles`). Over-mark, never under-mark: no
+//   count and no record goes. A write of task records that fails is kept and tried again
+//   (`ReviewStates`); it is never treated as written.
 // - Task-level states (#293): `ranges: {[from + \u0001 + to]: {at, files}}`, the shape of a turn, for a
 //   write on a task's row (Accept, Discard, Accept all): its paths, in the same write as the
 //   states of the turns that list them. A task-level state decides the task's row for the whole
@@ -65,8 +70,10 @@
 //   time. The states of one burst (Accept all of 1,000 files) are one write. Two windows or clients
 //   that write at once: the last write wins (OpenCode has no compare-and-set).
 // No VS Code API here: the unit tests drive it with a fake writer.
+import { OpenCodeError } from '../api/errors';
 import { isRecord, type Json, num } from '../api/json';
-import type { MetadataWriter } from '../permissions/modes';
+import { MAX_SSE_BYTES } from '../api/sse';
+import { type MetadataWriter, NotConnectedError } from '../permissions/modes';
 import { RANGE_SEPARATOR } from '../chat/protocol';
 
 /** The metadata key of the review states. */
@@ -106,6 +113,18 @@ export const MAX_TASK_SUBAGENTS = 50;
  * IDs): at most about 7 KB per record, 700 KB for `MAX_REVIEW_TASKS` records.
  */
 export const MAX_DROPPED_SOURCES = 2 * MAX_TASK_SUBAGENTS;
+
+/**
+ * The `tasks` key of the review object has at most this many characters of JSON (#343): 4 MiB, an
+ * eighth of the largest event the extension's stream takes (`MAX_SSE_BYTES`, 32 MiB). OpenCode
+ * itself takes metadata of any size probed (P12: 64 MiB is 204 in 2.4.1–2.4.3) and sends the whole
+ * object in `session.metadata.updated`, so that event, not OpenCode, is the limit: past 32 MiB the
+ * stream ends and every window reconnects. The rest is the margin for the other keys of the same
+ * metadata (the states of 2,000 turn entries and 2,000 range entries, up to 4,096 characters of
+ * path each, about 16.5 MB at worst; modes, grants, other clients). Without the fold, 100 records
+ * with 50 sources and full `again` lists were about 11.5 MB (review 1 of #342, N4).
+ */
+export const MAX_TASKS_CHARS = MAX_SSE_BYTES / 8;
 
 /** How many sources a task record names: more of a `dropped` one (#337, N6). */
 const sourceCap = (dropped: boolean): number =>
@@ -225,6 +244,11 @@ export interface StoredTask {
  * count (or it is `done`), else it is written with what the merge kept. `baseCounts`: the counts
  * of the record it was made from (never stored): a count another window changed since is kept as
  * it is now, not set to the value the write names (#339, review 1 of #344, N2; over-mark).
+ * `baseTo`: of a write that names a new `to` (a commit that cuts the task), the `to` of the record
+ * it was made from (never stored): its `base` and `baseCounts` merge with that record as with one
+ * of the same `to` (#343, review 2 of #344). `priors`: the lists of earlier writes of the same burst
+ * that each replaced the list (never stored), applied in order before this one's, as if each had
+ * been written and read back (#343, review 1 of #344).
  */
 export type TaskPatch =
   | (Omit<StoredTask, 'rest' | 'otherAgain' | 'otherSubagents'> & {
@@ -232,6 +256,8 @@ export type TaskPatch =
       taskEnd?: true;
       base?: readonly StoredSource[];
       orGone?: true;
+      baseTo?: string;
+      priors?: readonly { base?: readonly StoredSource[]; list: readonly StoredSource[] }[];
       baseCounts?: {
         moreSubagents?: number;
         moreFiles?: number;
@@ -670,6 +696,15 @@ function combinePatches(earlier: Patch, later: Patch): Patch {
   // #322: a task whose root turns a commit took back stays so.
   if (earlier.dropped === true) out.dropped = true;
   // #303: the subagent sources of a task end stay with a later write of the same burst.
+  // #343 (review 1 of #344): two writes that each replace the list, the later one made from the
+  // record's list (`base`): the earlier one goes first (`priors`), as if it had been written and
+  // read back, so its change stays where the later one changed nothing of that source.
+  const bothReplace =
+    subagents !== undefined &&
+    mergeAgain !== true &&
+    base !== undefined &&
+    earlier.subagents !== undefined &&
+    earlier.mergeAgain !== true;
   const sources =
     subagents === undefined
       ? earlier.subagents
@@ -677,6 +712,15 @@ function combinePatches(earlier: Patch, later: Patch): Patch {
         ? joinSources(earlier.subagents, subagents, sourceCap(out.dropped === true))
         : subagents;
   if (sources !== undefined) out.subagents = sources;
+  if (bothReplace && earlier.subagents !== undefined) {
+    out.priors = [
+      ...(earlier.priors ?? []),
+      { ...(earlier.base === undefined ? {} : { base: earlier.base }), list: earlier.subagents },
+      ...(later.priors ?? []),
+    ];
+  } else if ((subagents === undefined || mergeAgain === true) && earlier.priors !== undefined) {
+    out.priors = earlier.priors;
+  }
   // #339 (P1): the record's list that the list to write was made from.
   const from = subagents !== undefined && mergeAgain !== true ? base : earlier.base;
   if (from !== undefined) out.base = from;
@@ -801,6 +845,82 @@ const taskJson = (task: StoredTask): Json => {
   return json;
 };
 
+/** The characters of one entry of the `tasks` object as JSON: its key, the colon, its value. */
+const entryChars = (from: string, json: unknown): number =>
+  JSON.stringify(from).length + 1 + JSON.stringify(json).length;
+
+/** A count of a task record plus `n`, at most `Number.MAX_SAFE_INTEGER`. */
+const plusCount = (value: number | undefined, n: number): number =>
+  Math.min(Number.MAX_SAFE_INTEGER, (value ?? 0) + n);
+
+/**
+ * Keeps the task records `tasks` (with the records this version cannot read, `other`) within
+ * `budget` characters of JSON as `withStates` writes them (#343). Past it, the oldest records (by
+ * `at`, then `from`) are folded one at a time until the key fits:
+ * 1. their `again` lists, their own and their sources', become `true` (every listed path of the
+ *    task, or of that source, counts as changed again); a raw `again` this version reads as `true`
+ *    becomes `true`;
+ * 2. then, oldest first again, their sources become counts: each listed source (also each entry
+ *    of a raw list) one subagent and one file more in `moreSubagents` and `moreFiles`, so the task
+ *    stays open until Accept all, as for the descendants past `MAX_TASK_SUBAGENTS`.
+ * Over-mark, never under-mark: no count and no record goes, and a version that reads none of it
+ * (v0.5.0 reads `again: true` and keeps the counts as unknown keys) marks more, never less. What
+ * this version cannot fold (a record it cannot read, a later version's keys) stays as it came, so
+ * the key can stay above the budget. Changes `tasks`; returns how many records it changed.
+ */
+export function foldTasks(
+  tasks: Map<string, StoredTask>,
+  other: Json | undefined,
+  budget = MAX_TASKS_CHARS,
+): number {
+  const sizes = new Map<string, number>();
+  for (const [from, json] of Object.entries(other ?? {})) {
+    if (!tasks.has(from)) sizes.set(from, entryChars(from, json));
+  }
+  for (const [from, task] of tasks) sizes.set(from, entryChars(from, taskJson(task)));
+  let total = 2 + Math.max(0, sizes.size - 1);
+  for (const size of sizes.values()) total += size;
+  if (total <= budget) return 0;
+  const order = [...tasks].sort(([a, x], [b, y]) => x.at - y.at || (a < b ? -1 : 1));
+  const changed = new Set<string>();
+  const resize = (from: string, task: StoredTask) => {
+    const size = entryChars(from, taskJson(task));
+    total += size - (sizes.get(from) ?? 0);
+    sizes.set(from, size);
+    changed.add(from);
+  };
+  for (const [from, task] of order) {
+    if (total <= budget) break;
+    const lists =
+      Array.isArray(task.again) ||
+      task.otherAgain !== undefined ||
+      (task.subagents ?? []).some((source) => Array.isArray(source.again));
+    if (!lists) continue;
+    if (task.again !== undefined) task.again = true;
+    delete task.otherAgain;
+    if (task.subagents !== undefined) {
+      task.subagents = task.subagents.map((source) =>
+        Array.isArray(source.again) ? { ...source, again: true } : source,
+      );
+    }
+    resize(from, task);
+  }
+  for (const [from, task] of order) {
+    if (total <= budget) break;
+    const listed = taskJson(task).subagents;
+    if (listed === undefined) continue;
+    const count = Array.isArray(listed) ? listed.length : 1;
+    delete task.subagents;
+    delete task.otherSubagents;
+    if (count > 0) {
+      task.moreSubagents = plusCount(task.moreSubagents, count);
+      task.moreFiles = plusCount(task.moreFiles, count);
+    }
+    resize(from, task);
+  }
+  return changed.size;
+}
+
 /**
  * The task records with `patches` (#235): each record replaced (its unknown keys kept) or removed
  * (null), then at most `MAX_REVIEW_TASKS`, the oldest by `at` (then ID) first, never one of
@@ -822,9 +942,12 @@ function patchedTasks(
       }
       continue;
     }
+    const sameTask = was !== undefined && was.to === patch.to;
+    // #343 (review 1 of #344): a removal removes only the record of its own task (the same `from`
+    // and `to`); a record of the same start with another end stays as it is.
+    if (patch.orGone === true && !sameTask) continue;
     const task: StoredTask = { at: patch.at };
     if (patch.to !== undefined) task.to = patch.to;
-    const sameTask = was !== undefined && was.to === patch.to;
     // The same task recorded again (another window) stays done (review 1, M1). But a task end
     // (`taskEnd`) that found nothing to review is no `done` over counts another window's task end
     // wrote, and a `done` written first is none once a task end of the same task counts something
@@ -874,8 +997,21 @@ function patchedTasks(
       // #339 (P1): a list made from an earlier copy of the record takes in what changed there since.
       const sources = merge
         ? joinSources(was.subagents, patch.subagents, cap)
-        : sameTask && patch.base !== undefined
-          ? mergeSources(patch.base, patch.subagents, was.subagents, cap, cut)
+        : (sameTask || (patch.baseTo !== undefined && was?.to === patch.baseTo)) &&
+            patch.base !== undefined
+          ? mergeSources(
+              patch.base,
+              patch.subagents,
+              (patch.priors ?? []).reduce<readonly StoredSource[] | undefined>(
+                (stored, prior) =>
+                  prior.base === undefined
+                    ? prior.list
+                    : mergeSources(prior.base, prior.list, stored, cap, cut),
+                was?.subagents,
+              ),
+              cap,
+              cut,
+            )
           : joinSources(patch.subagents, undefined, cap);
       if (sources !== undefined) task.subagents = sources;
       // A task end keeps a raw list of a later version (review 1 of #303, N5); `taskJson` adds to
@@ -897,16 +1033,19 @@ function patchedTasks(
     // Review 1 of #303, M2: a write that names a count sets it (a task end joins, 0 removes it); one
     // that names none keeps the record's.
     // #339 (review 1 of #344, N2): a count another window changed since the copy the write was made
-    // from (`baseCounts`) stays as it is now.
+    // from (`baseCounts`) stays as it is now, or the write's if that is larger (#343, review 2 of
+    // #344: two windows' commits, the larger count, never their sum). A commit that cuts the task
+    // (`baseTo`, its old `to`) merges with that record's counts as with its own.
+    const counts = sameTask || (patch.baseTo !== undefined && was?.to === patch.baseTo);
     for (const key of COUNTS) {
       const named = patch[key];
-      const kept = sameTask ? was[key] : undefined;
+      const kept = counts ? was?.[key] : undefined;
       const moved =
-        patch.baseCounts !== undefined && sameTask && (kept ?? 0) !== (patch.baseCounts[key] ?? 0);
+        patch.baseCounts !== undefined && counts && (kept ?? 0) !== (patch.baseCounts[key] ?? 0);
       const value =
-        named === undefined || moved
+        named === undefined
           ? kept
-          : patch.mergeAgain === true
+          : moved || patch.mergeAgain === true
             ? Math.max(named, kept ?? 0)
             : named;
       if (value !== undefined && value > 0) task[key] = value;
@@ -987,7 +1126,6 @@ export function withStates(
   const changedTurns = applyStates(turns, ofTurns);
   const changedRanges = applyStates(ranges, ofRanges);
   const changed = records !== undefined || changedTurns || changedRanges;
-  if (!changed) return undefined;
   const trimmed = trim(turns, review.acceptedBefore, new Set(ofTurns.keys()));
   const next: Json = {
     ...review.rest,
@@ -1004,6 +1142,9 @@ export function withStates(
     };
   }
   const kept = records ?? new Map(Object.entries(review.tasks));
+  // #343: within the budget; a fold of records already there is a change too.
+  const folded = foldTasks(kept, review.otherTasks);
+  if (!changed && folded === 0) return undefined;
   if (kept.size > 0 || review.otherTasks !== undefined) {
     next.tasks = {
       ...review.otherTasks,
@@ -1138,17 +1279,46 @@ function trim(
 interface PendingWrite {
   turns: Map<string, TurnStates>;
   tasks: Map<string, TaskPatch>;
+  /** The callers of `setTasks` whose records this write carries (#343). */
+  waiters: { resolve: () => void; reject: (error: unknown) => void }[];
 }
+
+/**
+ * The waits before a failed write of task records is tried again (#343), by try; past the last
+ * one, the last one each time.
+ */
+export const TASK_RETRY_MS: readonly number[] = [1_000, 2_000, 5_000, 10_000, 30_000];
+
+/**
+ * A write of task records that failed this many times in a row (not counting those while not
+ * connected, which cost no request) is given up (#343): its callers hear of the failure.
+ */
+export const MAX_TASK_TRIES = 10;
+
+/** OpenCode no longer has the session: its records went with it, nothing to try again. */
+const sessionGone = (error: unknown): boolean =>
+  error instanceof OpenCodeError && error.status === 404;
 
 /**
  * Writes review states, one write per session and burst: the states and task records set while a
  * write of the session waits for its turn in the `MetadataWriter` go with it. `finish` (the task
  * summary, #235) may add to the metadata of a write that changes something: the `done` of a task
  * whose last file the write resolves goes with it.
+ *
+ * A write that fails (#343): its turn states are not kept (their callers hear of it), but its task
+ * records are: they go back in front of what was set since and are written again after
+ * `TASK_RETRY_MS`, also while not connected (each try then fails at once, without a request), until
+ * the write goes through, OpenCode no longer has the session (404), `MAX_TASK_TRIES` tries in a row
+ * failed otherwise, or `dispose`. Only then does a caller of `setTasks` hear of the failure; never
+ * is a record that was not written treated as written.
  */
 export class ReviewStates {
   private readonly pending = new Map<string, PendingWrite>();
   private readonly queued = new Map<string, Promise<void>>();
+  /** The retries scheduled, and the failed tries in a row, by session (#343). */
+  private readonly retries = new Map<string, ReturnType<typeof setTimeout>>();
+  private readonly failures = new Map<string, number>();
+  private disposed = false;
   /** Called with the metadata a write is about to send; returns it with more, or undefined. */
   finish: ((sessionID: string, metadata: Json) => Json | undefined) | undefined;
 
@@ -1173,21 +1343,37 @@ export class ReviewStates {
     return this.write(sessionID);
   }
 
-  /** Writes task records (#235): each replaced, or removed (null). Resolves as `set`. */
+  /**
+   * Writes task records (#235): each replaced, or removed (null). Resolves once a write carried
+   * them; a failed write is tried again (#343), and this rejects only once it is given up.
+   */
   setTasks(sessionID: string, tasks: ReadonlyMap<string, TaskPatch>): Promise<void> {
+    if (this.disposed) return Promise.reject(new Error('The review states are disposed'));
     const session = this.pendingOf(sessionID);
-    for (const [from, patch] of tasks) {
-      // Two patches of one task in one burst join (#295, M1), as they would one after the other.
-      const earlier = session.tasks.get(from);
-      session.tasks.set(from, earlier && patch !== null ? combinePatches(earlier, patch) : patch);
+    joinTasks(session.tasks, tasks);
+    const done = new Promise<void>((resolve, reject) => {
+      session.waiters.push({ resolve, reject });
+    });
+    void this.write(sessionID).catch(() => undefined);
+    return done;
+  }
+
+  /** Ends the retries (#343): the callers of `setTasks` still waiting hear of the failure. */
+  dispose(): void {
+    this.disposed = true;
+    for (const timer of this.retries.values()) clearTimeout(timer);
+    this.retries.clear();
+    const error = new Error('The review states are disposed');
+    for (const session of this.pending.values()) {
+      for (const waiter of session.waiters) waiter.reject(error);
+      session.waiters = [];
     }
-    return this.write(sessionID);
   }
 
   private pendingOf(sessionID: string): PendingWrite {
     let session = this.pending.get(sessionID);
     if (!session) {
-      session = { turns: new Map(), tasks: new Map() };
+      session = { turns: new Map(), tasks: new Map(), waiters: [] };
       this.pending.set(sessionID, session);
     }
     return session;
@@ -1196,10 +1382,14 @@ export class ReviewStates {
   private write(sessionID: string): Promise<void> {
     const queued = this.queued.get(sessionID);
     if (queued) return queued;
+    // This write takes what a scheduled retry would have taken.
+    clearTimeout(this.retries.get(sessionID));
+    this.retries.delete(sessionID);
+    let taken: PendingWrite | undefined;
     const write = this.writer.update(sessionID, (metadata) => {
       // From here on, new states wait for the next write.
       this.queued.delete(sessionID);
-      const taken = this.pending.get(sessionID);
+      taken = this.pending.get(sessionID);
       this.pending.delete(sessionID);
       if (!taken) return undefined;
       const next = withStates(metadata, taken.turns, Date.now(), taken.tasks);
@@ -1207,13 +1397,69 @@ export class ReviewStates {
       return this.finish?.(sessionID, next) ?? next;
     });
     this.queued.set(sessionID, write);
-    // A write that failed before its change ran (not connected) takes its states along.
-    void write.catch(() => {
-      if (this.queued.get(sessionID) === write) {
-        this.queued.delete(sessionID);
-        this.pending.delete(sessionID);
-      }
-    });
+    write.then(
+      () => {
+        this.failures.delete(sessionID);
+        for (const waiter of taken?.waiters ?? []) waiter.resolve();
+      },
+      (error: unknown) => {
+        // A write that failed before its change ran (not connected) takes its states along.
+        if (this.queued.get(sessionID) === write) {
+          this.queued.delete(sessionID);
+          taken = this.pending.get(sessionID);
+          this.pending.delete(sessionID);
+        }
+        if (taken) this.failed(sessionID, taken, error);
+      },
+    );
     return write;
+  }
+
+  /**
+   * A write failed (#343): its task records go back in front of what was set since, and are tried
+   * again later; or, given up, their callers hear of it. Its turn states are not kept.
+   */
+  private failed(sessionID: string, taken: PendingWrite, error: unknown): void {
+    if (taken.tasks.size === 0 && taken.waiters.length === 0) return;
+    const tries =
+      (this.failures.get(sessionID) ?? 0) + (error instanceof NotConnectedError ? 0 : 1);
+    if (this.disposed || sessionGone(error) || tries >= MAX_TASK_TRIES) {
+      this.failures.delete(sessionID);
+      for (const waiter of taken.waiters) waiter.reject(error);
+      return;
+    }
+    this.failures.set(sessionID, tries);
+    const since = this.pending.get(sessionID);
+    const session: PendingWrite = {
+      turns: since?.turns ?? new Map<string, TurnStates>(),
+      tasks: new Map(taken.tasks),
+      waiters: [...taken.waiters, ...(since?.waiters ?? [])],
+    };
+    joinTasks(session.tasks, since?.tasks ?? new Map<string, TaskPatch>());
+    this.pending.set(sessionID, session);
+    // A write queued since takes them along; else the retry does.
+    if (this.queued.has(sessionID) || this.retries.has(sessionID)) return;
+    // While not connected, the longest wait: the try costs no request, but there is no hurry.
+    const last = TASK_RETRY_MS.length - 1;
+    const wait =
+      TASK_RETRY_MS[error instanceof NotConnectedError ? last : Math.min(tries - 1, last)] ??
+      30_000;
+    this.retries.set(
+      sessionID,
+      setTimeout(() => {
+        this.retries.delete(sessionID);
+        if (!this.disposed && this.pending.has(sessionID)) {
+          void this.write(sessionID).catch(() => undefined);
+        }
+      }, wait),
+    );
+  }
+}
+
+/** Adds `later` to the patches `into`: two patches of one task join (#295, M1), as one after the other. */
+function joinTasks(into: Map<string, TaskPatch>, later: ReadonlyMap<string, TaskPatch>): void {
+  for (const [from, patch] of later) {
+    const earlier = into.get(from);
+    into.set(from, earlier && patch !== null ? combinePatches(earlier, patch) : patch);
   }
 }

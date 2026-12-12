@@ -7,6 +7,7 @@
 // before the task end (#323). A fake store and manager, the real ReviewStates.
 import { afterEach, describe, expect, it, vi } from 'vitest';
 import type { ApiEvent } from '../../src/api/events';
+import { OpenCodeError } from '../../src/api/errors';
 import type { Json } from '../../src/api/json';
 import { MAX_VIEW_CHANGES, type ViewChange } from '../../src/chat/protocol';
 import type { ReviewMode } from '../../src/permissions/modes';
@@ -17,6 +18,7 @@ import {
   MAX_REVIEW_ENTRIES,
   MAX_REVIEW_TASKS,
   MAX_TASK_SUBAGENTS,
+  MAX_TASK_TRIES,
   REVIEW_KEY,
   ReviewStates,
   reviewOf,
@@ -6054,6 +6056,8 @@ describe("a reverted task keeps its subagents' changes reviewable (#322, SPEC-CH
         },
       );
       /** A later task of the main session, `turn` at `at`, that changed no file. */
+      /** How many sessions seen go a window keeps (`MAX_GONE_SEEN` of summary.ts). */
+      const GONE_SEEN = 1_000;
       const later = (env: ReturnType<typeof setup>, turn: string, at: number) => {
         env.store.turns.set('ses_a', [indexed(turn, at, [])]);
         env.review.set('ses_a', turn, []);
@@ -6176,6 +6180,145 @@ describe("a reverted task keeps its subagents' changes reviewable (#322, SPEC-CH
         await settle();
         expect(tasks(store).msg_u4?.carriedSubagents).toBeUndefined();
       });
+      it('#343 (review 1 of #342): a failed take-over write keeps the counts on the committed task, no task end of this window meanwhile takes them over again, and the write is tried again until they move', async () => {
+        const env = await task((one) => child(one, 'ses_d1', 'msg_d1', 106, ['d.ts']));
+        const { store } = env;
+        remove(env, 'ses_d1');
+        stage(store);
+        await settle();
+        await commitLoaded(env);
+        expect(tasks(store).msg_u1).toMatchObject({ dropped: true, moreSubagents: 1 });
+        vi.useFakeTimers();
+        try {
+          const update = env.writer.update.bind(env.writer);
+          let failures = 2;
+          vi.spyOn(env.writer, 'update').mockImplementation((id, change) =>
+            failures-- > 0
+              ? Promise.reject(new OpenCodeError(0, 'NetworkError', 'down', undefined))
+              : update(id, change),
+          );
+          expect(next(env)).toBe(true);
+          await settle();
+          // Not written: the count is still the committed task's, the next task has no record.
+          expect(tasks(store).msg_u1).toMatchObject({ dropped: true, moreSubagents: 1 });
+          expect(tasks(store).msg_u2).toBeUndefined();
+          expect(flagged(store)).toBe(true);
+          // A second task end meanwhile takes nothing over again; its write fails too.
+          expect(later(env, 'msg_u3', 300)).toBe(false);
+          await settle();
+          expect(tasks(store).msg_u2).toBeUndefined();
+          await vi.advanceTimersByTimeAsync(10_000);
+          await settle();
+          const all = tasks(store);
+          expect(all.msg_u1).toBeUndefined();
+          expect(all.msg_u2).toMatchObject({ carriedSubagents: 1, carriedFiles: 1 });
+          expect(all.msg_u3?.carriedSubagents).toBeUndefined();
+        } finally {
+          vi.useRealTimers();
+        }
+      });
+
+      it('#343 (review 1 of #342): a take-over write given up keeps the counts on the committed task, and the next task end takes them over', async () => {
+        const env = await task((one) => child(one, 'ses_d1', 'msg_d1', 106, ['d.ts']));
+        const { store } = env;
+        remove(env, 'ses_d1');
+        stage(store);
+        await settle();
+        await commitLoaded(env);
+        vi.useFakeTimers();
+        try {
+          const update = env.writer.update.bind(env.writer);
+          let failures = MAX_TASK_TRIES;
+          vi.spyOn(env.writer, 'update').mockImplementation((id, change) =>
+            failures-- > 0
+              ? Promise.reject(new OpenCodeError(500, 'ServerError', 'down', undefined))
+              : update(id, change),
+          );
+          next(env);
+          await vi.advanceTimersByTimeAsync(60 * 60 * 1000);
+          await settle();
+          expect(tasks(store).msg_u1).toMatchObject({ dropped: true, moreSubagents: 1 });
+          expect(tasks(store).msg_u2).toBeUndefined();
+          expect(later(env, 'msg_u3', 300)).toBe(true);
+          await settle();
+          expect(tasks(store).msg_u1).toBeUndefined();
+          expect(tasks(store).msg_u3).toMatchObject({ carriedSubagents: 1, carriedFiles: 1 });
+        } finally {
+          vi.useRealTimers();
+        }
+      });
+
+      it('#343 (review 1 of #342): a take-over written but not read back yet: a second task end takes nothing over; once read back, the committed task’s record is gone', async () => {
+        const env = await task((one) => child(one, 'ses_d1', 'msg_d1', 106, ['d.ts']));
+        const { store } = env;
+        remove(env, 'ses_d1');
+        stage(store);
+        await settle();
+        await commitLoaded(env);
+        // OpenCode's copy takes the writes; the store hears of them later.
+        let server = store.metadata('ses_a');
+        vi.spyOn(env.writer, 'update').mockImplementation((_id, change) =>
+          Promise.resolve().then(() => {
+            const changed = change(server);
+            if (changed !== undefined) server = changed;
+          }),
+        );
+        expect(next(env)).toBe(true);
+        await settle();
+        expect(tasks(store).msg_u1).toMatchObject({ dropped: true, moreSubagents: 1 });
+        expect(later(env, 'msg_u3', 300)).toBe(false);
+        await settle();
+        const written = reviewOf(server).tasks;
+        expect(written.msg_u1).toBeUndefined();
+        expect(written.msg_u2).toMatchObject({ carriedSubagents: 1, carriedFiles: 1 });
+        expect(written.msg_u3?.carriedSubagents).toBeUndefined();
+        store.setMetadata('ses_a', server);
+        await settle();
+        expect(tasks(store).msg_u1).toBeUndefined();
+        expect(later(env, 'msg_u4', 400)).toBe(false);
+        await settle();
+        expect(reviewOf(server).tasks.msg_u4?.carriedSubagents).toBeUndefined();
+      });
+
+      it.each([
+        [GONE_SEEN - 1, 'still seen go: it goes from the list'],
+        [GONE_SEEN, 'forgotten (the 1,001st): it stays listed, its count taken over once'],
+      ])(
+        '#343 (review 1 of #342): a listed source seen go, then %i more sessions seen go: %s',
+        async (more) => {
+          const env = await task((one) => child(one, 'ses_c01', 'msg_c01', 101, ['c.ts']));
+          stage(env.store);
+          await settle();
+          await commitLoaded(env);
+          const reloaded = reload(env);
+          const { store, summary } = reloaded;
+          const root = store.records.get('ses_a');
+          if (!root) throw new Error('no session');
+          store.records.delete('ses_c01');
+          store.emit(['ses_c01']);
+          store.emit(Array.from({ length: more }, (_, i) => `ses_gone${String(i)}`));
+          const list = vi
+            .spyOn(store, 'sessions')
+            .mockReturnValue(Array.from({ length: MAX_SESSIONS }, () => root));
+          try {
+            summary.refreshAll();
+            await settle();
+            expect(next(reloaded)).toBe(true);
+            await settle();
+            expect(tasks(store).msg_u2).toMatchObject({ carriedSubagents: 1, carriedFiles: 1 });
+            if (more < GONE_SEEN) expect(tasks(store).msg_u1).toBeUndefined();
+            else {
+              expect(tasks(store).msg_u1).toMatchObject({
+                dropped: true,
+                subagents: [{ session: 'ses_c01', from: 'msg_c01' }],
+              });
+            }
+          } finally {
+            list.mockRestore();
+            summary.dispose();
+          }
+        },
+      );
 
       it('review 1 of #342, N9: a record with keys this version cannot read (a later version’s, a raw list) keeps them when the next task takes its counts over', async () => {
         for (const [extra, read] of [
