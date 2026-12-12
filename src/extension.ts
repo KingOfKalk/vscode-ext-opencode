@@ -192,7 +192,7 @@ export function activate(context: vscode.ExtensionContext): void {
   const { workspaceState } = context;
   // The edit requests held for review in "per change" (SPEC-PERM-06, #357; gate `PER_CHANGE`, off
   // until #360): grants, unattended mode and the broker's automatic replies never answer them.
-  const perChange: { rules?: PerChangeRules } = {};
+  const perChange: { rules?: PerChangeRules; modes?: ReviewModes } = {};
   const held = (request: PermissionRequest) => perChange.rules?.held(request) === true;
   // "Allow for this session" (SPEC-PERM-02, #86): only the grants this VS Code made count, kept in
   // the workspace state; logs name IDs and counts only.
@@ -225,6 +225,7 @@ export function activate(context: vscode.ExtensionContext): void {
     language: vscode.env.language,
     grants,
     held,
+    allowable: (request) => perChange.rules?.allowable(request) !== false,
   });
   // Answers and dismisses forms and questions from the chat editors (SPEC-PERM-05); never logs an
   // answer or a reason.
@@ -294,10 +295,11 @@ export function activate(context: vscode.ExtensionContext): void {
     client: connectedClient,
     writer: metadataWriter,
     broker: permissions,
-    holds: (sessionID): boolean => reviewModes.perChange(sessionID),
+    // The review modes come below, through the box (n2): asked only once events arrive.
+    holds: (sessionID): boolean => perChange.modes?.perChange(sessionID) === true,
+    wanted: (sessionID) => perChange.modes?.wantedMode(sessionID),
     rootFolder: () => instance.rootFolder(),
     log: instance.logger,
-    ignoreCase: process.platform === 'win32',
   });
   perChange.rules = rules;
   // The review mode of each session, kept in its metadata beside the approval mode (SPEC-CHG-11,
@@ -312,52 +314,72 @@ export function activate(context: vscode.ExtensionContext): void {
     defaultMode: readReviewDefault,
     rules,
   });
+  perChange.modes = reviewModes;
   // Sessions in "per change" whose rules this window could not write, and rules left after a
   // switch away (F6): one warning per session tree, Retry for the first; more trees, one warning.
   const tellRules = (sessionIDs: readonly string[], reason: RulesFailure) => {
     const { store } = instance;
     const rootOf = (id: string) => store.ancestry(id).at(-1) ?? id;
     const roots = [...new Set(sessionIDs.map(rootOf))];
+    const retry = t('Retry');
+    // Rules another client changed are left as they are: nothing to retry.
+    const offer = (message: string, ids: readonly string[]) => {
+      if (reason === 'changed') {
+        void vscode.window.showWarningMessage(message);
+        return;
+      }
+      void Promise.resolve(vscode.window.showWarningMessage(message, retry)).then((answer) => {
+        if (answer === retry) rules.retry(ids);
+      });
+    };
     if (roots.length > MAX_RULE_NOTICES) {
-      void vscode.window.showWarningMessage(
-        plural(
-          roots.length,
-          {
-            one: t(
-              'Edits of {0} session are not held as they should be: its review rules could not be set or were changed elsewhere.',
-              roots.length,
-            ),
-            other: t(
-              'Edits of {0} sessions are not held as they should be: their review rules could not be set or were changed elsewhere.',
-              roots.length,
-            ),
-          },
-          vscode.env.language,
-        ),
-      );
+      // Not set: the edits are not held. Changed, not removed, contested: they still ask (n4).
+      const forms =
+        reason === 'unset'
+          ? {
+              one: t(
+                'Edits of {0} session are not held as they should be: its review rules could not be set or were changed elsewhere.',
+                roots.length,
+              ),
+              other: t(
+                'Edits of {0} sessions are not held as they should be: their review rules could not be set or were changed elsewhere.',
+                roots.length,
+              ),
+            }
+          : {
+              one: t(
+                'The review rules of {0} session are not as this window wrote them: its edits still ask for approval.',
+                roots.length,
+              ),
+              other: t(
+                'The review rules of {0} sessions are not as this window wrote them: their edits still ask for approval.',
+                roots.length,
+              ),
+            };
+      offer(plural(roots.length, forms, vscode.env.language), sessionIDs);
       return;
     }
     for (const rootID of roots) {
       const label = signalLabel(store, { kind: 'review', sessionID: rootID, rootID }, t);
-      if (reason === 'changed') {
-        void vscode.window.showWarningMessage(
-          t(
-            'The review rules of "{0}" were changed outside this window, so they were left in place: its edits still ask for approval.',
-            label,
-          ),
-        );
-        continue;
-      }
       const ids = sessionIDs.filter((id) => rootOf(id) === rootID);
-      const retry = t('Retry');
-      void Promise.resolve(
-        vscode.window.showWarningMessage(
-          t('Edits of "{0}" are not held: the review rules could not be set.', label),
-          retry,
-        ),
-      ).then((answer) => {
-        if (answer === retry) rules.retry(ids);
-      });
+      const message =
+        reason === 'changed'
+          ? t(
+              'The review rules of "{0}" were changed outside this window, so they were left in place: its edits still ask for approval.',
+              label,
+            )
+          : reason === 'left'
+            ? t(
+                'The review rules of "{0}" could not be removed: its edits still ask for approval.',
+                label,
+              )
+            : reason === 'contested'
+              ? t(
+                  'Another window keeps writing other review rules for "{0}", so this window stopped writing them: its edits are still held.',
+                  label,
+                )
+              : t('Edits of "{0}" are not held: the review rules could not be set.', label);
+      offer(message, ids);
     }
   };
   // The task result at each task end and the wait for review (SPEC-CHG-06, -10; #235): records in

@@ -881,5 +881,10 @@
   "Edits of \"{0}\" are not held: the review rules could not be set.": "Edits of \"{0}\" are not held: the review rules could not be set.",
   "The review rules of \"{0}\" were changed outside this window, so they were left in place: its edits still ask for approval.": "The review rules of \"{0}\" were changed outside this window, so they were left in place: its edits still ask for approval.",
   "Edits of {0} session are not held as they should be: its review rules could not be set or were changed elsewhere.": "Edits of {0} session are not held as they should be: its review rules could not be set or were changed elsewhere.",
-  "Edits of {0} sessions are not held as they should be: their review rules could not be set or were changed elsewhere.": "Edits of {0} sessions are not held as they should be: their review rules could not be set or were changed elsewhere."
+  "Edits of {0} sessions are not held as they should be: their review rules could not be set or were changed elsewhere.": "Edits of {0} sessions are not held as they should be: their review rules could not be set or were changed elsewhere.",
+  "This edit is still being checked against the agent’s rules. Answer again in a moment.": "This edit is still being checked against the agent’s rules. Answer again in a moment.",
+  "The review rules of \"{0}\" could not be removed: its edits still ask for approval.": "The review rules of \"{0}\" could not be removed: its edits still ask for approval.",
+  "Another window keeps writing other review rules for \"{0}\", so this window stopped writing them: its edits are still held.": "Another window keeps writing other review rules for \"{0}\", so this window stopped writing them: its edits are still held.",
+  "The review rules of {0} session are not as this window wrote them: its edits still ask for approval.": "The review rules of {0} session are not as this window wrote them: its edits still ask for approval.",
+  "The review rules of {0} sessions are not as this window wrote them: their edits still ask for approval.": "The review rules of {0} sessions are not as this window wrote them: their edits still ask for approval."
 }

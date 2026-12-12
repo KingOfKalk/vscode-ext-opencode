@@ -22,6 +22,9 @@ import {
   withMarker,
   withOurRules,
   withoutOurRules,
+  withoutLastBlock,
+  strictOwn,
+  atLeastAsStrict,
 } from '../../src/permissions/editRules';
 import { catalogAgrees } from '../../src/permissions/perChange';
 
@@ -126,7 +129,7 @@ describe('editRulesFor (SPEC-PERM-06 rule construction)', () => {
     ]);
   });
 
-  it('leaves out rules of other actions, also `write`, `patch` and `E*` (they match no edit call, P3)', () => {
+  it('leaves out rules of other actions, also `write` and `patch` (they match no edit call, P3); of `E*` (it matches only without case, m2) only a deny', () => {
     expect(
       editRulesFor([
         rule('shell', '*', 'allow'),
@@ -134,10 +137,12 @@ describe('editRulesFor (SPEC-PERM-06 rule construction)', () => {
         rule('write', '*', 'deny'),
         rule('patch', '*', 'deny'),
         rule('E*', '*', 'deny'),
-        rule('edit?', '*', 'deny'),
+        rule('E*', 'x', 'deny'),
+        rule('EDIT', 'y', 'allow'),
+        rule('E*', 'z', 'ask'),
         rule('external_directory', '*', 'ask'),
       ]),
-    ).toEqual([ASK_EDITS]);
+    ).toEqual([ASK_EDITS, rule('edit', '*', 'deny'), rule('edit', 'x', 'deny')]);
   });
 
   it('for 0 rules is `edit * ask` alone; for 1, 30 and 1,000 rules one rule more than the edit rules among them', () => {
@@ -192,10 +197,10 @@ describe('editRulesFor (SPEC-PERM-06 rule construction)', () => {
     ]);
   });
 
-  it('a deny stays a deny and everything else asks, across agent and session rules, for 2,000 random rule lists', () => {
-    const actions = ['edit', '*', 'e*', 'E*', 'write', 'patch', 'shell', 'ed?t'];
-    const patterns = ['*', 'a/*', 'a/b/*', 'b/*', '*.ts', 'a/?.ts', 'c.txt', 'a\\*', 'x *'];
-    const resources = ['a/b/c.ts', 'a/x.ts', 'a/1.ts', 'b/y.js', 'c.txt', 'd.ts', 'x', 'x y'];
+  it('a deny stays a deny and nothing is allowed, under either case rule of the server, across agent and session rules, for 2,000 random rule lists', () => {
+    const actions = ['edit', '*', 'e*', 'E*', 'EDIT', 'edit *', 'write', 'patch', 'shell', 'ed?t'];
+    const patterns = ['*', 'a/*', 'A/*', 'a/b/*', 'b/*', '*.ts', 'a/?.ts', 'c.txt', 'a\\*', 'x *'];
+    const resources = ['a/b/c.ts', 'a/x.ts', 'A/1.ts', 'b/y.js', 'c.txt', 'd.ts', 'x', 'x y'];
     const effects: Rule['effect'][] = ['allow', 'ask', 'deny'];
     for (let seed = 1; seed <= 2000; seed++) {
       const next = random(seed);
@@ -206,10 +211,29 @@ describe('editRulesFor (SPEC-PERM-06 rule construction)', () => {
       const session = list(Math.floor(next() * 4));
       const before = effectiveRules(agent, session);
       const after = [...before, ...editRulesFor(before)];
-      for (const resource of resources) {
-        const was = editEffect(before, resource);
-        const is = editEffect(after, resource);
-        expect(is, `seed ${String(seed)} ${resource}`).toBe(was === 'deny' ? 'deny' : 'ask');
+      for (const ignoreCase of [false, true]) {
+        for (const resource of resources) {
+          const was = editEffect(before, resource, { ignoreCase });
+          const is = editEffect(after, resource, { ignoreCase });
+          const at = `seed ${String(seed)} ${resource} ignoreCase ${String(ignoreCase)}`;
+          if (was === 'deny') expect(is, at).toBe('deny');
+          else expect(['ask', 'deny'], at).toContain(is);
+          // A deny under either rule is seen by the race check.
+          if (was === 'deny') expect(deniesEdit(before, [resource]), at).toBe(true);
+        }
+      }
+      // With the case-sensitive rule (Linux, macOS), what was not denied asks unless an `E*`-like
+      // deny was copied.
+      const caseOnlyDeny = before.some(
+        (r) => r.effect === 'deny' && !matchesEdit(r) && matchesEdit(r, { ignoreCase: true }),
+      );
+      if (!caseOnlyDeny) {
+        for (const resource of resources) {
+          const was = editEffect(before, resource);
+          expect(editEffect(after, resource), `seed ${String(seed)} ${resource}`).toBe(
+            was === 'deny' ? 'deny' : 'ask',
+          );
+        }
       }
       // Rules of other actions decide as before (FR-PERM-05).
       for (const resource of resources) {
@@ -223,7 +247,6 @@ describe('editRulesFor (SPEC-PERM-06 rule construction)', () => {
     }
   });
 });
-
 describe('effectiveRules', () => {
   it("puts the agent's rules first, then the session's own: no config rules are added (they are in the agent's entry, P3)", () => {
     const agent = [ALLOW_ALL, rule('edit', 'cfg/*', 'deny')];
@@ -270,6 +293,61 @@ describe('withOurRules and withoutOurRules (AC-3, F6)', () => {
     expect(sameRules(ours, structuredClone(ours))).toBe(true);
     expect(sameRules(ours, ours.slice(1))).toBe(false);
     expect(endsWith([], [])).toBe(true);
+  });
+});
+
+describe('withoutLastBlock, strictOwn, atLeastAsStrict (B1, M6)', () => {
+  const ours = [ASK_EDITS, rule('edit', 'cfg/*', 'deny')];
+
+  it('cuts ours out where they are: at the end, in the middle (a rule appended after them), the last run of several', () => {
+    const own = [rule('shell', 'rm *', 'deny')];
+    const other = rule('edit', 'x', 'allow');
+    expect(withoutLastBlock([...own, ...ours], ours)).toEqual(own);
+    expect(withoutLastBlock([...own, ...ours, other], ours)).toEqual([...own, other]);
+    expect(withoutLastBlock([...ours, other, ...ours], ours)).toEqual([...ours, other]);
+    expect(withoutLastBlock([...own, ASK_EDITS, other], ours)).toBeUndefined();
+    expect(withoutLastBlock([], ours)).toBeUndefined();
+    expect(withoutLastBlock(own, [])).toBeUndefined();
+  });
+
+  it('cuts a block of 1,000 rules out of 0, 1, 30 and 1,000 own rules', () => {
+    const block = [
+      ASK_EDITS,
+      ...Array.from({ length: 999 }, (_, i) => rule('edit', `d${String(i)}`, 'deny')),
+    ];
+    for (const n of [0, 1, 30, 1000]) {
+      const own = filler(n);
+      expect(withoutLastBlock([...own, ...block], block)).toEqual(own);
+    }
+  });
+
+  it('B1: an old copy of ours left in the own rules never turns a later agent deny into an ask', () => {
+    const oldOurs = editRulesFor([ALLOW_ALL]);
+    const own = [rule('shell', 'rm *', 'deny'), ...oldOurs, rule('edit', 'x', 'allow')];
+    const reviewer = [ALLOW_ALL, rule('edit', '*', 'deny')];
+    // Taken as own, the old `edit * ask` comes after the agent's deny.
+    expect(deniesEdit(effectiveRules(reviewer, own), ['a.ts'])).toBe(false);
+    const strict = strictOwn(own);
+    expect(strict).toEqual([rule('shell', 'rm *', 'deny')]);
+    expect(deniesEdit(effectiveRules(reviewer, strict), ['a.ts'])).toBe(true);
+    const fresh = editRulesFor(effectiveRules(reviewer, strict));
+    expect(editEffect([...reviewer, ...own, ...fresh], 'a.ts')).toBe('deny');
+  });
+
+  it('takes rules of another window as at least as strict only with `edit * ask` first, no allow, no ask after a deny, and every deny of ours', () => {
+    expect(atLeastAsStrict(ours, ours)).toBe(true);
+    expect(atLeastAsStrict([...ours, rule('edit', 'more', 'deny')], ours)).toBe(true);
+    expect(atLeastAsStrict([ASK_EDITS], ours)).toBe(false);
+    expect(atLeastAsStrict([rule('edit', 'cfg/*', 'deny'), ASK_EDITS], ours)).toBe(false);
+    expect(atLeastAsStrict([...ours, rule('edit', 'y', 'ask')], ours)).toBe(false);
+    expect(atLeastAsStrict([ASK_EDITS, rule('edit', 'y', 'allow'), ours[1]!], ours)).toBe(false);
+    expect(atLeastAsStrict([], ours)).toBe(false);
+  });
+
+  it('deniesEdit counts a deny under either case rule (m2)', () => {
+    expect(deniesEdit([ALLOW_ALL, rule('E*', 'x', 'deny')], ['x'])).toBe(true);
+    expect(deniesEdit([ALLOW_ALL, rule('edit', 'SRC/*', 'deny')], ['src/a.ts'])).toBe(true);
+    expect(deniesEdit([ALLOW_ALL, rule('edit', 'src/*', 'deny')], ['lib/a.ts'])).toBe(false);
   });
 });
 

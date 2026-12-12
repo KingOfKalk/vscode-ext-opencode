@@ -16,9 +16,9 @@
 // that is the stricter of the original effect and `ask`, for edits only.
 //
 // The extension keeps the rules it wrote in the session's metadata (`vscodeExt.perChange`
-// `{agent, rules}`, the marker) and takes them out again only while they are still the last rules
-// of the list (`withoutOurRules`, F6): a rule another client added after them would otherwise be
-// removed instead. No regular expression is built from a pattern (wildcard.ts).
+// `{agent, rules}`, the marker) and takes them out again, cut out where they are (`withoutLastBlock`,
+// B1, F6): a rule another client added after them is kept, and ours never count as the session's
+// own. No regular expression is built from a pattern (wildcard.ts).
 import { isRecord, type Json } from '../api/json';
 import { globMatch } from './wildcard';
 
@@ -50,8 +50,9 @@ export interface Marker {
   agent: string;
   rules: Rule[];
   /**
-   * Another client changed the session's rules after ours once (F6): ours were appended again,
-   * and the earlier ones are part of the list now. Leaving then leaves the rules and says so.
+   * Ours were once not found in the session's list (another client changed them, F6): the list may
+   * hold an altered old copy of ours, so its edit rules that do not deny are not copied while ours
+   * are in it (`strictOwn`, B1). Leaving cuts ours out and drops the marker, and with it the flag.
    */
   changed?: true;
 }
@@ -128,9 +129,14 @@ export function effectiveRules(agentRules: readonly Rule[], sessionRules: readon
  * deny and `ask` everywhere else. Rules of other actions are left alone (FR-PERM-05).
  */
 export function editRulesFor(rules: readonly Rule[], options: MatchOptions = {}): Rule[] {
+  void options;
   const ours: Rule[] = [{ action: EDIT_ACTION, resource: '*', effect: 'ask' }];
   for (const rule of rules) {
-    if (!matchesEdit(rule, options)) continue;
+    // The server's case rule is not known here (m2): an action that matches only without case
+    // (`E*`) may or may not apply. Its deny is copied (over-restricts at worst); its allow or ask is
+    // not (a copy could turn a deny after it into an ask).
+    const applies = matchesEdit(rule);
+    if (!applies && !(rule.effect === 'deny' && matchesEdit(rule, { ignoreCase: true }))) continue;
     ours.push({
       action: EDIT_ACTION,
       resource: rule.resource,
@@ -196,7 +202,65 @@ export function deniesEdit(
   resources: readonly string[],
   options: MatchOptions = {},
 ): boolean {
-  return resources.some((resource) => editEffect(rules, resource, options) === 'deny');
+  void options;
+  // The server's case rule is not known (m2): a deny under either reading counts (the safe side).
+  return resources.some(
+    (resource) =>
+      editEffect(rules, resource) === 'deny' ||
+      editEffect(rules, resource, { ignoreCase: true }) === 'deny',
+  );
+}
+
+/**
+ * The rules without the last run of `block` in them, or undefined if `block` is not in `rules` as
+ * one run (B1: another client's rule after ours leaves ours in the middle; they are cut out there,
+ * so they are never taken for the session's own).
+ */
+export function withoutLastBlock(
+  rules: readonly Rule[],
+  block: readonly Rule[],
+): Rule[] | undefined {
+  if (block.length === 0 || block.length > rules.length) return undefined;
+  for (let start = rules.length - block.length; start >= 0; start--) {
+    if (sameRules(rules.slice(start, start + block.length), block)) {
+      return [...rules.slice(0, start), ...rules.slice(start + block.length)];
+    }
+  }
+  return undefined;
+}
+
+/**
+ * The session's own rules as the source of copies when ours could not be found in them (B1): its
+ * edit rules that do not deny are left out, as they may be an old copy of ours (`edit * ask` after an
+ * agent's deny would turn it into an ask). Over-restricts at worst.
+ */
+export function strictOwn(own: readonly Rule[]): Rule[] {
+  return own.filter((rule) => rule.effect === 'deny' || !matchesEdit(rule, { ignoreCase: true }));
+}
+
+/**
+ * Whether rules another window wrote are at least as strict as `ours` (M6): `edit * ask` first, no
+ * `allow`, no `ask` after a `deny`, and every deny of ours among them. Then this window leaves them.
+ */
+export function atLeastAsStrict(theirs: readonly Rule[], ours: readonly Rule[]): boolean {
+  const first = theirs[0];
+  if (first?.action !== EDIT_ACTION || first.resource !== '*' || first.effect !== 'ask') {
+    return false;
+  }
+  let denied = false;
+  for (const rule of theirs) {
+    if (rule.action !== EDIT_ACTION || rule.effect === 'allow') return false;
+    if (rule.effect === 'deny') denied = true;
+    else if (denied) return false;
+  }
+  const keys = new Set(theirs.map((rule) => JSON.stringify(rule)));
+  return ours.every(
+    (rule) =>
+      rule.effect !== 'deny' ||
+      keys.has(
+        JSON.stringify({ action: rule.action, resource: rule.resource, effect: rule.effect }),
+      ),
+  );
 }
 
 /** The marker the metadata holds, or undefined for none or one that is not `{agent, rules}`. */

@@ -241,6 +241,11 @@ export interface BrokerDeps {
    * `reject` answers it.
    */
   held?(request: PermissionRequest): boolean;
+  /**
+   * Whether a request may be allowed (`once`, `always`): false for a held edit whose check against
+   * its agent's rules has not passed yet (`PerChangeRules.allowable`, M3). A reject always goes.
+   */
+  allowable?(request: PermissionRequest): boolean;
 }
 
 export interface ReplyOptions {
@@ -537,6 +542,15 @@ export class PermissionBroker {
     }
     // A second click while the first is on its way, or before its event came.
     if (this.replying(request.id)) return { ok: true };
+    // A held edit whose check against its agent's rules has not passed: only a reject (M3).
+    if (decision !== 'reject' && this.deps.allowable?.(request) === false) {
+      return {
+        ok: false,
+        error: t(
+          'This edit is still being checked against the agent’s rules. Answer again in a moment.',
+        ),
+      };
+    }
     if (decision === 'always' && !(wholeCard ? this.cardCanSave(request) : this.canSave(request))) {
       return { ok: false, error: t('This request cannot be saved for the project.') };
     }
@@ -663,6 +677,15 @@ export class PermissionBroker {
     // The card offers Save only if every request of it does: a subset of a card is no way round.
     if (decision === 'always' && !this.cardCanSave(first)) {
       return { ok: false, error: t('This request cannot be saved for the project.') };
+    }
+    // A held edit whose check against its agent's rules has not passed: only a reject (M3).
+    if (pending.some((request) => this.deps.allowable?.(request) === false)) {
+      return {
+        ok: false,
+        error: t(
+          'This edit is still being checked against the agent’s rules. Answer again in a moment.',
+        ),
+      };
     }
     // All on one card, as the user saw them: a card of more than `MAX_STEP` splits anew as its first
     // requests settle, and then the card the answer names changed (issue 135).
