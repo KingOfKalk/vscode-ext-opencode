@@ -2359,11 +2359,14 @@ describe('#348: the record written while a task end’s check runs (review 1 of 
     at: 500,
     mergeAgain: true,
     taskEnd: true,
-    provisional: true,
+    provisional: { subagents: 1, files: 1 },
     moreSubagents: counts,
     moreFiles: counts,
   });
-  const settles = (counts: number, extra: Partial<Exclude<TaskPatch, null>> = {}): TaskPatch => ({
+  const settles = (
+    counts: number,
+    extra: Partial<Exclude<TaskPatch, null>> = {},
+  ): Exclude<TaskPatch, null> => ({
     at: 500,
     mergeAgain: true,
     taskEnd: true,
@@ -2373,16 +2376,16 @@ describe('#348: the record written while a task end’s check runs (review 1 of 
     ...extra,
   });
 
-  it('provisional, then settled: the mark goes, the counts are what the check found (0, 1, n: also lower), and a `done` counts; the mark is a key v0.5.0 keeps without reading', () => {
+  it('provisional, then settled: the mark (the provisional write’s `at`) goes, the counts are what the check found (0, 1, n), at most one lower than the record’s, and a `done` counts while nothing is left counted', () => {
     for (const found of [0, 1, 3]) {
       const first = write({}, [['u1', provisional(1)]]);
       expect(tasksOf(first).u1).toEqual({
         at: 500,
         moreSubagents: 1,
         moreFiles: 1,
-        checking: true,
+        checking: 500,
       });
-      expect((first[REVIEW_KEY] as Json).tasks).toMatchObject({ u1: { checking: true } });
+      expect((first[REVIEW_KEY] as Json).tasks).toMatchObject({ u1: { checking: 500 } });
       const done = found === 0 ? { done: true as const } : {};
       const second = write(first, [['u1', settles(found, done)]]);
       expect(tasksOf(second).u1, String(found)).toEqual({
@@ -2390,6 +2393,82 @@ describe('#348: the record written while a task end’s check runs (review 1 of 
         ...(found > 0 ? { moreSubagents: found, moreFiles: found } : { done: true }),
       });
     }
+    // At most one lower (review 1 of #355, M3): a provisional count of 3 settled with 0 keeps 2, and
+    // its `done` does not hold over them.
+    const three = write({}, [['u1', provisional(3)]]);
+    expect(tasksOf(write(three, [['u1', settles(0, { done: true })]])).u1).toEqual({
+      at: 500,
+      moreSubagents: 2,
+      moreFiles: 2,
+    });
+  });
+
+  it('review 1 of #355, M1: a task end that names a subagent the record does not list ends a `done` (Accept all while the check ran): 0 such sources keep it, 1 and 3 end it; one listed already keeps it', () => {
+    const listed = [{ session: 's0', from: 'm0' }];
+    for (const count of [0, 1, 3]) {
+      const done = write({}, [['u1', { at: 500, done: true, subagents: listed }]]);
+      const sources = [
+        ...listed,
+        ...Array.from({ length: count }, (_, i) => ({ session: `s${String(i + 1)}`, from: 'm1' })),
+      ];
+      const after = write(done, [['u1', { ...settles(0), subagents: sources }]]);
+      const label = String(count);
+      expect(tasksOf(after).u1?.done, label).toBe(count === 0 ? true : undefined);
+      expect(tasksOf(after).u1?.subagents?.length, label).toBe(1 + count);
+    }
+  });
+
+  it('review 1 of #355, M3: a write of the same task that joins below a marked record’s counts keeps the mark (another window’s task end counting 0, or a second provisional one), so the settle takes the one away; one counting as much or more ends it', () => {
+    const first = write({}, [['u1', provisional(1)]]);
+    // Another window's task end that counts nothing, with its own `at`.
+    const other = write(first, [['u1', { at: 600, mergeAgain: true, taskEnd: true }]]);
+    expect(tasksOf(other).u1).toEqual({ at: 600, moreSubagents: 1, moreFiles: 1, checking: 500 });
+    expect(tasksOf(write(other, [['u1', settles(0)]])).u1).toEqual({ at: 500 });
+    // A second window's provisional write on it: it counts already, so it adds nothing.
+    const again = write(first, [
+      ['u1', { ...provisional(1), at: 700, provisional: { subagents: 1, files: 1 } }],
+    ]);
+    expect(tasksOf(again).u1).toEqual({ at: 700, moreSubagents: 1, moreFiles: 1, checking: 500 });
+    expect(tasksOf(write(again, [['u1', settles(0)]])).u1).toEqual({ at: 500 });
+    // As much as the provisional count (1 of 1), or more: the mark goes, the counts join.
+    for (const counts of [1, 2]) {
+      const more = write(first, [
+        [
+          'u1',
+          { at: 600, mergeAgain: true, taskEnd: true, moreSubagents: counts, moreFiles: counts },
+        ],
+      ]);
+      expect(tasksOf(more).u1?.checking, String(counts)).toBeUndefined();
+      expect(tasksOf(write(more, [['u1', settles(0)]])).u1, String(counts)).toEqual({
+        at: 500,
+        moreSubagents: counts,
+        moreFiles: counts,
+      });
+    }
+  });
+
+  it('review 1 of #355, N3: a provisional write that added a file but no subagent (something else was unknown) takes no subagent off a record that counts', () => {
+    const before = write({}, [['u1', { at: 5, moreSubagents: 2, moreFiles: 4 }]]);
+    const after = write(before, [
+      ['u1', { ...provisional(3), moreSubagents: 3, provisional: { subagents: 0, files: 1 } }],
+    ]);
+    expect(tasksOf(after).u1).toEqual({ at: 500, moreSubagents: 3, moreFiles: 4 });
+  });
+
+  it('review 1 of #355, N2: in one burst, a provisional write and a later task end that counts more: no longer provisional, the counts join', async () => {
+    const opencode = fakeOpenCode({});
+    const states = new ReviewStates(new MetadataWriter(() => opencode.client));
+    await Promise.all([
+      states.setTasks('ses_a', new Map([['u1', provisional(1)]])),
+      states.setTasks(
+        'ses_a',
+        new Map([
+          ['u1', { at: 600, mergeAgain: true, taskEnd: true, moreSubagents: 2, moreFiles: 2 }],
+        ]),
+      ),
+    ]);
+    expect(tasksOf(opencode.metadata()).u1).toEqual({ at: 600, moreSubagents: 2, moreFiles: 2 });
+    states.dispose();
   });
 
   it('a record of the same task that counts already (and is not done): no mark, and the one for what is not read is left out; the settling write then joins (never lower)', () => {
@@ -2400,7 +2479,7 @@ describe('#348: the record written while a task end’s check runs (review 1 of 
     expect(tasksOf(second).u1).toEqual({ at: 500, moreSubagents: 2, moreFiles: 4 });
     // A done record without counts gets the mark: the task end reopens it.
     const done = write({}, [['u1', { at: 5, done: true }]]);
-    expect(tasksOf(write(done, [['u1', provisional(1)]])).u1).toMatchObject({ checking: true });
+    expect(tasksOf(write(done, [['u1', provisional(1)]])).u1).toMatchObject({ checking: 500 });
   });
 
   it('another write between (another window’s task end, its own `at`; a fold of the record): the mark goes, and the settling write joins the counts (never lower)', () => {
@@ -2421,7 +2500,7 @@ describe('#348: the record written while a task end’s check runs (review 1 of 
         ),
       ),
     );
-    expect(tasks.get('u1')?.checking).toBe(true);
+    expect(tasks.get('u1')?.checking).toBe(500);
     foldTasks(tasks, undefined, 10);
     expect(tasks.get('u1')).toMatchObject({ moreSubagents: 2, moreFiles: 2, folded: true });
     expect(tasks.get('u1')?.checking).toBeUndefined();
@@ -2449,7 +2528,7 @@ describe('#348: the record written while a task end’s check runs (review 1 of 
       expect(tasksOf(opencode.metadata()).u1, second).toEqual(
         second === 'settles'
           ? { at: 500 }
-          : { at: 500, moreSubagents: 1, moreFiles: 1, checking: true },
+          : { at: 500, moreSubagents: 1, moreFiles: 1, checking: 500 },
       );
       states.dispose();
     }

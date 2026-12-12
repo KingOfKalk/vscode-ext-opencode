@@ -262,8 +262,12 @@ interface CallCheck {
   earlierSteps?: true;
   /** A run that ran out of time (`CHECK_TIMEOUT_MS`): it reads no further. */
   stopped?: true;
-  /** What a record written while the check runs takes (#348, M1; `TaskResults.provisional`). */
-  provisional?: true;
+  /**
+   * What a record written while the check runs takes (#348, M1; `TaskResults.provisional`): one file
+   * more for what the check has not read (`unseenCalls` adds it), and `subagents`, set there, 1 if
+   * that file is a subagent more too (nothing else was unknown), else 0 (review 1 of #355, N3).
+   */
+  provisional?: { subagents?: number };
 }
 
 /**
@@ -275,6 +279,12 @@ interface CheckedTask {
   taskStart: number;
   at: number;
   firstUser?: string | undefined;
+  /**
+   * Review 1 of #355, M2: the earlier of the task end and the time from which this window may have
+   * missed something of this task (when it saw the task begin, else `blindAt`), by this window's
+   * clock: a record written after it may be of this task's time, so it is no bound.
+   */
+  before: number;
 }
 
 /** An empty `CallCheck`. */
@@ -288,11 +298,13 @@ const newCheck = (): CallCheck => ({
 
 /**
  * The record of the root's previous task bounds a check's read (#341) only if it was written at
- * least this long before the task end, and names user turns before the task's first named one
- * (#348, review 1 of #346, N4): a record of this task, by another window, comes about when this
- * window's task end does (the task-end detector's hold of 1 s, and a margin). The record's `at`
- * against this window's task end: window clocks, which the windows of one machine share; no
- * server time.
+ * least this long before the task end and before this window may have missed something of the
+ * task (`CheckedTask.before`: when it saw the task begin, else `blindAt`; review 1 of #355, M2),
+ * and names user turns before the task's first named one (#348, review 1 of #346, N4): a record
+ * of this task, by another window, comes about when this window's task end does (the task-end
+ * detector's hold of 1 s, and a margin), or after this window saw part of it. The record's `at` is
+ * its writer's clock, the others this window's: the windows of one machine share it; windows on
+ * other machines may be skewed (a residual). No server time.
  */
 export const BOUND_MARGIN_MS = 2_000;
 
@@ -960,7 +972,12 @@ export class TaskResults implements TaskLookup {
       this.wait(rootID, task);
       if (holds) this.announce(rootID, () => this.deps.store.setFlag(rootID, 'review', true));
       if (check) {
-        this.startCheck(rootID, { lo: window.lo, taskStart, at, firstUser: firstUser?.id }, blind);
+        const before = Math.min(at, seenStart ?? this.blindAt);
+        this.startCheck(
+          rootID,
+          { lo: window.lo, taskStart, at, firstUser: firstUser?.id, before },
+          blind,
+        );
         // #348 (M1): the record at once, settled once the check is done.
         if (!unnamed && this.pending.get(rootID)?.includes(task) === true) {
           this.provisional(rootID, task);
@@ -996,7 +1013,11 @@ export class TaskResults implements TaskLookup {
         before.lo = Math.min(before.lo, last.lo);
         before.hi = Math.max(before.hi, last.hi);
         before.waits ||= last.waits;
-        if (last.at !== undefined) before.at = Math.max(before.at ?? last.at, last.at);
+        // Review 1 of #355, N5: a task end whose record was written while its check runs keeps its
+        // `at`, so that the record once the check is done still settles it.
+        if (last.at !== undefined && before.provisional === undefined) {
+          before.at = Math.max(before.at ?? last.at, last.at);
+        }
       }
     }
     this.pending.set(rootID, tasks);
@@ -1096,9 +1117,9 @@ export class TaskResults implements TaskLookup {
     const settling = !provisional && window.provisional?.from === first.id;
     // Review 1 of #342, B1: counts another window's task end wrote for this task (what it took over
     // from a commit, descendants this window did not see) keep it from `done`; not the counts of
-    // this window's provisional record that this record settles (#348: its mark and its `at`).
+    // this window's provisional record that this record settles (#348: its mark, that record's `at`).
     const stored = this.reviewOf(rootID).tasks[first.id];
-    const ownStored = settling && stored?.checking === true && stored.at === at;
+    const ownStored = settling && stored?.checking === at;
     const named =
       turns.some((turn) => turn.paths.size > 0 || turn.more > 0) ||
       sources.length > 0 ||
@@ -1134,7 +1155,9 @@ export class TaskResults implements TaskLookup {
     // #348 (review 1 of #346, M1): written while the check runs, with one file for what it has not
     // read (in `own`); the record once it is done names its counts, 0 too, to settle them.
     if (provisional) {
-      patch.provisional = true;
+      // What it added for what the check has not read: one file, and one subagent if nothing else
+      // was unknown (review 1 of #355, N3: the unknown files count as one subagent together).
+      patch.provisional = { subagents: check?.provisional?.subagents ?? 1, files: 1 };
       window.provisional = { from: first.id };
     } else if (settling) {
       patch.settles = at;
@@ -1540,7 +1563,10 @@ export class TaskResults implements TaskLookup {
     // #348 (review 1 of #346, M1): a record written while the check runs lists none of them: the
     // check may find them live, or of an earlier task. Its one file for what the check has not read
     // stands for them until the record that settles it, which lists them.
-    if (check?.provisional === true) return { found: [], live: 0, unknown };
+    if (check?.provisional !== undefined) {
+      check.provisional.subagents = unknown === 0 ? 1 : 0;
+      return { found: [], live: 0, unknown: unknown + 1 };
+    }
     if (found.length > 0 || live > 0 || unknown > 0) {
       this.deps.log.debug(
         `A task of session ${rootID} ended with ${String(found.length)} subagent calls whose sessions are gone and were not seen, ${String(live)} past the session list, ${String(unknown)} parts not read`,
@@ -1632,18 +1658,13 @@ export class TaskResults implements TaskLookup {
    * #348 (review 1 of #346, M1): the record of a task end whose check runs, written at once with
    * one file more (unknown) for what the check has not read yet, and with what checks of the root
    * found so far: a reload or a close during the check keeps an over-mark instead of no record
-   * (v0.5.0 reads the count too). The record once the check is done settles it (`retry`).
+   * (v0.5.0 keeps the counts and the mark as keys it does not read, and shows nothing for them, as
+   * for every count). The record once the check is done settles it (`retry`).
    */
   private provisional(rootID: string, task: PendingTask): void {
     if (task.provisional !== undefined) return;
     const found = this.checks.get(rootID) ?? newCheck();
-    this.record(
-      rootID,
-      task,
-      false,
-      { ...found, unknown: plus(found.unknown, 1), provisional: true },
-      true,
-    );
+    this.record(rootID, task, false, { ...found, provisional: {} }, true);
   }
 
   /**
@@ -1685,13 +1706,14 @@ export class TaskResults implements TaskLookup {
     const { store } = this.deps;
     const start = task.taskStart > 0 ? Math.min(task.lo, task.taskStart) : task.lo;
     // The root's previous task: the last user turn of the latest record written at least
-    // `BOUND_MARGIN_MS` before this task end, before its first named user turn (#348, N4: this
-    // window's clock against the records', no server time).
+    // `BOUND_MARGIN_MS` before this task end and before this window may have missed something of
+    // it (review 1 of #355, M2), before its first named user turn (#348, N4: this window's clock
+    // against the records', no server time).
     let bound: string | undefined;
     let boundAt = -Infinity;
     for (const one of this.tasksOf(rootID)) {
       const last = one.to ?? one.from;
-      if (one.at > task.at - BOUND_MARGIN_MS || one.at < boundAt) continue;
+      if (one.at > task.before - BOUND_MARGIN_MS || one.at < boundAt) continue;
       if (task.firstUser !== undefined && !isBefore(last, task.firstUser)) continue;
       boundAt = one.at;
       bound = last;
@@ -5024,9 +5046,10 @@ export class TaskResults implements TaskLookup {
     // #339 (review 1 of #344, M1; review 2, R2-N1, R2-N2): another window's re-key this window can
     // see (`allSourcesOf` took it over already for this window's live sources).
     this.takeOver(sources, task.subagents ?? []);
-    // What no chat can resolve: counted. Not a path the root's own change has too: the revert
-    // restored that file, a subagent's later write with it (#322, review 1 M2), so it no longer
-    // counted while the revert was staged; while the root's set is not known, every path counts.
+    // What no chat can resolve: counted, also on a path the root's own change has too: the revert
+    // restored that file to the start of the root's step, which keeps a subagent's write before it,
+    // and what this window's check found out of the file goes into no record (#341, review 1 of
+    // #346, M2; #348 for those of "N more subagents").
     const mine = this.liveOf(rootID, task);
     // #332: the subagents' changes the staged revert took out of their files (this commit's check,
     // or the one an earlier commit of the task kept).
@@ -5058,13 +5081,17 @@ export class TaskResults implements TaskLookup {
     const others = mine?.others;
     if (others) {
       if (others.accepted !== true) {
+        // #348 (review 1 of #346, M2, the issue's first comment): a path the main session changed
+        // too counts here as well, as for a deleted source (`deletedOpen` without `out`): the revert
+        // restores the file to the start of the main session's step, which keeps a write of the
+        // subagent before it, and no check of that change goes into the record (over-mark).
         const open = (paths: Iterable<string>) =>
-          [...paths].filter((path) => others.taken?.has(path) !== true && !restored(path)).length;
+          [...paths].filter((path) => others.taken?.has(path) !== true).length;
         const known = new Set(sources.map((source) => source.sessionID));
         for (const source of others.sources ?? []) {
           const files = open(source.paths);
           const unknown = source.unknown === true;
-          // Each of its files taken on its row (or restored by the revert): nothing left.
+          // Each of its files taken on its row: nothing left.
           if (files === 0 && !unknown) continue;
           if (store.session(source.sessionID) === undefined) count(files, unknown);
           else if (!known.has(source.sessionID)) {
