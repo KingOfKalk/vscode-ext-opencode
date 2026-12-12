@@ -228,6 +228,16 @@
         "category": "OpenCode"
       },
       {
+        "command": "opencode.pending.accept",
+        "title": "%command.pending.accept.title%",
+        "category": "OpenCode"
+      },
+      {
+        "command": "opencode.pending.reject",
+        "title": "%command.pending.reject.title%",
+        "category": "OpenCode"
+      },
+      {
         "command": "opencode.pending.deny",
         "title": "%command.pending.deny.title%",
         "category": "OpenCode"
@@ -390,6 +400,11 @@
       {
         "command": "opencode.pending.openRequester",
         "title": "%command.pending.openRequester.title%",
+        "category": "OpenCode"
+      },
+      {
+        "command": "opencode.review.openHeldDiff",
+        "title": "%command.review.openHeldDiff.title%",
         "category": "OpenCode"
       },
       {
@@ -701,6 +716,14 @@
           "when": "activeWebviewPanelId == 'opencode.chat'"
         },
         {
+          "command": "opencode.pending.accept",
+          "when": "activeWebviewPanelId == 'opencode.chat'"
+        },
+        {
+          "command": "opencode.pending.reject",
+          "when": "activeWebviewPanelId == 'opencode.chat'"
+        },
+        {
           "command": "opencode.pending.submitForm",
           "when": "activeWebviewPanelId == 'opencode.chat'"
         },
@@ -806,6 +829,10 @@
         },
         {
           "command": "opencode.review.openSubagent",
+          "when": "false"
+        },
+        {
+          "command": "opencode.review.openHeldDiff",
           "when": "false"
         },
         {

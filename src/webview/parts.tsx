@@ -12,6 +12,7 @@ import { Component } from 'preact';
 import {
   type ChatStrings,
   type DiffView,
+  type HeldFileRef,
   type RevertStrings,
   type ToolDiffCall,
   type ViewMessage,
@@ -34,6 +35,7 @@ import { FILE_OF, Gap, Markdown, type MarkdownContext } from './markdown';
 import { type AnswerStatus, AnswerFooter, RowMeta, Stamp, stampDate, stampText } from './metrics';
 import * as fmt from './format';
 import { SentChips } from './input/chips';
+import { Visible } from './permission';
 import { type DiffEntry, format } from './state';
 import { lineCounts, ToolDiffs } from './toolDiffs';
 
@@ -92,6 +94,7 @@ export interface PartsContext {
     view: DiffView,
     print: string,
     call?: ToolDiffCall,
+    held?: HeldFileRef,
   ) => void;
   /** A diff panel shows a diff: it is not evicted while it does (`ChatState.showDiff`, issue 249). */
   showDiff?: (turn: string, path: string, view: DiffView) => void;
@@ -383,6 +386,14 @@ function ToolBlock({
           }
         </p>
       )}
+      {part.permissionNote === 'rejected' &&
+        part.permissionFeedback !== undefined &&
+        strings.reviewCard !== undefined && (
+          // SPEC-CHG-09 (issue 358): the feedback the user sent with Reject, under its note.
+          <p {...elementProps('chat.permission-feedback-note')} class="oc-note oc-tool-note">
+            <Visible text={format(strings.reviewCard.feedbackNote, part.permissionFeedback)} />
+          </p>
+        )}
       {part.questions !== undefined && (
         <QuestionList questions={part.questions} more={part.moreQuestions} strings={strings} />
       )}

@@ -835,8 +835,14 @@ describe('held edits are never answered automatically (gate on)', () => {
     expect(await permissions.approveUnattended('r_held')).toBe('settled');
     expect((await permissions.reply('ses_held', 'r_held', 'always')).ok).toBe(false);
     expect(sent).toEqual([]);
-    // The user's own `once` goes (#358 builds the card that sends it).
-    expect(await permissions.reply('ses_held', 'r_held', 'once')).toEqual({ ok: true });
+    // Only the Accept of its review card sends `once` (#358): a plain reply is refused.
+    expect((await permissions.reply('ses_held', 'r_held', 'once')).ok).toBe(false);
+    expect(sent).toEqual([]);
+    // No diff to show here (no metadata): Accept needs the card's confirmation.
+    expect((await permissions.accept('ses_held', 'r_held')).ok).toBe(false);
+    expect(await permissions.accept('ses_held', 'r_held', { unlisted: true })).toEqual({
+      ok: true,
+    });
     expect(sent).toEqual([{ requestID: 'r_held', body: { decision: 'once' } }]);
     grants.dispose();
     permissions.dispose();

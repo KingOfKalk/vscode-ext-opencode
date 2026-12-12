@@ -321,8 +321,17 @@ export type ViewConnectionState = ConnectionState | 'restricted';
  * a lower bound, shown as "at least". Only `true`. Optional: an older webview shows the plain
  * counts; an older host sends none, and a webview of 5 shows the plain counts too. Saved state is
  * unchanged.
+ * 6 (v0.7.0, #358; F12 of #18): `ViewPending.kind` `review`, `ViewPending.review` (`ViewReview`,
+ * `ViewReviewFile`), `ChatStrings.reviewCard` (`ReviewCardStrings`), the notes `review-waiting`, `accepted`
+ * and `rejected` with `ViewTool.permissionFeedback`, `DiffQueryMessage.held`, `CommandMessage.held`
+ * and `CommandMessage.overwrite`, the actions `acceptChange`, `rejectChange` and `openHeldDiff`
+ * (SPEC-CHG-09, FR-CHG-21, FR-PERM-09): a held edit of review mode "per change" is a review card
+ * with its diff, Accept and Reject with feedback. A webview of 5 would draw a held edit as a
+ * permission card, whose Allow once accepts without showing the diff: the bump makes it reload. The
+ * host refuses every allow of a held request but Accept (`PermissionBroker.accept`), so an older
+ * page could not accept one either. Saved state is unchanged.
  */
-export const PROTOCOL = 5;
+export const PROTOCOL = 6;
 
 /**
  * The prompt and the text of a result of a subagent block reach the page cut after this many
@@ -906,6 +915,11 @@ export interface ChatStrings {
    * was approved automatically (unattended, SPEC-PERM-04).
    */
   permissionNotes: Record<ViewPermissionNote, string>;
+  /**
+   * The review card of a held edit (review mode "per change", SPEC-CHG-09, #358). Optional: a host
+   * that sends none sends no review card either.
+   */
+  reviewCard?: ReviewCardStrings;
   /** The approval mode picker and the "Unattended" badge (SPEC-PERM-01, -04). */
   approval: ApprovalStrings;
   /**
@@ -1284,6 +1298,60 @@ export interface MetricsStrings {
   steps: Plural;
 }
 
+/** The texts of a review card (SPEC-CHG-09, #358). */
+export interface ReviewCardStrings {
+  /** "Review needed: {0}": the card's name and its announcement, `{0}` the tool and its first file. */
+  name: string;
+  /** The heading next to the tool: "Review this change". */
+  heading: string;
+  /** "{0} file" / "{0} files": the count in the heading. */
+  fileCount: Plural;
+  /** The label of the file list. */
+  files: string;
+  /** "and {0} more" after the files. */
+  more: string;
+  /** "This file has unsaved changes in the editor." (FR-CHG-07, the hold note). */
+  unsaved: string;
+  /** "This file changed since the agent proposed this edit." (the data-loss guard), on its row. */
+  changedFile: string;
+  /** "Accepting overwrites your change." / "… your changes.": after the guard's text. */
+  changed: Plural;
+  /** "Its diff is too large to show here. Open diff shows it.": a file whose diff box is cut. */
+  cut: string;
+  /** "This change cannot be shown." */
+  missing: string;
+  /** "Checking whether this agent may edit files...": Accept waits (the race, F5). */
+  checking: string;
+  /** "Its input is not available.": with `missing`, when the store has no input of the call. */
+  missingInput: string;
+  /** "Open diff" of a file's row (SPEC-CHG-04). */
+  openDiff: string;
+  /** "Open diff of {0}": its accessible name. */
+  openDiffOf: string;
+  accept: string;
+  /** "Reject...": opens the reject step. */
+  reject: string;
+  /** "Reject this change". */
+  rejectHeading: string;
+  /** "Reject this change and {0} other request of this step" / "… requests …" (SPEC-PERM-08). */
+  rejectHeadingStep: Plural;
+  /** "Feedback for the agent (optional)". */
+  feedback: string;
+  /** "The agent gets your feedback and goes on." */
+  rejectHint: string;
+  /** The reject step's button: "Reject". */
+  rejectSend: string;
+  cancel: string;
+  /** "{0} file is not shown in full." / "{0} files are not shown in full." */
+  unshown: Plural;
+  /** "Accept anyway?" */
+  acceptAnyway: string;
+  /** The confirmation's button: "Accept anyway". */
+  acceptConfirmed: string;
+  /** "Your feedback: {0}": a rejected call's row, with the feedback the user gave. */
+  feedbackNote: string;
+}
+
 /** The texts of a permission card (SPEC-PERM-02, -08). `{0}` is filled in by the webview. */
 export interface PermissionStrings {
   /** "from subagent {0}" (SPEC-SUB-03). */
@@ -1508,7 +1576,16 @@ export interface FormStrings {
  * #86): `PermissionNote` of the store.
  */
 export type ViewPermissionNote =
-  'answered-elsewhere' | 'withdrawn' | 'saved-approval' | 'unattended' | 'session-grant';
+  | 'answered-elsewhere'
+  | 'withdrawn'
+  | 'saved-approval'
+  | 'unattended'
+  | 'session-grant'
+  // A held edit (review mode "per change", #358): waiting for the user's review on its card, then
+  // accepted or rejected there.
+  | 'review-waiting'
+  | 'accepted'
+  | 'rejected';
 
 /** An agent of the agent picker (SPEC-CFG-07). */
 export interface ViewAgent {
@@ -1837,7 +1914,7 @@ export interface ViewRetry {
 export interface ViewPending {
   /** The request, or the first request of a card of several (#98), or the form. */
   id: string;
-  kind: 'permission' | 'question';
+  kind: 'permission' | 'question' | 'review';
   /**
    * What it is about, cut to 200 characters: the action and its resources (of all the requests of
    * the card); of a form its title, of the questions of the `question` tool the first question.
@@ -1938,8 +2015,68 @@ export interface ViewPending {
   fields?: ViewFormField[];
   /** How many fields there are after `fields`; never set means none. */
   moreFields?: number;
+  /**
+   * A review card (`kind` `review`, review mode "per change", SPEC-CHG-09, #358): one held edit
+   * request, never grouped (one decision per call, SPEC-PERM-06). Its `step` names the other pending
+   * requests of the step that a reject rejects too.
+   */
+  review?: ViewReview;
 }
 
+/**
+ * What a review card shows of a held edit (SPEC-CHG-09, #358), as `reviewListingOf` of
+ * permissions/held.ts decides it: the tool, the first `REVIEW_LIST_LENGTH` files of the call, each
+ * with its counts (its diff comes on request: `DiffQueryMessage.held`), how many files follow, and
+ * how many the card does not show in full. Paths are untrusted text.
+ */
+export interface ViewReview {
+  /** The tool of the call: `edit`, `write` or `patch`. */
+  tool: string;
+  /** The first files of the call, in its order. Empty with `missing`. */
+  files: ViewReviewFile[];
+  /** How many files follow `files` ("and N more"); never set means none. */
+  moreFiles?: number;
+  /**
+   * How many files the card does not show in full (those after `files`, a cut diff, a cut path);
+   * with `missing` 1. Accept asks first ("N files are not shown in full. Accept anyway?"), and the
+   * host refuses Accept without that confirmation. Never set means none.
+   */
+  unshown?: number;
+  /**
+   * The request carries no change (an `edit` whose `oldString` is missing or found twice): "This
+   * change cannot be shown"; `input` holds the call's input where the store has it.
+   */
+  missing?: true;
+  /** With `missing`: the call's input (`filePath`, `oldString`, `newString`, ...), each cut. */
+  input?: { key: string; value: string }[];
+  /**
+   * How many files changed since the agent proposed the edit (the data-loss guard): Accept says
+   * "This file changed since the agent proposed this edit. Accepting overwrites your change." and
+   * asks first; the host checks again and refuses Accept without that confirmation. Never set
+   * means none known.
+   */
+  changed?: number;
+  /**
+   * Its agent's rules are still being checked (the race, F5 of #18): the card says so, Accept waits
+   * and the host refuses it; Reject stays possible. Never set means checked.
+   */
+  checking?: true;
+}
+
+/** A file of a review card. */
+export interface ViewReviewFile {
+  /** The path, relative to the session's folder where it is inside it, cut to `REVIEW_PATH_LENGTH`. */
+  path: string;
+  kind: ViewChangeKind;
+  added: number;
+  removed: number;
+  /** The card does not show its diff in full (cut, or none to show). */
+  cut?: true;
+  /** An editor has unsaved changes to it: "This file has unsaved changes in the editor." */
+  unsaved?: true;
+  /** It changed since the agent proposed the edit (the data-loss guard). */
+  changed?: true;
+}
 /**
  * The whole command of a shell request (SPEC-PERM-02, #138), from its tool call's input: OpenCode's
  * `resources` leave parts of it out (`cd`, `export X=1;`). Untrusted text: the webview shows
@@ -2244,6 +2381,11 @@ export interface ViewTool {
    * `subagent` row: the latest such note of its child session (SPEC-SUB-03).
    */
   permissionNote?: ViewPermissionNote;
+  /**
+   * With the note `rejected`: the feedback the user rejected the held edit with (#358), cut to
+   * `MAX_FEEDBACK_LENGTH`; in the webview only, never logged. Never set means none.
+   */
+  permissionFeedback?: string;
   /**
    * A `question` call: its questions, the first `MAX_FORM_FIELDS`, with the answers once it
    * completed (SPEC-PERM-05). The block shows them below its row.
@@ -2730,6 +2872,8 @@ export interface AddDraftMessage {
  * (`<turn>/page/<n>`) it opens, or stays open, at that turn's group and page (SPEC-CHG-02, #254).
  * `acceptAll`, `discardAll`: the task result that has the focus posts its command with its task
  * (SPEC-CHG-10, #235); nothing has the focus, nothing happens.
+ * `acceptChange`, `rejectChange`: the review card that has the focus answers as if its Accept or
+ * Reject... was clicked (#358); without a focused card, the first card gets the focus.
  */
 export type WebviewRunAction =
   | 'copyCode'
@@ -2759,7 +2903,9 @@ export type WebviewRunAction =
   | 'discard'
   | 'showChanges'
   | 'acceptAll'
-  | 'discardAll';
+  | 'discardAll'
+  | 'acceptChange'
+  | 'rejectChange';
 
 /**
  * A command of the webview ran (`opencode.chat.*`, `opencode.pending.*`, from a button, the
@@ -3067,6 +3213,17 @@ export interface CommandMessage {
    * broker refuses such an answer.
    */
   unlisted?: true;
+  /**
+   * Accept of a review card (#358): `once` to a held edit, with the confirmations the user gave on
+   * the card (`unlisted`: not shown in full; `overwrite`: a file changed since the agent proposed
+   * it). Only the webview's message passes them, never the command's arguments.
+   */
+  overwrite?: true;
+  /**
+   * Open diff of a file of a review card (#358, SPEC-CHG-04): the held request and the index of the
+   * file in its `metadata.files`. The host builds both sides from its own pending request.
+   */
+  held?: HeldFileRef;
   /** Deny: feedback for the agent (it goes on), at most `MAX_FEEDBACK_LENGTH` long. */
   feedback?: string;
   /**
@@ -3331,12 +3488,23 @@ export interface DiffQueryMessage {
    * the call and the file); a call or index it does not have is answered `gone`. Compact view only.
    */
   call?: ToolDiffCall;
+  /**
+   * The diff of a file of a held edit (#358): the request and the file's index. The host answers
+   * only for a held request pending in the chat editor's session tree, from the request itself.
+   */
+  held?: HeldFileRef;
 }
 
 /** A file of a tool call whose diff a `diffQuery` asks for (#234). */
 export interface ToolDiffCall {
   messageID: string;
   callID: string;
+  index: number;
+}
+
+/** A file of a held edit request (#358): the request and the file's index in its `metadata.files`. */
+export interface HeldFileRef {
+  request: string;
   index: number;
 }
 
@@ -3421,7 +3589,8 @@ export interface WebviewAction {
     | 'card'
     | 'subagent'
     | 'call'
-    | 'child';
+    | 'child'
+    | 'held';
   /**
    * The arguments the host runs the command with instead of the session ID, for commands that are
    * not about a chat editor (the user guide section, the login).
@@ -3458,6 +3627,7 @@ export const WEBVIEW_ACTIONS = {
       'chat.unknown-toggle',
       'chat.change-toggle',
       'chat.changes-group-toggle',
+      'chat.review-file-toggle',
       'chat.subagent-prompt-toggle',
       'chat.subagent-result-toggle',
       'chat.subagent-earlier',
@@ -3712,6 +3882,40 @@ export const WEBVIEW_ACTIONS = {
     needsSession: true,
     arg: 'denial',
     run: 'deny',
+  },
+  /**
+   * Accept of a review card (SPEC-CHG-09, #358): `once` to a held edit. Where the card does not
+   * show the change in full, or a file changed since the agent proposed it, the card asks first and
+   * its confirmation's button sends it (`unlisted`, `overwrite`; checks.ts: with Accept only).
+   */
+  acceptChange: {
+    command: COMMANDS.pendingAccept,
+    elements: ['chat.review-accept', 'chat.review-confirm-accept'],
+    needsSession: true,
+    arg: 'request',
+    run: 'acceptChange',
+  },
+  /**
+   * Reject of a review card, from its reject step (#358): `reject` with the feedback, else "The
+   * user rejected this change." (F2), so the agent goes on; the other pending requests of the step
+   * go with it, as with a deny (SPEC-PERM-08).
+   */
+  rejectChange: {
+    command: COMMANDS.pendingReject,
+    elements: ['chat.review-reject-send'],
+    needsSession: true,
+    arg: 'denial',
+    run: 'rejectChange',
+  },
+  /**
+   * Open diff of a file of a review card (SPEC-CHG-04, #358): the proposed content
+   * (`opencode-after:`) against the workspace file, built by the host from its pending request.
+   */
+  openHeldDiff: {
+    command: COMMANDS.reviewOpenHeldDiff,
+    elements: ['chat.review-open-diff'],
+    needsSession: true,
+    arg: 'held',
   },
   /** Submit of a form card: replies its answers (SPEC-PERM-05). */
   submitForm: {

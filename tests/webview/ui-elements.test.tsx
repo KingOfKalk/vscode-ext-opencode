@@ -257,8 +257,15 @@ const MESSAGES: ViewMessage[] = [
           'saved-approval',
           'unattended',
           'session-grant',
+          'review-waiting',
+          'accepted',
         ] as const
       ).map((permissionNote) => tool(`p_${permissionNote}`, 'completed', { permissionNote })),
+      // A held edit rejected with feedback (SPEC-CHG-09, issue 358): the note and the feedback.
+      tool('p_rejected', 'error', {
+        permissionNote: 'rejected',
+        permissionFeedback: 'Use the helper instead.',
+      }),
       // The questions of a `question` call with their answers (SPEC-PERM-05).
       tool('q1', 'completed', {
         name: 'question',
@@ -868,6 +875,98 @@ const FIXTURES: (HostMessage | (() => void))[] = [
       pending: [
         { id: 'per_1', kind: 'permission', text: 'npm test', sending: true },
         { ...FORM, sending: true },
+      ],
+    }),
+  },
+  // Review cards (SPEC-CHG-09, issue 358): a subagent's held edit of three files (the rows open,
+  // one with unsaved changes, one changed since it was proposed, one whose diff is cut; two more
+  // files), a change that cannot be shown with its input while its rule check runs (checking),
+  // one without input, and one shown in full (Accept settling). Then its reject step with the
+  // other request of its step (rejecting), the confirmation of Accept (confirming), and an answer
+  // on its way (sending).
+  {
+    type: 'patch',
+    protocol: PROTOCOL,
+    session: session({
+      busy: true,
+      pending: [
+        {
+          id: 'per_r1',
+          kind: 'review',
+          text: 'edit src/a.ts',
+          action: 'edit',
+          subagent: 'explore',
+          step: [{ id: 'per_r9', action: 'read', text: 'read c.ts' }],
+          review: {
+            tool: 'apply_patch',
+            files: [
+              { path: 'src/a.ts', kind: 'modified', added: 2, removed: 1, unsaved: true },
+              { path: 'b.ts', kind: 'added', added: 3, removed: 0, changed: true },
+              { path: 'c.ts', kind: 'deleted', added: 0, removed: 9, cut: true },
+            ],
+            moreFiles: 2,
+            unshown: 3,
+            changed: 1,
+          },
+        },
+        {
+          id: 'per_r2',
+          kind: 'review',
+          text: 'edit d.ts',
+          action: 'edit',
+          review: {
+            tool: 'edit',
+            files: [],
+            missing: true,
+            input: [{ key: 'filePath', value: 'd.ts' }],
+            checking: true,
+          },
+        },
+        {
+          id: 'per_r3',
+          kind: 'review',
+          text: 'edit e.ts',
+          action: 'edit',
+          review: { tool: 'edit', files: [], missing: true },
+        },
+        {
+          id: 'per_r4',
+          kind: 'review',
+          text: 'edit f.ts',
+          action: 'edit',
+          review: {
+            tool: 'edit',
+            files: [{ path: 'f.ts', kind: 'modified', added: 1, removed: 1 }],
+          },
+        },
+      ],
+    }),
+  },
+  () =>
+    document
+      .querySelector<HTMLElement>('[data-request="per_r1"] [data-oc-id="chat.review-reject"]')
+      ?.click(),
+  () =>
+    document
+      .querySelector<HTMLElement>('[data-request="per_r3"] [data-oc-id="chat.review-accept"]')
+      ?.click(),
+  {
+    type: 'patch',
+    protocol: PROTOCOL,
+    session: session({
+      busy: true,
+      pending: [
+        {
+          id: 'per_r1',
+          kind: 'review',
+          text: 'edit src/a.ts',
+          action: 'edit',
+          sending: true,
+          review: {
+            tool: 'edit',
+            files: [{ path: 'src/a.ts', kind: 'modified', added: 2, removed: 1 }],
+          },
+        },
       ],
     }),
   },

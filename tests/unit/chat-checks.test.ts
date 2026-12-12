@@ -146,7 +146,7 @@ describe('untrusted sender (overview §3.4)', () => {
     for (const action of Object.values(WEBVIEW_ACTIONS)) {
       // The actions of one call or one card are no commands without it (the rule below).
       const arg = 'arg' in action ? action.arg : undefined;
-      const ok = arg !== 'call' && arg !== 'card' && arg !== 'child';
+      const ok = arg !== 'call' && arg !== 'card' && arg !== 'child' && arg !== 'held';
       const { command } = action;
       expect(check({ type: 'command', sessionID: 'ses_a', command }).ok, command).toBe(ok);
     }

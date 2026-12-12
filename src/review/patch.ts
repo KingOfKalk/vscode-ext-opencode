@@ -1706,3 +1706,62 @@ function classifyOne(
     textDiff: status !== 'deleted' && rename === undefined,
   };
 }
+
+// ---------------------------------------------------------------------------------------------
+// invert, forwardApply (v0.7.0, #358)
+
+/**
+ * The same change the other way round (F9 of #18): added lines become removed ones and back, the
+ * old and new starts and counts swap, an added file becomes a deleted one and back, and so do the
+ * paths. A line's `noNewline` stays with it. Pure; takes the file patches of `parsePatch` only.
+ */
+export function invertPatch(file: FilePatch): FilePatch {
+  const flip = (kind: LineKind): LineKind =>
+    kind === 'added' ? 'removed' : kind === 'removed' ? 'added' : 'context';
+  const inverted: {
+    -readonly [K in keyof FilePatch]: FilePatch[K];
+  } = {
+    isNew: file.isDeleted,
+    isDeleted: file.isNew,
+    binary: file.binary,
+    hunks: file.hunks.map((hunk) => ({
+      oldStart: hunk.newStart,
+      oldLines: hunk.newLines,
+      newStart: hunk.oldStart,
+      newLines: hunk.oldLines,
+      section: hunk.section,
+      // A removed line before an added one stays first: the order of a side's lines is kept.
+      lines: hunk.lines.map((line) =>
+        line.noNewline === true
+          ? { kind: flip(line.kind), text: line.text, noNewline: true as const }
+          : { kind: flip(line.kind), text: line.text },
+      ),
+    })),
+  };
+  if (file.newPath !== undefined) inverted.oldPath = file.newPath;
+  if (file.oldPath !== undefined) inverted.newPath = file.oldPath;
+  if (file.renameTo !== undefined) inverted.renameFrom = file.renameTo;
+  if (file.renameFrom !== undefined) inverted.renameTo = file.renameFrom;
+  if (file.unsafePath === true) inverted.unsafePath = true;
+  return inverted;
+}
+
+/**
+ * Applies a change to the current file (the "after" side of a held edit, SPEC-CHG-04, F9 of #18):
+ * `reverseApply` of the inverted patch, with the same strictness, limits and pins. A conflict means
+ * the file no longer holds what the change was made against: "Open diff not available". An added
+ * file applies only to a missing or empty file; a deleted one only to a file that holds exactly its
+ * lines (the result is then the empty text: the caller shows no file).
+ */
+export function forwardApply(
+  current: string,
+  file: FilePatch,
+  options?: ApplyOptions,
+): ApplyResult {
+  try {
+    return reverse(current, invertPatch(file), options);
+  } catch (error) {
+    const message = error instanceof Error ? `${error.name}: ${error.message}` : 'unknown failure';
+    return applyError('internal', message);
+  }
+}

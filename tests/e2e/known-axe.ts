@@ -270,6 +270,21 @@ export const KNOWN_ICONS: KnownIcon[] = [];
  * icon the check stops finding (an icon element that gets a child, a renamed icon font) fails.
  */
 export const EXPECTED_ICONS: Record<string, string[]> = {
+  // Review cards (SPEC-CHG-09, issue 358): the card, Open diff, the warnings of a changed file, a
+  // change that cannot be shown and the overwrite; the calls with their review notes.
+  'review-cards': [
+    'chat.disclosure-icon',
+    'chat.review-card-icon',
+    'chat.review-changed-icon',
+    'chat.review-missing-icon',
+    'chat.review-open-diff-icon',
+    'chat.review-overwrite-icon',
+    'chat.session-actions-icon',
+    'chat.status-icon',
+    'chat.stop-icon',
+    'chat.tool-icon',
+    'chat.tool-status-icon',
+  ],
   // The context chips (SPEC-CHAT-09, #168): the `+`, the icon of each kind and the remove buttons.
   'context-chips': [
     'chat.context-add-icon',

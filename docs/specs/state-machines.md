@@ -361,6 +361,41 @@ stateDiagram-v2
 - The tool call of a request that settled without this window's answer keeps a note (client-only, it survives a resync): "Answered in another client" (another client replied, or the reply was 404), "Allowed by your saved approval" (an `always` cascade), "Withdrawn" (it went without a reply, e.g. after a Stop), "Allowed for this session: <target>" (a grant of the session answered it by itself, #86). The requests this window answered or denied by cascade get none, also when they are withdrawn before their event comes. A subagent's latest note also shows on its parent's `subagent` row; a new note is said in the polite live region.
 - Ctrl+Alt+P (Cmd+Alt+P on macOS, `opencode.pending.focusNext`) moves the focus to the next card and wraps; `opencode.pending.allowOnce`, `.allowForSession`, `.allowAndSave` and `.deny` answer the focused card as its button does (`.deny` opens the deny step, run again it denies; `.allowOnce` and `.allowAndSave` open the confirmation where the button does). A held key never answers: a run while the key of the last run, or of a step's opening, is still down (from its keydown, repeats included, to its keyup; a blur or a hidden tab lets go of all keys; modifiers do not count), or within 0.75 s of the last run, may open a step but answers neither from a card's row nor from a step (`held-keys.ts`), or focus the first one when none has the focus.
 
+### A review card
+
+`src/permissions/broker.ts` (`accept`), `src/review/heldFiles.ts`, `src/webview/review.tsx` (SPEC-CHG-09, FR-CHG-21, FR-PERM-09; v0.7.0, #358). In review mode "per change" each held edit request of the session or one of its subagents has a review card in the pending area, in arrival order with the other cards, one per request. As with a permission card, the diagram names the steps; the element state is `checking`, `rejecting`, `confirming` or `sending`.
+
+```mermaid
+stateDiagram-v2
+  state "reviewing" as reviewing
+  state "checking" as checking
+  state "rejecting" as rejecting
+  state "confirming" as confirming
+  state "sending" as sending
+  [*] --> checking: edit held, rule check not passed
+  [*] --> reviewing: edit held
+  checking --> reviewing: rule check passed
+  checking --> rejecting: Reject...
+  reviewing --> sending: Accept (shown in full, no file changed)
+  reviewing --> confirming: Accept, not shown in full or a file changed
+  confirming --> confirming: what it confirms changed, the button waits again
+  confirming --> reviewing: Cancel, Escape, nothing left to confirm
+  confirming --> sending: Accept anyway
+  reviewing --> rejecting: Reject...
+  rejecting --> reviewing: Cancel, Escape
+  rejecting --> sending: Reject
+  sending --> [*]: permission replied, "Accepted" or "Rejected"
+  sending --> reviewing: refused (a file changed since, not held, not in the tree), the error below the input box
+  reviewing --> [*]: replied elsewhere, a cascade or withdrawn, with a note
+```
+
+- `reviewing`: "Review needed: …" for a screen reader (assertive); the tool, "Review this change · N files", the files with their diffs and Open diff, the notes of a file with unsaved changes or changed since the agent proposed the edit, **Accept** (the only primary button; inert for 0.75 s after the card appeared or its files changed) and **Reject...**, last. The call says "Waiting for your review".
+- `checking`: the rule check of the request against its agent's deny rules (#357) has not passed: "Checking whether this agent may edit files...", Accept inert, and the broker refuses it; Reject stays.
+- `confirming`: the card does not show the change in full (files after the first 50, a cut diff, no diff at all) or a file changed: the text says which, then "Accept anyway?" with **Accept anyway** and **Cancel**, which has the focus. Only its button sends `unlisted` and `overwrite`, never a command's arguments. Before it replies, the host reads the files again; a file changed since refuses Accept without `overwrite`, and the card shows it.
+- `rejecting`: the reject step in place of the buttons, as the deny step of a permission card: its heading names the other requests of the step, the feedback field has the focus (at most 10,000 characters), **Reject** and **Cancel**; without feedback the host sends "The user rejected this change.", so the agent goes on.
+- `sending`: "Sending...", `aria-busy`, every button inert, until OpenCode's `permission.replied` (or a withdrawal).
+- A held key never answers; `opencode.pending.accept` and `opencode.pending.reject` answer the focused review card as its button does (Reject opens the step).
+
 ### A form card
 
 `src/permissions/forms.ts`, `src/webview/form.tsx` (SPEC-PERM-05, SPEC-SUB-03; v0.3.0, #84). Each pending form of the session or one of its subagents (the questions of the `question` tool, or a form of another source) has a card in the pending area, after the permission cards. The element state is `dismissing` or `sending`; a field with an error has the state `invalid`.

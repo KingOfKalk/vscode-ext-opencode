@@ -1,0 +1,203 @@
+// The diffs of held edits (review mode "per change", SPEC-CHG-04, SPEC-CHG-09; #358).
+//
+// - The diff box of a review card: the patch of file `index` of a held request, cut like any diff
+//   (`cutPatch`). Answered only for a held request pending in the chat editor's session tree, from
+//   the request itself: no path of the webview is read.
+// - Open diff: the workspace file (its current content, an editor's unsaved text included) against
+//   the content the agent proposes, a document of the scheme `opencode-after`
+//   (`opencode-after:/<name>?request=<id>&index=<n>`): the request's patch applied to the current
+//   file (`forwardApply`, F9 of #18). Both sides are built here from the stored request and the
+//   workspace file; the path must resolve inside a workspace folder (`read`, files.ts). When the
+//   patch no longer applies, "Open diff not available" and nothing opens; a document already open
+//   reads "This change is no longer available.".
+// Logs name request IDs only, never a path or a diff.
+import * as nodePath from 'node:path';
+import * as vscode from 'vscode';
+import { isId } from '../chat/checks';
+import type { DiffMessage } from '../chat/protocol';
+import { heldFilesOf } from '../permissions/held';
+import type { PermissionRequest } from '../store/model';
+import type { FileNow } from './files';
+import { cutPatch } from './manager';
+import { forwardApply, parsePatch } from './patch';
+
+const t = vscode.l10n.t;
+
+/** The scheme of the proposed side of a held edit (SPEC-CHG-04). */
+export const AFTER_SCHEME = 'opencode-after';
+
+/** What an `opencode-after:` URI names. */
+export interface AfterRef {
+  request: string;
+  index: number;
+  /** `empty`: the empty left side of a file that does not exist yet. */
+  side: 'after' | 'empty';
+}
+
+/** The parts of the URI of a held file's side: its path ends in the file's name (language mode). */
+export function afterParts(
+  ref: AfterRef,
+  name: string,
+): { scheme: string; path: string; query: string } {
+  const query = new URLSearchParams({
+    request: ref.request,
+    index: String(ref.index),
+    side: ref.side,
+  });
+  return { scheme: AFTER_SCHEME, path: `/${name}`, query: query.toString() };
+}
+
+/** What an `opencode-after:` URI names, if it is one this extension could have made. */
+export function parseAfter(uri: { scheme: string; query: string }): AfterRef | undefined {
+  if (uri.scheme !== AFTER_SCHEME) return undefined;
+  const query = new URLSearchParams(uri.query);
+  const request = query.get('request');
+  const index = Number(query.get('index'));
+  const side = query.get('side');
+  if (!isId(request) || !Number.isSafeInteger(index) || index < 0) return undefined;
+  if (side !== 'after' && side !== 'empty') return undefined;
+  return { request, index, side };
+}
+
+export interface HeldDiffsDeps {
+  store: {
+    permission(id: string): PermissionRequest | undefined;
+    session(id: string): { directory?: string } | undefined;
+  };
+  /** The request if it is pending in the session tree of `rootID` (`PermissionBroker.pendingIn`). */
+  pendingIn(rootID: string, requestID: string): PermissionRequest | undefined;
+  held(request: PermissionRequest): boolean;
+  /** A file by its absolute path, only in a workspace folder (`workspaceFiles().read`). */
+  read(file: string): Promise<FileNow>;
+  log: { debug(message: string): void };
+  /** `vscode.commands.executeCommand`, for the tests. */
+  execute?: (command: string, ...args: unknown[]) => Thenable<unknown>;
+}
+
+type DiffAnswer = Omit<DiffMessage, 'type' | 'protocol' | 'seq' | 'turn' | 'path'>;
+
+/** The proposed content of a held file, or why there is none. */
+type After =
+  | { ok: true; text: string; file: string; exists: boolean }
+  | { ok: false; why: 'gone' | 'outside' | 'conflict' };
+
+export class HeldDiffs implements vscode.TextDocumentContentProvider {
+  private readonly execute: (command: string, ...args: unknown[]) => Thenable<unknown>;
+  private readonly emitter = new vscode.EventEmitter<vscode.Uri>();
+  readonly onDidChange = this.emitter.event;
+
+  constructor(private readonly deps: HeldDiffsDeps) {
+    this.execute =
+      deps.execute ?? ((command, ...args) => vscode.commands.executeCommand(command, ...args));
+  }
+
+  dispose(): void {
+    this.emitter.dispose();
+  }
+
+  /** The held request `requestID` pending in the tree of `rootID`, if it is held. */
+  private heldIn(rootID: string, requestID: string): PermissionRequest | undefined {
+    const request = this.deps.pendingIn(rootID, requestID);
+    return request && this.deps.held(request) ? request : undefined;
+  }
+
+  /** The diff box of file `index` of a held request (#358); `gone` for anything else. */
+  diff(rootID: string, requestID: string, index: number): DiffAnswer {
+    const request = this.heldIn(rootID, requestID);
+    const file = request ? heldFilesOf(request)?.[index] : undefined;
+    if (!file || file.patch === '') return { view: 'compact', reason: 'gone' };
+    return { view: 'compact', ...cutPatch(file.patch) };
+  }
+
+  /** The proposed content of file `index` of a held request (`forwardApply` of its patch). */
+  private async after(request: PermissionRequest, index: number): Promise<After> {
+    const held = heldFilesOf(request)?.[index];
+    if (!held || held.path === '' || held.patch === '') return { ok: false, why: 'gone' };
+    const directory = this.deps.store.session(request.sessionID)?.directory;
+    const file = nodePath.isAbsolute(held.path)
+      ? held.path
+      : directory === undefined
+        ? undefined
+        : nodePath.resolve(directory, held.path);
+    if (file === undefined) return { ok: false, why: 'outside' };
+    let now: FileNow;
+    try {
+      now = await this.deps.read(file);
+    } catch {
+      return { ok: false, why: 'outside' };
+    }
+    if (now.state === 'unreadable' || now.state === 'link') return { ok: false, why: 'outside' };
+    const parsed = parsePatch(held.patch);
+    const [patch] = parsed.ok ? parsed.value : [];
+    if (!patch || (parsed.ok && parsed.value.length !== 1) || patch.binary) {
+      return { ok: false, why: 'conflict' };
+    }
+    const applied = forwardApply(now.state === 'missing' ? '' : now.text, patch);
+    if (applied.status !== 'applied') return { ok: false, why: 'conflict' };
+    return { ok: true, text: applied.text, file, exists: now.state !== 'missing' };
+  }
+
+  /**
+   * Open diff of file `index` of a held request pending in the tree of `rootID` (SPEC-CHG-04):
+   * the workspace file (a file that does not exist yet: an empty side) against the proposed
+   * content. Refused with a message: a request that is not held there, a file outside every
+   * workspace folder, a change that no longer applies ("Open diff not available").
+   */
+  async openDiff(rootID: string, requestID: string, index: number): Promise<void> {
+    const request = this.heldIn(rootID, requestID);
+    if (!request) {
+      void vscode.window.showInformationMessage(t('This change is no longer available.'));
+      return;
+    }
+    const after = await this.after(request, index);
+    if (!after.ok) {
+      this.deps.log.debug(`Open diff of held edit request ${request.id}: ${after.why}`);
+      void (after.why === 'outside'
+        ? vscode.window.showWarningMessage(
+            t('This file is not in a workspace folder, so its diff does not open.'),
+          )
+        : vscode.window.showInformationMessage(
+            after.why === 'gone'
+              ? t('This change is no longer available.')
+              : t('Open diff not available: the change no longer applies to the file.'),
+          ));
+      return;
+    }
+    const name = nodePath.basename(after.file);
+    const left = after.exists
+      ? vscode.Uri.file(after.file)
+      : vscode.Uri.from(afterParts({ request: request.id, index, side: 'empty' }, name));
+    const right = vscode.Uri.from(afterParts({ request: request.id, index, side: 'after' }, name));
+    await this.execute(
+      'vscode.diff',
+      left,
+      right,
+      t('{0} (current) ↔ proposed by the agent', name),
+      {
+        preview: true,
+      },
+    );
+  }
+
+  async provideTextDocumentContent(uri: vscode.Uri): Promise<string> {
+    const ref = parseAfter(uri);
+    const request = ref ? this.deps.store.permission(ref.request) : undefined;
+    if (ref && request && this.deps.held(request)) {
+      if (ref.side === 'empty') return '';
+      try {
+        const after = await this.after(request, ref.index);
+        if (after.ok) return after.text;
+      } catch {
+        // The same note as for a change that is gone.
+      }
+    }
+    return t('This change is no longer available.');
+  }
+
+  /** The held edits or their files changed: the open proposed sides are read again. */
+  refresh(
+    open: readonly vscode.Uri[] = vscode.workspace.textDocuments.map((doc) => doc.uri),
+  ): void {
+    for (const uri of open) if (uri.scheme === AFTER_SCHEME) this.emitter.fire(uri);
+  }
+}

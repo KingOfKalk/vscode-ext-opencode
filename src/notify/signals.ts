@@ -74,6 +74,8 @@ export class SignalDetector {
       granted?: (requestID: string) => boolean;
       ended?: (rootID: string, taskStart: number, seenStart: number | null) => boolean;
       reviewNews?: (sessionID: string) => boolean;
+      /** A held edit (review mode "per change", #358): it waits for review, not for approval. */
+      held?: (requestID: string) => boolean;
     } = {},
   ) {}
 
@@ -115,7 +117,9 @@ export class SignalDetector {
         continue;
       }
       permissions.add(request.id);
-      if (!this.permissions.has(request.id)) add('approval', request.sessionID);
+      if (!this.permissions.has(request.id)) {
+        add(this.options.held?.(request.id) === true ? 'review' : 'approval', request.sessionID);
+      }
     }
     this.permissions = permissions;
 

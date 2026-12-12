@@ -12,6 +12,7 @@ import { useEffect, useLayoutEffect, useMemo, useRef } from 'preact/hooks';
 import {
   type ChangesStrings,
   type DiffView,
+  type HeldFileRef,
   type ToolDiffCall,
   WEBVIEW_ACTIONS,
 } from '../chat/protocol';
@@ -161,6 +162,7 @@ export function DiffPanel({
   block,
   context,
   call,
+  held,
   shown,
   actions,
 }: {
@@ -176,13 +178,15 @@ export function DiffPanel({
    * `path` only key the answer. It has no whole-file view, so no toggle.
    */
   call?: ToolDiffCall;
+  /** The diff is of file `index` of a held edit (issue 358), asked for by its request; no toggle. */
+  held?: HeldFileRef;
   /** The path as the box names it for a screen reader, if it is not `path`. */
   shown?: string;
   /** More buttons of the bar after Whole file: Open diff (issue 232). */
   actions?: ComponentChildren;
 }) {
   const strings = context.strings.changes;
-  const whole = call === undefined && context.whole?.has(block) === true;
+  const whole = call === undefined && held === undefined && context.whole?.has(block) === true;
   const view: DiffView = whole ? 'whole' : 'compact';
   const { askDiff, showDiff, dropDiff } = context;
   // Shown while the panel shows this view: its entry is not evicted meanwhile (issue 249).
@@ -191,7 +195,7 @@ export function DiffPanel({
     return () => dropDiff?.(turn, path, view);
   }, [turn, path, view]);
   // Asked once per change and view; not again when only the context changed (that would loop).
-  useEffect(() => askDiff?.(turn, path, view, print, call), [turn, path, view, print]);
+  useEffect(() => askDiff?.(turn, path, view, print, call, held), [turn, path, view, print]);
   const fresh = context.diffs?.get(diffKey(turn, path, view))?.answer;
   // The lines of the other view stay until this view's answer comes (issue 270): no "Loading" step
   // in between, so the box does not collapse and grow again under the button just pressed.
@@ -229,7 +233,7 @@ export function DiffPanel({
   const name = format(strings.diff, visibleText(shown ?? path));
   return (
     <div {...elementProps('chat.diff', state)} class="oc-diff" id={domId(block)}>
-      {call === undefined && (
+      {call === undefined && held === undefined && (
         <div {...elementProps('chat.diff-bar')} class="oc-diff-bar">
           <button
             {...elementProps('chat.diff-whole-toggle')}

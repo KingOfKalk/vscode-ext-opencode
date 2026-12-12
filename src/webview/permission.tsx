@@ -46,7 +46,17 @@ import { format, type WebviewApi } from './state';
 
 /** The answers a card's buttons carry, for the commands run without a request (`run`). */
 export type CardAnswer =
-  'allowOnce' | 'allowForSession' | 'allowAndSave' | 'deny' | 'submitForm' | 'dismissForm';
+  | 'allowOnce'
+  | 'allowForSession'
+  | 'allowAndSave'
+  | 'deny'
+  | 'submitForm'
+  | 'dismissForm'
+  | 'acceptChange'
+  | 'rejectChange';
+
+/** The attribute of a review card (issue 358): only Accept and Reject answer it. */
+export const REVIEW_ATTRIBUTE = 'data-review';
 
 /**
  * The attribute that names a card's request, and the one that names what a button answers: the
@@ -1309,6 +1319,9 @@ export function answerFocused(
     button.click();
     return 'answered';
   }
+  // A review card (issue 358) answers Accept and Reject only, and they answer nothing else.
+  const reviewCard = card.hasAttribute(REVIEW_ATTRIBUTE);
+  if (reviewCard !== (answer === 'acceptChange' || answer === 'rejectChange')) return 'other-card';
   // A card of the other kind (SPEC-PERM-05): a form card always has Dismiss (in its row or step).
   const formCard = card.querySelector(`[${ANSWER}="dismissForm"]`) !== null;
   const formAnswer = answer === 'submitForm' || answer === 'dismissForm';

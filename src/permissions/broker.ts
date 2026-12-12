@@ -38,6 +38,7 @@ import type {
 import type { StoreChange } from '../store/store';
 import { canSaveCommand, SHELL_ACTION, type ShellInput, shellInputOf } from './command';
 import { cardGrantPatterns, type SessionGrants } from './grants';
+import { REJECTED_DEFAULT, reviewListingOf } from './held';
 
 /**
  * What the user can answer (SPEC-PERM-02). "Allow for this session" is `once` plus a grant
@@ -221,7 +222,7 @@ export interface BrokerStore {
   descendants(id: string): { id: string }[];
   onDidChange(listener: (change: StoreChange) => void): { dispose(): void };
   permissionNote(messageID: string, toolID: string): PermissionNote | undefined;
-  setPermissionNote(request: PermissionRequest, note: PermissionNote): void;
+  setPermissionNote(request: PermissionRequest, note: PermissionNote, feedback?: string): void;
   withdrawPermissions(candidates: readonly string[], rawListed: []): void;
 }
 
@@ -241,6 +242,25 @@ export interface BrokerDeps {
    * `reject` answers it.
    */
   held?(request: PermissionRequest): boolean;
+  /**
+   * The data-loss guard of a held edit (`HeldFiles.check`, SPEC-CHG-09, #358): how many of its
+   * files changed since the agent proposed it or have unsaved changes, read fresh. Without it,
+   * none.
+   */
+  guard?(request: PermissionRequest): Promise<number>;
+  /**
+   * Whether the check of a held request against the agent's deny rules has passed (#357): until
+   * it has, Accept is refused (the card shows it as waiting), Reject stays. Without it, always.
+   */
+  decided?(request: PermissionRequest): boolean;
+}
+
+/** What the user confirmed on a review card before Accept (#358); only the webview passes it. */
+export interface AcceptOptions {
+  /** The card does not show the change in full, and the user accepted anyway (`reviewListingOf`). */
+  unlisted?: true;
+  /** A file changed since the agent proposed the edit, and the user accepted overwriting it. */
+  overwrite?: true;
 }
 
 export interface ReplyOptions {
@@ -307,11 +327,119 @@ export class PermissionBroker {
   private readonly early = new Map<string, SettledPermission>();
   private readonly listeners = new Set<(requestID: string) => void>();
   private readonly subscription: { dispose(): void };
+  /** The held requests whose call says "Waiting for your review" (#358). */
+  private readonly markedHeld = new Set<string>();
+  /** Accepts whose data-loss guard reads the files: a second Accept meanwhile sends nothing. */
+  private readonly checking = new Set<string>();
 
   constructor(private readonly deps: BrokerDeps) {
     this.subscription = deps.store.onDidChange((change) => {
       for (const settled of change.settled) this.settled(settled);
+      this.markHeld();
     });
+    // Held requests pending before this broker existed (a reload).
+    this.markHeld();
+  }
+
+  /**
+   * The held edits (#358): the call that asked says "Waiting for your review" while its request is
+   * held, and so does its parent's subagent row (the latest note). Once per request.
+   */
+  private markHeld(): void {
+    if (!this.deps.held) return;
+    const pending = new Set<string>();
+    for (const request of this.deps.store.permissions()) {
+      if (!this.deps.held(request)) continue;
+      pending.add(request.id);
+      // Answered from here and not settled yet: its own note (accepted, rejected) stays.
+      if (this.markedHeld.has(request.id) || this.replying(request.id)) continue;
+      this.markedHeld.add(request.id);
+      this.note(request, 'review-waiting');
+    }
+    for (const id of [...this.markedHeld]) if (!pending.has(id)) this.markedHeld.delete(id);
+  }
+
+  /** Whether `request` is held for review (#358): only Accept and Reject of its card answer it. */
+  private isHeld(request: PermissionRequest): boolean {
+    return this.deps.held?.(request) === true;
+  }
+
+  /**
+   * Accept of a review card (SPEC-CHG-09, #358): replies `once` to a held edit request pending in
+   * the chat editor of `rootID`, on the route of the session that asked. Refused for a request that
+   * is not held (a permission card answers it), for a card that does not show the change in full
+   * unless the user confirmed that on it (`unlisted`, `reviewListingOf`), and for a file that changed
+   * since the agent proposed the edit unless the user confirmed overwriting it (`overwrite`; the
+   * guard reads the files again first). Both confirmations come from the webview only. The log line
+   * names the request ID only.
+   */
+  async accept(
+    rootID: string,
+    requestID: string,
+    options: AcceptOptions = {},
+  ): Promise<ReplyOutcome> {
+    const { t, log } = this.deps;
+    const request = this.pendingIn(rootID, requestID);
+    if (!request) {
+      log.debug('Ignored an Accept of a request that is not pending in this chat editor');
+      return { ok: true };
+    }
+    if (this.replying(request.id)) return { ok: true };
+    if (!this.isHeld(request)) {
+      return { ok: false, error: t('This request is not held for review. Answer it on its card.') };
+    }
+    if (this.deps.decided?.(request) === false) {
+      log.debug(`Accept of held edit request ${request.id} waits for its rule check`);
+      return {
+        ok: false,
+        error: t(
+          'This change is still being checked against the rules of its agent. Accept it once the check is done.',
+        ),
+      };
+    }
+    if (reviewListingOf(request).unshown > 0 && options.unlisted !== true) {
+      return {
+        ok: false,
+        error: t(
+          'This card does not show all of this change. Accept on the card and confirm there.',
+        ),
+      };
+    }
+    if (!this.deps.client()) {
+      return {
+        ok: false,
+        error: t('Not connected to OpenCode. Answer again once it is connected.'),
+      };
+    }
+    let changed = 0;
+    if (this.deps.guard) {
+      this.checking.add(request.id);
+      this.changed(request.id);
+      try {
+        changed = await this.deps.guard(request);
+      } catch {
+        // Not known: over-warn, never under-warn.
+        changed = 1;
+      } finally {
+        this.checking.delete(request.id);
+        this.changed(request.id);
+      }
+    }
+    if (changed > 0 && options.overwrite !== true) {
+      return {
+        ok: false,
+        error: t(
+          'A file of this change changed since the agent proposed it. Accept on the card and confirm there.',
+        ),
+      };
+    }
+    const outcome = await this.answer(rootID, request.id, 'once', {}, false, true);
+    if (!outcome.ok) return outcome;
+    if (outcome.sent === true) {
+      log.info(`Accepted held edit request ${request.id}`);
+      this.note(request, 'accepted');
+    }
+    return { ok: true };
   }
 
   dispose(): void {
@@ -339,7 +467,10 @@ export class PermissionBroker {
    */
   replying(requestID: string): boolean {
     return (
-      this.inFlight.has(requestID) || this.waiting.has(requestID) || this.queued.has(requestID)
+      this.inFlight.has(requestID) ||
+      this.waiting.has(requestID) ||
+      this.queued.has(requestID) ||
+      this.checking.has(requestID)
     );
   }
 
@@ -528,6 +659,7 @@ export class PermissionBroker {
     decision: Decision,
     options: ReplyOptions,
     wholeCard: boolean,
+    accepted = false,
   ): Promise<Answered> {
     const { t, store, log } = this.deps;
     const request = this.pendingIn(rootID, requestID);
@@ -537,6 +669,15 @@ export class PermissionBroker {
     }
     // A second click while the first is on its way, or before its event came.
     if (this.replying(request.id)) return { ok: true };
+    // A held edit (#358): only Accept of its review card allows it (`accept`), with what the card
+    // showed; Allow once, Allow all, Save or a grant of any caller never does.
+    const held = this.isHeld(request);
+    if (held && decision !== 'reject' && !accepted) {
+      return {
+        ok: false,
+        error: t('This change waits for your review. Accept or reject it on its card.'),
+      };
+    }
     if (decision === 'always' && !(wholeCard ? this.cardCanSave(request) : this.canSave(request))) {
       return { ok: false, error: t('This request cannot be saved for the project.') };
     }
@@ -566,6 +707,12 @@ export class PermissionBroker {
         error: t('Not connected to OpenCode. Answer again once it is connected.'),
       };
     }
+    // A held edit's reject never ends the turn (F2 of #18): without feedback it sends the default,
+    // so the agent goes on; Stop ends it.
+    const sent =
+      held && decision === 'reject' && (message === undefined || message === '')
+        ? REJECTED_DEFAULT
+        : message;
     const cascade = decision === 'reject' ? step.filter((other) => other.id !== request.id) : [];
     this.inFlight.set(request.id, decision);
     for (const other of cascade) {
@@ -577,9 +724,15 @@ export class PermissionBroker {
       await client.replyPermission(
         request.sessionID,
         request.id,
-        message === undefined || message === '' ? { decision } : { decision, message },
+        sent === undefined || sent === '' ? { decision } : { decision, message: sent },
       );
       log.debug(`Replied ${decision} to permission request ${request.id}`);
+      if (decision === 'reject') {
+        // The calls of the held edits it rejected say so (#358); the user's own feedback, if any,
+        // only on the one answered, in the webview only.
+        if (held) this.note(request, 'rejected', wholeCard ? message : undefined);
+        for (const other of cascade) if (this.isHeld(other)) this.note(other, 'rejected');
+      }
       this.expected.set(request.id, decision);
       this.inFlight.delete(request.id);
       // The card waits for the event (or the settlement that came meanwhile).
@@ -834,7 +987,8 @@ export class PermissionBroker {
     if (
       settled.how === 'withdrawn' &&
       source &&
-      this.deps.store.permissionNote(source.messageID, source.toolID) !== undefined
+      (this.deps.store.permissionNote(source.messageID, source.toolID) ?? 'review-waiting') !==
+        'review-waiting'
     ) {
       return;
     }
@@ -849,8 +1003,10 @@ export class PermissionBroker {
     this.settled(early);
   }
 
-  private note(request: PermissionRequest, note: PermissionNote): void {
-    this.deps.store.setPermissionNote(request, note);
+  private note(request: PermissionRequest, note: PermissionNote, feedback?: string): void {
+    if (feedback !== undefined && feedback !== '') {
+      this.deps.store.setPermissionNote(request, note, feedback);
+    } else this.deps.store.setPermissionNote(request, note);
   }
 }
 

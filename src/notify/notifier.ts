@@ -77,6 +77,8 @@ export interface NotifierDeps {
    * another window or a mode switch (#235). Without it, every one is.
    */
   reviewNews?: (sessionID: string) => boolean;
+  /** A held edit (#358, by request ID): its Notification says it waits for review (SPEC-PERM-07). */
+  held?: (requestID: string) => boolean;
 }
 
 export class Notifier implements vscode.Disposable {
@@ -89,7 +91,7 @@ export class Notifier implements vscode.Disposable {
   private readonly pending = new Map<string, { root?: string; kind?: SignalKind; at: number }>();
 
   constructor(private readonly deps: NotifierDeps) {
-    const { refused, taskEnded, reviewNews } = deps;
+    const { refused, taskEnded, reviewNews, held } = deps;
     this.detector = new SignalDetector({
       ...(refused
         ? {
@@ -104,6 +106,7 @@ export class Notifier implements vscode.Disposable {
           }
         : {}),
       ...(reviewNews ? { reviewNews: (id: string) => reviewNews(id) } : {}),
+      ...(held ? { held: (id: string) => held(id) } : {}),
     });
     this.snapshotSeen = deps.store.sessions().length > 0;
     this.detector.update(deps.store, Date.now(), { quiet: true });

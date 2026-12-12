@@ -167,6 +167,13 @@ export const COMMANDS = {
    */
   reviewOpenSubagent: 'opencode.review.openSubagent',
   /**
+   * SPEC-CHG-04 (#358): Open diff of a file of a held edit (arguments: the session ID and
+   * `{held: {request, index}}`): the proposed content (`opencode-after:`) against the workspace
+   * file, only for a held request pending in the chat editor's session tree and a file in a
+   * workspace folder; "Open diff not available" when the change no longer applies to the file.
+   */
+  reviewOpenHeldDiff: 'opencode.review.openHeldDiff',
+  /**
    * SPEC-CHG-02 (per session), FR-CHG-01: opens or closes the session's changes panel of a chat
    * editor (argument: the session ID, else the active chat editor); with `{block}`
    * (`<turn>/page/<n>`) it opens at that turn's group and page.
@@ -237,6 +244,19 @@ export const COMMANDS = {
    * card that has the focus, with its feedback and its confirmation.
    */
   pendingDeny: 'opencode.pending.deny',
+  /**
+   * SPEC-CHG-09 (#358): Accept of a review card, `once` to a held edit (arguments: the session ID
+   * of the chat editor and `{request}`); without them, the review card that has the focus in the
+   * active chat editor. A card that does not show the change in full, or whose file changed since
+   * the agent proposed it, asks on the card first: arguments never confirm that.
+   */
+  pendingAccept: 'opencode.pending.accept',
+  /**
+   * SPEC-CHG-09 (#358): Reject of a review card (arguments: the session ID and `{request,
+   * feedback?, step?}`); without them, the review card that has the focus opens its reject step.
+   * Empty feedback sends "The user rejected this change.", so the agent goes on.
+   */
+  pendingReject: 'opencode.pending.reject',
   /**
    * SPEC-PERM-05: replies the answers of a form (arguments: the session ID of the chat editor and
    * `{form, answer}`); without them, the form card that has the focus in the active chat editor
