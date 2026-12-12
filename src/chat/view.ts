@@ -391,6 +391,8 @@ function viewReview(source: ViewSource, request: PermissionRequest, held: HeldVi
   const unsaved = new Set(state?.unsaved ?? []);
   const changed = new Set(state?.changed ?? []);
   const unknown = new Set(state?.unknown ?? []);
+  // Files whose text is not UTF-8 as read (the guard), beyond those the patch shows so.
+  const lossy = new Set((state?.lossy ?? []).filter((index) => !listing.lossy.has(index)));
   const files: ViewReviewFile[] = (listing.files ?? [])
     .slice(0, listing.listed)
     .map((file, index) => {
@@ -403,7 +405,7 @@ function viewReview(source: ViewSource, request: PermissionRequest, held: HeldVi
       if (file.from !== undefined)
         view.from = cutTo(shownPath(directory, file.from), REVIEW_PATH_LENGTH);
       if (listing.cut.has(index)) view.cut = true;
-      if (listing.lossy.has(index)) view.lossy = true;
+      if (listing.lossy.has(index) || lossy.has(index)) view.lossy = true;
       if (unsaved.has(index)) view.unsaved = true;
       if (changed.has(index)) view.changed = true;
       else if (unknown.has(index)) view.unknown = true;
@@ -412,16 +414,20 @@ function viewReview(source: ViewSource, request: PermissionRequest, held: HeldVi
   const review: ViewReview = { tool: heldToolOf(request, call), files };
   const more = (listing.files?.length ?? 0) - files.length;
   if (more > 0) review.moreFiles = more;
-  if (listing.unshown > 0) review.unshown = listing.unshown;
+  if (listing.unshown + lossy.size > 0) review.unshown = listing.unshown + lossy.size;
   if (changed.size > 0) review.changed = changed.size;
   const cannot = unknown.size + (state?.untracked ?? 0);
   if (cannot > 0) review.unknown = cannot;
   // What the confirmation of Accept names: exactly these files (the broker refuses any other).
-  const overwrite = [...changed, ...unknown].sort((a, b) => a - b);
+  const overwrite = [...new Set([...changed, ...unknown, ...lossy])].sort((a, b) => a - b);
   if (overwrite.length > 0) review.overwrite = overwrite;
   if (held.allowable?.(request) === false) {
     review.checking = true;
     if (held.checkFailing?.(request) === true) review.checkFailed = true;
+  } else if (held.files !== undefined && state === undefined && (listing.files?.length ?? 0) > 0) {
+    // The guard's first read of its files is on its way: Accept waits, as for the rule check.
+    review.checking = true;
+    review.reading = true;
   }
   if (listing.missing) {
     review.missing = true;

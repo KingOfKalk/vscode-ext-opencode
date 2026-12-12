@@ -5207,6 +5207,31 @@ const reviewCards: Fixture = {
                 overwrite: [1],
               },
             }),
+            // Very large: 50 rows of 1000 files, a path and a moved-from path of 4096 characters.
+            heldCard(4, {
+              text: 'apply_patch 1000 files',
+              review: {
+                tool: 'apply_patch',
+                files: Array.from({ length: 50 }, (_, index) =>
+                  index === 0
+                    ? {
+                        path: `src/${'deep/'.repeat(817)}a.ts`,
+                        from: `old/${'deep/'.repeat(817)}a.ts`,
+                        kind: 'modified' as const,
+                        added: 1,
+                        removed: 1,
+                      }
+                    : {
+                        path: `src/generated/file-${String(index)}.ts`,
+                        kind: 'added' as const,
+                        added: 10,
+                        removed: 0,
+                      },
+                ),
+                moreFiles: 950,
+                unshown: 950,
+              },
+            }),
             heldCard(2, {
               text: 'edit src/app.ts',
               action: 'edit',

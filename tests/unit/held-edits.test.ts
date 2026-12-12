@@ -243,6 +243,7 @@ describe('Accept and Reject of a held edit (PermissionBroker)', () => {
   let lines: string[];
   let held: Set<string>;
   let risky: number[];
+  let changedFiles: number[];
   let allowable: boolean;
   const log = {
     debug: (m: string) => lines.push(m),
@@ -255,6 +256,7 @@ describe('Accept and Reject of a held edit (PermissionBroker)', () => {
     lines = [];
     held = new Set(['per_1', 'per_cut', 'per_none', 'per_child']);
     risky = [];
+    changedFiles = [];
     allowable = true;
     store = new SessionStore({ debug: () => undefined, warn: () => undefined });
     store.applySnapshot({
@@ -290,7 +292,7 @@ describe('Accept and Reject of a held edit (PermissionBroker)', () => {
       log,
       t: format,
       held: (request) => held.has(request.id),
-      guard: () => Promise.resolve({ risky, untracked: 0 }),
+      guard: () => Promise.resolve({ risky, changed: changedFiles, untracked: 0 }),
       allowable: () => allowable,
     });
 
@@ -361,7 +363,7 @@ describe('Accept and Reject of a held edit (PermissionBroker)', () => {
       held: (request) => held.has(request.id),
       guard: () =>
         new Promise((resolve) => {
-          release = () => resolve({ risky: [], untracked: 0 });
+          release = () => resolve({ risky: [], changed: [], untracked: 0 });
         }),
       allowable: () => allowable,
     });
@@ -404,10 +406,20 @@ describe('Accept and Reject of a held edit (PermissionBroker)', () => {
     expect(sent).toEqual([]);
     // The card confirmed file 0; file 1 changed since: refused, the card shows it and asks again.
     risky = [0, 1];
-    expect((await permissions.accept('ses_a', 'per_1', { overwrite: [0] })).ok).toBe(false);
-    // The same count, another set: file 0 restored, file 2 changed.
+    changedFiles = [1];
+    expect(await permissions.accept('ses_a', 'per_1', { overwrite: [0] })).toEqual({
+      ok: false,
+      error:
+        'A file of this change changed since the agent proposed it. Accept on the card and confirm there.',
+    });
+    // The same count, another set: file 0 restored, file 2 cannot be checked now: its own refusal.
     risky = [2];
-    expect((await permissions.accept('ses_a', 'per_1', { overwrite: [0] })).ok).toBe(false);
+    changedFiles = [];
+    expect(await permissions.accept('ses_a', 'per_1', { overwrite: [0] })).toEqual({
+      ok: false,
+      error:
+        'A file of this change cannot be checked for changes of yours. Accept on the card and confirm there.',
+    });
     expect(sent).toEqual([]);
     expect(await permissions.accept('ses_a', 'per_1', { overwrite: [0, 2] })).toEqual({ ok: true });
     expect(sent).toEqual([{ requestID: 'per_1', body: { decision: 'once' } }]);
@@ -429,7 +441,10 @@ describe('Accept and Reject of a held edit (PermissionBroker)', () => {
       guard: () => Promise.reject(new Error('unreadable')),
     });
     expect((await permissions.accept('ses_a', 'per_1')).ok).toBe(false);
-    expect((await permissions.accept('ses_a', 'per_1', { overwrite: [0, 1, 2] })).ok).toBe(false);
+    expect(await permissions.accept('ses_a', 'per_1', { overwrite: [0, 1, 2] })).toEqual({
+      ok: false,
+      error: 'The files of this change could not be checked. Accept it again.',
+    });
     expect(sent).toEqual([]);
     permissions.dispose();
   });
@@ -460,7 +475,7 @@ describe('Accept and Reject of a held edit (PermissionBroker)', () => {
       log,
       t: format,
       held: (request) => held.has(request.id),
-      guard: () => Promise.resolve({ risky: [], untracked: 0 }),
+      guard: () => Promise.resolve({ risky: [], changed: [], untracked: 0 }),
       allowable: () => false,
       checkFailing: () => true,
     });

@@ -131,7 +131,7 @@ describe('the review cards of a session tree (viewPending)', () => {
     askEdit(store, 'per_1', 's0', [fileDiff('a.ts'), fileDiff('b.ts')]);
     const [card] = viewPending(store, 's0', () => false, {
       ...heldEdits,
-      files: () => ({ unsaved: [1], changed: [0, 1], unknown: [], untracked: 0 }),
+      files: () => ({ unsaved: [1], changed: [0, 1], unknown: [], lossy: [], untracked: 0 }),
       allowable: () => false,
     });
     expect(card?.review?.files.map((file) => [file.unsaved, file.changed])).toEqual([
@@ -164,7 +164,7 @@ describe('the review cards of a session tree (viewPending)', () => {
     for (const untracked of [0, 1, 5000]) {
       const [card] = viewPending(store, 's0', () => false, {
         ...heldEdits,
-        files: () => ({ unsaved: [], changed: [2], unknown: [0], untracked }),
+        files: () => ({ unsaved: [], changed: [2], unknown: [0], lossy: [], untracked }),
       });
       expect(card?.review?.files.map((file) => [file.changed, file.unknown])).toEqual([
         [undefined, true],
@@ -174,6 +174,34 @@ describe('the review cards of a session tree (viewPending)', () => {
       expect(card?.review?.unknown, String(untracked)).toBe(1 + untracked);
       expect(card?.review?.overwrite).toEqual([0, 2]);
     }
+  });
+
+  it('waits with Accept until the guard read the files, and confirms a file it read as not UTF-8', () => {
+    const store = chain(0);
+    askEdit(store, 'per_1', 's0', [fileDiff('a.ts'), fileDiff('b.ts')]);
+    askEdit(store, 'per_0', 's0', []);
+    const [reading, empty] = viewPending(store, 's0', () => false, {
+      ...heldEdits,
+      files: () => undefined,
+    });
+    expect(reading?.review).toMatchObject({ checking: true, reading: true });
+    // A change without files has nothing to read.
+    expect(empty?.review?.reading).toBeUndefined();
+    // The rule check says its own text first.
+    const [rules] = viewPending(store, 's0', () => false, {
+      ...heldEdits,
+      files: () => undefined,
+      allowable: () => false,
+    });
+    expect(rules?.review?.checking).toBe(true);
+    expect(rules?.review?.reading).toBeUndefined();
+    const [read] = viewPending(store, 's0', () => false, {
+      ...heldEdits,
+      files: () => ({ unsaved: [], changed: [], unknown: [], lossy: [1], untracked: 0 }),
+    });
+    expect(read?.review?.checking).toBeUndefined();
+    expect(read?.review?.files.map((file) => file.lossy)).toEqual([undefined, true]);
+    expect(read?.review).toMatchObject({ unshown: 1, overwrite: [1] });
   });
 
   it('names the path a moved file leaves, and a file that is not UTF-8', () => {

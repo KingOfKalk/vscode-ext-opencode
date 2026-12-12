@@ -1,3 +1,4 @@
+import { realpath } from 'node:fs/promises';
 import * as nodePath from 'node:path';
 import * as vscode from 'vscode';
 import { ChatActionRunner } from './chat/actions';
@@ -226,10 +227,50 @@ export function activate(context: vscode.ExtensionContext): void {
   // of the review cards; only files in a workspace folder are read. Logs name request IDs and counts.
   const readHeld = (file: string) =>
     revertFiles.read(nodePath.dirname(file), nodePath.basename(file));
+  // OpenCode names files by the real path of its folder; a workspace folder opened through a link
+  // names them under the link. A held file under a linked folder's real path is named under the
+  // folder, so events match it and it is read as a workspace file (the read checks real paths).
+  let linkedFolders: { named: string; real: string }[] = [];
+  const learnFolders = async () => {
+    const named = (vscode.workspace.workspaceFolders ?? [])
+      .filter((folder) => folder.uri.scheme === 'file')
+      .map((folder) => nodePath.resolve(folder.uri.fsPath));
+    const found = await Promise.all(
+      named.map(async (one) => {
+        try {
+          return { named: one, real: await realpath(one) };
+        } catch {
+          return undefined;
+        }
+      }),
+    );
+    linkedFolders = found.filter(
+      (one): one is { named: string; real: string } =>
+        one !== undefined && nodePath.relative(one.real, one.named) !== '',
+    );
+  };
+  void learnFolders();
+  context.subscriptions.push(
+    vscode.workspace.onDidChangeWorkspaceFolders(() => void learnFolders()),
+  );
+  const placeHeld = (file: string): string => {
+    for (const { named, real } of linkedFolders) {
+      const inNamed = nodePath.relative(named, file);
+      if (inNamed === '' || (!inNamed.startsWith('..') && !nodePath.isAbsolute(inNamed))) {
+        return file;
+      }
+      const inReal = nodePath.relative(real, file);
+      if (inReal !== '' && !inReal.startsWith('..') && !nodePath.isAbsolute(inReal)) {
+        return nodePath.join(named, inReal);
+      }
+    }
+    return file;
+  };
   const heldFiles = new HeldFiles({
     store: instance.store,
     held,
     read: readHeld,
+    place: placeHeld,
     log: instance.logger,
   });
   // Read again on a save, an unsaved state that changes, or a file that changes on disk: only the
@@ -349,9 +390,13 @@ export function activate(context: vscode.ExtensionContext): void {
         state === undefined ||
         index >= MAX_TRACKED_FILES ||
         state.changed.includes(index) ||
-        state.unknown.includes(index)
+        state.unknown.includes(index) ||
+        state.lossy.includes(index)
       );
     },
+    // Decided on the text Open diff just read, not only on what the guard last knew.
+    vouch: (requestID, index, now) => heldFiles.vouch(requestID, index, now),
+    place: placeHeld,
     log: instance.logger,
   });
   context.subscriptions.push(

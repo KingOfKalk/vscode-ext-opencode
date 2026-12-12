@@ -400,6 +400,28 @@ describe('Notifier', () => {
       ]);
     });
 
+    it('a held edit that waits never holds back the next approval, and tells as its own kind (#358)', () => {
+      notifier.dispose();
+      notifier = new Notifier({
+        store,
+        rootFolder: () => ROOT,
+        chats: { isVisible: (id) => visible.has(id) },
+        openers: new SessionOpeners(),
+        logger: { debug: () => undefined },
+        held: (id) => id === 'per_h',
+      });
+      pendingForever();
+      asks(store, 'per_1', 'R');
+      asks(store, 'per_h', 'C');
+      answered(store, 'per_1', 'R');
+      asks(store, 'per_2', 'R');
+      expect(texts()).toEqual([
+        'warning: Fix the build: needs your approval',
+        'warning: Fix the build (explore): waits for review',
+        'warning: Fix the build: needs your approval',
+      ]);
+    });
+
     it('does the same for a question and for a review hold', () => {
       pendingForever();
       question(store, 'form_1', 'R');

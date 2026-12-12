@@ -170,7 +170,10 @@ export class Notifier implements vscode.Disposable {
     const inTree = (sessionID: string) => store.ancestry(sessionID).at(-1) === rootID;
     switch (kind) {
       case 'approval':
-        return store.permissions().some((request) => inTree(request.sessionID));
+        // Held edits tell as their own kind (#358).
+        return store
+          .permissions()
+          .some((request) => inTree(request.sessionID) && this.deps.held?.(request.id) !== true);
       case 'question':
         return store.forms().some((form) => inTree(form.sessionID));
       case 'review':

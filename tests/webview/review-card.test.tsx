@@ -363,6 +363,28 @@ describe('review cards (SPEC-CHG-09)', () => {
     expect(commands()).toEqual([expect.objectContaining({ request: 'per_1' })]);
   });
 
+  it('waits with Accept while the guard reads the files the first time, then settles again', async () => {
+    const files = [file('a.ts')];
+    await open([
+      held('per_1', files, { review: { tool: 'edit', files, checking: true, reading: true } }),
+    ]);
+    await settle();
+    expect(at('chat.review-checking')?.textContent).toBe('Checking the files of this change...');
+    expect(at('chat.review-accept')?.getAttribute('aria-disabled')).toBe('true');
+    // The read ends: Accept waits its moment again, then goes.
+    await host({
+      type: 'patch',
+      protocol: PROTOCOL,
+      session: init([held('per_1', files)]).session,
+    });
+    expect(at('chat.review-checking')).toBeNull();
+    fireEvent.click(at('chat.review-accept') as HTMLElement);
+    expect(commands()).toEqual([]);
+    await settle();
+    fireEvent.click(at('chat.review-accept') as HTMLElement);
+    expect(commands()).toEqual([expect.objectContaining({ request: 'per_1' })]);
+  });
+
   it('says only Reject goes when the check of the rules keeps failing', async () => {
     await open([
       held('per_1', [file('a.ts')], {

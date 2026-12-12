@@ -9,18 +9,27 @@
 //   - changed: (a) its text differs from the text it had when this window first saw the request,
 //     (b) the request's patch no longer applies to it, or (c) it had unsaved changes since then,
 //     saved or not. Once changed, it stays changed while the request is pending.
+//   - a move of `patch` (P1: one entry under the new path, its patch headed by the old path): the
+//     old path is the file the patch applies to and Accept deletes, so it carries (a) to (c); the
+//     new path must stay as it was first seen (no file, or the same text). Either changed: changed.
 //   - unknown (it cannot be checked): no path to read (no session folder for a relative path), a
 //     file outside every workspace folder or behind a link (`read`, files.ts), one that cannot be
 //     read or is too large, a read that fails, and a file without a first read to compare with (a
 //     request first seen after a reload, or checked before its first read finished). The files
 //     after the first `MAX_TRACKED_FILES` of a request are not read (`untracked`).
-//   Accept of a card with a changed or unknown file asks first, for exactly those files; the broker
-//   reads them again right before the reply (`check`) and refuses `once` unless every changed or
-//   unknown file was among those the user confirmed. A change in the moment between that read and
-//   OpenCode's write is not caught (OpenCode cannot compare and swap).
+//   - lossy: its text holds U+FFFD (a file that is not UTF-8, read as UTF-8): OpenCode writes the
+//     whole file back as UTF-8, so bytes the card never showed are replaced. Sticky as changed.
+//   Accept of a card with a changed, unknown or lossy file asks first, for exactly those files; the
+//   broker reads them again right before the reply (`check`) and refuses `once` unless every one
+//   was among those the user confirmed. A change in the moment between that read and OpenCode's
+//   write is not caught (OpenCode cannot compare and swap).
 // - Each request's files are read when it is first seen, then again on `refresh` (the host calls it
 //   with the files a save, an edit or a file event touched), one refresh at a time,
-//   `READS_AT_ONCE` files at a time. A request that is no longer pending is forgotten.
+//   `READS_AT_ONCE` files at a time. A request that is no longer pending is forgotten. Files are
+//   matched by `heldKey` (normalised; on Windows without case), in the workspace's spelling
+//   (`place`: a path under the real path of a linked workspace folder is named under the folder).
+// - Open diff serves the proposed side only for a file this guard vouches for on the text it is
+//   built from (`vouch`).
 // Logs name request IDs and counts, never a path. No VS Code API here (the host passes `read`).
 import { createHash } from 'node:crypto';
 import * as nodePath from 'node:path';
@@ -42,14 +51,18 @@ export interface HeldFilesState {
   changed: readonly number[];
   /** Files the guard cannot check (not changed as far as it knows). */
   unknown: readonly number[];
+  /** Files whose text is not UTF-8 (U+FFFD): Accept replaces bytes the card cannot show. */
+  lossy: readonly number[];
   /** Files after the first `MAX_TRACKED_FILES`: not read, so not checked either. */
   untracked: number;
 }
 
 /** What the fresh read before `once` found (`HeldFiles.check`). */
 export interface GuardResult {
-  /** The files that changed or cannot be checked: Accept needs the user's confirmation of each. */
+  /** The files that changed, cannot be checked or are lossy: each needs the user's confirmation. */
   risky: readonly number[];
+  /** Of those, the files that changed. */
+  changed: readonly number[];
   /** Files after the first `MAX_TRACKED_FILES`, not read. */
   untracked: number;
 }
@@ -64,37 +77,81 @@ export interface HeldFilesDeps {
   held(request: PermissionRequest): boolean;
   /** A file by its absolute path, as the user sees it (an editor's unsaved text wins). */
   read(file: string): Promise<FileNow>;
+  /** An absolute path in the workspace's spelling (a linked folder by its name); default: as is. */
+  place?(file: string): string;
+  /** The platform whose paths these are (tests); default `process.platform`. */
+  platform?: NodeJS.Platform;
   log: { debug(message: string): void };
 }
 
-/** One file of a tracked request. */
-interface Tracked {
+/** The path functions of a platform. */
+const pathsOf = (platform: NodeJS.Platform) =>
+  platform === 'win32' ? nodePath.win32 : nodePath.posix;
+
+/** How a tracked file is matched with a file event: normalised, on Windows without case. */
+export function heldKey(file: string, platform: NodeJS.Platform = process.platform): string {
+  const normal = pathsOf(platform).normalize(file);
+  return platform === 'win32' ? normal.toLowerCase() : normal;
+}
+
+/** The absolute path of a held file's path (relative to the session's folder); undefined: none. */
+export function heldPathOf(
+  path: string,
+  directory: string | undefined,
+  platform: NodeJS.Platform = process.platform,
+): string | undefined {
+  const paths = pathsOf(platform);
+  if (path === '') return undefined;
+  if (paths.isAbsolute(path)) return paths.normalize(path);
+  return directory === undefined ? undefined : paths.resolve(directory, path);
+}
+
+/** One path of a tracked file. */
+interface Side {
   /** Its absolute path; undefined: no path to read. */
   file: string | undefined;
-  /** The patch, parsed once; undefined: it does not parse (only the text is compared). */
-  patch: FilePatch | undefined;
+  /** `heldKey` of the path. */
+  key: string;
   /** The text's hash when the request was first seen; `missing`: no file; undefined: not known. */
   first: string | undefined;
   /** It had unsaved changes since the request was first seen. */
   everDirty: boolean;
+}
+
+/** One file of a tracked request. */
+interface Tracked {
+  /** The file the patch applies to: for a move, its old path (Accept deletes it). */
+  source: Side;
+  /** A move: the new path, which must stay as it was first seen. */
+  target?: Side;
+  /** The patch, parsed once; undefined: it does not parse (only the text is compared). */
+  patch: FilePatch | undefined;
   unsaved: boolean;
   /** Sticky: once set, it stays. */
   changed: boolean;
   unknown: boolean;
+  /** Sticky. */
+  lossy: boolean;
 }
 
-/** What one read of a file found. */
-interface Reading {
-  unsaved: boolean;
+/** What one read of one path found. */
+interface SideReading {
+  dirty: boolean;
   changed: boolean;
   unknown: boolean;
+  lossy: boolean;
   /** The hash of a first read without unsaved changes (the baseline). */
   first?: string;
 }
 
+/** What one read of a file found: its source, then its target. */
+type Reading = SideReading[];
+
+const UNKNOWN: SideReading = { dirty: false, changed: false, unknown: true, lossy: false };
+
 const hashOf = (text: string) => createHash('sha256').update(text).digest('hex');
 
-/** The parsed patch of one file, if it parses as exactly one file with hunks. */
+/** The parsed patch of one file, if it parses as exactly one file. */
 function parsedOf(patch: string): FilePatch | undefined {
   if (patch === '') return undefined;
   const parsed = parsePatch(patch);
@@ -105,10 +162,13 @@ function parsedOf(patch: string): FilePatch | undefined {
 const keyOf = (state: HeldFilesState | undefined) =>
   state === undefined
     ? ''
-    : [state.unsaved, state.changed, state.unknown]
+    : [state.unsaved, state.changed, state.unknown, state.lossy]
         .map((list) => list.join(','))
         .concat(String(state.untracked))
         .join(';');
+
+const any = (reading: Reading, flag: 'dirty' | 'changed' | 'unknown' | 'lossy') =>
+  reading.some((side) => side[flag]);
 
 export class HeldFiles {
   private readonly tracked = new Map<string, Tracked[]>();
@@ -118,13 +178,15 @@ export class HeldFiles {
   private readonly reading = new Set<string>();
   private readonly listeners = new Set<(requestIDs: readonly string[]) => void>();
   private readonly subscription: { dispose(): void };
+  private readonly platform: NodeJS.Platform;
   private disposed = false;
   /** The refresh under way; one at a time. */
   private refreshing: Promise<void> | undefined;
-  /** Files to read again once the refresh under way is done; `all`: every tracked file. */
+  /** Files (`heldKey`) to read again once the refresh under way is done; `all`: every one. */
   private again: Set<string> | 'all' | undefined;
 
   constructor(private readonly deps: HeldFilesDeps) {
+    this.platform = deps.platform ?? process.platform;
     this.subscription = deps.store.onDidChange(() => this.sync());
   }
 
@@ -141,10 +203,16 @@ export class HeldFiles {
     return { dispose: () => this.listeners.delete(listener) };
   }
 
-  /** The absolute paths of the tracked files (the host maps file events to them). */
+  /** `heldKey` of a file in the workspace's spelling. */
+  private keyOf(file: string): string {
+    return heldKey(this.deps.place?.(file) ?? file, this.platform);
+  }
+
+  /** Whether a file (an absolute path, as an event names it) is one of the tracked files. */
   watches(file: string): boolean {
+    const key = this.keyOf(file);
     for (const files of this.tracked.values()) {
-      if (files.some((one) => one.file === file)) return true;
+      if (files.some((one) => one.source.key === key || one.target?.key === key)) return true;
     }
     return false;
   }
@@ -156,19 +224,21 @@ export class HeldFiles {
     const unsaved: number[] = [];
     const changed: number[] = [];
     const unknown: number[] = [];
+    const lossy: number[] = [];
     files.forEach((file, index) => {
       if (file.unsaved) unsaved.push(index);
       if (file.changed) changed.push(index);
       else if (file.unknown) unknown.push(index);
+      if (file.lossy) lossy.push(index);
     });
-    return { unsaved, changed, unknown, untracked: this.untracked.get(requestID) ?? 0 };
+    return { unsaved, changed, unknown, lossy, untracked: this.untracked.get(requestID) ?? 0 };
   }
 
   /**
    * Reads every file of a held request again, now, and says which changed since the agent proposed
-   * the edit or cannot be checked (the data-loss guard before `once`). The answer comes from this
-   * read and what was found changed before, never from a read under way elsewhere. A request this
-   * window has not read yet has nothing to compare with: its files cannot be checked.
+   * the edit, cannot be checked or are lossy (the data-loss guard before `once`). The answer comes
+   * from this read and what was found before, never from a read under way elsewhere. A request
+   * this window has not read yet has nothing to compare with: its files cannot be checked.
    */
   async check(request: PermissionRequest): Promise<GuardResult> {
     let files = this.tracked.get(request.id);
@@ -179,15 +249,38 @@ export class HeldFiles {
     const before = keyOf(this.state(request.id));
     const readings = await this.readAll(files, false);
     const risky: number[] = [];
+    const changed: number[] = [];
     files.forEach((file, index) => {
       const reading = readings[index];
       if (reading !== undefined) this.merge(file, reading);
-      if (file.changed || reading?.changed === true || reading?.unknown !== false) {
+      const found = reading ?? [UNKNOWN];
+      const isChanged = file.changed || any(found, 'changed');
+      if (isChanged) changed.push(index);
+      if (isChanged || file.lossy || any(found, 'lossy') || any(found, 'unknown')) {
         risky.push(index);
       }
     });
     if (keyOf(this.state(request.id)) !== before) this.fire([request.id]);
-    return { risky, untracked: this.untracked.get(request.id) ?? 0 };
+    return { risky, changed, untracked: this.untracked.get(request.id) ?? 0 };
+  }
+
+  /**
+   * Whether the proposed side of file `index` built from `now` (its patch's file as just read) is
+   * what Accept writes: the file is tracked, not changed, unknown or lossy, `now` is the text first
+   * seen, without unsaved changes, and a move's new path is still as it was (read again here).
+   */
+  async vouch(requestID: string, index: number, now: FileNow): Promise<boolean> {
+    const tracked = this.tracked.get(requestID)?.[index];
+    if (!tracked || tracked.changed || tracked.unknown || tracked.lossy || tracked.unsaved) {
+      return false;
+    }
+    const source = this.judge(tracked.source, now, false, tracked.patch);
+    if (source.dirty || source.changed || source.unknown || source.lossy) return false;
+    if (tracked.target) {
+      const target = this.judge(tracked.target, await this.load(tracked.target.file), false);
+      if (target.dirty || target.changed || target.unknown) return false;
+    }
+    return true;
   }
 
   /**
@@ -195,7 +288,8 @@ export class HeldFiles {
    * absolute paths, or all of them. One refresh at a time: a call meanwhile is done right after.
    */
   refresh(files?: Iterable<string>): Promise<void> {
-    const wanted: Set<string> | 'all' = files === undefined ? 'all' : new Set(files);
+    const wanted: Set<string> | 'all' =
+      files === undefined ? 'all' : new Set([...files].map((file) => this.keyOf(file)));
     if (this.refreshing) {
       if (wanted === 'all' || this.again === 'all') this.again = 'all';
       else this.again = new Set([...(this.again ?? []), ...wanted]);
@@ -218,7 +312,14 @@ export class HeldFiles {
   private async readTracked(only: Set<string> | 'all'): Promise<void> {
     const changed: string[] = [];
     for (const [id, files] of [...this.tracked]) {
-      const some = only === 'all' ? files : files.filter((file) => only.has(file.file ?? ''));
+      const some =
+        only === 'all'
+          ? files
+          : files.filter(
+              (file) =>
+                only.has(file.source.key) ||
+                (file.target !== undefined && only.has(file.target.key)),
+            );
       if (some.length === 0) continue;
       const before = keyOf(this.state(id));
       const readings = await this.readAll(some, false);
@@ -250,11 +351,13 @@ export class HeldFiles {
           const reading = readings[index];
           if (reading !== undefined) this.merge(file, reading);
         });
-        // A `check` meanwhile found what it found: kept (changed stays changed).
+        // A `check` meanwhile found what it found: kept (changed and lossy stay).
         const checked = this.tracked.get(request.id);
         checked?.forEach((file, index) => {
           const own = files[index];
-          if (own && file.changed) own.changed = true;
+          if (!own) return;
+          if (file.changed) own.changed = true;
+          if (file.lossy) own.lossy = true;
         });
         this.tracked.set(request.id, files);
         this.deps.log.debug(
@@ -275,21 +378,24 @@ export class HeldFiles {
     const directory = this.deps.store.session(request.sessionID)?.directory;
     const all = heldFilesOf(request, directory) ?? [];
     this.untracked.set(request.id, Math.max(0, all.length - MAX_TRACKED_FILES));
+    const side = (path: string): Side => {
+      const absolute = heldPathOf(path, directory, this.platform);
+      const file = absolute === undefined ? undefined : (this.deps.place?.(absolute) ?? absolute);
+      return {
+        file,
+        key: file === undefined ? '' : heldKey(file, this.platform),
+        first: undefined,
+        everDirty: false,
+      };
+    };
     return all.slice(0, MAX_TRACKED_FILES).map((file) => ({
-      file:
-        file.path === ''
-          ? undefined
-          : nodePath.isAbsolute(file.path)
-            ? file.path
-            : directory === undefined
-              ? undefined
-              : nodePath.resolve(directory, file.path),
+      source: side(file.from ?? file.path),
+      ...(file.from !== undefined ? { target: side(file.path) } : {}),
       patch: parsedOf(file.patch),
-      first: undefined,
-      everDirty: false,
       unsaved: false,
       changed: false,
       unknown: false,
+      lossy: false,
     }));
   }
 
@@ -305,32 +411,48 @@ export class HeldFiles {
     return readings;
   }
 
-  /** One read of a file, compared with what was known of it; changes nothing. */
-  private async read(tracked: Tracked, first: boolean): Promise<Reading> {
-    const unknown: Reading = { unsaved: false, changed: false, unknown: true };
-    if (tracked.file === undefined) return unknown;
-    let now: FileNow;
+  /** A file as it is now; undefined: no path, or the read failed. */
+  private async load(file: string | undefined): Promise<FileNow | undefined> {
+    if (file === undefined) return undefined;
     try {
-      now = await this.deps.read(tracked.file);
+      return await this.deps.read(file);
     } catch {
-      return unknown;
+      return undefined;
     }
-    // Outside the workspace folders, behind a link, too large, not readable.
-    if (now.state === 'unreadable' || now.state === 'link') return unknown;
+  }
+
+  /** One read of a file (both paths of a move), compared with what was known; changes nothing. */
+  private async read(tracked: Tracked, first: boolean): Promise<Reading> {
+    const [source, target] = await Promise.all([
+      this.load(tracked.source.file),
+      tracked.target ? this.load(tracked.target.file) : Promise.resolve(undefined),
+    ]);
+    const reading: Reading = [this.judge(tracked.source, source, first, tracked.patch)];
+    if (tracked.target) reading.push(this.judge(tracked.target, target, first));
+    return reading;
+  }
+
+  /** One path as read (`now`; undefined: not read), compared with its first read and the patch. */
+  private judge(
+    side: Side,
+    now: FileNow | undefined,
+    first: boolean,
+    patch?: FilePatch,
+  ): SideReading {
+    // No path, a failed read, outside the workspace folders, behind a link, too large, not readable.
+    if (now === undefined || now.state === 'unreadable' || now.state === 'link') return UNKNOWN;
     const text = now.state === 'missing' ? undefined : now.text;
     const dirty = now.state === 'text' && now.dirty;
     const hash = text === undefined ? 'missing' : hashOf(text);
     // Unsaved changes when first seen: what is on disk is not known, so it counts as changed.
-    const baseline = first ? (dirty ? undefined : hash) : tracked.first;
+    const baseline = first ? (dirty ? undefined : hash) : side.first;
     const applies =
-      tracked.patch === undefined
-        ? true
-        : forwardApply(text ?? '', tracked.patch).status === 'applied';
-    const reading: Reading = {
-      unsaved: dirty,
-      changed:
-        dirty || tracked.everDirty || !applies || (baseline !== undefined && baseline !== hash),
+      patch === undefined ? true : forwardApply(text ?? '', patch).status === 'applied';
+    const reading: SideReading = {
+      dirty,
+      changed: dirty || side.everDirty || !applies || (baseline !== undefined && baseline !== hash),
       unknown: baseline === undefined,
+      lossy: text?.includes('\uFFFD') === true,
     };
     if (first && !dirty) reading.first = hash;
     return reading;
@@ -338,11 +460,17 @@ export class HeldFiles {
 
   /** What a read found, into what is known: a change stays, unsaved changes are remembered. */
   private merge(tracked: Tracked, reading: Reading): void {
-    if (reading.first !== undefined && tracked.first === undefined) tracked.first = reading.first;
-    if (reading.unsaved) tracked.everDirty = true;
-    tracked.unsaved = reading.unsaved;
-    if (reading.changed) tracked.changed = true;
-    tracked.unknown = reading.unknown;
+    const sides = tracked.target ? [tracked.source, tracked.target] : [tracked.source];
+    sides.forEach((side, index) => {
+      const found = reading[index];
+      if (!found) return;
+      if (found.first !== undefined && side.first === undefined) side.first = found.first;
+      if (found.dirty) side.everDirty = true;
+    });
+    tracked.unsaved = any(reading, 'dirty');
+    if (any(reading, 'changed')) tracked.changed = true;
+    if (any(reading, 'lossy')) tracked.lossy = true;
+    tracked.unknown = any(reading, 'unknown');
   }
 
   private fire(requestIDs: readonly string[]): void {

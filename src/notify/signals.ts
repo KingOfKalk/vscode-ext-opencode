@@ -112,10 +112,12 @@ export class SignalDetector {
       // approval" for each of a burst. Its questions, failures and the end of its task still tell.
       // Such a request is not seen yet: it tells once it waits for the user after all (OpenCode
       // refused the automatic reply, or the session went back to "as configured"). The same for a
-      // request a session grant answers by itself (#86).
+      // request a session grant answers by itself (#86). A held edit (#358) is never answered by
+      // itself: it tells, unattended or not.
       if (
         (source.hasFlag(request.sessionID, 'unattended') ||
           this.options.granted?.(request.id) === true) &&
+        this.options.held?.(request.id) !== true &&
         this.options.refused?.(request.id) !== true &&
         !this.permissions.has(request.id)
       ) {

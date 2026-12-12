@@ -1335,6 +1335,8 @@ export interface ReviewCardStrings {
   checking: string;
   /** "This edit could not be checked against the agent’s rules: only Reject is possible." */
   checkFailed: string;
+  /** "Checking the files of this change...": the guard's first read is on its way; Accept waits. */
+  reading: string;
   /** "Its input is not available.": with `missing`, when the store has no input of the call. */
   missingInput: string;
   /** "Open diff" of a file's row (SPEC-CHG-04). */
@@ -2077,9 +2079,10 @@ export interface ViewReview {
    */
   unknown?: number;
   /**
-   * The indexes (in the call's files) of the files that changed or cannot be checked, ascending:
-   * the confirmation of Accept sends exactly these (`CommandMessage.overwrite`), and the host
-   * refuses Accept when its fresh read finds another. Never set means none.
+   * The indexes (in the call's files) of the files that changed, cannot be checked or are not
+   * UTF-8 as read, ascending: the confirmation of Accept sends exactly these
+   * (`CommandMessage.overwrite`), and the host refuses Accept when its fresh read finds another.
+   * Never set means none.
    */
   overwrite?: number[];
   /**
@@ -2092,6 +2095,11 @@ export interface ViewReview {
    * only Reject goes, and the host refuses Accept.
    */
   checkFailed?: true;
+  /**
+   * With `checking`: the data-loss guard's first read of the files is on its way (no rule check
+   * waits): the card says so and Accept waits until the card says what it found.
+   */
+  reading?: true;
 }
 
 /** A file of a review card. */

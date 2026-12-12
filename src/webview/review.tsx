@@ -589,7 +589,11 @@ export function ReviewCard({
         )}
         {checking && (
           <p {...elementProps('chat.review-checking')} class="oc-note" role="status">
-            {review.checkFailed === true ? texts.checkFailed : texts.checking}
+            {review.checkFailed === true
+              ? texts.checkFailed
+              : review.reading === true
+                ? texts.reading
+                : texts.checking}
           </p>
         )}
       </div>

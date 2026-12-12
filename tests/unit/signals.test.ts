@@ -78,6 +78,15 @@ describe('SignalDetector', () => {
     expect(look()).toEqual([]);
   });
 
+  it('signals a held edit of an unattended session, which never answers it (#358)', () => {
+    detector = new SignalDetector({ held: (id) => id === 'per_h' });
+    store.setFlag('C', 'unattended', true);
+    look(true);
+    asks(store, 'per_h', 'C');
+    asks(store, 'per_u', 'C');
+    expect(look()).toEqual([{ kind: 'held-edit', sessionID: 'C', rootID: 'R' }]);
+  });
+
   it('names the root of a subagent that asks', () => {
     asks(store, 'per_2', 'C');
     expect(look()).toEqual([{ kind: 'approval', sessionID: 'C', rootID: 'R' }]);

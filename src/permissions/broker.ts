@@ -423,31 +423,34 @@ export class PermissionBroker {
     // The files that changed or cannot be checked must all be among those the user confirmed
     // overwriting on the card (not only as many): a file that changed since is refused, and the
     // card shows it.
-    let covered = true;
+    // The refusal says why: a file changed, one cannot be checked (or is past the first files the
+    // guard reads), or the guard itself failed.
+    let refused: string | undefined;
     if (this.deps.guard) {
       this.checking.add(request.id);
       this.changed(request.id);
       try {
         const found = await this.deps.guard(request);
         const confirmed = new Set(options.overwrite ?? []);
-        covered = found.risky.every((index) => confirmed.has(index));
-        if (covered && found.untracked > 0 && options.unlisted !== true) covered = false;
+        const missing = found.risky.filter((index) => !confirmed.has(index));
+        if (missing.some((index) => found.changed.includes(index))) {
+          refused = t(
+            'A file of this change changed since the agent proposed it. Accept on the card and confirm there.',
+          );
+        } else if (missing.length > 0 || (found.untracked > 0 && options.unlisted !== true)) {
+          refused = t(
+            'A file of this change cannot be checked for changes of yours. Accept on the card and confirm there.',
+          );
+        }
       } catch {
         // Not known: over-warn, never under-warn.
-        covered = false;
+        refused = t('The files of this change could not be checked. Accept it again.');
       } finally {
         this.checking.delete(request.id);
         this.changed(request.id);
       }
     }
-    if (!covered) {
-      return {
-        ok: false,
-        error: t(
-          'A file of this change changed since the agent proposed it. Accept on the card and confirm there.',
-        ),
-      };
-    }
+    if (refused !== undefined) return { ok: false, error: refused };
     const outcome = await this.answer(rootID, request.id, 'once', {}, false, true);
     if (!outcome.ok) return outcome;
     if (outcome.sent === true) {
@@ -553,8 +556,9 @@ export class PermissionBroker {
   /**
    * Review mode "per change" (SPEC-PERM-06, F5): rejects a held edit request that its agent's rules
    * deny, with `message` for the agent (perChange.ts). The other pending requests of its step go
-   * with it, as with any reject (SPEC-PERM-08); the calls of the held ones note "Rejected by the
-   * agent's rules" (not the user's "Rejected"). The log line names the request ID only.
+   * with it, as with any reject (SPEC-PERM-08). The call of the held edit the rules denied notes
+   * "Rejected by the agent's rules" (not the user's "Rejected"), written once; the held edits that
+   * went down with its step note "Rejected". The log line names the request ID only.
    */
   async rejectByRule(requestID: string, message: string): Promise<AutoOutcome> {
     const { store } = this.deps;
@@ -569,11 +573,11 @@ export class PermissionBroker {
       'reject',
       { message, step },
       false,
+      false,
+      'rejected-by-rules',
     );
     if (!outcome.ok) return 'failed';
     if (outcome.sent !== true) return 'settled';
-    // Not the user's reject: the calls of the held edits it rejected say why.
-    for (const one of stepped) if (this.isHeld(one)) this.note(one, 'rejected-by-rules');
     this.deps.log.info(`Rejected permission request ${request.id}: denied by the agent's rules`);
     return 'approved';
   }
@@ -696,6 +700,8 @@ export class PermissionBroker {
     options: ReplyOptions,
     wholeCard: boolean,
     accepted = false,
+    /** The note of a held request it rejects (default: the user's "Rejected"). */
+    rejectedNote: PermissionNote = 'rejected',
   ): Promise<Answered> {
     const { t, store, log } = this.deps;
     const request = this.pendingIn(rootID, requestID);
@@ -771,7 +777,7 @@ export class PermissionBroker {
       if (decision === 'reject') {
         // The calls of the held edits it rejected say so (#358); the user's own feedback, if any,
         // only on the one answered, in the webview only.
-        if (held) this.note(request, 'rejected', wholeCard ? message : undefined);
+        if (held) this.note(request, rejectedNote, wholeCard ? message : undefined);
         for (const other of cascade) if (this.isHeld(other)) this.note(other, 'rejected');
       }
       this.expected.set(request.id, decision);

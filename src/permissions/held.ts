@@ -16,6 +16,7 @@
 // a diff that is cut, a path longer than `REVIEW_PATH_LENGTH`, a file that is not UTF-8, a path
 // of `resources` no file names, and an entry that is not a file are not shown in full.
 // Pure: no VS Code API, no I/O. Untrusted input throughout: the request is OpenCode's.
+import * as nodePath from 'node:path';
 import { isRecord, num, records, str } from '../api/json';
 import { MAX_DIFF_CHARS, MAX_DIFF_LINES, type ViewChangeKind } from '../chat/protocol';
 import type { PermissionRequest, ToolPart } from '../store/model';
@@ -78,15 +79,23 @@ function headerPath(patch: string): string | undefined {
 
 const isAbsolutePath = (path: string) => path.startsWith('/') || /^[A-Za-z]:[\\/]/.test(path);
 
+/** A path with `/` as separator, `.`, `..` and `//` resolved, a drive letter in lower case. */
+function normalPath(path: string): string {
+  const slashed = path
+    .replace(/\\/g, '/')
+    .replace(/^([A-Za-z]):\//, (_, drive: string) => `${drive.toLowerCase()}:/`);
+  return slashed === '' ? '' : nodePath.posix.normalize(slashed);
+}
+
 /**
- * A path as the card compares it: `/` as separator, no `./`, relative to `directory` when it lies
- * inside it.
+ * A path as the card compares it: `normalPath`, no leading `./`, relative to `directory` when it
+ * lies inside it.
  */
 export function comparablePath(path: string, directory: string | undefined): string {
-  let shown = path.replace(/\\/g, '/');
+  let shown = normalPath(path);
   while (shown.startsWith('./')) shown = shown.slice(2);
   if (directory !== undefined && directory !== '') {
-    const base = directory.replace(/\\/g, '/').replace(/\/+$/, '');
+    const base = normalPath(directory).replace(/\/+$/, '');
     if (shown.startsWith(`${base}/`)) shown = shown.slice(base.length + 1);
   }
   return shown;

@@ -272,6 +272,7 @@ export function chatStrings(t: Translate): ChatStrings {
       checkFailed: t(
         'This edit could not be checked against the agent’s rules: only Reject is possible.',
       ),
+      reading: t('Checking the files of this change...'),
       openDiff: t('Open diff'),
       openDiffOf: t('Open diff of {0}', '{0}'),
       accept: t('Accept'),

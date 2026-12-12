@@ -674,7 +674,7 @@ In review mode "per change" every edit waits for the user (SPEC-CHG-09, #358): a
 | `chat.review-unknown-file-icon` | Not checked icon | not checked note | Codicon `warning` | – |
 | `chat.review-unknown-file-text` | Not checked text | not checked note | the text of the note, in the foreground colour | – |
 | `chat.review-from` | Moved from | file, a move (`apply_patch`) | "Moved from <path>": the path Accept removes, relative to the session's folder where it is in it; hidden characters as escapes | – |
-| `chat.review-lossy` | Not UTF-8 note | file, whose removed lines hold U+FFFD | "This file is not UTF-8: accepting replaces bytes this card cannot show."; the file counts as not shown in full | – |
+| `chat.review-lossy` | Not UTF-8 note | file, whose removed lines hold U+FFFD, or whose text as read holds it (the data-loss guard) | "This file is not UTF-8: accepting replaces bytes this card cannot show."; the file counts as not shown in full | – |
 | `chat.review-lossy-icon` | Not UTF-8 icon | not UTF-8 note | Codicon `warning` | – |
 | `chat.review-lossy-text` | Not UTF-8 text | not UTF-8 note | the text of the note, in the foreground colour | – |
 | `chat.review-diff` | Diff box | open file | the diff box (`chat.diff`) of the file, from the pending request only (`diffQuery` with `held`), compact, no whole-file view | – |
@@ -692,7 +692,7 @@ In review mode "per change" every edit waits for the user (SPEC-CHG-09, #358): a
 | `chat.review-unknown` | Not checked warning | review content, where files cannot be checked (also those after the first 1000 of a call) | "N files cannot be checked for changes of yours. Accepting may overwrite them." | – |
 | `chat.review-unknown-icon` | Not checked warning icon | not checked warning | Codicon `warning` | – |
 | `chat.review-unknown-text` | Not checked warning text | not checked warning | the text of the warning, in the foreground colour | – |
-| `chat.review-checking` | Checking note | review content, while the check against the agent's deny rules runs | "Checking whether this agent may edit files..."; while the check keeps failing, "This edit could not be checked against the agent’s rules: only Reject is possible."; a status | – |
+| `chat.review-checking` | Checking note | review content, while the check against the agent's deny rules runs, or the first read of its files by the data-loss guard | "Checking whether this agent may edit files..."; while the check keeps failing, "This edit could not be checked against the agent’s rules: only Reject is possible."; while only the first read runs, "Checking the files of this change..."; Accept waits; a status | – |
 | `chat.review-actions` | Review actions | review card | Accept and Reject... | – |
 | `chat.review-accept` | Accept | review actions | the only primary button: replies `once` (`opencode.pending.accept`); the host answers only a held request pending in this chat editor's session tree, only what the card showed, and checks the files again first. Where the card does not show the change in full or a file changed, it opens the confirmation instead. Inert while checking, and for 0.75 s after the card appeared or its files changed (#135) | `settling` |
 | `chat.review-reject` | Reject... | review actions, at the end | opens the reject step; nothing goes to the host | – |

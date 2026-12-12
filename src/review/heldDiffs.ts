@@ -6,12 +6,14 @@
 // - Open diff: the workspace file (its current content, an editor's unsaved text included) against
 //   the content the agent proposes, a document of the scheme `opencode-after`
 //   (`opencode-after:/<name>?request=<id>&index=<n>`): the request's patch applied to the current
-//   file (`forwardApply`, F9 of #18). Both sides are built here from the stored request and the
-//   workspace file; the path must resolve inside a workspace folder (`read`, files.ts). That is
-//   what `once` writes only while the file is as the agent saw it: for a file the data-loss guard
-//   counts as changed or cannot check (`risky`), and when the patch no longer applies, "Open diff
-//   not available" and nothing opens; a document already open reads that too, or "This change is
-//   no longer available.".
+//   file (`forwardApply`, F9 of #18); for a move of `patch`, the old file the patch applies to.
+//   Both sides are built here from the stored request and the workspace file; the path must
+//   resolve inside a workspace folder (`read`, files.ts). That is what `once` writes only while
+//   the file is as the agent saw it: the side is built only from a text the data-loss guard vouches
+//   for (`vouch`: the text first seen, no unsaved changes, a move's new path unchanged, read again
+//   here). For a file the guard counts as changed, cannot check or has not read yet (`risky`, then
+//   `vouch`), and when the patch no longer applies, "Open diff not available" and nothing opens;
+//   a document already open reads that too, or "This change is no longer available.".
 // - The proposed side is served for any held request this window has, by its ID, not only in a
 //   chat editor's tree: its file passed the workspace check, and the content is the agent's own.
 // Logs name request IDs only, never a path or a diff.
@@ -22,6 +24,7 @@ import type { DiffMessage } from '../chat/protocol';
 import { heldFilesOf } from '../permissions/held';
 import type { PermissionRequest } from '../store/model';
 import type { FileNow } from './files';
+import { heldPathOf } from './heldFiles';
 import { cutPatch } from './manager';
 import { forwardApply, parsePatch } from './patch';
 
@@ -76,6 +79,13 @@ export interface HeldDiffsDeps {
    * (or has not read it yet): the proposed side would not be what Accept writes.
    */
   risky?(requestID: string, index: number): boolean;
+  /**
+   * Whether the guard vouches for file `index` as just read (`HeldFiles.vouch`): the proposed side
+   * built from it is what Accept writes. Without it, `risky` alone decides.
+   */
+  vouch?(requestID: string, index: number, now: FileNow): Promise<boolean>;
+  /** An absolute path in the workspace's spelling (`HeldFiles` too); default: as is. */
+  place?(file: string): string;
   /** A file by its absolute path, only in a workspace folder (`workspaceFiles().read`). */
   read(file: string): Promise<FileNow>;
   log: { debug(message: string): void };
@@ -87,7 +97,7 @@ type DiffAnswer = Omit<DiffMessage, 'type' | 'protocol' | 'seq' | 'turn' | 'path
 
 /** The proposed content of a held file, or why there is none. */
 type After =
-  | { ok: true; text: string; file: string; exists: boolean }
+  | { ok: true; text: string; file: string; name: string; exists: boolean }
   | { ok: false; why: 'gone' | 'outside' | 'conflict' | 'risky' };
 
 export class HeldDiffs implements vscode.TextDocumentContentProvider {
@@ -120,15 +130,14 @@ export class HeldDiffs implements vscode.TextDocumentContentProvider {
 
   /** The proposed content of file `index` of a held request (`forwardApply` of its patch). */
   private async after(request: PermissionRequest, index: number): Promise<After> {
-    const held = heldFilesOf(request)?.[index];
+    // The files as the guard and the card see them: a move told with the session's folder.
+    const directory = this.deps.store.session(request.sessionID)?.directory;
+    const held = heldFilesOf(request, directory)?.[index];
     if (!held || held.path === '' || held.patch === '') return { ok: false, why: 'gone' };
     if (this.deps.risky?.(request.id, index) === true) return { ok: false, why: 'risky' };
-    const directory = this.deps.store.session(request.sessionID)?.directory;
-    const file = nodePath.isAbsolute(held.path)
-      ? held.path
-      : directory === undefined
-        ? undefined
-        : nodePath.resolve(directory, held.path);
+    // A move: the patch applies to the old file (the left side); the new path names the document.
+    const absolute = heldPathOf(held.from ?? held.path, directory);
+    const file = absolute === undefined ? undefined : (this.deps.place?.(absolute) ?? absolute);
     if (file === undefined) return { ok: false, why: 'outside' };
     let now: FileNow;
     try {
@@ -144,7 +153,12 @@ export class HeldDiffs implements vscode.TextDocumentContentProvider {
     }
     const applied = forwardApply(now.state === 'missing' ? '' : now.text, patch);
     if (applied.status !== 'applied') return { ok: false, why: 'conflict' };
-    return { ok: true, text: applied.text, file, exists: now.state !== 'missing' };
+    // Decided on the text just read, not on what the guard last knew.
+    if (this.deps.vouch && !(await this.deps.vouch(request.id, index, now))) {
+      return { ok: false, why: 'risky' };
+    }
+    const name = nodePath.basename(held.path.replace(/\\/g, '/'));
+    return { ok: true, text: applied.text, file, name, exists: now.state !== 'missing' };
   }
 
   /**
@@ -177,7 +191,7 @@ export class HeldDiffs implements vscode.TextDocumentContentProvider {
           ));
       return;
     }
-    const name = nodePath.basename(after.file);
+    const name = after.name;
     const left = after.exists
       ? vscode.Uri.file(after.file)
       : vscode.Uri.from(afterParts({ request: request.id, index, side: 'empty' }, name));

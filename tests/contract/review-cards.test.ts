@@ -288,6 +288,45 @@ describe.each(TARGETS)('OpenCode $version: review cards', ({ binary, version }) 
     window.dispose();
   }, 120_000);
 
+  it('SPEC-CHG-09: a move of `patch` is guarded on its old path: untouched it is clean, an edit of the old file needs the confirmation (review 2)', async () => {
+    const setup = await connect(binary, version, {
+      beforeStart: (sandbox) => addPatchModel(sandbox.config),
+    });
+    const { mock } = setup;
+    files(setup, { 'mv.txt': 'move me\n' });
+    const id = await session(setup, PATCH_MODEL);
+    const window = windowOf(setup);
+    expect(await window.review.set(id, 'perChange')).toEqual({ ok: true });
+    mock.script(
+      {
+        kind: 'tools',
+        when: both(fromUser('CARDMOVE'), notAfterTool),
+        calls: [
+          patch('*** Update File: mv.txt', '*** Move to: moved.txt', '@@', '-move me', '+moved'),
+        ],
+      },
+      { kind: 'text', when: both(fromUser('CARDMOVE'), afterTool), text: 'Done.' },
+    );
+    await window.actions.send(id, 'CARDMOVE');
+    await until('the move waits', () => window.cards(id).length === 1);
+    const [card] = window.cards(id);
+    await until('the guard read the files', () => window.heldFiles.state(card!.id) !== undefined);
+    // Untouched: no false "changed" (the new path does not exist yet, the patch applies to the old).
+    expect(window.heldFiles.state(card!.id)).toMatchObject({ changed: [], unknown: [] });
+    expect(window.cards(id)[0]?.review?.files[0]?.from).toBeDefined();
+    // The user edits the old file, which Accept would delete.
+    files(setup, { 'mv.txt': 'move me\nmine\n' });
+    await until('the deny check passed', () =>
+      window.rules.allowable(setup.store.permission(card!.id)!),
+    );
+    expect((await window.broker.accept(id, card!.id)).ok).toBe(false);
+    expect(window.heldFiles.state(card!.id)?.changed).toEqual([0]);
+    expect(await window.broker.reply(id, card!.id, 'reject')).toEqual({ ok: true });
+    await until('the turn ended', idle(setup, id));
+    expect(text(setup, 'mv.txt')).toBe('move me\nmine\n');
+    window.dispose();
+  }, 120_000);
+
   it('SPEC-CHG-09 AC-3, FR-CHG-15.1: Reject with "use a map instead" leaves the file and the next model request has it; without feedback it has "The user rejected this change." and the agent goes on', async () => {
     const setup = await connect(binary, version);
     const { mock } = setup;

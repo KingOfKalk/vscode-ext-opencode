@@ -40,7 +40,11 @@ const entry = (file: string, patch: string, status = 'modified') => ({
 
 const NEW_FILE = ['--- /dev/null', '+++ n.ts', '@@ -0,0 +1,1 @@', '+born', ''].join('\n');
 
-function setup(requests: PermissionRequest[], risky: Set<number> = new Set()) {
+function setup(
+  requests: PermissionRequest[],
+  risky: Set<number> = new Set(),
+  vouch?: (requestID: string, index: number, now: FileNow) => Promise<boolean>,
+) {
   const files = new Map<string, FileNow>();
   const opened: unknown[][] = [];
   const pending = new Map(requests.map((one) => [one.id, one]));
@@ -53,6 +57,7 @@ function setup(requests: PermissionRequest[], risky: Set<number> = new Set()) {
     held: (one) => one.id !== 'per_free',
     read: (file) => Promise.resolve(files.get(file) ?? { state: 'unreadable' }),
     risky: (_id, index) => risky.has(index),
+    ...(vouch ? { vouch } : {}),
     log: { debug: () => undefined },
     execute: (...args: unknown[]) => {
       opened.push(args);
@@ -159,5 +164,45 @@ describe('the diffs of held edits (HeldDiffs)', () => {
     expect(await diffs.provideTextDocumentContent(uri(parts.query) as never)).toBe('new\n');
     pending.delete('per_1');
     expect(await diffs.provideTextDocumentContent(uri(parts.query) as never)).toBe(gone);
+  });
+
+  it('opens a move as the old file against the proposed content, named by the new path', async () => {
+    const { diffs, files, opened } = setup([
+      request('per_1', [entry('src/moved.ts', patchOf('/ws/src/mv.ts', 'old', 'new'))]),
+    ]);
+    files.set('/ws/src/mv.ts', { state: 'text', text: 'old\n', dirty: false });
+    await diffs.openDiff('ses_a', 'per_1', 0);
+    expect(opened).toHaveLength(1);
+    const [, left, right, title] = opened[0] ?? [];
+    expect((left as Uri).path).toBe('/ws/src/mv.ts');
+    expect(String(title)).toContain('moved.ts');
+    expect(await diffs.provideTextDocumentContent(right as never)).toBe('new\n');
+  });
+
+  it('decides on the text it just read: a file the guard does not vouch for opens nothing', async () => {
+    const seen: string[] = [];
+    let vouched = false;
+    const { diffs, files, opened } = setup(
+      [request('per_1', [entry('a.ts', patchOf('a.ts', 'old', 'new'))])],
+      new Set(),
+      (_id, _index, now) => {
+        seen.push(now.state === 'text' ? now.text : now.state);
+        return Promise.resolve(vouched);
+      },
+    );
+    // Saved a moment ago: the guard's last state does not know it yet, the text just read does.
+    files.set('/ws/a.ts', { state: 'text', text: 'old\n', dirty: false });
+    await diffs.openDiff('ses_a', 'per_1', 0);
+    expect(opened).toEqual([]);
+    expect(seen).toEqual(['old\n']);
+    expect(mock.notifications.at(-1)?.message).toBe(
+      'Open diff not available: the file changed since the agent proposed this edit, or cannot be checked.',
+    );
+    const uri = Uri.from(afterParts({ request: 'per_1', index: 0, side: 'after' }, 'a.ts'));
+    expect(await diffs.provideTextDocumentContent(uri as never)).toBe(
+      'Open diff not available: the file changed since the agent proposed this edit, or cannot be checked.',
+    );
+    vouched = true;
+    expect(await diffs.provideTextDocumentContent(uri as never)).toBe('new\n');
   });
 });

@@ -928,5 +928,8 @@
   "{0} files cannot be checked for changes of yours. Accepting may overwrite them.": "{0} files cannot be checked for changes of yours. Accepting may overwrite them.",
   "Moved from {0}": "Moved from {0}",
   "This file is not UTF-8: accepting replaces bytes this card cannot show.": "This file is not UTF-8: accepting replaces bytes this card cannot show.",
-  "Open diff not available: the file changed since the agent proposed this edit, or cannot be checked.": "Open diff not available: the file changed since the agent proposed this edit, or cannot be checked."
+  "Open diff not available: the file changed since the agent proposed this edit, or cannot be checked.": "Open diff not available: the file changed since the agent proposed this edit, or cannot be checked.",
+  "Checking the files of this change...": "Checking the files of this change...",
+  "A file of this change cannot be checked for changes of yours. Accept on the card and confirm there.": "A file of this change cannot be checked for changes of yours. Accept on the card and confirm there.",
+  "The files of this change could not be checked. Accept it again.": "The files of this change could not be checked. Accept it again."
 }

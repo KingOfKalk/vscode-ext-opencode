@@ -1,30 +1,28 @@
 // SPEC-CHG-08, SPEC-CHG-09 (#358): the hold note and the data-loss guard of held edits. A file
 // counts as changed when its text differs from the first read, the request's patch no longer
-// applies, or it had unsaved changes since; once changed it stays changed. A file the guard cannot
-// read, one without a first read (a reload), and the files after the first 1000 cannot be checked.
-// 0, 1, 50 and 1000 files; a disk change, unsaved changes, both; refreshes one at a time.
+// applies, or it had unsaved changes since; once changed it stays changed. A move is guarded on its
+// old path (the patch's file, which Accept deletes) and its new path (must stay as first seen). A
+// file the guard cannot read, one without a first read (a reload), and the files after the first
+// 1000 cannot be checked; a text with U+FFFD is lossy. 0, 1, 50 and 1000 files; a disk change,
+// unsaved changes, both; refreshes one at a time; Windows paths and a linked folder.
 import { describe, expect, it } from 'vitest';
 import type { FileNow } from '../../src/review/files';
-import { HeldFiles, MAX_TRACKED_FILES } from '../../src/review/heldFiles';
+import { HeldFiles, heldKey, MAX_TRACKED_FILES } from '../../src/review/heldFiles';
 import type { PermissionRequest } from '../../src/store/model';
 
 const flush = async (times = 10) => {
   for (let i = 0; i < times; i++) await new Promise((resolve) => setTimeout(resolve, 0));
 };
 
-const patchOf = (path: string) =>
-  [
-    `Index: ${path}`,
-    '='.repeat(67),
-    `--- ${path}`,
-    `+++ ${path}`,
-    '@@ -1,1 +1,1 @@',
-    '-old',
-    '+new',
-    '',
-  ].join('\n');
+const patchOf = (path: string, hunks = ['@@ -1,1 +1,1 @@', '-old', '+new']) =>
+  [`Index: ${path}`, '='.repeat(67), `--- ${path}`, `+++ ${path}`, ...hunks, ''].join('\n');
 
-const request = (id: string, paths: string[]): PermissionRequest => ({
+interface Entry {
+  file: string;
+  patch?: string;
+}
+
+const request = (id: string, paths: (string | Entry)[]): PermissionRequest => ({
   id,
   sessionID: 'ses_a',
   action: 'edit',
@@ -32,27 +30,45 @@ const request = (id: string, paths: string[]): PermissionRequest => ({
   save: [],
   raw: {
     metadata: {
-      files: paths.map((path) => ({
-        file: path,
-        patch: patchOf(path),
-        status: 'modified',
-        additions: 1,
-        deletions: 1,
-      })),
+      files: paths.map((one) => {
+        const entry = typeof one === 'string' ? { file: one } : one;
+        return {
+          file: entry.file,
+          patch: entry.patch ?? patchOf(entry.file),
+          status: 'modified',
+          additions: 1,
+          deletions: 1,
+        };
+      }),
     },
   },
 });
 
-function setup(requests: PermissionRequest[]) {
+/** A move of `patch` (P1): one entry under the new path, its patch headed by the old one. */
+const move = (from: string, to: string, hunks?: string[]): Entry => ({
+  file: to,
+  patch: patchOf(from, hunks),
+});
+
+function setup(
+  requests: PermissionRequest[],
+  options: {
+    directory?: string;
+    platform?: NodeJS.Platform;
+    place?: (file: string) => string;
+  } = {},
+) {
   const files = new Map<string, FileNow>();
   const listeners = new Set<() => void>();
   let pending = requests;
   const lines: string[] = [];
   const reads: string[] = [];
+  /** The next read waits for this (once): a read that started earlier and ends later. */
+  let gate: Promise<void> | undefined;
   const held = new HeldFiles({
     store: {
       permissions: () => pending,
-      session: () => ({ directory: '/ws' }),
+      session: () => ({ directory: options.directory ?? '/ws' }),
       onDidChange: (listener) => {
         listeners.add(listener);
         return { dispose: () => listeners.delete(listener) };
@@ -61,8 +77,13 @@ function setup(requests: PermissionRequest[]) {
     held: () => true,
     read: (file) => {
       reads.push(file);
-      return Promise.resolve(files.get(file) ?? { state: 'unreadable' });
+      const now = files.get(file) ?? { state: 'unreadable' };
+      const wait = gate;
+      gate = undefined;
+      return wait ? wait.then(() => now) : Promise.resolve(now);
     },
+    ...(options.platform ? { platform: options.platform } : {}),
+    ...(options.place ? { place: options.place } : {}),
     log: { debug: (line) => lines.push(line) },
   });
   const changed = () => {
@@ -74,6 +95,14 @@ function setup(requests: PermissionRequest[]) {
     lines,
     reads,
     changed,
+    /** The next read gets the file as it is now and ends once `release` runs. */
+    holdNextRead: () => {
+      let release = () => undefined as void;
+      gate = new Promise((resolve) => {
+        release = resolve;
+      });
+      return release;
+    },
     setPending: (next: PermissionRequest[]) => {
       pending = next;
       changed();
@@ -83,7 +112,7 @@ function setup(requests: PermissionRequest[]) {
 
 const text = (value: string, dirty = false): FileNow => ({ state: 'text', text: value, dirty });
 
-const none = { unsaved: [], changed: [], unknown: [], untracked: 0 };
+const none = { unsaved: [], changed: [], unknown: [], lossy: [], untracked: 0 };
 
 describe('the files of held edits (HeldFiles)', () => {
   it('knows nothing of 0 files; a file outside the workspace folders cannot be checked', async () => {
@@ -93,7 +122,11 @@ describe('the files of held edits (HeldFiles)', () => {
     await flush();
     expect(held.state('per_0')).toEqual(none);
     expect(held.state('per_1')).toEqual({ ...none, unknown: [0] });
-    expect(await held.check(request('per_1', ['out.ts']))).toEqual({ risky: [0], untracked: 0 });
+    expect(await held.check(request('per_1', ['out.ts']))).toEqual({
+      risky: [0],
+      changed: [],
+      untracked: 0,
+    });
   });
 
   it('sees a disk change, unsaved changes, and both; unsaved changes stay counted once saved', async () => {
@@ -111,7 +144,11 @@ describe('the files of held edits (HeldFiles)', () => {
     // b.ts saved back to its first text, a.ts restored: both stay changed (over-warn).
     files.set('/ws/a.ts', text('old\n'));
     files.set('/ws/b.ts', text('old\n'));
-    expect(await held.check(request('per_1', paths))).toEqual({ risky: [0, 1], untracked: 0 });
+    expect(await held.check(request('per_1', paths))).toEqual({
+      risky: [0, 1],
+      changed: [0, 1],
+      untracked: 0,
+    });
     expect(held.state('per_1')).toEqual({ ...none, changed: [0, 1] });
   });
 
@@ -130,6 +167,7 @@ describe('the files of held edits (HeldFiles)', () => {
     files.set('/ws/b.ts', text('else\n'));
     expect(await held.check(request('per_9', ['a.ts', 'b.ts']))).toEqual({
       risky: [0, 1],
+      changed: [1],
       untracked: 0,
     });
     expect(held.state('per_9')).toEqual({ ...none, changed: [1], unknown: [0] });
@@ -164,17 +202,19 @@ describe('the files of held edits (HeldFiles)', () => {
     expect((await held.check(request('per_1', ['a.ts', '/abs/b.ts']))).risky).toEqual([0, 1]);
   });
 
-  it('a refresh that started before a check never clears what the check found', async () => {
-    const { held, files, changed } = setup([request('per_1', ['a.ts'])]);
+  it('a reading that started before a check and ends after it never clears what the check found', async () => {
+    const { held, files, changed, holdNextRead } = setup([request('per_1', ['a.ts'])]);
     files.set('/ws/a.ts', text('old\n'));
     changed();
     await flush();
+    // The refresh reads the unchanged text now, but its reading ends only after the check merged.
+    const release = holdNextRead();
     const slow = held.refresh();
     files.set('/ws/a.ts', text('mine\n'));
     expect((await held.check(request('per_1', ['a.ts']))).risky).toEqual([0]);
-    files.set('/ws/a.ts', text('old\n'));
+    expect(held.state('per_1')?.changed).toEqual([0]);
+    release();
     await slow;
-    await held.refresh();
     expect(held.state('per_1')?.changed).toEqual([0]);
   });
 
@@ -188,6 +228,7 @@ describe('the files of held edits (HeldFiles)', () => {
     held.onDidChange((ids) => told.push([...ids]));
     reads.length = 0;
     expect(held.watches('/ws/a.ts')).toBe(true);
+    expect(held.watches('/ws/./sub/../a.ts')).toBe(true);
     expect(held.watches('/ws/other.ts')).toBe(false);
     await held.refresh(['/ws/a.ts']);
     expect(reads).toEqual(['/ws/a.ts']);
@@ -230,5 +271,115 @@ describe('the files of held edits (HeldFiles)', () => {
     expect(held.state('per_1')).toBeDefined();
     setPending([]);
     expect(held.state('per_1')).toBeUndefined();
+  });
+
+  describe('a move of `patch` (review 2 of issue 358)', () => {
+    const RENAME: string[] = [];
+
+    it('a move with content, neither path touched, is clean; both paths are watched', async () => {
+      const moved = request('per_1', [move('/ws/mv.ts', 'moved.ts')]);
+      const { held, files, changed } = setup([moved]);
+      files.set('/ws/mv.ts', text('old\n'));
+      files.set('/ws/moved.ts', { state: 'missing' });
+      changed();
+      await flush();
+      expect(held.state('per_1')).toEqual(none);
+      expect(await held.check(moved)).toEqual({ risky: [], changed: [], untracked: 0 });
+      expect(held.watches('/ws/mv.ts')).toBe(true);
+      expect(held.watches('/ws/moved.ts')).toBe(true);
+    });
+
+    it('an edit of the old path is a change, with content or a rename without any', async () => {
+      for (const hunks of [undefined, RENAME]) {
+        const moved = request('per_1', [move('/ws/mv.ts', 'moved.ts', hunks)]);
+        const { held, files, changed } = setup([moved]);
+        files.set('/ws/mv.ts', text('old\n'));
+        files.set('/ws/moved.ts', { state: 'missing' });
+        changed();
+        await flush();
+        expect(held.state('per_1'), String(hunks)).toEqual(none);
+        // The user edits the old file while the move is held.
+        files.set('/ws/mv.ts', text('old\nmine\n'));
+        await held.refresh(['/ws/mv.ts']);
+        expect(held.state('per_1')?.changed, String(hunks)).toEqual([0]);
+        expect((await held.check(moved)).changed, String(hunks)).toEqual([0]);
+      }
+    });
+
+    it('a file created at the new path meanwhile is a change; an old path outside cannot be checked', async () => {
+      const moved = request('per_1', [move('/ws/mv.ts', 'moved.ts'), move('/out/x.ts', 'x.ts')]);
+      const { held, files, changed } = setup([moved]);
+      files.set('/ws/mv.ts', text('old\n'));
+      files.set('/ws/moved.ts', { state: 'missing' });
+      files.set('/ws/x.ts', { state: 'missing' });
+      changed();
+      await flush();
+      expect(held.state('per_1')).toEqual({ ...none, unknown: [1] });
+      files.set('/ws/moved.ts', text('mine\n'));
+      await held.refresh(['/ws/moved.ts']);
+      expect(held.state('per_1')).toEqual({ ...none, changed: [0], unknown: [1] });
+    });
+
+    it('vouches for the old text of an untouched move only', async () => {
+      const moved = request('per_1', [move('/ws/mv.ts', 'moved.ts')]);
+      const { held, files, changed } = setup([moved]);
+      files.set('/ws/mv.ts', text('old\n'));
+      files.set('/ws/moved.ts', { state: 'missing' });
+      changed();
+      await flush();
+      expect(await held.vouch('per_1', 0, text('old\n'))).toBe(true);
+      expect(await held.vouch('per_1', 0, text('old\nmine\n'))).toBe(false);
+      expect(await held.vouch('per_1', 0, text('old\n', true))).toBe(false);
+      files.set('/ws/moved.ts', text('mine\n'));
+      expect(await held.vouch('per_1', 0, text('old\n'))).toBe(false);
+      expect(await held.vouch('per_1', 1, text('old\n'))).toBe(false);
+      expect(await held.vouch('per_x', 0, text('old\n'))).toBe(false);
+    });
+  });
+
+  it('marks a text with U+FFFD as lossy (not UTF-8): Accept must confirm it, it is no change', async () => {
+    // The patch leaves the line with U+FFFD alone: only the file's text tells.
+    const lossy: Entry = {
+      file: 'l.ts',
+      patch: patchOf('l.ts', ['@@ -1,2 +1,2 @@', '-old', '+new', ' caf\uFFFD']),
+    };
+    const { held, files, changed } = setup([request('per_1', [lossy, 'a.ts'])]);
+    files.set('/ws/l.ts', text('old\ncaf\uFFFD\n'));
+    files.set('/ws/a.ts', text('old\n'));
+    changed();
+    await flush();
+    expect(held.state('per_1')).toEqual({ ...none, lossy: [0] });
+    expect(await held.check(request('per_1', [lossy, 'a.ts']))).toEqual({
+      risky: [0],
+      changed: [],
+      untracked: 0,
+    });
+    expect(await held.vouch('per_1', 0, text('old\ncaf\uFFFD\n'))).toBe(false);
+  });
+
+  it('matches Windows paths without case, and a linked folder by its own path', async () => {
+    expect(heldKey('C:\\ws\\A.ts', 'win32')).toBe(heldKey('c:\\ws\\sub\\..\\a.ts', 'win32'));
+    expect(heldKey('/ws/A.ts', 'linux')).not.toBe(heldKey('/ws/a.ts', 'linux'));
+    const windows = setup([request('per_1', ['a.ts'])], {
+      directory: 'C:\\ws',
+      platform: 'win32',
+    });
+    windows.files.set('C:\\ws\\a.ts', text('old\n'));
+    windows.changed();
+    await flush();
+    expect(windows.held.state('per_1')).toEqual(none);
+    expect(windows.held.watches('c:\\ws\\a.ts')).toBe(true);
+    windows.files.set('C:\\ws\\a.ts', text('mine\n'));
+    await windows.held.refresh(['c:\\WS\\a.ts']);
+    expect(windows.held.state('per_1')?.changed).toEqual([0]);
+    // OpenCode names the real path of a folder the workspace opened through a link.
+    const place = (file: string) => file.replace(/^\/real\/ws\//, '/ws/');
+    const linked = setup([request('per_1', ['a.ts'])], { directory: '/real/ws', place });
+    linked.files.set('/ws/a.ts', text('old\n'));
+    linked.changed();
+    await flush();
+    expect(linked.held.state('per_1')).toEqual(none);
+    expect(linked.held.watches('/ws/a.ts')).toBe(true);
+    expect(linked.held.watches('/real/ws/a.ts')).toBe(true);
   });
 });
