@@ -176,7 +176,7 @@ describe('Accept and Reject of a held edit (PermissionBroker)', () => {
   let lines: string[];
   let held: Set<string>;
   let changed: number;
-  let decided: boolean;
+  let allowable: boolean;
   const log = {
     debug: (m: string) => lines.push(m),
     info: (m: string) => lines.push(m),
@@ -188,7 +188,7 @@ describe('Accept and Reject of a held edit (PermissionBroker)', () => {
     lines = [];
     held = new Set(['per_1', 'per_cut', 'per_none', 'per_child']);
     changed = 0;
-    decided = true;
+    allowable = true;
     store = new SessionStore({ debug: () => undefined, warn: () => undefined });
     store.applySnapshot({
       sessions: [
@@ -224,7 +224,7 @@ describe('Accept and Reject of a held edit (PermissionBroker)', () => {
       t: format,
       held: (request) => held.has(request.id),
       guard: () => Promise.resolve(changed),
-      decided: () => decided,
+      allowable: () => allowable,
     });
 
   it('accepts a held edit the card shows in full: once, the note, the log names the ID only', async () => {
@@ -303,7 +303,7 @@ describe('Accept and Reject of a held edit (PermissionBroker)', () => {
 
   it('waits with Accept until the rule check of the request has passed; Reject goes', async () => {
     const permissions = broker();
-    decided = false;
+    allowable = false;
     expect(
       (await permissions.accept('ses_a', 'per_1', { unlisted: true, overwrite: true })).ok,
     ).toBe(false);

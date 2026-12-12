@@ -900,7 +900,6 @@
   "Review this change": "Diese Änderung prüfen",
   "This card does not show all of this change. Accept on the card and confirm there.": "Diese Karte zeigt nicht die ganze Änderung. Nehmen Sie sie auf der Karte an und bestätigen Sie dort.",
   "This change cannot be shown.": "Diese Änderung kann nicht angezeigt werden.",
-  "This change is still being checked against the rules of its agent. Accept it once the check is done.": "Diese Änderung wird noch mit den Regeln ihres Agenten abgeglichen. Nehmen Sie sie an, sobald die Prüfung abgeschlossen ist.",
   "This change waits for your review. Accept or reject it on its card.": "Diese Änderung wartet auf Ihre Prüfung. Nehmen Sie sie auf ihrer Karte an oder lehnen Sie sie ab.",
   "This file changed since the agent proposed this edit.": "Diese Datei hat sich geändert, seit der Agent diese Bearbeitung vorgeschlagen hat.",
   "This file has unsaved changes in the editor.": "Diese Datei hat ungespeicherte Änderungen im Editor.",
@@ -911,5 +910,10 @@
   "{0} file changed since the agent proposed this edit. Accepting overwrites your change.": "{0} Datei hat sich geändert, seit der Agent diese Bearbeitung vorgeschlagen hat. Annehmen überschreibt Ihre Änderung.",
   "{0} file is not shown in full.": "{0} Datei wird nicht vollständig angezeigt.",
   "{0} files are not shown in full.": "{0} Dateien werden nicht vollständig angezeigt.",
-  "{0} files changed since the agent proposed this edit. Accepting overwrites your changes.": "{0} Dateien haben sich geändert, seit der Agent diese Bearbeitung vorgeschlagen hat. Annehmen überschreibt Ihre Änderungen."
+  "{0} files changed since the agent proposed this edit. Accepting overwrites your changes.": "{0} Dateien haben sich geändert, seit der Agent diese Bearbeitung vorgeschlagen hat. Annehmen überschreibt Ihre Änderungen.",
+  "This edit is still being checked against the agent’s rules. Answer again in a moment.": "Diese Änderung wird noch mit den Regeln des Agenten abgeglichen. Antworten Sie gleich noch einmal.",
+  "The review rules of \"{0}\" could not be removed: its edits still ask for approval.": "Die Prüfregeln von „{0}“ konnten nicht entfernt werden: Änderungen dieser Sitzung fragen weiterhin nach Ihrer Genehmigung.",
+  "Another window keeps writing other review rules for \"{0}\", so this window stopped writing them: its edits are still held.": "Ein anderes Fenster schreibt immer wieder andere Prüfregeln für „{0}“, daher schreibt dieses Fenster sie nicht mehr: Änderungen dieser Sitzung werden weiterhin angehalten.",
+  "The review rules of {0} session are not as this window wrote them: its edits still ask for approval.": "Die Prüfregeln von {0} Sitzung sind nicht so, wie dieses Fenster sie geschrieben hat: Änderungen dieser Sitzung fragen weiterhin nach Ihrer Genehmigung.",
+  "The review rules of {0} sessions are not as this window wrote them: their edits still ask for approval.": "Die Prüfregeln von {0} Sitzungen sind nicht so, wie dieses Fenster sie geschrieben hat: Änderungen dieser Sitzungen fragen weiterhin nach Ihrer Genehmigung."
 }

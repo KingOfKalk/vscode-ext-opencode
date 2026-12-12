@@ -102,8 +102,22 @@ export function activate(context: vscode.ExtensionContext): void {
   const metadataWriter = new MetadataWriter(connectedClient);
   // What the agent changed per session and turn (SPEC-CHG-01, -02; F5), from OpenCode's turn
   // diffs, with the review states in each session's metadata (decision 5 of #16); logs name
-  // session IDs and counts, never a path or a patch.
-  const reviewStates = new ReviewStates(metadataWriter);
+  // session IDs and counts, never a path or a patch. #352: task records not known to be written
+  // are kept in the workspace state, tried again, and replayed after a reload.
+  const reviewStates = new ReviewStates(metadataWriter, {
+    persist: {
+      load: () => context.workspaceState.get(WORKSPACE_STATE.reviewRecords),
+      save: (value) => context.workspaceState.update(WORKSPACE_STATE.reviewRecords, value),
+    },
+    log: instance.logger,
+  });
+  // #352: once connected (again), the owed records go at once.
+  if (instance.connection.status.state === 'connected') reviewStates.retryNow();
+  context.subscriptions.push(
+    instance.connection.onDidChangeState((status) => {
+      if (status.state === 'connected') reviewStates.retryNow();
+    }),
+  );
   const review = new ReviewManager({
     store: instance.store,
     client: connectedClient,
@@ -195,7 +209,7 @@ export function activate(context: vscode.ExtensionContext): void {
   const { workspaceState } = context;
   // The edit requests held for review in "per change" (SPEC-PERM-06, #357; gate `PER_CHANGE`, off
   // until #360): grants, unattended mode and the broker's automatic replies never answer them.
-  const perChange: { rules?: PerChangeRules } = {};
+  const perChange: { rules?: PerChangeRules; modes?: ReviewModes } = {};
   const held = (request: PermissionRequest) => perChange.rules?.held(request) === true;
   /** Held files are read again this long after the last save, edit or file event (#358). */
   const HELD_REFRESH_MS = 300;
@@ -232,6 +246,22 @@ export function activate(context: vscode.ExtensionContext): void {
     vscode.workspace.onDidCloseTextDocument(heldChanged),
     { dispose: () => clearTimeout(heldTimer) },
   );
+  // The rule check of a held edit (#357, M3) passes without a change of the store: while one runs,
+  // its card is looked at again each `HELD_REFRESH_MS`, and the review cards refresh once it passed.
+  const checksPassed = new vscode.EventEmitter<void>();
+  let checking = new Set<string>();
+  const checkTimer = setInterval(() => {
+    const now = new Set(
+      instance.store
+        .permissions()
+        .filter((request) => held(request) && perChange.rules?.allowable(request) === false)
+        .map((request) => request.id),
+    );
+    const passed = [...checking].some((id) => !now.has(id));
+    checking = now;
+    if (passed) checksPassed.fire();
+  }, HELD_REFRESH_MS);
+  context.subscriptions.push(checksPassed, { dispose: () => clearInterval(checkTimer) });
   // "Allow for this session" (SPEC-PERM-02, #86): only the grants this VS Code made count, kept in
   // the workspace state; logs name IDs and counts only.
   const grants = new SessionGrants({
@@ -265,6 +295,7 @@ export function activate(context: vscode.ExtensionContext): void {
     held,
     // #358: the data-loss guard reads the held files again right before Accept sends `once`.
     guard: (request) => heldFiles.check(request),
+    allowable: (request) => perChange.rules?.allowable(request) !== false,
   });
   // The diffs of held edits (#358): the diff box from the pending request, and Open diff against the
   // proposed content (`opencode-after:`), built from the stored request and the workspace file.
@@ -348,10 +379,11 @@ export function activate(context: vscode.ExtensionContext): void {
     client: connectedClient,
     writer: metadataWriter,
     broker: permissions,
-    holds: (sessionID): boolean => reviewModes.perChange(sessionID),
+    // The review modes come below, through the box (n2): asked only once events arrive.
+    holds: (sessionID): boolean => perChange.modes?.perChange(sessionID) === true,
+    wanted: (sessionID) => perChange.modes?.wantedMode(sessionID),
     rootFolder: () => instance.rootFolder(),
     log: instance.logger,
-    ignoreCase: process.platform === 'win32',
   });
   perChange.rules = rules;
   // The review mode of each session, kept in its metadata beside the approval mode (SPEC-CHG-11,
@@ -366,52 +398,72 @@ export function activate(context: vscode.ExtensionContext): void {
     defaultMode: readReviewDefault,
     rules,
   });
+  perChange.modes = reviewModes;
   // Sessions in "per change" whose rules this window could not write, and rules left after a
   // switch away (F6): one warning per session tree, Retry for the first; more trees, one warning.
   const tellRules = (sessionIDs: readonly string[], reason: RulesFailure) => {
     const { store } = instance;
     const rootOf = (id: string) => store.ancestry(id).at(-1) ?? id;
     const roots = [...new Set(sessionIDs.map(rootOf))];
+    const retry = t('Retry');
+    // Rules another client changed are left as they are: nothing to retry.
+    const offer = (message: string, ids: readonly string[]) => {
+      if (reason === 'changed') {
+        void vscode.window.showWarningMessage(message);
+        return;
+      }
+      void Promise.resolve(vscode.window.showWarningMessage(message, retry)).then((answer) => {
+        if (answer === retry) rules.retry(ids);
+      });
+    };
     if (roots.length > MAX_RULE_NOTICES) {
-      void vscode.window.showWarningMessage(
-        plural(
-          roots.length,
-          {
-            one: t(
-              'Edits of {0} session are not held as they should be: its review rules could not be set or were changed elsewhere.',
-              roots.length,
-            ),
-            other: t(
-              'Edits of {0} sessions are not held as they should be: their review rules could not be set or were changed elsewhere.',
-              roots.length,
-            ),
-          },
-          vscode.env.language,
-        ),
-      );
+      // Not set: the edits are not held. Changed, not removed, contested: they still ask (n4).
+      const forms =
+        reason === 'unset'
+          ? {
+              one: t(
+                'Edits of {0} session are not held as they should be: its review rules could not be set or were changed elsewhere.',
+                roots.length,
+              ),
+              other: t(
+                'Edits of {0} sessions are not held as they should be: their review rules could not be set or were changed elsewhere.',
+                roots.length,
+              ),
+            }
+          : {
+              one: t(
+                'The review rules of {0} session are not as this window wrote them: its edits still ask for approval.',
+                roots.length,
+              ),
+              other: t(
+                'The review rules of {0} sessions are not as this window wrote them: their edits still ask for approval.',
+                roots.length,
+              ),
+            };
+      offer(plural(roots.length, forms, vscode.env.language), sessionIDs);
       return;
     }
     for (const rootID of roots) {
       const label = signalLabel(store, { kind: 'review', sessionID: rootID, rootID }, t);
-      if (reason === 'changed') {
-        void vscode.window.showWarningMessage(
-          t(
-            'The review rules of "{0}" were changed outside this window, so they were left in place: its edits still ask for approval.',
-            label,
-          ),
-        );
-        continue;
-      }
       const ids = sessionIDs.filter((id) => rootOf(id) === rootID);
-      const retry = t('Retry');
-      void Promise.resolve(
-        vscode.window.showWarningMessage(
-          t('Edits of "{0}" are not held: the review rules could not be set.', label),
-          retry,
-        ),
-      ).then((answer) => {
-        if (answer === retry) rules.retry(ids);
-      });
+      const message =
+        reason === 'changed'
+          ? t(
+              'The review rules of "{0}" were changed outside this window, so they were left in place: its edits still ask for approval.',
+              label,
+            )
+          : reason === 'left'
+            ? t(
+                'The review rules of "{0}" could not be removed: its edits still ask for approval.',
+                label,
+              )
+            : reason === 'contested'
+              ? t(
+                  'Another window keeps writing other review rules for "{0}", so this window stopped writing them: its edits are still held.',
+                  label,
+                )
+              : t('Edits of "{0}" are not held: the review rules could not be set.', label);
+      offer(message, ids);
     }
   };
   // The task result at each task end and the wait for review (SPEC-CHG-06, -10; #235): records in
@@ -483,7 +535,17 @@ export function activate(context: vscode.ExtensionContext): void {
       held,
       files: (requestID) => heldFiles.state(requestID),
       directory: (sessionID) => instance.store.session(sessionID)?.directory,
-      onDidChange: (listener) => heldFiles.onDidChange(listener),
+      allowable: (request) => perChange.rules?.allowable(request) !== false,
+      onDidChange: (listener) => {
+        const files = heldFiles.onDidChange(listener);
+        const checks = checksPassed.event(listener);
+        return {
+          dispose: () => {
+            files.dispose();
+            checks.dispose();
+          },
+        };
+      },
       diff: (rootID, requestID, index) => heldDiffs.diff(rootID, requestID, index),
       openDiff: (rootID, requestID, index) => heldDiffs.openDiff(rootID, requestID, index),
     },

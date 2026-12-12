@@ -121,6 +121,15 @@ export class ReviewModes {
   }
 
   /**
+   * The mode a switch of this window in progress wants for the session, if one does (also a
+   * child's inherited mode on its way): the rules of "per change" follow it, not the record, while
+   * it lasts (perChange.ts, M2).
+   */
+  wantedMode(sessionID: string): StoredReviewMode | undefined {
+    return this.wanted.get(sessionID)?.mode;
+  }
+
+  /**
    * Whether a switch of the session to `mode` writes anything: the session does not have it of its
    * own yet (one that follows the default has none, and choosing the default pins it: a later change
    * of the setting must not move it), or a subagent session does not have it.
@@ -197,17 +206,37 @@ export class ReviewModes {
     let sessionFailed = false;
     this.followers.set(switchNo, []);
     try {
-      for (const [index, id] of targets.entries()) {
-        // A newer switch wants another mode for it: its own writes do it.
-        if (this.wanted.get(id)?.switchNo !== switchNo) continue;
-        try {
-          // "Per change": the rules first (F5, parents before their children), then the mode.
-          if (mode === 'perChange' && this.deps.rules) await this.deps.rules.enter(id);
-          await this.write(id, mode);
-          // Away from it: the mode first, then the rules go (over-hold, never under).
-          if (mode !== 'perChange' && this.deps.rules) {
-            await this.deps.rules.leave(id).catch(() => undefined);
+      const { rules } = this.deps;
+      // "Per change": the rules of every target first, parents before their children (F5, M1),
+      // so a child created meanwhile copies its parent's; then the modes. A target whose rules
+      // failed gets no mode.
+      const entered = new Set<string>();
+      const moded = new Set<string>();
+      if (mode === 'perChange' && rules) {
+        for (const [index, id] of targets.entries()) {
+          // A newer switch wants another mode for it: its own writes do it.
+          if (this.wanted.get(id)?.switchNo !== switchNo) continue;
+          try {
+            await rules.enter(id);
+            entered.add(id);
+          } catch (error) {
+            failed++;
+            first ??= error instanceof Error ? error.message : String(error);
+            // The session did not get the rules: neither it nor its children get the mode.
+            if (index === 0) {
+              sessionFailed = true;
+              break;
+            }
           }
+        }
+      }
+      for (const [index, id] of targets.entries()) {
+        if (sessionFailed) break;
+        if (this.wanted.get(id)?.switchNo !== switchNo) continue;
+        if (mode === 'perChange' && rules && !entered.has(id)) continue;
+        try {
+          await this.write(id, mode);
+          moded.add(id);
         } catch (error) {
           failed++;
           first ??= error instanceof Error ? error.message : String(error);
@@ -216,6 +245,14 @@ export class ReviewModes {
             sessionFailed = true;
             break;
           }
+        }
+      }
+      // Away from it: the modes first, then the rules go (over-hold, never under). A removal that
+      // fails is reported and tried again by the rules themselves (perChange.ts).
+      if (mode !== 'perChange' && rules && !sessionFailed) {
+        for (const id of targets) {
+          if (this.wanted.get(id)?.switchNo !== switchNo || !moded.has(id)) continue;
+          await rules.leave(id).catch(() => undefined);
         }
       }
       // Children created meanwhile took the mode of the switch: give back what they had.
@@ -317,7 +354,18 @@ export class ReviewModes {
     }
     this.wanted.set(childID, { mode: parent, switchNo });
     this.deps.log.debug(`Subagent session ${childID} gets the review mode ${parent}`);
-    this.write(childID, parent)
+    const { rules } = this.deps;
+    // "Per change": the child's rules (its own agent's) before its mode (M1). If they cannot be
+    // written the mode still follows the parent, so its requests are held, and the rules report
+    // the failure and try again (perChange.ts).
+    const rulesFirst =
+      parent === 'perChange' && rules
+        ? rules.enter(childID).catch(() => {
+            this.deps.log.debug(`The review rules of subagent session ${childID} wait`);
+          })
+        : Promise.resolve();
+    rulesFirst
+      .then(() => this.write(childID, parent))
       .catch(() => undefined)
       .finally(() => {
         if (this.wanted.get(childID)?.switchNo === switchNo) this.wanted.delete(childID);

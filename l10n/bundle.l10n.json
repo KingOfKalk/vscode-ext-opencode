@@ -900,7 +900,6 @@
   "Review this change": "Review this change",
   "This card does not show all of this change. Accept on the card and confirm there.": "This card does not show all of this change. Accept on the card and confirm there.",
   "This change cannot be shown.": "This change cannot be shown.",
-  "This change is still being checked against the rules of its agent. Accept it once the check is done.": "This change is still being checked against the rules of its agent. Accept it once the check is done.",
   "This change waits for your review. Accept or reject it on its card.": "This change waits for your review. Accept or reject it on its card.",
   "This file changed since the agent proposed this edit.": "This file changed since the agent proposed this edit.",
   "This file has unsaved changes in the editor.": "This file has unsaved changes in the editor.",
@@ -911,5 +910,10 @@
   "{0} file changed since the agent proposed this edit. Accepting overwrites your change.": "{0} file changed since the agent proposed this edit. Accepting overwrites your change.",
   "{0} file is not shown in full.": "{0} file is not shown in full.",
   "{0} files are not shown in full.": "{0} files are not shown in full.",
-  "{0} files changed since the agent proposed this edit. Accepting overwrites your changes.": "{0} files changed since the agent proposed this edit. Accepting overwrites your changes."
+  "{0} files changed since the agent proposed this edit. Accepting overwrites your changes.": "{0} files changed since the agent proposed this edit. Accepting overwrites your changes.",
+  "This edit is still being checked against the agent’s rules. Answer again in a moment.": "This edit is still being checked against the agent’s rules. Answer again in a moment.",
+  "The review rules of \"{0}\" could not be removed: its edits still ask for approval.": "The review rules of \"{0}\" could not be removed: its edits still ask for approval.",
+  "Another window keeps writing other review rules for \"{0}\", so this window stopped writing them: its edits are still held.": "Another window keeps writing other review rules for \"{0}\", so this window stopped writing them: its edits are still held.",
+  "The review rules of {0} session are not as this window wrote them: its edits still ask for approval.": "The review rules of {0} session are not as this window wrote them: its edits still ask for approval.",
+  "The review rules of {0} sessions are not as this window wrote them: their edits still ask for approval.": "The review rules of {0} sessions are not as this window wrote them: their edits still ask for approval."
 }

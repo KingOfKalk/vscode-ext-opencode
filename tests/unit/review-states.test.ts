@@ -2050,7 +2050,7 @@ describe('the size of the task records and failed writes (#343)', () => {
     expect(reviewOf(larger).tasks.u1).toMatchObject({ moreSubagents: 8, moreFiles: 8 });
   });
 
-  describe('a failed write of task records (#343; trying it again is #352)', () => {
+  describe('a failed write of task records (#343; #352: records that name nothing are not tried again, see review-retry.test.ts)', () => {
     const settled = (promise: Promise<unknown>) => {
       const state = { done: false, failed: undefined as unknown };
       promise.then(

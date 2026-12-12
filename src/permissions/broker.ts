@@ -249,10 +249,10 @@ export interface BrokerDeps {
    */
   guard?(request: PermissionRequest): Promise<number>;
   /**
-   * Whether the check of a held request against the agent's deny rules has passed (#357): until
-   * it has, Accept is refused (the card shows it as waiting), Reject stays. Without it, always.
+   * Whether a request may be allowed (`once`, `always`): false for a held edit whose check against
+   * its agent's rules has not passed yet (`PerChangeRules.allowable`, M3). A reject always goes.
    */
-  decided?(request: PermissionRequest): boolean;
+  allowable?(request: PermissionRequest): boolean;
 }
 
 /** What the user confirmed on a review card before Accept (#358); only the webview passes it. */
@@ -388,13 +388,12 @@ export class PermissionBroker {
     if (!this.isHeld(request)) {
       return { ok: false, error: t('This request is not held for review. Answer it on its card.') };
     }
-    if (this.deps.decided?.(request) === false) {
+    // Its check against its agent's rules has not passed (#357, M3): the card shows it as waiting.
+    if (this.deps.allowable?.(request) === false) {
       log.debug(`Accept of held edit request ${request.id} waits for its rule check`);
       return {
         ok: false,
-        error: t(
-          'This change is still being checked against the rules of its agent. Accept it once the check is done.',
-        ),
+        error: t('This edit is still being checked against the agent’s rules. Answer again in a moment.'),
       };
     }
     if (reviewListingOf(request).unshown > 0 && options.unlisted !== true) {
@@ -669,6 +668,15 @@ export class PermissionBroker {
     }
     // A second click while the first is on its way, or before its event came.
     if (this.replying(request.id)) return { ok: true };
+    // A held edit whose check against its agent's rules has not passed: only a reject (M3).
+    if (decision !== 'reject' && this.deps.allowable?.(request) === false) {
+      return {
+        ok: false,
+        error: t(
+          'This edit is still being checked against the agent’s rules. Answer again in a moment.',
+        ),
+      };
+    }
     // A held edit (#358): only Accept of its review card allows it (`accept`), with what the card
     // showed; Allow once, Allow all, Save or a grant of any caller never does.
     const held = this.isHeld(request);
@@ -816,6 +824,15 @@ export class PermissionBroker {
     // The card offers Save only if every request of it does: a subset of a card is no way round.
     if (decision === 'always' && !this.cardCanSave(first)) {
       return { ok: false, error: t('This request cannot be saved for the project.') };
+    }
+    // A held edit whose check against its agent's rules has not passed: only a reject (M3).
+    if (pending.some((request) => this.deps.allowable?.(request) === false)) {
+      return {
+        ok: false,
+        error: t(
+          'This edit is still being checked against the agent’s rules. Answer again in a moment.',
+        ),
+      };
     }
     // All on one card, as the user saw them: a card of more than `MAX_STEP` splits anew as its first
     // requests settle, and then the card the answer names changed (issue 135).

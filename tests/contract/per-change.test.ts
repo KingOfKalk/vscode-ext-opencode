@@ -10,8 +10,13 @@ import { isRecord, type Json } from '../../src/api/json';
 import { ChatActionRunner } from '../../src/chat/actions';
 import { PermissionBroker } from '../../src/permissions/broker';
 import { editRulesFor, MARKER_KEY, parseRules, type Rule } from '../../src/permissions/editRules';
-import { ApprovalModes, MetadataWriter, PER_CHANGE } from '../../src/permissions/modes';
-import { PerChangeRules } from '../../src/permissions/perChange';
+import {
+  ApprovalModes,
+  MetadataWriter,
+  PER_CHANGE,
+  type MetadataClient,
+} from '../../src/permissions/modes';
+import { AGENT_DENIED, PerChangeRules } from '../../src/permissions/perChange';
 import { ReviewModes } from '../../src/permissions/reviewModes';
 import { UnattendedResponder } from '../../src/permissions/unattended';
 import type { PermissionRequest, ToolPart } from '../../src/store/model';
@@ -43,8 +48,11 @@ const edit = (path: string, oldString: string, newString: string): ToolCall => (
 });
 const shell = (command: string): ToolCall => ({ name: 'shell', args: { command } });
 
-/** One window of the extension on the stack, wired as extension.ts wires it. */
-function windowOf(setup: Setup) {
+/**
+ * One window of the extension on the stack, wired as extension.ts wires it. `beforePatch`: a PATCH
+ * of the metadata writer waits for it (the race, with the rules of a child not written yet).
+ */
+function windowOf(setup: Setup, beforePatch?: (sessionID: string) => Promise<void>) {
   const { store, connection, lines, sandbox } = setup;
   const client = () => (connection.state === 'connected' ? connection.client : undefined);
   const log = {
@@ -52,11 +60,23 @@ function windowOf(setup: Setup) {
     info: (message: string) => lines.push(`info ${message}`),
     warn: (message: string) => lines.push(`warn ${message}`),
   };
-  const box: { rules?: PerChangeRules } = {};
+  const box: { rules?: PerChangeRules; review?: ReviewModes } = {};
   const held = (request: PermissionRequest) => box.rules?.held(request) === true;
+  const allowable = (request: PermissionRequest) => box.rules?.allowable(request) !== false;
   const actions = new ChatActionRunner({ store, client, log, t: format });
-  const broker = new PermissionBroker({ store, client, log, t: format, held });
-  const writer = new MetadataWriter(client);
+  const broker = new PermissionBroker({ store, client, log, t: format, held, allowable });
+  const writerClient = (): MetadataClient | undefined => {
+    const current = client();
+    if (!current || !beforePatch) return current;
+    return {
+      session: (sessionID) => current.session(sessionID),
+      updateSession: async (sessionID, body) => {
+        await beforePatch(sessionID);
+        await current.updateSession(sessionID, body);
+      },
+    };
+  };
+  const writer = new MetadataWriter(writerClient);
   let optIns: Readonly<Record<string, number>> = {};
   const approvals = new ApprovalModes({
     store,
@@ -76,7 +96,8 @@ function windowOf(setup: Setup) {
     client,
     writer,
     broker,
-    holds: (sessionID): boolean => review.perChange(sessionID),
+    holds: (sessionID): boolean => box.review?.perChange(sessionID) === true,
+    wanted: (sessionID) => box.review?.wantedMode(sessionID),
     rootFolder: () => sandbox.work,
     log,
   });
@@ -88,6 +109,7 @@ function windowOf(setup: Setup) {
     defaultMode: () => 'perTask',
     rules,
   });
+  box.review = review;
   return {
     actions,
     broker,
@@ -205,11 +227,13 @@ describe.each(TARGETS)('OpenCode $version: review mode "per change"', ({ binary,
     expect(text(setup, 'free.txt')).toBe('v\n');
     expect(store.permissions(id)).toHaveLength(1);
 
+    // `once` only once its deny check against the agent passed (M3).
+    await until('the deny check passed', () => window.rules.allowable(request!));
     expect(await window.broker.accept(id, request!.id)).toEqual({ ok: true });
     await until('the turn ended', idle(setup, id));
     expect(text(setup, 'free.txt')).toBe('w\n');
     expect(text(setup, 'cfg/a.txt')).toBe('v\n');
-    expect(window.rules.writtenWithoutReview(id)).toEqual([]);
+    expect(window.rules.observedWritesWithoutReview(id)).toEqual([]);
 
     expect(await window.approvals.set(id, 'asConfigured')).toEqual({ ok: true });
     expect(await window.review.set(id, 'perTask')).toEqual({ ok: true });
@@ -305,6 +329,7 @@ describe.each(TARGETS)('OpenCode $version: review mode "per change"', ({ binary,
         JSON.stringify(editRulesFor(generalRules)),
     );
     expect(text(setup, 'free.txt')).toBe('v\n');
+    await until('the deny check passed', () => window.rules.allowable(general));
     expect(await window.broker.accept(id, general.id)).toEqual({ ok: true });
     // Subagents run in the background (2.4.x): the parent's turn may end before the child's.
     await until('the child wrote', () => text(setup, 'free.txt') === 'w\n');
@@ -361,4 +386,130 @@ describe.each(TARGETS)('OpenCode $version: review mode "per change"', ({ binary,
     expect(answered).toEqual([]);
     window.dispose();
   }, 180_000);
+
+  it("SPEC-PERM-06 (the race, m7): a reviewer subagent's edit asked before its rules are written is rejected by this window: the model gets the message, nothing is written", async () => {
+    const setup = await connect(binary, version, {
+      config: {
+        agents: {
+          reviewer: {
+            mode: 'subagent',
+            description: 'Reviews',
+            permissions: [rule('edit', '*', 'deny')],
+          },
+        },
+      },
+    });
+    const { store, mock } = setup;
+    files(setup, { 'rev.txt': 'v\n' });
+    store.registerOpenSessions(() => store.sessions().map((session) => session.id));
+    const id = await newSession(setup);
+    // The PATCHes of a child wait until its edit request was asked and answered: the edit runs
+    // under the parent's copied rules (`edit * ask`), so only the client-side check can deny it.
+    const asked = new Set<string>();
+    const subscription = store.onDidChange(() => {
+      for (const request of store.permissions()) {
+        if (request.action === 'edit') asked.add(request.sessionID);
+      }
+    });
+    const window = windowOf(setup, async (sessionID) => {
+      if (sessionID === id) return;
+      await until(
+        'the child asked and was answered',
+        () => asked.has(sessionID) && store.permissions(sessionID).length === 0,
+        60_000,
+      ).catch(() => undefined);
+    });
+    expect(await window.review.set(id, 'perChange')).toEqual({ ok: true });
+    mock.script(
+      {
+        kind: 'tools',
+        when: both(fromUser('PARENTRACE'), notAfterTool),
+        calls: [subagentCall('KIDRACE', { agent: 'reviewer' })],
+      },
+      { kind: 'text', when: both(fromUser('PARENTRACE'), afterTool), text: 'Parent done.' },
+      {
+        kind: 'tools',
+        when: both(fromUser('KIDRACE'), notAfterTool),
+        calls: [edit('rev.txt', 'v', 'w')],
+      },
+      { kind: 'text', when: both(fromUser('KIDRACE'), afterTool), text: 'Child done.' },
+    );
+    await window.actions.send(id, 'PARENTRACE');
+    await until('the child asked', () => asked.size > 0, 60_000);
+    const child = [...asked][0]!;
+    await until(
+      'the child went on after the reject',
+      () => mock.turns().some(both(fromUser('KIDRACE'), afterTool)),
+      60_000,
+    );
+    const next = mock.turns().find(both(fromUser('KIDRACE'), afterTool));
+    const results = (next?.body.messages ?? [])
+      .filter((message) => message.role === 'tool')
+      .map((message) =>
+        typeof message.content === 'string' ? message.content : JSON.stringify(message.content),
+      );
+    expect(results.at(-1)).toContain(AGENT_DENIED);
+    expect(text(setup, 'rev.txt')).toBe('v\n');
+    expect(
+      setup.lines.filter((line) => line.startsWith('info Rejected held edit request')),
+    ).toHaveLength(1);
+    expect(setup.lines.filter((line) => line.startsWith('info Approved permission'))).toEqual([]);
+    // The child's rules land afterwards: its agent's.
+    const reviewerRules = await agentRules(setup, 'reviewer');
+    await until(
+      "the child's rules are its agent's",
+      () =>
+        JSON.stringify(store.session(child)?.permissions) ===
+        JSON.stringify(editRulesFor(reviewerRules)),
+      30_000,
+    );
+    await until('the child is idle', idle(setup, child), 60_000);
+    subscription.dispose();
+    window.dispose();
+  }, 180_000);
+
+  it('m5 (probe): a session without an agent gets the rules of the agent OpenCode runs, whether the default agent is a primary agent, a subagent or unknown', async () => {
+    const facts: Record<string, unknown>[] = [];
+    for (const defaultAgent of ['plan', 'reviewer', 'nope']) {
+      const setup = await connect(binary, version, {
+        config: {
+          default_agent: defaultAgent,
+          agents: {
+            reviewer: {
+              mode: 'subagent',
+              description: 'Reviews',
+              permissions: [rule('edit', '*', 'deny')],
+            },
+          },
+        },
+      });
+      const { store, mock } = setup;
+      const id = await newSession(setup);
+      store.registerOpenSessions(() => [id]);
+      const window = windowOf(setup);
+      const outcome = await window.review.set(id, 'perChange');
+      const marker = (await recordOf(setup, id)).metadata[MARKER_KEY];
+      const word = `DEFAULT${defaultAgent.toUpperCase()}`;
+      mock.script({ kind: 'text', when: fromUser(word), text: 'Hi.' });
+      await window.actions.send(id, word);
+      await until('the turn ended', idle(setup, id), 60_000);
+      const ran = store
+        .messages(id)
+        .flatMap((message) => (message.kind === 'assistant' ? [message.agent] : []))
+        .at(-1);
+      const fact = {
+        defaultAgent,
+        sessionAgent: store.session(id)?.agent,
+        ran,
+        ok: outcome.ok,
+        markerAgent: isRecord(marker) ? marker.agent : undefined,
+      };
+      facts.push(fact);
+      window.dispose();
+      // Written: for the agent OpenCode runs. Not written: the mode is not set (no hold claimed).
+      if (fact.ok) expect(fact.markerAgent).toBe(ran);
+      else expect(store.session(id)?.metadata).not.toHaveProperty(MARKER_KEY);
+    }
+    console.log(`m5 probe ${version}: ${JSON.stringify(facts)}`);
+  }, 240_000);
 });

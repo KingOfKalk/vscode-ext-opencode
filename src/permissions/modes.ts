@@ -158,6 +158,16 @@ export function isPerChange(metadata: unknown): boolean {
 }
 
 /**
+ * Whether the metadata names "per change", whatever the gate: a window with the gate on (or a
+ * later version) holds the session's edits, so a window with it off must not answer them by itself
+ * either (over-hold, never under; SPEC-PERM-06).
+ */
+export function namesPerChange(metadata: unknown): boolean {
+  const modes = isRecord(metadata) ? metadata[MODES_KEY] : undefined;
+  return isRecord(modes) && modes.review === 'perChange';
+}
+
+/**
  * The metadata with the review mode set, written whole (SPEC-CHG-11): every other key kept, also
  * the other keys of `vscodeExt.modes` (the approval mode, `withApproval`).
  */

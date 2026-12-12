@@ -78,7 +78,7 @@ function windowOf(setup: Setup) {
     info: (message: string) => lines.push(`info ${message}`),
     warn: (message: string) => lines.push(`warn ${message}`),
   };
-  const box: { rules?: PerChangeRules } = {};
+  const box: { rules?: PerChangeRules; review?: ReviewModes } = {};
   const held = (request: PermissionRequest) => box.rules?.held(request) === true;
   // The workspace folder is the sandbox: every file in it is read as a saved file.
   const read = (file: string): Promise<FileNow> =>
@@ -98,6 +98,7 @@ function windowOf(setup: Setup) {
     t: format,
     held,
     guard: (request) => heldFiles.check(request),
+    allowable: (request) => box.rules?.allowable(request) !== false,
   });
   const writer = new MetadataWriter(client);
   const rules: PerChangeRules = new PerChangeRules({
@@ -105,7 +106,8 @@ function windowOf(setup: Setup) {
     client,
     writer,
     broker,
-    holds: (sessionID): boolean => review.perChange(sessionID),
+    holds: (sessionID): boolean => box.review?.perChange(sessionID) === true,
+    wanted: (sessionID) => box.review?.wantedMode(sessionID),
     rootFolder: () => sandbox.work,
     log,
   });
@@ -117,6 +119,7 @@ function windowOf(setup: Setup) {
     defaultMode: () => 'perTask',
     rules,
   });
+  box.review = review;
   const cards = (rootID: string) =>
     viewPending(store, rootID, () => false, {
       held,
@@ -190,6 +193,8 @@ describe.each(TARGETS)('OpenCode $version: review cards', ({ binary, version }) 
     expect((await window.broker.reply(id, card!.id, 'once')).ok).toBe(false);
     await new Promise((resolve) => setTimeout(resolve, 500));
     expect(text(setup, 'a.txt')).toBe('v\n');
+    // Accept only once the deny check against its agent passed (#357, M3).
+    await until('the deny check passed', () => window.rules.allowable(setup.store.permission(card!.id)!));
     expect(await window.broker.accept(id, card!.id)).toEqual({ ok: true });
     await until('the turn ended', idle(setup, id));
     expect(text(setup, 'a.txt')).toBe('w\n');
@@ -209,6 +214,7 @@ describe.each(TARGETS)('OpenCode $version: review cards', ({ binary, version }) 
     const [second] = window.cards(id);
     await until('the guard read the file', () => window.heldFiles.state(second!.id) !== undefined);
     files(setup, { 'b.txt': 'v\nmine\n' });
+    await until('the deny check passed', () => window.rules.allowable(setup.store.permission(second!.id)!));
     expect((await window.broker.accept(id, second!.id)).ok).toBe(false);
     expect(text(setup, 'b.txt')).toBe('v\nmine\n');
     await until('the card says it changed', () => window.cards(id)[0]?.review?.changed === 1);
@@ -264,6 +270,8 @@ describe.each(TARGETS)('OpenCode $version: review cards', ({ binary, version }) 
       'two\n',
       'three\n',
     ]);
+    // Accept only once the deny check against its agent passed (#357, M3).
+    await until('the deny check passed', () => window.rules.allowable(setup.store.permission(card!.id)!));
     expect(await window.broker.accept(id, card!.id)).toEqual({ ok: true });
     await until('the turn ended', idle(setup, id));
     expect(['p1.txt', 'p2.txt', 'p3.txt'].map((name) => text(setup, name))).toEqual([

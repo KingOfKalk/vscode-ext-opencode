@@ -130,7 +130,7 @@ describe('the review cards of a session tree (viewPending)', () => {
     const [card] = viewPending(store, 's0', () => false, {
       ...heldEdits,
       files: () => ({ unsaved: [1], changed: [0, 1] }),
-      decided: () => false,
+      allowable: () => false,
     });
     expect(card?.review?.files.map((file) => [file.unsaved, file.changed])).toEqual([
       [undefined, true],
