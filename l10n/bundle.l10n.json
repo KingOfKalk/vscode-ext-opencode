@@ -877,5 +877,10 @@
   "{0} of these files were also changed by a subagent whose change is not known: their rows stay to review until you accept them.": "{0} of these files were also changed by a subagent whose change is not known: their rows stay to review until you accept them.",
   "The main session’s change to {0} is discarded already, but a subagent’s change to it is still to review: accept it.": "The main session’s change to {0} is discarded already, but a subagent’s change to it is still to review: accept it.",
   "The main session’s change to {0} file of this task is discarded already, but a subagent’s change to it is still to review: accept it.": "The main session’s change to {0} file of this task is discarded already, but a subagent’s change to it is still to review: accept it.",
-  "The main session’s changes to {0} files of this task are discarded already, but a subagent’s change to each of them is still to review: accept them.": "The main session’s changes to {0} files of this task are discarded already, but a subagent’s change to each of them is still to review: accept them."
+  "The main session’s changes to {0} files of this task are discarded already, but a subagent’s change to each of them is still to review: accept them.": "The main session’s changes to {0} files of this task are discarded already, but a subagent’s change to each of them is still to review: accept them.",
+  "A revert of this session is still running. Try again once it has finished.": "A revert of this session is still running. Try again once it has finished.",
+  "A message to this session is on its way. Try again once it has been sent.": "A message to this session is on its way. Try again once it has been sent.",
+  "This message was reverted.": "This message was reverted.",
+  "The outcome of a revert of this session is not known yet. Try again once it is clear (2 minutes at most).": "The outcome of a revert of this session is not known yet. Try again once it is clear (2 minutes at most).",
+  "OpenCode has not answered the revert yet. It may still finish; messages to this session wait until that is clear (2 minutes at most).": "OpenCode has not answered the revert yet. It may still finish; messages to this session wait until that is clear (2 minutes at most)."
 }

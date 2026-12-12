@@ -25,6 +25,7 @@ function setup() {
   const planner = {
     blocked: vi.fn(() => false),
     connected: vi.fn(() => true),
+    gated: vi.fn<RevertPlanner['gated']>(() => undefined),
     boundary: vi.fn((): string | undefined => undefined),
     targets: vi.fn((): RevertTarget[] => []),
     isTarget: vi.fn(() => true),
@@ -121,6 +122,87 @@ describe('Revert to before this message (FR-CHG-04, -19)', () => {
     expect(planner.checkRevert).not.toHaveBeenCalled();
     expect(planner.checkUndo).not.toHaveBeenCalled();
     expect(mock.quickPicks).toEqual([]);
+  });
+
+  it('refuses while a message or a revert call of the session is on its way, before any check: revert, Undo revert, /undo and /redo (#354)', async () => {
+    const { planner, actions } = setup();
+    planner.boundary.mockReturnValue('msg_1');
+    planner.undoTarget.mockReturnValue('msg_1');
+    planner.redoTarget.mockReturnValue({ kind: 'clear' });
+    const all = async () => [
+      await actions.revert(SID, 'msg_3'),
+      await actions.revert(SID),
+      await actions.undoRevert(SID),
+      await actions.undo(SID),
+      await actions.redo(SID),
+    ];
+    planner.gated.mockReturnValue('sending');
+    const sending = {
+      ok: false,
+      error: 'A message to this session is on its way. Try again once it has been sent.',
+    };
+    expect(await all()).toEqual(Array.from({ length: 5 }, () => sending));
+    planner.gated.mockReturnValue('pending');
+    const pending = {
+      ok: false,
+      error: 'A revert of this session is still running. Try again once it has finished.',
+    };
+    expect(await all()).toEqual(Array.from({ length: 5 }, () => pending));
+    planner.gated.mockReturnValue('held');
+    const held = {
+      ok: false,
+      error:
+        'The outcome of a revert of this session is not known yet. Try again once it is clear (2 minutes at most).',
+    };
+    expect(await all()).toEqual(Array.from({ length: 5 }, () => held));
+    expect(planner.checkRevert).not.toHaveBeenCalled();
+    expect(planner.checkUndo).not.toHaveBeenCalled();
+    expect(planner.stage).not.toHaveBeenCalled();
+    expect(planner.clear).not.toHaveBeenCalled();
+    expect(mock.quickPicks).toEqual([]);
+    // Another session is not held by it.
+    planner.gated.mockImplementation((sessionID: string) =>
+      sessionID === SID ? 'sending' : undefined,
+    );
+    expect(await actions.revert('ses_other', 'msg_3')).toEqual({ ok: true });
+  });
+
+  it('says so when a message went out while the modal was open, and the planner refused the stage (#354)', async () => {
+    const { planner, actions } = setup();
+    planner.checkRevert.mockResolvedValue({ ...CLEAN, changed: ['src/a.ts'] });
+    mock.answer = (_message, items) => items[1];
+    planner.stage.mockResolvedValueOnce({ ok: false, reason: 'sending' } as never);
+    expect(await actions.revert(SID, 'msg_3')).toEqual({
+      ok: false,
+      error: 'A message to this session is on its way. Try again once it has been sent.',
+    });
+    planner.clear.mockResolvedValueOnce({ ok: false, reason: 'pending' } as never);
+    planner.boundary.mockReturnValue('msg_1');
+    planner.checkUndo.mockResolvedValue({ ...CLEAN, changed: ['src/a.ts'] });
+    expect(await actions.undoRevert(SID)).toEqual({
+      ok: false,
+      error: 'A revert of this session is still running. Try again once it has finished.',
+    });
+  });
+
+  it('says that the outcome is not known when OpenCode did not answer the revert in time, not "not possible" (#354, review 2)', async () => {
+    const { planner, actions } = setup();
+    const unknown = {
+      ok: false,
+      error:
+        'OpenCode has not answered the revert yet. It may still finish; messages to this session wait until that is clear (2 minutes at most).',
+    };
+    planner.stage.mockResolvedValueOnce({ ok: false, reason: 'unknown' } as never);
+    expect(await actions.revert(SID, 'msg_3')).toEqual(unknown);
+    planner.boundary.mockReturnValue('msg_1');
+    planner.clear.mockResolvedValueOnce({ ok: false, reason: 'unknown' } as never);
+    expect(await actions.undoRevert(SID)).toEqual(unknown);
+    planner.clear.mockResolvedValueOnce({ ok: false, reason: 'held' } as never);
+    expect(await actions.undoRevert(SID)).toEqual({
+      ok: false,
+      error:
+        'The outcome of a revert of this session is not known yet. Try again once it is clear (2 minutes at most).',
+    });
   });
 
   it('checks again when the boundary moved while the modal was open (another client)', async () => {
