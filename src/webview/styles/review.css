@@ -25,7 +25,15 @@
   color: var(--vscode-descriptionForeground);
 }
 
-/* The diff box of an open file row: on the text column, as in a turn's changes. */
+/*
+ * The diff box of an open file row: on the text column, as in a turn's changes. While the reject
+ * step greys the card, the diff keeps its text colour: grey text on the backgrounds of added and
+ * removed lines falls below 4.5:1.
+ */
 .oc-review-diff {
   min-width: 0;
+}
+
+.oc-card-content[data-oc-state='greyed'] .oc-review-diff {
+  color: var(--vscode-foreground);
 }
