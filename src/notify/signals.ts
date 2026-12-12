@@ -10,7 +10,12 @@ import type { SessionRecord } from '../store/model';
 import type { Flag } from '../store/state';
 import { childIndex, TaskEndDetector, type TreeSource, taskTree } from './taskEnd';
 
-export type SignalKind = 'finished' | 'failed' | 'approval' | 'question' | 'review';
+/**
+ * What a Notification tells: a task finished or failed, a request needs approval, a question, a task
+ * result to review, or a held edit to review (`held-edit`, review mode "per change", #358: its own
+ * kind, so its suppression follows the held edits and not the task result).
+ */
+export type SignalKind = 'finished' | 'failed' | 'approval' | 'question' | 'review' | 'held-edit';
 
 export interface Signal {
   kind: SignalKind;
@@ -32,7 +37,7 @@ export interface SignalSource extends TreeSource {
 
 /** The kinds that need the user's answer; "Open" focuses what waits (SPEC-PERM-07). */
 export function needsInput(kind: SignalKind): boolean {
-  return kind === 'approval' || kind === 'question' || kind === 'review';
+  return kind === 'approval' || kind === 'question' || kind === 'review' || kind === 'held-edit';
 }
 
 const rootOf = (source: SignalSource, id: string): string => source.ancestry(id).at(-1) ?? id;
@@ -118,7 +123,7 @@ export class SignalDetector {
       }
       permissions.add(request.id);
       if (!this.permissions.has(request.id)) {
-        add(this.options.held?.(request.id) === true ? 'review' : 'approval', request.sessionID);
+        add(this.options.held?.(request.id) === true ? 'held-edit' : 'approval', request.sessionID);
       }
     }
     this.permissions = permissions;
@@ -304,6 +309,7 @@ export function signalText(kind: SignalKind, label: string, t: Translate): strin
     case 'question':
       return t('{0}: asks a question', label);
     case 'review':
+    case 'held-edit':
       return t('{0}: waits for review', label);
   }
 }

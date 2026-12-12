@@ -259,6 +259,7 @@ const MESSAGES: ViewMessage[] = [
           'session-grant',
           'review-waiting',
           'accepted',
+          'rejected-by-rules',
         ] as const
       ).map((permissionNote) => tool(`p_${permissionNote}`, 'completed', { permissionNote })),
       // A held edit rejected with feedback (SPEC-CHG-09, issue 358): the note and the feedback.
@@ -903,10 +904,14 @@ const FIXTURES: (HostMessage | (() => void))[] = [
               { path: 'src/a.ts', kind: 'modified', added: 2, removed: 1, unsaved: true },
               { path: 'b.ts', kind: 'added', added: 3, removed: 0, changed: true },
               { path: 'c.ts', kind: 'deleted', added: 0, removed: 9, cut: true },
+              { path: 'm.ts', from: 'old.ts', kind: 'modified', added: 1, removed: 1 },
+              { path: 'l.txt', kind: 'modified', added: 1, removed: 1, lossy: true, unknown: true },
             ],
             moreFiles: 2,
-            unshown: 3,
+            unshown: 4,
             changed: 1,
+            unknown: 1,
+            overwrite: [1, 4],
           },
         },
         {

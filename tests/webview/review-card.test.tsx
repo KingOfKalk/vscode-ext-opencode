@@ -283,6 +283,7 @@ describe('review cards (SPEC-CHG-09)', () => {
           files: [file('a.ts', { changed: true }), file('big.ts', { cut: true })],
           unshown: 1,
           changed: 1,
+          overwrite: [0],
         },
       }),
     ]);
@@ -312,7 +313,7 @@ describe('review cards (SPEC-CHG-09)', () => {
         sessionID: 'ses_a',
         request: 'per_1',
         unlisted: true,
-        overwrite: true,
+        overwrite: [0],
       },
     ]);
   });
@@ -386,6 +387,58 @@ describe('review cards (SPEC-CHG-09)', () => {
     expect(names).toEqual(['\\u{202E}evil.ts', '<img src=x onerror=alert(1)>.ts']);
     expect(root.querySelector('img')).toBeNull();
     expect(at('chat.review-card')?.getAttribute('aria-label')).toContain('\\u{202E}');
+  });
+
+  it('shows hidden characters and markup of the diff content as text', async () => {
+    await open([held('per_1', [file('a.ts')])]);
+    const [query] = queries() as { seq: number; turn: string; path: string }[];
+    await host({
+      type: 'diff',
+      protocol: PROTOCOL,
+      seq: query?.seq ?? -1,
+      turn: query?.turn ?? '',
+      path: query?.path ?? '',
+      view: 'compact',
+      patch: '@@ -1,1 +1,1 @@\n-ok\n+<img src=x onerror=alert(1)> ‮evil\n',
+    });
+    const diff = at('chat.review-diff');
+    expect(diff?.textContent).toContain('<img src=x onerror=alert(1)>');
+    expect(diff?.textContent).toContain('\\u{202E}evil');
+    expect(diff?.textContent).not.toContain('‮');
+    expect(root.querySelector('img')).toBeNull();
+  });
+
+  it('names a move, a non-UTF-8 file and a file it cannot check; confirms exactly the files it showed', async () => {
+    const files = [
+      file('a.ts', { changed: true }),
+      file('new.ts', { from: 'old/‮old.ts' }),
+      file('l.bin', { lossy: true, unknown: true }),
+    ];
+    await open([
+      held('per_1', files, {
+        review: { tool: 'edit', files, unshown: 1, changed: 1, unknown: 1, overwrite: [0, 2] },
+      }),
+    ]);
+    expect(at('chat.review-from')?.textContent).toBe('Moved from old/\\u{202E}old.ts');
+    expect(at('chat.review-lossy-text')?.textContent).toBe(
+      'This file is not UTF-8: accepting replaces bytes this card cannot show.',
+    );
+    expect(at('chat.review-unknown-file-text')?.textContent).toBe(
+      'This file cannot be checked for changes of yours.',
+    );
+    expect(at('chat.review-unknown-text')?.textContent).toBe(
+      '1 file cannot be checked for changes of yours. Accepting may overwrite them.',
+    );
+    fireEvent.click(at('chat.review-accept') as HTMLElement);
+    expect(commands()).toEqual([]);
+    expect(at('chat.review-confirm-text')?.textContent).toBe(
+      '1 file is not shown in full. 1 file changed since the agent proposed this edit. Accepting overwrites your change. 1 file cannot be checked for changes of yours. Accepting may overwrite them. Accept anyway?',
+    );
+    await settle();
+    fireEvent.click(at('chat.review-confirm-accept') as HTMLElement);
+    expect(commands()).toEqual([
+      expect.objectContaining({ request: 'per_1', unlisted: true, overwrite: [0, 2] }),
+    ]);
   });
 
   it('runs Accept and Reject of the Command Palette on the focused review card only', async () => {

@@ -232,6 +232,7 @@ export function chatStrings(t: Translate): ChatStrings {
       'review-waiting': t('Waiting for your review'),
       accepted: t('Accepted'),
       rejected: t('Rejected'),
+      'rejected-by-rules': t('Rejected by the agent’s rules'),
     },
     reviewCard: {
       name: t('Review needed: {0}', '{0}'),
@@ -251,6 +252,19 @@ export function chatStrings(t: Translate): ChatStrings {
           '{0}',
         ),
       },
+      unknownFile: t('This file cannot be checked for changes of yours.'),
+      unknown: {
+        one: t(
+          '{0} file cannot be checked for changes of yours. Accepting may overwrite them.',
+          '{0}',
+        ),
+        other: t(
+          '{0} files cannot be checked for changes of yours. Accepting may overwrite them.',
+          '{0}',
+        ),
+      },
+      movedFrom: t('Moved from {0}', '{0}'),
+      lossy: t('This file is not UTF-8: accepting replaces bytes this card cannot show.'),
       cut: t('Its diff is too large to show here. Open diff shows it.'),
       missing: t('This change cannot be shown.'),
       missingInput: t('Its input is not available.'),

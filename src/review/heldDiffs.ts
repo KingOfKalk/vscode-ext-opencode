@@ -7,9 +7,13 @@
 //   the content the agent proposes, a document of the scheme `opencode-after`
 //   (`opencode-after:/<name>?request=<id>&index=<n>`): the request's patch applied to the current
 //   file (`forwardApply`, F9 of #18). Both sides are built here from the stored request and the
-//   workspace file; the path must resolve inside a workspace folder (`read`, files.ts). When the
-//   patch no longer applies, "Open diff not available" and nothing opens; a document already open
-//   reads "This change is no longer available.".
+//   workspace file; the path must resolve inside a workspace folder (`read`, files.ts). That is
+//   what `once` writes only while the file is as the agent saw it: for a file the data-loss guard
+//   counts as changed or cannot check (`risky`), and when the patch no longer applies, "Open diff
+//   not available" and nothing opens; a document already open reads that too, or "This change is
+//   no longer available.".
+// - The proposed side is served for any held request this window has, by its ID, not only in a
+//   chat editor's tree: its file passed the workspace check, and the content is the agent's own.
 // Logs name request IDs only, never a path or a diff.
 import * as nodePath from 'node:path';
 import * as vscode from 'vscode';
@@ -67,6 +71,11 @@ export interface HeldDiffsDeps {
   /** The request if it is pending in the session tree of `rootID` (`PermissionBroker.pendingIn`). */
   pendingIn(rootID: string, requestID: string): PermissionRequest | undefined;
   held(request: PermissionRequest): boolean;
+  /**
+   * Whether the data-loss guard counts file `index` of the request as changed or cannot check it
+   * (or has not read it yet): the proposed side would not be what Accept writes.
+   */
+  risky?(requestID: string, index: number): boolean;
   /** A file by its absolute path, only in a workspace folder (`workspaceFiles().read`). */
   read(file: string): Promise<FileNow>;
   log: { debug(message: string): void };
@@ -79,7 +88,7 @@ type DiffAnswer = Omit<DiffMessage, 'type' | 'protocol' | 'seq' | 'turn' | 'path
 /** The proposed content of a held file, or why there is none. */
 type After =
   | { ok: true; text: string; file: string; exists: boolean }
-  | { ok: false; why: 'gone' | 'outside' | 'conflict' };
+  | { ok: false; why: 'gone' | 'outside' | 'conflict' | 'risky' };
 
 export class HeldDiffs implements vscode.TextDocumentContentProvider {
   private readonly execute: (command: string, ...args: unknown[]) => Thenable<unknown>;
@@ -113,6 +122,7 @@ export class HeldDiffs implements vscode.TextDocumentContentProvider {
   private async after(request: PermissionRequest, index: number): Promise<After> {
     const held = heldFilesOf(request)?.[index];
     if (!held || held.path === '' || held.patch === '') return { ok: false, why: 'gone' };
+    if (this.deps.risky?.(request.id, index) === true) return { ok: false, why: 'risky' };
     const directory = this.deps.store.session(request.sessionID)?.directory;
     const file = nodePath.isAbsolute(held.path)
       ? held.path
@@ -159,7 +169,11 @@ export class HeldDiffs implements vscode.TextDocumentContentProvider {
         : vscode.window.showInformationMessage(
             after.why === 'gone'
               ? t('This change is no longer available.')
-              : t('Open diff not available: the change no longer applies to the file.'),
+              : after.why === 'risky'
+                ? t(
+                    'Open diff not available: the file changed since the agent proposed this edit, or cannot be checked.',
+                  )
+                : t('Open diff not available: the change no longer applies to the file.'),
           ));
       return;
     }
@@ -187,6 +201,11 @@ export class HeldDiffs implements vscode.TextDocumentContentProvider {
       try {
         const after = await this.after(request, ref.index);
         if (after.ok) return after.text;
+        if (after.why === 'risky') {
+          return t(
+            'Open diff not available: the file changed since the agent proposed this edit, or cannot be checked.',
+          );
+        }
       } catch {
         // The same note as for a change that is gone.
       }

@@ -2347,11 +2347,12 @@ export const REVIEW_CARD: Step[] = [
 
 /**
  * Accept of a card that does not show its change in full (issue 358): a file changed since the
- * agent proposed the edit, a diff too large for the card, two more files; its confirmation.
+ * agent proposed the edit, a diff too large for the card, a moved file, a file that is not UTF-8
+ * and cannot be checked, two more files; its confirmation.
  */
 export const REVIEW_CONFIRM: Step[] = [
   send(
-    'a held edit of five files: one changed since, one with unsaved changes, one cut, two more',
+    'a held edit of seven files: changed, unsaved, cut, moved, not UTF-8, two more',
     heldTurn([
       heldCard(1, {
         text: 'apply_patch src/build/config.ts, src/generated/schema.ts',
@@ -2374,10 +2375,27 @@ export const REVIEW_CONFIRM: Step[] = [
               removed: 8800,
               cut: true,
             },
+            {
+              path: 'src/build/rollup.ts',
+              from: 'src/build/bundle.ts',
+              kind: 'modified',
+              added: 2,
+              removed: 2,
+            },
+            {
+              path: 'docs/legacy-notes.txt',
+              kind: 'modified',
+              added: 1,
+              removed: 1,
+              lossy: true,
+              unknown: true,
+            },
           ],
           moreFiles: 2,
-          unshown: 3,
+          unshown: 4,
           changed: 2,
+          unknown: 1,
+          overwrite: [0, 1, 4],
         },
       }),
     ]),
@@ -2479,6 +2497,14 @@ export const REVIEW_NOTES: Step[] = [
               target: 'src/build/legacy.ts',
               permissionNote: 'rejected',
               permissionFeedback: 'Keep the legacy build out of this change.',
+            }),
+            tool({
+              id: 'call_d',
+              name: 'edit',
+              status: 'error',
+              icon: 'edit',
+              target: 'src/build/secrets.ts',
+              permissionNote: 'rejected-by-rules',
             }),
             heldEdit,
           ],

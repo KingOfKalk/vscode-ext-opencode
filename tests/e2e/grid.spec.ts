@@ -865,6 +865,7 @@ const CASES: Case[] = [
     },
   },
   fixture('pending', ['chat.permission-card', 'chat.permission-deny-step']),
+  fixture('review-cards', ['chat.review-card', 'chat.review-reject-step', 'chat.review-confirm']),
   fixture('error', ['chat.error-block', 'chat.error-block (stack)']),
   fixture('interrupted', ['chat.assistant-message', 'chat.interrupted-notice']),
   fixture('revert', [
@@ -998,6 +999,8 @@ const WIDE = [
   // The changed-file rows: the meta wraps under the path in a narrow window (#281).
   'the changes fixture',
   'the task-result fixture',
+  // A review card: Accept and Reject reachable in a window of 320 px (issue 358).
+  'the review-cards fixture',
 ];
 const WIDTHS = [320, 1600];
 

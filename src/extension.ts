@@ -36,7 +36,7 @@ import { maxTextBytes, ReviewManager } from './review/manager';
 import { RevertPlanner } from './review/revert';
 import { workspaceFiles } from './review/files';
 import { AFTER_SCHEME, HeldDiffs } from './review/heldDiffs';
-import { HeldFiles } from './review/heldFiles';
+import { HeldFiles, MAX_TRACKED_FILES } from './review/heldFiles';
 import { RevertActions } from './review/revertCommands';
 import { RevertGate } from './review/revertGate';
 import { SaveRecorder } from './review/saves';
@@ -232,35 +232,29 @@ export function activate(context: vscode.ExtensionContext): void {
     read: readHeld,
     log: instance.logger,
   });
-  // Read again (debounced) on a save, an unsaved state that changes, or a file that changes on disk.
+  // Read again on a save, an unsaved state that changes, or a file that changes on disk: only the
+  // tracked files an event names, gathered for `HELD_REFRESH_MS` after the first, one refresh at a
+  // time (`HeldFiles.refresh`). The file watcher and the rule-check poll run only while a held
+  // edit is pending (never with the gate `PER_CHANGE` off).
   let heldTimer: ReturnType<typeof setTimeout> | undefined;
-  const heldChanged = () => {
+  const heldTouched = new Set<string>();
+  const heldChanged = (uri: vscode.Uri) => {
+    if (uri.scheme !== 'file' || !heldFiles.watches(uri.fsPath)) return;
+    heldTouched.add(uri.fsPath);
     if (heldTimer !== undefined) return;
     heldTimer = setTimeout(() => {
       heldTimer = undefined;
-      void heldFiles.refresh().then(() => heldDiffs.refresh());
+      const files = [...heldTouched];
+      heldTouched.clear();
+      void heldFiles.refresh(files);
     }, HELD_REFRESH_MS);
   };
-  const heldWatcher = vscode.workspace.createFileSystemWatcher('**/*');
-  context.subscriptions.push(
-    heldFiles,
-    heldWatcher,
-    heldWatcher.onDidChange(heldChanged),
-    heldWatcher.onDidCreate(heldChanged),
-    heldWatcher.onDidDelete(heldChanged),
-    vscode.workspace.onDidChangeTextDocument((event) => {
-      if (event.document.uri.scheme === 'file') heldChanged();
-    }),
-    vscode.workspace.onDidSaveTextDocument(heldChanged),
-    vscode.workspace.onDidCloseTextDocument(heldChanged),
-    { dispose: () => clearTimeout(heldTimer) },
-  );
   // The rule check of a held edit (#357, M3) passes or fails without a change of the store: while
   // one runs, its card is looked at again each `HELD_REFRESH_MS`, and the review cards refresh once
   // it passed or its state changed (checking, failing).
   const checksPassed = new vscode.EventEmitter<void>();
   let checking = new Map<string, boolean>();
-  const checkTimer = setInterval(() => {
+  const checkTick = () => {
     const now = new Map<string, boolean>();
     for (const request of instance.store.permissions()) {
       if (held(request) && perChange.rules?.allowable(request) === false) {
@@ -272,8 +266,40 @@ export function activate(context: vscode.ExtensionContext): void {
       [...now.keys()].some((id) => !checking.has(id));
     checking = now;
     if (changed) checksPassed.fire();
-  }, HELD_REFRESH_MS);
-  context.subscriptions.push(checksPassed, { dispose: () => clearInterval(checkTimer) });
+  };
+  let heldWatch: { dispose(): void } | undefined;
+  const watchHeld = () => {
+    const pending = instance.store.permissions().some((request) => held(request));
+    if (pending && heldWatch === undefined) {
+      const watcher = vscode.workspace.createFileSystemWatcher('**/*');
+      const timer = setInterval(checkTick, HELD_REFRESH_MS);
+      const parts = [
+        watcher,
+        watcher.onDidChange(heldChanged),
+        watcher.onDidCreate(heldChanged),
+        watcher.onDidDelete(heldChanged),
+        vscode.workspace.onDidChangeTextDocument((event) => heldChanged(event.document.uri)),
+        vscode.workspace.onDidSaveTextDocument((document) => heldChanged(document.uri)),
+        vscode.workspace.onDidCloseTextDocument((document) => heldChanged(document.uri)),
+      ];
+      heldWatch = {
+        dispose: () => {
+          clearInterval(timer);
+          for (const part of parts) part.dispose();
+        },
+      };
+    } else if (!pending && heldWatch !== undefined) {
+      heldWatch.dispose();
+      heldWatch = undefined;
+      checking = new Map();
+    }
+  };
+  context.subscriptions.push(heldFiles, checksPassed, instance.store.onDidChange(watchHeld), {
+    dispose: () => {
+      clearTimeout(heldTimer);
+      heldWatch?.dispose();
+    },
+  });
   // "Allow for this session" (SPEC-PERM-02, #86): only the grants this VS Code made count, kept in
   // the workspace state; logs name IDs and counts only.
   const grants = new SessionGrants({
@@ -317,6 +343,15 @@ export function activate(context: vscode.ExtensionContext): void {
     pendingIn: (rootID, requestID) => permissions.pendingIn(rootID, requestID),
     held,
     read: readHeld,
+    risky: (requestID, index) => {
+      const state = heldFiles.state(requestID);
+      return (
+        state === undefined ||
+        index >= MAX_TRACKED_FILES ||
+        state.changed.includes(index) ||
+        state.unknown.includes(index)
+      );
+    },
     log: instance.logger,
   });
   context.subscriptions.push(

@@ -385,11 +385,12 @@ export const REVIEW_INPUT_LENGTH = 4000;
  */
 function viewReview(source: ViewSource, request: PermissionRequest, held: HeldView): ViewReview {
   const call = toolCallOf(source, request);
-  const listing = reviewListingOf(request);
+  const directory = held.directory?.(request.sessionID);
+  const listing = reviewListingOf(request, directory);
   const state = held.files?.(request.id);
   const unsaved = new Set(state?.unsaved ?? []);
   const changed = new Set(state?.changed ?? []);
-  const directory = held.directory?.(request.sessionID);
+  const unknown = new Set(state?.unknown ?? []);
   const files: ViewReviewFile[] = (listing.files ?? [])
     .slice(0, listing.listed)
     .map((file, index) => {
@@ -399,9 +400,13 @@ function viewReview(source: ViewSource, request: PermissionRequest, held: HeldVi
         added: file.added,
         removed: file.removed,
       };
+      if (file.from !== undefined)
+        view.from = cutTo(shownPath(directory, file.from), REVIEW_PATH_LENGTH);
       if (listing.cut.has(index)) view.cut = true;
+      if (listing.lossy.has(index)) view.lossy = true;
       if (unsaved.has(index)) view.unsaved = true;
       if (changed.has(index)) view.changed = true;
+      else if (unknown.has(index)) view.unknown = true;
       return view;
     });
   const review: ViewReview = { tool: heldToolOf(request, call), files };
@@ -409,6 +414,11 @@ function viewReview(source: ViewSource, request: PermissionRequest, held: HeldVi
   if (more > 0) review.moreFiles = more;
   if (listing.unshown > 0) review.unshown = listing.unshown;
   if (changed.size > 0) review.changed = changed.size;
+  const cannot = unknown.size + (state?.untracked ?? 0);
+  if (cannot > 0) review.unknown = cannot;
+  // What the confirmation of Accept names: exactly these files (the broker refuses any other).
+  const overwrite = [...changed, ...unknown].sort((a, b) => a - b);
+  if (overwrite.length > 0) review.overwrite = overwrite;
   if (held.allowable?.(request) === false) {
     review.checking = true;
     if (held.checkFailing?.(request) === true) review.checkFailed = true;

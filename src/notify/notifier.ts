@@ -177,6 +177,10 @@ export class Notifier implements vscode.Disposable {
         return [rootID, ...store.descendants(rootID).map((s) => s.id)].some((id) =>
           store.hasFlag(id, 'review'),
         );
+      case 'held-edit':
+        return store
+          .permissions()
+          .some((request) => inTree(request.sessionID) && this.deps.held?.(request.id) === true);
       default:
         return true;
     }

@@ -1316,6 +1316,17 @@ export interface ReviewCardStrings {
   changedFile: string;
   /** "Accepting overwrites your change." / "… your changes.": after the guard's text. */
   changed: Plural;
+  /** "This file cannot be checked for changes of yours." (the data-loss guard), on its row. */
+  unknownFile: string;
+  /**
+   * "{0} file cannot be checked for changes of yours. Accepting may overwrite them." / "{0} files
+   * …": files the guard cannot check (outside the workspace, a link, unreadable, not read yet).
+   */
+  unknown: Plural;
+  /** "Moved from {0}": the path a moved file leaves (Accept deletes it). */
+  movedFrom: string;
+  /** "This file is not UTF-8: accepting replaces bytes this card cannot show." */
+  lossy: string;
   /** "Its diff is too large to show here. Open diff shows it.": a file whose diff box is cut. */
   cut: string;
   /** "This change cannot be shown." */
@@ -1584,10 +1595,11 @@ export type ViewPermissionNote =
   | 'unattended'
   | 'session-grant'
   // A held edit (review mode "per change", #358): waiting for the user's review on its card, then
-  // accepted or rejected there.
+  // accepted or rejected there; or rejected by this window as its agent's rules deny it (#357).
   | 'review-waiting'
   | 'accepted'
-  | 'rejected';
+  | 'rejected'
+  | 'rejected-by-rules';
 
 /** An agent of the agent picker (SPEC-CFG-07). */
 export interface ViewAgent {
@@ -2059,6 +2071,18 @@ export interface ViewReview {
    */
   changed?: number;
   /**
+   * How many files the guard cannot check (outside the workspace folders, a link, unreadable, read
+   * for the first time after a reload, after the first 1000): Accept asks first, as for `changed`.
+   * Never set means none.
+   */
+  unknown?: number;
+  /**
+   * The indexes (in the call's files) of the files that changed or cannot be checked, ascending:
+   * the confirmation of Accept sends exactly these (`CommandMessage.overwrite`), and the host
+   * refuses Accept when its fresh read finds another. Never set means none.
+   */
+  overwrite?: number[];
+  /**
    * Its agent's rules are still being checked (the race, F5 of #18): the card says so, Accept waits
    * and the host refuses it; Reject stays possible. Never set means checked.
    */
@@ -2083,6 +2107,12 @@ export interface ViewReviewFile {
   unsaved?: true;
   /** It changed since the agent proposed the edit (the data-loss guard). */
   changed?: true;
+  /** The guard cannot check it (outside the workspace folders, a link, unreadable, no first read). */
+  unknown?: true;
+  /** A move: the path it leaves, as shown (relative to the session's folder), cut like `path`. */
+  from?: string;
+  /** It is not UTF-8: Accept replaces bytes the card cannot show (not shown in full). */
+  lossy?: true;
 }
 /**
  * The whole command of a shell request (SPEC-PERM-02, #138), from its tool call's input: OpenCode's
@@ -3222,10 +3252,11 @@ export interface CommandMessage {
   unlisted?: true;
   /**
    * Accept of a review card (#358): `once` to a held edit, with the confirmations the user gave on
-   * the card (`unlisted`: not shown in full; `overwrite`: a file changed since the agent proposed
-   * it). Only the webview's message passes them, never the command's arguments.
+   * the card (`unlisted`: not shown in full; `overwrite`: the indexes of the files the card showed
+   * as changed or not to be checked, `ViewReview.overwrite`, ascending, at most
+   * `MAX_OVERWRITE_FILES`). Only the webview's message passes them, never the command's arguments.
    */
-  overwrite?: true;
+  overwrite?: number[];
   /**
    * Open diff of a file of a review card (#358, SPEC-CHG-04): the held request and the index of the
    * file in its `metadata.files`. The host builds both sides from its own pending request.

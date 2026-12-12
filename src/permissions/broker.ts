@@ -39,6 +39,7 @@ import type { StoreChange } from '../store/store';
 import { canSaveCommand, SHELL_ACTION, type ShellInput, shellInputOf } from './command';
 import { cardGrantPatterns, type SessionGrants } from './grants';
 import { REJECTED_DEFAULT, reviewListingOf } from './held';
+import type { GuardResult } from '../review/heldFiles';
 
 /**
  * What the user can answer (SPEC-PERM-02). "Allow for this session" is `once` plus a grant
@@ -218,6 +219,8 @@ export interface BrokerStore {
   /** The tool call loaded for a pending shell request of a session not open here (#145). */
   loadedCall(request: PermissionRequest): ToolPart | undefined;
   permission(id: string): PermissionRequest | undefined;
+  /** A session's record: its folder, for the paths of a review card (#358). */
+  session?(id: string): { directory?: string } | undefined;
   permissions(): readonly PermissionRequest[];
   descendants(id: string): { id: string }[];
   onDidChange(listener: (change: StoreChange) => void): { dispose(): void };
@@ -243,11 +246,10 @@ export interface BrokerDeps {
    */
   held?(request: PermissionRequest): boolean;
   /**
-   * The data-loss guard of a held edit (`HeldFiles.check`, SPEC-CHG-09, #358): how many of its
-   * files changed since the agent proposed it or have unsaved changes, read fresh. Without it,
-   * none.
+   * The data-loss guard of a held edit (`HeldFiles.check`, SPEC-CHG-09, #358): which of its files
+   * changed since the agent proposed it or cannot be checked, read fresh. Without it, none.
    */
-  guard?(request: PermissionRequest): Promise<number>;
+  guard?(request: PermissionRequest): Promise<GuardResult>;
   /**
    * Whether a request may be allowed (`once`, `always`): false for a held edit whose check against
    * its agent's rules has not passed yet (`PerChangeRules.allowable`, M3). A reject always goes.
@@ -264,8 +266,11 @@ export interface BrokerDeps {
 export interface AcceptOptions {
   /** The card does not show the change in full, and the user accepted anyway (`reviewListingOf`). */
   unlisted?: true;
-  /** A file changed since the agent proposed the edit, and the user accepted overwriting it. */
-  overwrite?: true;
+  /**
+   * The files the card showed as changed since the agent proposed the edit or not to be checked
+   * (their indexes), which the user accepted overwriting.
+   */
+  overwrite?: readonly number[];
 }
 
 export interface ReplyOptions {
@@ -400,7 +405,8 @@ export class PermissionBroker {
       log.debug(`Accept of held edit request ${request.id} waits for its rule check`);
       return { ok: false, error: unchecked };
     }
-    if (reviewListingOf(request).unshown > 0 && options.unlisted !== true) {
+    const directory = this.deps.store.session?.(request.sessionID)?.directory;
+    if (reviewListingOf(request, directory).unshown > 0 && options.unlisted !== true) {
       return {
         ok: false,
         error: t(
@@ -414,21 +420,27 @@ export class PermissionBroker {
         error: t('Not connected to OpenCode. Answer again once it is connected.'),
       };
     }
-    let changed = 0;
+    // The files that changed or cannot be checked must all be among those the user confirmed
+    // overwriting on the card (not only as many): a file that changed since is refused, and the
+    // card shows it.
+    let covered = true;
     if (this.deps.guard) {
       this.checking.add(request.id);
       this.changed(request.id);
       try {
-        changed = await this.deps.guard(request);
+        const found = await this.deps.guard(request);
+        const confirmed = new Set(options.overwrite ?? []);
+        covered = found.risky.every((index) => confirmed.has(index));
+        if (covered && found.untracked > 0 && options.unlisted !== true) covered = false;
       } catch {
         // Not known: over-warn, never under-warn.
-        changed = 1;
+        covered = false;
       } finally {
         this.checking.delete(request.id);
         this.changed(request.id);
       }
     }
-    if (changed > 0 && options.overwrite !== true) {
+    if (!covered) {
       return {
         ok: false,
         error: t(
@@ -541,15 +553,16 @@ export class PermissionBroker {
   /**
    * Review mode "per change" (SPEC-PERM-06, F5): rejects a held edit request that its agent's rules
    * deny, with `message` for the agent (perChange.ts). The other pending requests of its step go
-   * with it, as with any reject (SPEC-PERM-08), and are this window's answer (no note). The log
-   * line names the request ID only.
+   * with it, as with any reject (SPEC-PERM-08); the calls of the held ones note "Rejected by the
+   * agent's rules" (not the user's "Rejected"). The log line names the request ID only.
    */
   async rejectByRule(requestID: string, message: string): Promise<AutoOutcome> {
     const { store } = this.deps;
     const request = store.permission(requestID);
     if (!request || this.replying(requestID)) return 'settled';
     if (!this.deps.client()) return 'offline';
-    const step = stepOf(store.permissions(), request).map((other) => other.id);
+    const stepped = stepOf(store.permissions(), request);
+    const step = stepped.map((other) => other.id);
     const outcome = await this.answer(
       request.sessionID,
       request.id,
@@ -559,6 +572,8 @@ export class PermissionBroker {
     );
     if (!outcome.ok) return 'failed';
     if (outcome.sent !== true) return 'settled';
+    // Not the user's reject: the calls of the held edits it rejected say why.
+    for (const one of stepped) if (this.isHeld(one)) this.note(one, 'rejected-by-rules');
     this.deps.log.info(`Rejected permission request ${request.id}: denied by the agent's rules`);
     return 'approved';
   }
@@ -964,10 +979,13 @@ export class PermissionBroker {
     return listingOf(card, (request) => shellInputOf(this.deps.store, request));
   }
 
-  /** The pending requests of the card of `request`, as `viewPending` cuts the group (`groupsOf`). */
+  /**
+   * The pending requests of the card of `request`, as `viewPending` cuts the group (`groupsOf`):
+   * held edits are on review cards of their own, never on a permission card (#358).
+   */
   private cardOf(request: PermissionRequest): PermissionRequest[] {
     return (
-      groupsOf(this.deps.store.permissions()).find((group) =>
+      groupsOf(this.deps.store.permissions().filter((other) => !this.isHeld(other))).find((group) =>
         group.some((other) => other.id === request.id),
       ) ?? [request]
     );

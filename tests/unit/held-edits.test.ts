@@ -54,7 +54,13 @@ const rawRequest = (
   id,
   sessionID,
   action: 'edit',
-  resources: ['a.ts'],
+  // OpenCode names every file of the call in `resources` (P1).
+  resources:
+    files === undefined
+      ? ['a.ts']
+      : files.flatMap((file) =>
+          typeof file === 'object' && file !== null && 'file' in file ? [String(file.file)] : [],
+        ),
   save: ['*'],
   source: { type: 'tool', messageID: `msg_${id}`, id: `call_${id}` },
   ...(files === undefined ? {} : { metadata: { files } }),
@@ -89,6 +95,8 @@ describe('what a review card shows of a held edit', () => {
       files: undefined,
       listed: 0,
       cut: new Set(),
+      lossy: new Set(),
+      uncovered: 0,
       unshown: 1,
       missing: true,
     });
@@ -123,6 +131,65 @@ describe('what a review card shows of a held edit', () => {
       ['a.ts', 'added', 3, 0],
       ['b.ts', 'modified', 0, 0],
     ]);
+  });
+
+  it('names the path a move leaves; a path of resources no file names is not shown', () => {
+    const move = (from: string) => fileDiff('moved.txt', { patch: patchOf(from) });
+    const request = (files: Json[], resources: string[]): PermissionRequest => ({
+      ...asRequest(rawRequest('per_x', 'ses_a', files)),
+      resources,
+    });
+    // A move of `patch` (P1): headed by the old absolute path, named by both in `resources`.
+    const moved = request([fileDiff('p.txt'), move('/w/mv.txt')], ['p.txt', 'mv.txt', 'moved.txt']);
+    expect(heldFilesOf(moved, '/w')?.map((file) => file.from)).toEqual([undefined, '/w/mv.txt']);
+    expect(reviewListingOf(moved, '/w')).toMatchObject({ uncovered: 0, unshown: 0 });
+    // Without the session's folder an absolute header still matches its relative path.
+    expect(
+      heldFilesOf(request([fileDiff('a.ts', { patch: patchOf('/w/a.ts') })], []))?.[0]?.from,
+    ).toBeUndefined();
+    // A path of resources that no file names: 1 and 50; and an entry that is not a file.
+    for (const n of [1, 50]) {
+      const extra = Array.from({ length: n }, (_, index) => `gone${String(index)}.txt`);
+      const listing = reviewListingOf(request([fileDiff('p.txt')], ['p.txt', ...extra]), '/w');
+      expect(listing.uncovered, String(n)).toBe(n);
+      expect(listing.unshown, String(n)).toBe(n);
+    }
+    const junk = reviewListingOf(
+      request(
+        [fileDiff('p.txt'), 'not a file' as never, 7 as never],
+        ['p.txt', '/w/p.txt', './p.txt'],
+      ),
+      '/w',
+    );
+    expect(junk).toMatchObject({ uncovered: 2, unshown: 2 });
+    // A delete and an add are files of their own, with their kinds.
+    const both = reviewListingOf(
+      request(
+        [fileDiff('del.txt', { status: 'deleted' }), fileDiff('add.txt', { status: 'added' })],
+        ['del.txt', 'add.txt'],
+      ),
+      '/w',
+    );
+    expect(both.files?.map((file) => file.kind)).toEqual(['deleted', 'added']);
+    expect(both.unshown).toBe(0);
+    // A moved-from path over 4096 characters is cut.
+    const long = reviewListingOf(request([move(`/w/${'a'.repeat(REVIEW_PATH_LENGTH)}`)], []), '/w');
+    expect([...long.cut]).toEqual([0]);
+  });
+
+  it('does not show in full a file that is not UTF-8 (U+FFFD in its removed lines)', () => {
+    const lossy = patchOf('l.txt').replace('-old 0', '-caf\uFFFD');
+    const added = patchOf('n.txt').replace('+new 0', '+\uFFFD');
+    const listing = reviewListingOf(
+      asRequest(
+        rawRequest('per_x', 'ses_a', [
+          fileDiff('l.txt', { patch: lossy }),
+          fileDiff('n.txt', { patch: added }),
+        ]),
+      ),
+    );
+    expect([...listing.lossy]).toEqual([0]);
+    expect(listing.unshown).toBe(1);
   });
 
   it('fits the diff box up to its bounds', () => {
@@ -175,7 +242,7 @@ describe('Accept and Reject of a held edit (PermissionBroker)', () => {
   let sent: { requestID: string; body: PermissionReplyBody }[];
   let lines: string[];
   let held: Set<string>;
-  let changed: number;
+  let risky: number[];
   let allowable: boolean;
   const log = {
     debug: (m: string) => lines.push(m),
@@ -187,7 +254,7 @@ describe('Accept and Reject of a held edit (PermissionBroker)', () => {
     sent = [];
     lines = [];
     held = new Set(['per_1', 'per_cut', 'per_none', 'per_child']);
-    changed = 0;
+    risky = [];
     allowable = true;
     store = new SessionStore({ debug: () => undefined, warn: () => undefined });
     store.applySnapshot({
@@ -223,7 +290,7 @@ describe('Accept and Reject of a held edit (PermissionBroker)', () => {
       log,
       t: format,
       held: (request) => held.has(request.id),
-      guard: () => Promise.resolve(changed),
+      guard: () => Promise.resolve({ risky, untracked: 0 }),
       allowable: () => allowable,
     });
 
@@ -256,6 +323,64 @@ describe('Accept and Reject of a held edit (PermissionBroker)', () => {
     permissions.dispose();
   });
 
+  it('refuses Allow all, a session grant, unattended mode and a grant of a held edit', async () => {
+    const permissions = new PermissionBroker({
+      store,
+      client: () => ({
+        replyPermission: (_s: string, requestID: string, body: PermissionReplyBody) => {
+          sent.push({ requestID, body });
+          return Promise.resolve();
+        },
+      }),
+      log,
+      t: format,
+      held: (request) => held.has(request.id),
+      grants: { offers: () => true, fits: () => true, grant: () => undefined } as never,
+    });
+    expect((await permissions.replyAll('ses_a', ['per_1'], 'once')).ok).toBe(false);
+    expect((await permissions.replyAll('ses_a', ['per_1', 'per_free'], 'once')).ok).toBe(false);
+    expect((await permissions.allowForSession('ses_a', ['per_1'])).ok).toBe(false);
+    expect(await permissions.approveUnattended('per_1')).toBe('settled');
+    expect(await permissions.approveByGrant('per_1')).toBe('settled');
+    expect(sent).toEqual([]);
+    permissions.dispose();
+  });
+
+  it('refuses Accept when the rule check stops passing while the guard reads the files', async () => {
+    let release: (() => void) | undefined;
+    const permissions = new PermissionBroker({
+      store,
+      client: () => ({
+        replyPermission: (_s: string, requestID: string, body: PermissionReplyBody) => {
+          sent.push({ requestID, body });
+          return Promise.resolve();
+        },
+      }),
+      log,
+      t: format,
+      held: (request) => held.has(request.id),
+      guard: () =>
+        new Promise((resolve) => {
+          release = () => resolve({ risky: [], untracked: 0 });
+        }),
+      allowable: () => allowable,
+    });
+    const accepted = permissions.accept('ses_a', 'per_1');
+    await Promise.resolve();
+    allowable = false;
+    release?.();
+    expect((await accepted).ok).toBe(false);
+    expect(sent).toEqual([]);
+    permissions.dispose();
+  });
+
+  it("notes a held edit its agent's rules reject apart from the user's reject", async () => {
+    const permissions = broker();
+    expect(await permissions.rejectByRule('per_1', 'Denied by the rules.')).toBe('approved');
+    expect(store.permissionNote('msg_per_1', 'call_per_1')).toBe('rejected-by-rules');
+    permissions.dispose();
+  });
+
   it('asks for the confirmation of a change the card does not show in full, or cannot show', async () => {
     const permissions = broker();
     for (const id of ['per_cut', 'per_none']) {
@@ -270,19 +395,26 @@ describe('Accept and Reject of a held edit (PermissionBroker)', () => {
     permissions.dispose();
   });
 
-  it('asks for the overwrite confirmation when a file changed since the agent proposed it', async () => {
+  it('asks for the overwrite confirmation of exactly the files that changed or cannot be checked', async () => {
     const permissions = broker();
     for (const n of [1, 3, 1000]) {
-      changed = n;
+      risky = Array.from({ length: n }, (_, index) => index);
       expect((await permissions.accept('ses_a', 'per_1')).ok, String(n)).toBe(false);
     }
     expect(sent).toEqual([]);
-    expect(await permissions.accept('ses_a', 'per_1', { overwrite: true })).toEqual({ ok: true });
+    // The card confirmed file 0; file 1 changed since: refused, the card shows it and asks again.
+    risky = [0, 1];
+    expect((await permissions.accept('ses_a', 'per_1', { overwrite: [0] })).ok).toBe(false);
+    // The same count, another set: file 0 restored, file 2 changed.
+    risky = [2];
+    expect((await permissions.accept('ses_a', 'per_1', { overwrite: [0] })).ok).toBe(false);
+    expect(sent).toEqual([]);
+    expect(await permissions.accept('ses_a', 'per_1', { overwrite: [0, 2] })).toEqual({ ok: true });
     expect(sent).toEqual([{ requestID: 'per_1', body: { decision: 'once' } }]);
     permissions.dispose();
   });
 
-  it('counts a guard that fails as a changed file', async () => {
+  it('refuses Accept when the guard fails: not known, never under-warn', async () => {
     const permissions = new PermissionBroker({
       store,
       client: () => ({
@@ -297,7 +429,8 @@ describe('Accept and Reject of a held edit (PermissionBroker)', () => {
       guard: () => Promise.reject(new Error('unreadable')),
     });
     expect((await permissions.accept('ses_a', 'per_1')).ok).toBe(false);
-    expect(await permissions.accept('ses_a', 'per_1', { overwrite: true })).toEqual({ ok: true });
+    expect((await permissions.accept('ses_a', 'per_1', { overwrite: [0, 1, 2] })).ok).toBe(false);
+    expect(sent).toEqual([]);
     permissions.dispose();
   });
 
@@ -305,7 +438,7 @@ describe('Accept and Reject of a held edit (PermissionBroker)', () => {
     const permissions = broker();
     allowable = false;
     expect(
-      (await permissions.accept('ses_a', 'per_1', { unlisted: true, overwrite: true })).ok,
+      (await permissions.accept('ses_a', 'per_1', { unlisted: true, overwrite: [0] })).ok,
     ).toBe(false);
     expect(sent).toEqual([]);
     expect(await permissions.reply('ses_a', 'per_1', 'reject')).toEqual({ ok: true });
@@ -327,16 +460,14 @@ describe('Accept and Reject of a held edit (PermissionBroker)', () => {
       log,
       t: format,
       held: (request) => held.has(request.id),
-      guard: () => Promise.resolve(0),
+      guard: () => Promise.resolve({ risky: [], untracked: 0 }),
       allowable: () => false,
       checkFailing: () => true,
     });
-    expect(await permissions.accept('ses_a', 'per_1', { unlisted: true, overwrite: true })).toEqual(
-      {
-        ok: false,
-        error: 'This edit could not be checked against the agent’s rules: only Reject is possible.',
-      },
-    );
+    expect(await permissions.accept('ses_a', 'per_1', { unlisted: true, overwrite: [0] })).toEqual({
+      ok: false,
+      error: 'This edit could not be checked against the agent’s rules: only Reject is possible.',
+    });
     expect(sent).toEqual([]);
     permissions.dispose();
   });

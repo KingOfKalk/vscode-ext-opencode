@@ -464,10 +464,11 @@ export type PermissionNote =
   | 'unattended'
   | 'session-grant'
   // A held edit (review mode "per change", #358): waiting for the user's review on its card, then
-  // accepted or rejected there.
+  // accepted or rejected there; or rejected by this window as its agent's rules deny it (#357).
   | 'review-waiting'
   | 'accepted'
-  | 'rejected';
+  | 'rejected'
+  | 'rejected-by-rules';
 
 export interface FormRequest {
   id: string;

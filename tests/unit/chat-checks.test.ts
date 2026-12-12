@@ -4,6 +4,8 @@ import { describe, expect, it } from 'vitest';
 import {
   checkWebviewMessage,
   MAX_DIFF_QUERY_FIELD,
+  MAX_HELD_INDEX,
+  MAX_OVERWRITE_FILES,
   type SenderContext,
   externalUrl,
   parseSavedState,
@@ -150,6 +152,69 @@ describe('untrusted sender (overview §3.4)', () => {
       const { command } = action;
       expect(check({ type: 'command', sessionID: 'ses_a', command }).ok, command).toBe(ok);
     }
+  });
+
+  it('rule 4, review cards (#358): the confirmations go with Accept of one request, a held file with Open diff only', () => {
+    const pending = { ...sender, hasRequest: (_s: string, id: string) => id === 'per_1' };
+    const command = (extra: Record<string, unknown>) =>
+      checkWebviewMessage({ type: 'command', sessionID: 'ses_a', ...extra }, pending);
+    const accept = WEBVIEW_ACTIONS.acceptChange.command;
+    const openDiff = WEBVIEW_ACTIONS.openHeldDiff.command;
+    expect(command({ command: accept, request: 'per_1', overwrite: [0, 2] })).toMatchObject({
+      ok: true,
+      message: { overwrite: [0, 2] },
+    });
+    expect(command({ command: accept, request: 'per_1', unlisted: true }).ok).toBe(true);
+    // 0, 1 and 1000 indexes; ascending, distinct, below MAX_OVERWRITE_FILES.
+    expect(command({ command: accept, request: 'per_1', overwrite: [0] }).ok).toBe(true);
+    const most = Array.from({ length: MAX_OVERWRITE_FILES }, (_, index) => index);
+    expect(command({ command: accept, request: 'per_1', overwrite: most }).ok).toBe(true);
+    for (const overwrite of [
+      true,
+      [],
+      [1, 0],
+      [0, 0],
+      [-1],
+      [1.5],
+      ['0'],
+      [MAX_OVERWRITE_FILES],
+      [...most, MAX_OVERWRITE_FILES],
+    ]) {
+      expect(
+        command({ command: accept, request: 'per_1', overwrite }).ok,
+        JSON.stringify(overwrite).slice(0, 40),
+      ).toBe(false);
+    }
+    // The confirmations go with Accept of one named request only.
+    expect(command({ command: accept, overwrite: [0] }).ok).toBe(false);
+    expect(command({ command: accept, unlisted: true }).ok).toBe(false);
+    expect(
+      command({ command: accept, request: 'per_1', requests: ['per_1'], unlisted: true }).ok,
+    ).toBe(false);
+    expect(
+      command({ command: WEBVIEW_ACTIONS.allowOnce.command, request: 'per_1', overwrite: [0] }).ok,
+    ).toBe(false);
+    // A held file: Open diff only, of a request pending in the tree, an index below MAX_HELD_INDEX.
+    expect(command({ command: openDiff, held: { request: 'per_1', index: 0 } }).ok).toBe(true);
+    expect(
+      command({ command: openDiff, held: { request: 'per_1', index: MAX_HELD_INDEX - 1 } }).ok,
+    ).toBe(true);
+    for (const held of [
+      { request: 'per_1', index: MAX_HELD_INDEX },
+      { request: 'per_1', index: -1 },
+      { request: 'per_1' },
+      { index: 0 },
+    ]) {
+      expect(command({ command: openDiff, held }).ok, JSON.stringify(held)).toBe(false);
+    }
+    expect(command({ command: openDiff, held: { request: 'per_9', index: 0 } })).toEqual({
+      ok: false,
+      reason: 'unknown-request',
+    });
+    expect(
+      command({ command: accept, request: 'per_1', held: { request: 'per_1', index: 0 } }).ok,
+    ).toBe(false);
+    expect(command({ command: openDiff }).ok).toBe(false);
   });
 
   it('rule 4, command arguments: each action takes exactly its own argument, of the right type and size', () => {

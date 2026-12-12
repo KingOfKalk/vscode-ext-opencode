@@ -282,14 +282,18 @@ export const KNOWN_ICONS: KnownIcon[] = [];
  */
 export const EXPECTED_ICONS: Record<string, string[]> = {
   // Review cards (SPEC-CHG-09, issue 358): the card, Open diff, the warnings of a changed file, a
-  // change that cannot be shown and the overwrite; the calls with their review notes.
+  // change that cannot be shown, a file not to be checked, a file that is not UTF-8 and the
+  // overwrite; the calls with their review notes.
   'review-cards': [
     'chat.disclosure-icon',
     'chat.review-card-icon',
     'chat.review-changed-icon',
+    'chat.review-lossy-icon',
     'chat.review-missing-icon',
     'chat.review-open-diff-icon',
     'chat.review-overwrite-icon',
+    'chat.review-unknown-file-icon',
+    'chat.review-unknown-icon',
     'chat.session-actions-icon',
     'chat.status-icon',
     'chat.stop-icon',

@@ -66,6 +66,18 @@ describe('SignalDetector', () => {
     expect(look()).toEqual([]);
   });
 
+  it('signals a held edit as its own kind, not as an approval or a task result (#358)', () => {
+    detector = new SignalDetector({ held: (id) => id === 'per_h' });
+    look(true);
+    asks(store, 'per_h', 'C');
+    asks(store, 'per_a', 'R');
+    expect(look()).toEqual([
+      { kind: 'held-edit', sessionID: 'C', rootID: 'R' },
+      { kind: 'approval', sessionID: 'R', rootID: 'R' },
+    ]);
+    expect(look()).toEqual([]);
+  });
+
   it('names the root of a subagent that asks', () => {
     asks(store, 'per_2', 'C');
     expect(look()).toEqual([{ kind: 'approval', sessionID: 'C', rootID: 'R' }]);
@@ -721,7 +733,7 @@ describe('latestPerRoot', () => {
 });
 
 describe('texts', () => {
-  const KINDS: SignalKind[] = ['finished', 'failed', 'approval', 'question', 'review'];
+  const KINDS: SignalKind[] = ['finished', 'failed', 'approval', 'question', 'review', 'held-edit'];
 
   it('says the title and the kind, in English', () => {
     expect(KINDS.map((kind) => signalText(kind, 'Fix the build', format))).toEqual([
@@ -729,6 +741,7 @@ describe('texts', () => {
       'Fix the build: failed',
       'Fix the build: needs your approval',
       'Fix the build: asks a question',
+      'Fix the build: waits for review',
       'Fix the build: waits for review',
     ]);
   });
@@ -740,11 +753,12 @@ describe('texts', () => {
       'Fix the build: braucht Ihre Zustimmung',
       'Fix the build: stellt eine Frage',
       'Fix the build: wartet auf Prüfung',
+      'Fix the build: wartet auf Prüfung',
     ]);
   });
 
   it('knows which kinds need the user', () => {
-    expect(KINDS.filter(needsInput)).toEqual(['approval', 'question', 'review']);
+    expect(KINDS.filter(needsInput)).toEqual(['approval', 'question', 'review', 'held-edit']);
   });
 
   describe('signalLabel', () => {

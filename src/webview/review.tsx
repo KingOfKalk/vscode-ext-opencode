@@ -3,10 +3,12 @@
 // its files with +N −M, each file's compact diff (the diff box, from the host's own request:
 // `diffQuery` with `held`), Open diff per file (the proposed content against the workspace file,
 // `opencode.review.openHeldDiff`), the hold note of a file with unsaved changes (FR-CHG-07) and the
-// data-loss guard of a file that changed since the agent proposed the edit. "Accept", the only
-// primary button, replies `once`; where the card does not show the change in full (files after
-// the first 50, a cut diff, a change that cannot be shown), or a file changed, it asks in the card
-// first, and the host refuses Accept without that confirmation. "Reject..." opens a step like
+// data-loss guard of a file that changed since the agent proposed the edit or cannot be checked,
+// the path a moved file leaves, and a file that is not UTF-8. "Accept", the only primary button,
+// replies `once`; where the card does not show the change in full (files after the first 50, a cut
+// diff, a path no file names, a change that cannot be shown), or a file changed or cannot be
+// checked, it asks in the card first, and the host refuses Accept without that confirmation (of
+// exactly the files the card showed as changed or not to be checked). "Reject..." opens a step like
 // Deny (issue 135): the feedback field takes the focus, its button replies `reject` with the feedback,
 // or "The user rejected this change." without (the host sends it), so the agent goes on. Cancel
 // and Escape send nothing; a step's button and Accept wait 0.75 s after what they answer changed;
@@ -54,15 +56,26 @@ export const REVIEW_OPEN_FILES = 3;
 /** The step open in a review card: the reject step, or the confirmation of Accept. */
 type ReviewStep = 'reject' | 'confirm';
 
-/** What a confirmation of Accept confirmed: the host gets the flags of what it showed. */
+/**
+ * What a confirmation of Accept confirmed: the host gets the flag of what it did not show and the
+ * files it showed as changed or not to be checked, by index.
+ */
 interface Confirmed {
   unshown: number;
   changed: number;
+  unknown: number;
   missing: boolean;
+  overwrite: readonly number[];
 }
 
 const confirmKey = (confirmed: Confirmed) =>
-  `${String(confirmed.unshown)}\n${String(confirmed.changed)}\n${String(confirmed.missing)}`;
+  [
+    confirmed.unshown,
+    confirmed.changed,
+    confirmed.unknown,
+    confirmed.missing,
+    confirmed.overwrite.join(','),
+  ].join('\n');
 
 interface ReviewCardProps {
   item: ViewPending;
@@ -222,6 +235,19 @@ function FileRow({
           <Codicon id="chat.review-open-diff-icon" name="diff-single" />
         </button>
       </div>
+      {file.from !== undefined && (
+        <p {...elementProps('chat.review-from')} class="oc-note" dir="ltr">
+          <Visible text={format(texts.movedFrom, file.from)} />
+        </p>
+      )}
+      {file.lossy === true && (
+        <p {...elementProps('chat.review-lossy')} class="oc-card-warning">
+          <Codicon id="chat.review-lossy-icon" name="warning" />
+          <span {...elementProps('chat.review-lossy-text')} class="oc-card-warning-text">
+            {texts.lossy}
+          </span>
+        </p>
+      )}
       {file.cut === true && (
         <p {...elementProps('chat.review-cut')} class="oc-note">
           {texts.cut}
@@ -237,6 +263,14 @@ function FileRow({
           <Codicon id="chat.review-changed-icon" name="warning" />
           <span {...elementProps('chat.review-changed-text')} class="oc-card-warning-text">
             {texts.changedFile}
+          </span>
+        </p>
+      )}
+      {file.unknown === true && file.unsaved !== true && (
+        <p {...elementProps('chat.review-unknown-file')} class="oc-card-warning">
+          <Codicon id="chat.review-unknown-file-icon" name="warning" />
+          <span {...elementProps('chat.review-unknown-file-text')} class="oc-card-warning-text">
+            {texts.unknownFile}
           </span>
         </p>
       )}
@@ -289,15 +323,25 @@ export function ReviewCard({
   const shown: Confirmed = {
     unshown: review.unshown ?? 0,
     changed: review.changed ?? 0,
+    unknown: review.unknown ?? 0,
     missing: review.missing === true,
+    overwrite: review.overwrite ?? [],
   };
-  const needsConfirm = shown.unshown > 0 || shown.changed > 0 || shown.missing;
+  const needsConfirm =
+    shown.unshown > 0 ||
+    shown.changed > 0 ||
+    shown.unknown > 0 ||
+    shown.missing ||
+    shown.overwrite.length > 0;
   const [confirm, setConfirm] = useState<Confirmed | undefined>();
   // Accept waits a moment after the card appeared or what it shows changed (issue 135).
   const filesKey = review.files
     .map((file) => `${file.path}:${String(file.added)}:${String(file.removed)}`)
     .join('\n');
-  const acceptSettling = useSettling(true, `${filesKey}\n${confirmKey(shown)}`);
+  const acceptSettling = useSettling(
+    true,
+    `${filesKey}\n${confirmKey(shown)}\n${String(checking)}`,
+  );
   const rejectSettling = useSettling(step === 'reject', outside.map((one) => one.id).join(' '));
   const confirmSettling = useSettling(
     step === 'confirm',
@@ -363,7 +407,7 @@ export function ReviewCard({
       {
         request: item.id,
         ...(confirm.unshown > 0 || confirm.missing ? { unlisted: true } : {}),
-        ...(confirm.changed > 0 ? { overwrite: true } : {}),
+        ...(confirm.overwrite.length > 0 ? { overwrite: [...confirm.overwrite] } : {}),
       },
       WEBVIEW_ACTIONS.acceptChange.command,
     );
@@ -407,6 +451,7 @@ export function ReviewCard({
       ? fmt.counted(texts.unshown, confirmation.unshown, language)
       : '',
     confirmation.changed > 0 ? fmt.counted(texts.changed, confirmation.changed, language) : '',
+    confirmation.unknown > 0 ? fmt.counted(texts.unknown, confirmation.unknown, language) : '',
     texts.acceptAnyway,
   ]
     .filter((sentence) => sentence !== '')
@@ -531,6 +576,14 @@ export function ReviewCard({
             <Codicon id="chat.review-overwrite-icon" name="warning" />
             <span {...elementProps('chat.review-overwrite-text')} class="oc-card-warning-text">
               {fmt.counted(texts.changed, review.changed ?? 0, language)}
+            </span>
+          </p>
+        )}
+        {(review.unknown ?? 0) > 0 && (
+          <p {...elementProps('chat.review-unknown')} class="oc-card-warning">
+            <Codicon id="chat.review-unknown-icon" name="warning" />
+            <span {...elementProps('chat.review-unknown-text')} class="oc-card-warning-text">
+              {fmt.counted(texts.unknown, review.unknown ?? 0, language)}
             </span>
           </p>
         )}

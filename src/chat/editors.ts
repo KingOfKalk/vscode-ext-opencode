@@ -202,7 +202,7 @@ export interface PermissionReplies {
   accept?(
     rootID: string,
     requestID: string,
-    options?: { unlisted?: true; overwrite?: true },
+    options?: { unlisted?: true; overwrite?: readonly number[] },
   ): Promise<ActionOutcome>;
   /** A reply to the request is on its way: its card waits. */
   replying(requestID: string): boolean;
@@ -2954,7 +2954,7 @@ export class ChatEditors implements vscode.Disposable {
   private async acceptHeld(
     sessionID: unknown,
     args: unknown,
-    confirmed: { unlisted?: true; overwrite?: true } = {},
+    confirmed: { unlisted?: true; overwrite?: readonly number[] } = {},
   ): Promise<void> {
     const chat = this.target(sessionID);
     if (!chat) return;
@@ -3766,7 +3766,7 @@ export class ChatEditors implements vscode.Disposable {
             { request },
             {
               ...(message.unlisted === true ? { unlisted: true as const } : {}),
-              ...(message.overwrite === true ? { overwrite: true as const } : {}),
+              ...(message.overwrite !== undefined ? { overwrite: message.overwrite } : {}),
             },
           );
         } else if (message.held !== undefined) {

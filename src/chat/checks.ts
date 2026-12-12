@@ -168,6 +168,26 @@ export function heldFileRefOf(value: unknown): HeldFileRef | undefined {
 /** A file index of a held edit is below this (the files a host lists or watches, and more). */
 export const MAX_HELD_INDEX = 100_000;
 
+/** The files an overwrite confirmation names at most: those the guard reads (`MAX_TRACKED_FILES`). */
+export const MAX_OVERWRITE_FILES = 1000;
+
+/**
+ * The files an Accept's overwrite confirmation names (#358): ascending, distinct file indexes below
+ * `MAX_OVERWRITE_FILES`, at least one; undefined for anything else.
+ */
+export function overwriteOf(value: unknown): number[] | undefined {
+  if (!Array.isArray(value) || value.length === 0 || value.length > MAX_OVERWRITE_FILES) {
+    return undefined;
+  }
+  const indexes: number[] = [];
+  for (const index of value as unknown[]) {
+    if (typeof index !== 'number' || !Number.isSafeInteger(index)) return undefined;
+    if (index <= (indexes.at(-1) ?? -1) || index >= MAX_OVERWRITE_FILES) return undefined;
+    indexes.push(index);
+  }
+  return indexes;
+}
+
 /** What the checks need to know about the chat editor that sent the message. */
 export interface SenderContext {
   /** The session of the chat editor. */
@@ -408,8 +428,9 @@ export function parseWebviewMessage(raw: unknown): WebviewMessage | undefined {
         command.requests = [...raw.requests];
       }
       if (raw.overwrite !== undefined) {
-        if (raw.overwrite !== true) return undefined;
-        command.overwrite = true;
+        const overwrite = overwriteOf(raw.overwrite);
+        if (!overwrite) return undefined;
+        command.overwrite = overwrite;
       }
       if (raw.held !== undefined) {
         const held = heldFileRefOf(raw.held);

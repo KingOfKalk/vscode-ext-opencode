@@ -48,7 +48,9 @@ const askEdit = (store: SessionStore, id: string, sessionID: string, files: unkn
       id,
       sessionID,
       action: 'edit',
-      resources: ['a.ts'],
+      // OpenCode names every file of the call in `resources` (P1).
+      resources:
+        files === null ? ['a.ts'] : files.map((file) => String((file as { file: string }).file)),
       source: { type: 'tool', messageID: 'msg_1', id: `call_${id}` },
       ...(files === null ? {} : { metadata: { files } }),
     }),
@@ -129,7 +131,7 @@ describe('the review cards of a session tree (viewPending)', () => {
     askEdit(store, 'per_1', 's0', [fileDiff('a.ts'), fileDiff('b.ts')]);
     const [card] = viewPending(store, 's0', () => false, {
       ...heldEdits,
-      files: () => ({ unsaved: [1], changed: [0, 1] }),
+      files: () => ({ unsaved: [1], changed: [0, 1], unknown: [], untracked: 0 }),
       allowable: () => false,
     });
     expect(card?.review?.files.map((file) => [file.unsaved, file.changed])).toEqual([
@@ -137,6 +139,7 @@ describe('the review cards of a session tree (viewPending)', () => {
       [true, true],
     ]);
     expect(card?.review?.changed).toBe(2);
+    expect(card?.review?.overwrite).toEqual([0, 1]);
     expect(card?.review?.checking).toBe(true);
     expect(card?.review?.checkFailed).toBeUndefined();
     const [failing] = viewPending(store, 's0', () => false, {
@@ -153,6 +156,64 @@ describe('the review cards of a session tree (viewPending)', () => {
     });
     expect(passed?.review?.checking).toBeUndefined();
     expect(passed?.review?.checkFailed).toBeUndefined();
+  });
+
+  it('shows the files the guard cannot check, and confirms exactly the changed and unknown ones', () => {
+    const store = chain(0);
+    askEdit(store, 'per_1', 's0', [fileDiff('a.ts'), fileDiff('b.ts'), fileDiff('c.ts')]);
+    for (const untracked of [0, 1, 5000]) {
+      const [card] = viewPending(store, 's0', () => false, {
+        ...heldEdits,
+        files: () => ({ unsaved: [], changed: [2], unknown: [0], untracked }),
+      });
+      expect(card?.review?.files.map((file) => [file.changed, file.unknown])).toEqual([
+        [undefined, true],
+        [undefined, undefined],
+        [true, undefined],
+      ]);
+      expect(card?.review?.unknown, String(untracked)).toBe(1 + untracked);
+      expect(card?.review?.overwrite).toEqual([0, 2]);
+    }
+  });
+
+  it('names the path a moved file leaves, and a file that is not UTF-8', () => {
+    const store = chain(0);
+    store.applySnapshot({
+      sessions: [{ id: 's0', directory: '/w', time: { created: 1, updated: 2 } }],
+      active: {},
+      permissions: [],
+      forms: [],
+      messages: new Map(),
+      inbox: new Map(),
+    });
+    askEdit(store, 'per_1', 's0', [
+      fileDiff(
+        'moved.ts',
+        `--- /w/src/old.ts
++++ /w/src/old.ts
+@@ -1 +1 @@
+-a
++b
+`,
+      ),
+      fileDiff(
+        'l.txt',
+        `@@ -1 +1 @@
+-caf\uFFFD
++cafe
+`,
+      ),
+    ]);
+    const [card] = viewPending(store, 's0', () => false, {
+      ...heldEdits,
+      directory: () => '/w',
+    });
+    expect(card?.review?.files.map((file) => [file.from, file.lossy])).toEqual([
+      ['src/old.ts', undefined],
+      [undefined, true],
+    ]);
+    // The file that is not UTF-8 is not shown in full.
+    expect(card?.review?.unshown).toBe(1);
   });
 
   it('drops the card of a request answered elsewhere or withdrawn', () => {
