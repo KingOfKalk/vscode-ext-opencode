@@ -106,6 +106,7 @@ export interface PartsContext {
   revert?: {
     strings: RevertStrings;
     boundary?: string | undefined;
+    /** A revert, or a message (issue 354), waits for its result: the buttons are inert. */
     reverting: boolean;
     offline?: boolean;
   };
@@ -787,7 +788,8 @@ export class MessageView extends Component<MessageViewProps> {
  * the message's box, at its left, shown while the pointer is over the message or the focus is in
  * it, as Copy of a code block. Inert (`aria-disabled`, so it keeps the focus) while the session or a
  * subagent works, with the tooltip "Stop the agent first to revert." (FR-CHG-20), while not
- * connected, and while a revert is on its way. The host reverts only to a user message the store lists.
+ * connected, and while a revert or a message (issue 354) is on its way. The host reverts only to a
+ * user message the store lists.
  */
 function RevertButton({ message, context }: MessageProps) {
   const revert = context.revert;

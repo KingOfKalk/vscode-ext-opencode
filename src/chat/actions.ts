@@ -9,6 +9,7 @@ import type { Translate } from '../instance/messages';
 import { plural } from '../plural';
 import type { InboxItem, Message, ServerStatus, TurnOutcome, UserMessage } from '../store/model';
 import type { Descendant, StoreChange } from '../store/store';
+import { isBefore } from '../store/state';
 import { REVERT_WAIT_MS, type RevertGate } from '../review/revertGate';
 import { notifyText, safeType } from '../ui/safeText';
 import { CancelCascade } from './cancel';
@@ -80,8 +81,8 @@ export interface ActionStore {
         outcome?: TurnOutcome;
         parentID?: string;
         time: { idle?: number };
-        /** A staged revert (SPEC-CHG-07). */
-        revert?: unknown;
+        /** A staged revert (SPEC-CHG-07): its boundary, for a Retry after a wait (#354). */
+        revert?: { messageID: string };
       }
     | undefined;
   serverStatus(id: string): ServerStatus;
@@ -923,11 +924,13 @@ export class ChatActionRunner {
    * Without a message, the last failed answer of the session.
    */
   async retry(sessionID: string, messageID: string | undefined): Promise<ActionOutcome> {
-    const message = this.retryMessage(sessionID, messageID);
-    if (!('kind' in message)) return message;
+    const found = this.retryMessage(sessionID, messageID);
+    if (!('kind' in found)) return found;
     return this.exclusive(sessionID, 'message', async () => {
       const ready = this.ready(sessionID, this.notConnectedRetry());
       if (!ready.ok) return ready.outcome;
+      const message = this.retryAfterWait(sessionID, messageID);
+      if (!('kind' in message)) return message;
       const parts = await this.resent(message);
       if ('ok' in parts) return parts;
       return this.prompt(ready.client, sessionID, parts);
@@ -963,11 +966,13 @@ export class ChatActionRunner {
    */
   async compactAndRetry(sessionID: string, messageID: string | undefined): Promise<ActionOutcome> {
     const { t } = this.deps;
-    const message = this.retryMessage(sessionID, messageID);
-    if (!('kind' in message)) return message;
+    const found = this.retryMessage(sessionID, messageID);
+    if (!('kind' in found)) return found;
     return this.exclusive(sessionID, 'compaction', async () => {
       const ready = this.ready(sessionID, this.notConnectedRetry(), true);
       if (!ready.ok) return ready.outcome;
+      const message = this.retryAfterWait(sessionID, messageID);
+      if (!('kind' in message)) return message;
       // Files that cannot go again stop it before the compaction; they are checked again after it.
       const before = await this.resent(message);
       if ('ok' in before) return before;
@@ -1060,21 +1065,27 @@ export class ChatActionRunner {
       };
     }
     this.sending.set(sessionID, kind);
+    let release: (() => void) | undefined;
     try {
-      // A revert call of the session that still runs is waited for, with the slot taken: a second
-      // message meanwhile is refused as above. OpenCode would admit a prompt now and start its turn
-      // on the history before the revert (#354); after the wait the message sees the revert, which
-      // the commit before the send makes final.
+      // A revert call of the session that still runs, or whose outcome is not known yet, is waited
+      // for, with the slot taken: a second message meanwhile is refused as above. OpenCode would
+      // admit a prompt now and start its turn on the history before the revert (#354); after the
+      // wait the message sees the revert, which the commit before the send makes final. From the
+      // end of the wait until OpenCode has answered, the gate refuses a revert call in turn.
       const { revertGate, revertWaitMs, log, t } = this.deps;
-      if (revertGate && !(await revertGate.idle(sessionID, revertWaitMs ?? REVERT_WAIT_MS))) {
-        log.warn('A revert still runs: not sending after waiting for it');
-        return {
-          ok: false,
-          error: t('A revert of this session is still running. Try again once it has finished.'),
-        };
+      if (revertGate) {
+        release = await revertGate.acquire(sessionID, revertWaitMs ?? REVERT_WAIT_MS);
+        if (!release) {
+          log.warn(`A revert of session ${sessionID} still runs: not sending after waiting for it`);
+          return {
+            ok: false,
+            error: t('A revert of this session is still running. Try again once it has finished.'),
+          };
+        }
       }
       return await run();
     } finally {
+      release?.();
       this.sending.delete(sessionID);
     }
   }
@@ -1279,6 +1290,25 @@ export class ChatActionRunner {
       };
     }
     return connected;
+  }
+
+  /**
+   * The message of a Retry or "Compact and retry" once more, after the wait for a revert call
+   * (SPEC-CHG-07, #354): a revert staged meanwhile may have reverted it, and the commit before the
+   * send would make that revert final and bring its text back as a new turn. A message at or after
+   * a staged revert's boundary is not sent again.
+   */
+  private retryAfterWait(
+    sessionID: string,
+    messageID: string | undefined,
+  ): UserMessage | ActionOutcome {
+    const message = this.retryMessage(sessionID, messageID);
+    if (!('kind' in message)) return message;
+    const boundary = this.deps.store.session(sessionID)?.revert?.messageID;
+    if (boundary !== undefined && !isBefore(message.id, boundary)) {
+      return { ok: false, error: this.deps.t('This message was reverted.') };
+    }
+    return message;
   }
 
   /**

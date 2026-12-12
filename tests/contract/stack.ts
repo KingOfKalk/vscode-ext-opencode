@@ -7,7 +7,11 @@ import { ApiClient } from '../../src/api/client';
 import { Connection, type ConnectionState } from '../../src/api/connection';
 import { ProviderCheck } from '../../src/api/providers';
 import { modelLimits } from '../../src/store/model';
-import { ChatActionRunner, type ContextRestorer } from '../../src/chat/actions';
+import {
+  ChatActionRunner,
+  type ContextPreparer,
+  type ContextRestorer,
+} from '../../src/chat/actions';
 import { InstanceManager } from '../../src/instance/manager';
 import { spawnInstance } from '../../src/instance/process';
 import { type Persisted, SessionRecovery } from '../../src/instance/recovery';
@@ -119,6 +123,8 @@ export async function connect(
     config?: Record<string, unknown>;
     beforeStart?: (sandbox: Sandbox) => void;
     restore?: ContextRestorer;
+    /** `ActionDeps.context`: checks the chips of a send (the extension's check needs VS Code). */
+    context?: ContextPreparer;
     /** Replaces variables of OpenCode's environment (a `git` that waits, #354). */
     env?: (sandbox: Sandbox) => Record<string, string | undefined>;
     /** `ActionDeps.revertWaitMs`: how long a send waits for a revert call. */
@@ -198,7 +204,7 @@ export async function connect(
     });
   late.connection = connected;
   late.recovery = newRecovery();
-  const revertGate = new RevertGate();
+  const revertGate = new RevertGate({ store, log: logger });
   const actions = new ChatActionRunner({
     store,
     client: () => (connected.state === 'connected' ? connected.client : undefined),
@@ -207,6 +213,7 @@ export async function connect(
     revertGate,
     ...(options.revertWaitMs === undefined ? {} : { revertWaitMs: options.revertWaitMs }),
     ...(options.restore ? { restore: options.restore } : {}),
+    ...(options.context ? { context: options.context } : {}),
   });
   const states: ConnectionState[] = [];
   const transitions: { state: ConnectionState; at: number }[] = [];

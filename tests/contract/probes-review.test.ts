@@ -37,7 +37,7 @@ import {
   notAfterTool,
   type ToolCall,
 } from './mock-llm';
-import { slowGit } from './slow-git';
+import { STAGE_RESTORE, slowGit } from './slow-git';
 import { TARGETS } from './versions';
 import { MAX_SSE_BYTES, SseLimitError, SseParser } from '../../src/api/sse';
 
@@ -1603,8 +1603,9 @@ describe.each(TARGETS)('OpenCode $version', ({ binary }) => {
   // with Git before it publishes the revert. A prompt it takes meanwhile is no revert yet: it
   // starts a turn on the history before the revert, and the stage lands after that turn (or under
   // it). OpenCode does not serialize the two, so the extension does (`RevertGate`). A `git` that
-  // waits (`slow-git.ts`) keeps the stage request running, and the test waits until Git runs for
-  // it, so the window is a state, not luck.
+  // holds the stage's own Git call (`slow-git.ts`, `STAGE_RESTORE`) keeps the stage request
+  // running until the test releases it, after the prompt's turn has reached the model: the window
+  // is a state, not luck, and no sleep.
   it('P7 (SPEC-CHG-07, #354): a prompt sent while the stage request still runs starts its turn on the history before the revert, and the stage answers 200 under it', async () => {
     const { mock, sandbox } = await prepare();
     repo(sandbox.work, { 'keep.txt': 'keep\n' });
@@ -1617,18 +1618,21 @@ describe.each(TARGETS)('OpenCode $version', ({ binary }) => {
     toolTurn(mock, 'T2', [{ name: 'write', args: { path: 'f2.txt', content: 'f2\n' } }]);
     const u2 = await send(instance, stream, id, 'T2');
     const from = stream.mark();
-    const before = slow.waiting();
-    slow.slow(1);
+    slow.hold(STAGE_RESTORE);
     const staging = instance.api('POST', `/api/session/${id}/revert/stage`, {
       messageID: u2,
       files: true,
     });
-    await eventually('the stage runs Git', () => (slow.waiting() > before ? true : undefined));
+    await eventually('the stage runs Git', () => (slow.held().length > 0 ? true : undefined));
     const sent = await instance.api('POST', `/api/session/${id}/prompt`, { text: 'T3' });
     expect(sent.status, JSON.stringify(sent.body)).toBe(200);
+    await eventually('the model got T3 while the stage is held', () =>
+      mock.turns().some(fromUser('T3')) ? true : undefined,
+    );
+    slow.release();
     const staged = await staging;
-    slow.fast();
     expect(staged.status, JSON.stringify(staged.body)).toBe(200);
+    expect(slow.held()).toHaveLength(1);
     await executionEnd(stream, id, { from });
     await stream.waitFor(
       'session.revert.staged',

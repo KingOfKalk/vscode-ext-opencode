@@ -878,5 +878,7 @@
   "The main session’s change to {0} is discarded already, but a subagent’s change to it is still to review: accept it.": "Die Änderung der Hauptsitzung an {0} ist bereits verworfen, die Änderung eines Subagenten daran ist aber noch zu prüfen: Nehmen Sie sie an.",
   "The main session’s change to {0} file of this task is discarded already, but a subagent’s change to it is still to review: accept it.": "Die Änderung der Hauptsitzung an {0} Datei dieser Aufgabe ist bereits verworfen, die Änderung eines Subagenten daran ist aber noch zu prüfen: Nehmen Sie sie an.",
   "The main session’s changes to {0} files of this task are discarded already, but a subagent’s change to each of them is still to review: accept them.": "Die Änderungen der Hauptsitzung an {0} Dateien dieser Aufgabe sind bereits verworfen, die Änderung eines Subagenten an jeder davon ist aber noch zu prüfen: Nehmen Sie sie an.",
-  "A revert of this session is still running. Try again once it has finished.": "Ein Zurücksetzen dieser Sitzung läuft noch. Versuchen Sie es erneut, sobald es abgeschlossen ist."
+  "A revert of this session is still running. Try again once it has finished.": "Ein Zurücksetzen dieser Sitzung läuft noch. Versuchen Sie es erneut, sobald es abgeschlossen ist.",
+  "A message to this session is on its way. Try again once it has been sent.": "Eine Nachricht an diese Sitzung ist unterwegs. Versuchen Sie es erneut, sobald sie gesendet wurde.",
+  "This message was reverted.": "Diese Nachricht wurde zurückgesetzt."
 }

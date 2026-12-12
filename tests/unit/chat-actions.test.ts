@@ -15,6 +15,7 @@ import { errorCause, viewError } from '../../src/chat/errors';
 import { RECHECK_MS } from '../../src/chat/cancel';
 import type { ContextRecheck } from '../../src/chat/contextCommands';
 import { type ContextItem, MAX_PROMPT_LENGTH } from '../../src/chat/protocol';
+import { type RevertClient, RevertPlanner } from '../../src/review/revert';
 import { RevertGate } from '../../src/review/revertGate';
 import { SessionStore } from '../../src/store/store';
 import { format } from './l10n-format';
@@ -702,8 +703,17 @@ describe('ChatActionRunner', () => {
       stage = { finish, fail };
     };
 
+    /** The revert the stage stores, as `session.revert.staged` or its answer has it. */
+    const staged = (messageID: string) =>
+      store.applyEvent(
+        ev('session.revert.staged', {
+          sessionID: 'ses_a',
+          revert: { messageID, files: [] },
+        }),
+      );
+
     beforeEach(() => {
-      reverts = new RevertGate();
+      reverts = new RevertGate({ store });
       runner = new ChatActionRunner({
         store,
         client: () => client,
@@ -712,10 +722,20 @@ describe('ChatActionRunner', () => {
         revertGate: reverts,
         revertWaitMs: 5_000,
       });
+      const base = client;
+      if (!base) throw new Error('no client');
+      client = {
+        ...base,
+        revertCommit: (sessionID) => {
+          calls.push(['revertCommit', sessionID]);
+          return Promise.resolve();
+        },
+      };
     });
 
     afterEach(() => {
       runner.dispose();
+      reverts.dispose();
     });
 
     it('sends at once when none runs (0)', async () => {
@@ -733,12 +753,81 @@ describe('ChatActionRunner', () => {
       expect(calls).toEqual([['prompt', 'ses_a', { text: 'During the stage' }]]);
     });
 
+    /** The real planner on the same store and gate; its calls to OpenCode as given. */
+    const plannerWith = (calls: Partial<RevertClient>) =>
+      new RevertPlanner({
+        store,
+        client: () => ({
+          sessionDiff: () => Promise.resolve([]),
+          revertStage: () => Promise.resolve(undefined),
+          revertClear: () => Promise.resolve(),
+          revertCommit: () => Promise.resolve(),
+          ...calls,
+        }),
+        files: {
+          root: () => Promise.resolve('/work'),
+          read: () => Promise.resolve({ state: 'missing' }),
+        },
+        log: { debug: () => undefined, warn: () => undefined },
+        gate: reverts,
+      });
+
+    it('commits the revert the stage stored before the gate freed, then queues the message (planner and runner, review 1, N7)', async () => {
+      history();
+      let answer: (value: Json) => void = () => undefined;
+      const planner = plannerWith({
+        revertStage: () =>
+          new Promise<Json>((resolve) => {
+            answer = resolve;
+          }),
+      });
+      const staging = planner.stage('ses_a', 'msg_3');
+      const sent = runner.send('ses_a', 'During the stage');
+      await vi.advanceTimersByTimeAsync(1_000);
+      expect(calls).toEqual([]);
+      // No `session.revert.staged` yet: only the stage's answer puts the revert in the store.
+      answer({ messageID: 'msg_3', files: [] });
+      expect(await staging).toEqual({ ok: true });
+      expect(await sent).toEqual({ ok: true, queued: true });
+      expect(calls).toEqual([
+        ['revertCommit', 'ses_a'],
+        ['prompt', 'ses_a', { text: 'During the stage', delivery: 'queue' }],
+      ]);
+    });
+
     it('sends after a stage that failed, as if none had run', async () => {
       start();
       const sent = runner.send('ses_a', 'During the stage');
       stage.fail(new OpenCodeError(400, 'BadRequest', 'No snapshot', undefined));
       expect(await sent).toEqual({ ok: true });
       expect(calls).toEqual([['prompt', 'ses_a', { text: 'During the stage' }]]);
+    });
+
+    it('a stage that timed out keeps the message from going until its event comes (review 1, N2)', async () => {
+      start();
+      const sent = runner.send('ses_a', 'During the stage');
+      await vi.advanceTimersByTimeAsync(1_000);
+      stage.fail(new OpenCodeError(0, 'TimeoutError', 'No answer within 30 s.', undefined));
+      await vi.advanceTimersByTimeAsync(1_000);
+      expect(reverts.held('ses_a')).toBe(true);
+      expect(calls).toEqual([]);
+      // OpenCode finished the stage after all: its event ends the hold, the message commits it.
+      staged('msg_1');
+      expect(await sent).toEqual({ ok: true, queued: true });
+      expect(calls).toEqual([
+        ['revertCommit', 'ses_a'],
+        ['prompt', 'ses_a', { text: 'During the stage', delivery: 'queue' }],
+      ]);
+    });
+
+    it('a stage that timed out without an event: the message is refused at the end of its wait', async () => {
+      start();
+      const sent = runner.send('ses_a', 'During the stage');
+      stage.fail(new OpenCodeError(0, 'NetworkError', 'fetch failed', undefined));
+      await vi.advanceTimersByTimeAsync(5_000);
+      expect(await sent).toEqual({ ok: false, error: STILL });
+      expect(calls).toEqual([]);
+      expect(reverts.held('ses_a')).toBe(true);
     });
 
     it('lets one message wait and refuses the others as a second message always is (n)', async () => {
@@ -770,7 +859,10 @@ describe('ChatActionRunner', () => {
       await vi.advanceTimersByTimeAsync(1);
       expect(await sent).toEqual({ ok: false, error: STILL });
       expect(calls).toEqual([]);
-      expect(warn).toHaveBeenCalledWith('A revert still runs: not sending after waiting for it');
+      expect(warn).toHaveBeenCalledWith(
+        'A revert of session ses_a still runs: not sending after waiting for it',
+      );
+      expect(reverts.sending('ses_a')).toBe(false);
       // The stage ends late: sends go again.
       stage.finish();
       expect(await runner.send('ses_a', 'Later')).toEqual({ ok: true });
@@ -797,9 +889,31 @@ describe('ChatActionRunner', () => {
       expect(calls).toEqual([['prompt', 'ses_a', { text: longest }]]);
     });
 
-    it('a command, a Continue and held messages wait for it too', async () => {
+    it('marks the send from the end of the wait until OpenCode answered it: a revert call is refused meanwhile (review 1, N1)', async () => {
+      let release = () => undefined as void;
+      gate = new Promise<void>((resolve) => {
+        release = resolve;
+      });
+      const sent = runner.send('ses_a', 'On its way');
+      await vi.advanceTimersByTimeAsync(0);
+      expect(calls).toEqual([['prompt', 'ses_a', { text: 'On its way' }]]);
+      expect(reverts.sending('ses_a')).toBe(true);
+      expect(reverts.sending('ses_other')).toBe(false);
+      release();
+      expect(await sent).toEqual({ ok: true });
+      expect(reverts.sending('ses_a')).toBe(false);
+      // A send that fails ends its mark too.
+      gate = undefined;
+      fail.prompt = new OpenCodeError(500, 'unknown', 'boom', undefined);
+      expect((await runner.send('ses_a', 'Fails')).ok).toBe(false);
+      expect(reverts.sending('ses_a')).toBe(false);
+    });
+
+    it('a command, a Continue, Retry, Compact and "Compact and retry" wait for it too', async () => {
       start();
       const command = runner.command('ses_a', 'init', 'now');
+      await vi.advanceTimersByTimeAsync(1_000);
+      expect(calls).toEqual([]);
       stage.finish();
       expect(await command).toEqual({ ok: true });
       expect(calls.map(([name]) => name)).toEqual(['command']);
@@ -815,12 +929,145 @@ describe('ChatActionRunner', () => {
       expect(calls).toEqual([['prompt', 'ses_a', { text: CONTINUE_PROMPT }]]);
 
       calls.length = 0;
+      history();
       start();
-      const queue = runner.sendQueueNow('ses_a');
-      await vi.advanceTimersByTimeAsync(5_000);
-      expect(await queue).toEqual({ ok: false, error: STILL });
+      const retried = runner.retry('ses_a', 'msg_4');
+      await vi.advanceTimersByTimeAsync(1_000);
       expect(calls).toEqual([]);
       stage.finish();
+      expect(await retried).toEqual({ ok: true });
+      expect(calls).toEqual([['prompt', 'ses_a', { text: 'Fix it' }]]);
+
+      calls.length = 0;
+      start();
+      const compacting = runner.compact('ses_a');
+      await vi.advanceTimersByTimeAsync(1_000);
+      expect(calls).toEqual([]);
+      stage.finish();
+      await vi.advanceTimersByTimeAsync(0);
+      expect(calls).toEqual([['compact', 'ses_a']]);
+      store.applyEvent(ev('session.execution.started', { sessionID: 'ses_a' }));
+      store.applyEvent(ev('session.compaction.ended', { sessionID: 'ses_a' }));
+      store.applyEvent(ev('session.execution.succeeded', { sessionID: 'ses_a' }));
+      expect(await compacting).toEqual({ ok: true });
+
+      calls.length = 0;
+      start();
+      const again = runner.compactAndRetry('ses_a', 'msg_4');
+      await vi.advanceTimersByTimeAsync(5_000);
+      expect(await again).toEqual({ ok: false, error: STILL });
+      expect(calls).toEqual([]);
+      stage.finish();
+    });
+
+    it('Retry and "Compact and retry" choose their message after the wait: one the revert reverted is not sent (review 1, N4)', async () => {
+      history();
+      for (const action of [
+        () => runner.retry('ses_a', 'msg_4'),
+        () => runner.compactAndRetry('ses_a', 'msg_4'),
+      ]) {
+        store.applyEvent(ev('session.revert.cleared', { sessionID: 'ses_a' }));
+        start();
+        const outcome = action();
+        await vi.advanceTimersByTimeAsync(1_000);
+        // `/undo` back to before the failed turn's message.
+        staged('msg_3');
+        stage.finish();
+        expect(await outcome).toEqual({ ok: false, error: 'This message was reverted.' });
+        expect(calls).toEqual([]);
+      }
+      // A boundary after the message leaves it: it is sent again (its prompt commits the revert).
+      staged('msg_4');
+      expect(await runner.retry('ses_a', 'msg_4')).toEqual({ ok: true });
+      expect(calls).toEqual([['prompt', 'ses_a', { text: 'Fix it' }]]);
+    });
+
+    it('held messages go once the stage has answered, after the commit; they are refused when the wait ends first', async () => {
+      held(3);
+      start();
+      const queue = runner.sendQueueNow('ses_a');
+      await vi.advanceTimersByTimeAsync(1_000);
+      expect(calls).toEqual([]);
+      staged('msg_1');
+      stage.finish();
+      expect(await queue).toEqual({ ok: true });
+      expect(calls).toEqual([
+        ['revertCommit', 'ses_a'],
+        ['steerInbox', 'ses_a', 'msg_q1'],
+      ]);
+
+      calls.length = 0;
+      start();
+      const late = runner.sendQueueNow('ses_a');
+      await vi.advanceTimersByTimeAsync(5_000);
+      expect(await late).toEqual({ ok: false, error: STILL });
+      expect(calls).toEqual([]);
+      stage.finish();
+    });
+
+    it('waits for an Undo revert: after its 204 the store has no revert, so nothing is made final (review 1, N7, N8)', async () => {
+      staged('msg_1');
+      let answer: () => void = () => undefined;
+      const planner = plannerWith({
+        revertClear: () =>
+          new Promise<void>((resolve) => {
+            answer = resolve;
+          }),
+      });
+      const clearing = planner.clear('ses_a');
+      const sent = runner.send('ses_a', 'After the undo');
+      await vi.advanceTimersByTimeAsync(1_000);
+      expect(calls).toEqual([]);
+      answer();
+      expect(await clearing).toEqual({ ok: true });
+      expect(await sent).toEqual({ ok: true });
+      expect(calls).toEqual([['prompt', 'ses_a', { text: 'After the undo' }]]);
+      expect(store.session('ses_a')?.revert).toBeUndefined();
+    });
+
+    it('waits for a commit of the revert too', async () => {
+      staged('msg_1');
+      let answer: () => void = () => undefined;
+      const planner = plannerWith({
+        revertCommit: () =>
+          new Promise<void>((resolve) => {
+            answer = resolve;
+          }),
+      });
+      const committing = planner.commit('ses_a');
+      const sent = runner.send('ses_a', 'After the commit');
+      await vi.advanceTimersByTimeAsync(1_000);
+      expect(calls).toEqual([]);
+      // `session.revert.committed` came with the 204.
+      store.applyEvent(ev('session.revert.committed', { sessionID: 'ses_a', to: 'msg_1' }));
+      answer();
+      expect(await committing).toEqual({ ok: true });
+      expect(await sent).toEqual({ ok: true });
+      expect(calls).toEqual([['prompt', 'ses_a', { text: 'After the commit' }]]);
+    });
+
+    it('a revert from the planner is refused while the message is still on its way, and goes once it was answered (review 1, N1)', async () => {
+      history();
+      let release = () => undefined as void;
+      gate = new Promise<void>((resolve) => {
+        release = resolve;
+      });
+      const stages: string[] = [];
+      const planner = plannerWith({
+        revertStage: (_sessionID, messageID) => {
+          stages.push(messageID);
+          return Promise.resolve({ messageID, files: [] });
+        },
+      });
+      const sent = runner.send('ses_a', 'On its way');
+      await vi.advanceTimersByTimeAsync(0);
+      expect(await planner.stage('ses_a', 'msg_3')).toEqual({ ok: false, reason: 'sending' });
+      expect(await planner.clear('ses_a')).toEqual({ ok: false, reason: 'sending' });
+      expect(stages).toEqual([]);
+      release();
+      expect(await sent).toEqual({ ok: true });
+      expect(await planner.stage('ses_a', 'msg_3')).toEqual({ ok: true });
+      expect(stages).toEqual(['msg_3']);
     });
 
     it('waits for nothing without a gate (the tests above, and every other runner)', async () => {

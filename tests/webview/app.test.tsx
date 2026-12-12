@@ -1200,6 +1200,29 @@ describe('chat editor webview', () => {
       expect(reverts()[0]?.getAttribute('aria-disabled')).toBe('true');
     });
 
+    it('Revert and Undo revert are inert while a message waits for its result, and send nothing (SPEC-CHG-07, review 1 of issue 354, N1)', async () => {
+      await run(
+        init({ session: { ...idle, revert: { messageID: 'msg_0001u' } }, messages: turns(2) }),
+      );
+      fireEvent.input(screen.getByRole('textbox'), { target: { value: 'next' } });
+      await host({ type: 'run', protocol: PROTOCOL, action: 'send' });
+      posted = [];
+      const undo = screen.getByRole('button', { name: 'Undo revert' });
+      expect(undo.getAttribute('aria-disabled')).toBe('true');
+      fireEvent.click(undo);
+      for (const button of reverts()) {
+        expect(button.getAttribute('aria-disabled')).toBe('true');
+        fireEvent.click(button);
+      }
+      expect(posted).toEqual([]);
+      // The result came: they work again.
+      await host({ type: 'result', protocol: PROTOCOL, action: 'send', ok: false, error: 'x' });
+      expect(reverts()[0]?.getAttribute('aria-disabled')).toBeNull();
+      expect(
+        screen.getByRole('button', { name: 'Undo revert' }).getAttribute('aria-disabled'),
+      ).toBeNull();
+    });
+
     it('is inert while not connected, and sends nothing', async () => {
       await run(
         init({

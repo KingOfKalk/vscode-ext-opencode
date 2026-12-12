@@ -73,7 +73,10 @@ export function activate(context: vscode.ExtensionContext): void {
     start: () => host?.startForView(),
   });
   const instance = host;
-  const revertGate = new RevertGate();
+  // A send and a revert call of one session never overlap (SPEC-CHG-07, #354); the store's revert
+  // events end the hold of a revert call whose outcome is not known.
+  const revertGate = new RevertGate({ store: instance.store, log: instance.logger });
+  context.subscriptions.push({ dispose: () => revertGate.dispose() });
   // Send, Stop and Retry (SPEC-CHAT-05, -07, -16); the text of a message is never logged.
   const actions = new ChatActionRunner({
     store: instance.store,
@@ -86,7 +89,8 @@ export function activate(context: vscode.ExtensionContext): void {
     context: prepareSend,
     // Edit of a queued message checks its files and subagents again before it removes it (#194).
     restore: (items) => recheckContext(items),
-    // A send waits for a revert call of its session that still runs (SPEC-CHG-07, #354).
+    // A send waits for a revert call of its session that still runs, and holds off a new one
+    // until OpenCode has answered it (SPEC-CHG-07, #354).
     revertGate,
   });
   const connectedClient = () =>

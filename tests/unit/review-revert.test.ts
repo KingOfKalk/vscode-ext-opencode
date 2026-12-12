@@ -176,6 +176,10 @@ function setup(world: World, gate?: RevertGate) {
         const revert = parseRevert(staged);
         if (revert) world.record.revert = revert;
       },
+      // As the store does: the 204 of `DELETE …/revert` clears it at once (#354).
+      applyClearedRevert: () => {
+        delete world.record.revert;
+      },
     },
     client: () => (world.connected ? client : undefined),
     files: {
@@ -1016,6 +1020,73 @@ describe('OpenCode’s calls (FR-CHG-20)', () => {
     world.connected = false;
     expect(await planner.stage(SID, turn(0))).toEqual({ ok: false, reason: 'disconnected' });
     expect(gate.busy(SID)).toBe(false);
+  });
+
+  it('refuses a call while a message to the session is on its way, without calling OpenCode (#354)', async () => {
+    const gate = new RevertGate();
+    const { planner, client } = setup(worldOf([{}]), gate);
+    const release = await gate.acquire(SID);
+    expect(planner.gated(SID)).toBe('sending');
+    expect(planner.gated('ses_other')).toBeUndefined();
+    expect(await planner.stage(SID, turn(0))).toEqual({ ok: false, reason: 'sending' });
+    expect(await planner.clear(SID)).toEqual({ ok: false, reason: 'sending' });
+    expect(await planner.commit(SID)).toEqual({ ok: false, reason: 'sending' });
+    expect(client.revertStage).not.toHaveBeenCalled();
+    expect(client.revertClear).not.toHaveBeenCalled();
+    expect(client.revertCommit).not.toHaveBeenCalled();
+    expect(gate.busy(SID)).toBe(false);
+    release?.();
+    expect(planner.gated(SID)).toBeUndefined();
+    expect(await planner.stage(SID, turn(0))).toEqual({ ok: true });
+  });
+
+  it('a stage that times out holds the session: a second call is refused as pending (#354)', async () => {
+    const world = worldOf([{}]);
+    const gate = new RevertGate({
+      store: { session: () => world.record, onDidChange: () => ({ dispose: () => undefined }) },
+    });
+    const { planner, client, log } = setup(world, gate);
+    client.revertStage.mockRejectedValueOnce(
+      new OpenCodeError(0, 'TimeoutError', 'No answer within 30 s.', undefined),
+    );
+    expect(await planner.stage(SID, turn(0))).toEqual({
+      ok: false,
+      reason: 'rejected',
+      message: 'No answer within 30 s.',
+    });
+    expect(gate.held(SID)).toBe(true);
+    expect(planner.gated(SID)).toBe('pending');
+    expect(await planner.stage(SID, turn(0))).toEqual({ ok: false, reason: 'pending' });
+    expect(await planner.clear(SID)).toEqual({ ok: false, reason: 'pending' });
+    expect(client.revertStage).toHaveBeenCalledTimes(1);
+    expect(client.revertClear).not.toHaveBeenCalled();
+    expect(log.debug).toHaveBeenCalledWith(`Revert stage of session ${SID} refused: pending`);
+    gate.dispose();
+  });
+
+  it('Undo revert clears the store’s revert with its 204, inside the marked call (review 1 of #354, N8)', async () => {
+    const world = worldOf([{}]);
+    world.record.revert = { messageID: turn(0), files: [] };
+    const gate = new RevertGate();
+    const { planner, client } = setup(world, gate);
+    let answer: () => void = () => undefined;
+    client.revertClear.mockImplementationOnce(
+      () =>
+        new Promise<void>((resolve) => {
+          answer = resolve;
+        }),
+    );
+    const clearing = planner.clear(SID);
+    expect(world.record.revert).toBeDefined();
+    answer();
+    // The store has no revert by the time the gate frees: a send that waited commits nothing.
+    const freed = gate.acquire(SID).then((release) => {
+      expect(world.record.revert).toBeUndefined();
+      return release;
+    });
+    expect(await clearing).toEqual({ ok: true });
+    expect(await freed).toBeTypeOf('function');
+    expect(world.record.revert).toBeUndefined();
   });
 
   it('is disconnected without a client', async () => {

@@ -878,5 +878,7 @@
   "The main session’s change to {0} is discarded already, but a subagent’s change to it is still to review: accept it.": "The main session’s change to {0} is discarded already, but a subagent’s change to it is still to review: accept it.",
   "The main session’s change to {0} file of this task is discarded already, but a subagent’s change to it is still to review: accept it.": "The main session’s change to {0} file of this task is discarded already, but a subagent’s change to it is still to review: accept it.",
   "The main session’s changes to {0} files of this task are discarded already, but a subagent’s change to each of them is still to review: accept them.": "The main session’s changes to {0} files of this task are discarded already, but a subagent’s change to each of them is still to review: accept them.",
-  "A revert of this session is still running. Try again once it has finished.": "A revert of this session is still running. Try again once it has finished."
+  "A revert of this session is still running. Try again once it has finished.": "A revert of this session is still running. Try again once it has finished.",
+  "A message to this session is on its way. Try again once it has been sent.": "A message to this session is on its way. Try again once it has been sent.",
+  "This message was reverted.": "This message was reverted."
 }

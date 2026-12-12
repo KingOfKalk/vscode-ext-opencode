@@ -619,6 +619,18 @@ export class SessionStore {
     this.flush();
   }
 
+  /**
+   * The `204` of `DELETE …/revert` (SPEC-CHG-07, #354): no revert at once, so a send right after
+   * Undo revert makes nothing final (`session.revert.cleared` does the same when it arrives).
+   */
+  applyClearedRevert(sessionID: string): void {
+    const session = this.state.sessions.get(sessionID);
+    if (!session?.revert) return;
+    delete session.revert;
+    this.state.touch('sessions', sessionID);
+    this.flush();
+  }
+
   /** The chat editor of the session is the active editor: its finished turns are not "done". */
   setActiveSession(sessionID: string | undefined): void {
     this.state.activeSession = sessionID;
