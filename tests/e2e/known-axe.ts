@@ -141,6 +141,17 @@ export const INCOMPLETE_DECISIONS: IncompleteDecision[] = (
       'the changed files (fixture changes): hidden from screen readers, in the colour of the ' +
       'line number next to it on the same background, which axe measures and passes',
   },
+  {
+    theme,
+    fixture: 'review-cards',
+    reason: 'nonBmp',
+    id: 'chat.diff-glyph',
+    decision:
+      'the "−" (U+2212) of a removed line of the diff of a held edit on its review card (issue ' +
+      '358), the same diff box as in the changed files (fixture changes): hidden from screen ' +
+      'readers, in the colour of the line number next to it on the same background, which axe ' +
+      'measures and passes',
+  },
 ]);
 
 /** The `data-oc-id` of the element, from its opening tag only. */

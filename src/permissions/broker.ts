@@ -393,7 +393,9 @@ export class PermissionBroker {
       log.debug(`Accept of held edit request ${request.id} waits for its rule check`);
       return {
         ok: false,
-        error: t('This edit is still being checked against the agent’s rules. Answer again in a moment.'),
+        error: t(
+          'This edit is still being checked against the agent’s rules. Answer again in a moment.',
+        ),
       };
     }
     if (reviewListingOf(request).unshown > 0 && options.unlisted !== true) {

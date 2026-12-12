@@ -194,7 +194,9 @@ describe.each(TARGETS)('OpenCode $version: review cards', ({ binary, version }) 
     await new Promise((resolve) => setTimeout(resolve, 500));
     expect(text(setup, 'a.txt')).toBe('v\n');
     // Accept only once the deny check against its agent passed (#357, M3).
-    await until('the deny check passed', () => window.rules.allowable(setup.store.permission(card!.id)!));
+    await until('the deny check passed', () =>
+      window.rules.allowable(setup.store.permission(card!.id)!),
+    );
     expect(await window.broker.accept(id, card!.id)).toEqual({ ok: true });
     await until('the turn ended', idle(setup, id));
     expect(text(setup, 'a.txt')).toBe('w\n');
@@ -214,7 +216,9 @@ describe.each(TARGETS)('OpenCode $version: review cards', ({ binary, version }) 
     const [second] = window.cards(id);
     await until('the guard read the file', () => window.heldFiles.state(second!.id) !== undefined);
     files(setup, { 'b.txt': 'v\nmine\n' });
-    await until('the deny check passed', () => window.rules.allowable(setup.store.permission(second!.id)!));
+    await until('the deny check passed', () =>
+      window.rules.allowable(setup.store.permission(second!.id)!),
+    );
     expect((await window.broker.accept(id, second!.id)).ok).toBe(false);
     expect(text(setup, 'b.txt')).toBe('v\nmine\n');
     await until('the card says it changed', () => window.cards(id)[0]?.review?.changed === 1);
@@ -271,7 +275,9 @@ describe.each(TARGETS)('OpenCode $version: review cards', ({ binary, version }) 
       'three\n',
     ]);
     // Accept only once the deny check against its agent passed (#357, M3).
-    await until('the deny check passed', () => window.rules.allowable(setup.store.permission(card!.id)!));
+    await until('the deny check passed', () =>
+      window.rules.allowable(setup.store.permission(card!.id)!),
+    );
     expect(await window.broker.accept(id, card!.id)).toEqual({ ok: true });
     await until('the turn ended', idle(setup, id));
     expect(['p1.txt', 'p2.txt', 'p3.txt'].map((name) => text(setup, name))).toEqual([
