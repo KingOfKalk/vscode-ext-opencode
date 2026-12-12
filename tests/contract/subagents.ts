@@ -125,6 +125,31 @@ export const afterStart = (stream: EventStream, id: string) =>
     return started ? stream.events.indexOf(started) + 1 : undefined;
   });
 
+/**
+ * Waits until the start of the running execution of each of `ids` reached the stream:
+ * `session.execution.started`, then `session.inbox.delivered`. OpenCode publishes both about when
+ * the model request goes out, in a later chunk than `session.created` and `session.inbox.enqueued`,
+ * so a request the mock got does not mean they are in the stream yet (#349).
+ */
+export async function waitStarted(stream: EventStream, ids: string[]): Promise<void> {
+  const types = (id: string) => eventsOf(stream, id).map((event) => event.type);
+  const notStarted = (id: string) => {
+    const seen = types(id);
+    const started = seen.lastIndexOf('session.execution.started');
+    return started < 0 || seen.indexOf('session.inbox.delivered', started) < 0;
+  };
+  try {
+    await eventually('the start of every session in the stream', () =>
+      ids.some(notStarted) ? undefined : true,
+    );
+  } catch {
+    const missing = ids.filter(notStarted);
+    throw new Error(
+      `no session.execution.started, then session.inbox.delivered in the stream for ${missing.join(', ')}; seen: ${missing.map((id) => `${id}: [${types(id).join(', ')}]`).join('; ')}`,
+    );
+  }
+}
+
 /** The descendants of `root`, parents before their children. */
 export function descendantsOf(stream: EventStream, root: string): string[] {
   const found: string[] = [];
