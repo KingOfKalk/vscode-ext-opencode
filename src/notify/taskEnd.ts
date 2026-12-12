@@ -95,6 +95,12 @@ interface RootState {
   started: number;
   /** The latest execution start when the current or last task became active. */
   taskStart: number;
+  /**
+   * When this detector saw that task become active (the caller's clock, `now`): undefined if it
+   * was active at the root's first look or became so in a look after a resync, where what came
+   * before was not seen (#348, review 1 of #346, N4).
+   */
+  seenStart: number | undefined;
 }
 
 export class TaskEndDetector {
@@ -110,14 +116,24 @@ export class TaskEndDetector {
    */
   observe(rootID: string, tree: TaskTree, now: number, reset = false): void {
     let record = this.roots.get(rootID);
+    const baseline = record === undefined;
     if (!record) {
-      record = { active: false, quietSince: undefined, started: tree.started, taskStart: 0 };
+      record = {
+        active: false,
+        quietSince: undefined,
+        started: tree.started,
+        taskStart: 0,
+        seenStart: undefined,
+      };
       this.roots.set(rootID, record);
     }
     const restarted = !reset && tree.started > record.started;
     record.started = Math.max(record.started, tree.started);
     const becomesActive = !record.active && (tree.busy || tree.inbox > 0 || restarted);
-    if (becomesActive) record.taskStart = record.started;
+    if (becomesActive) {
+      record.taskStart = record.started;
+      record.seenStart = baseline || reset ? undefined : now;
+    }
     if (tree.busy || tree.inbox > 0) {
       record.active = true;
       record.quietSince = undefined;
@@ -154,6 +170,15 @@ export class TaskEndDetector {
    */
   startOf(rootID: string): number {
     return this.roots.get(rootID)?.taskStart ?? 0;
+  }
+
+  /**
+   * When this detector saw the root's latest task begin (the caller's clock), null if it did not:
+   * the task worked at the root's first look, or began in a look after a resync, or the root is
+   * unknown (#348, review 1 of #346, N4: the task result's backstop compares it with its own clock).
+   */
+  seenStartOf(rootID: string): number | null {
+    return this.roots.get(rootID)?.seenStart ?? null;
   }
 
   /** Forgets a root (a deleted session). */

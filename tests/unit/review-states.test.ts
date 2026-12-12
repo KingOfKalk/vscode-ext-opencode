@@ -2350,3 +2350,197 @@ describe('the size of the task records and failed writes (#343)', () => {
     });
   });
 });
+
+describe('#348: the record written while a task end’s check runs (review 1 of #346, M1), and review 3 of #350', () => {
+  const tasksOf = (metadata: Json | undefined) => reviewOf(metadata ?? {}).tasks;
+  const write = (metadata: Json, patches: [string, TaskPatch][]) =>
+    withStates(metadata, new Map(), 1_000, new Map(patches)) ?? metadata;
+  const provisional = (counts: number): Exclude<TaskPatch, null> => ({
+    at: 500,
+    mergeAgain: true,
+    taskEnd: true,
+    provisional: true,
+    moreSubagents: counts,
+    moreFiles: counts,
+  });
+  const settles = (counts: number, extra: Partial<Exclude<TaskPatch, null>> = {}): TaskPatch => ({
+    at: 500,
+    mergeAgain: true,
+    taskEnd: true,
+    settles: 500,
+    moreSubagents: counts,
+    moreFiles: counts,
+    ...extra,
+  });
+
+  it('provisional, then settled: the mark goes, the counts are what the check found (0, 1, n: also lower), and a `done` counts; the mark is a key v0.5.0 keeps without reading', () => {
+    for (const found of [0, 1, 3]) {
+      const first = write({}, [['u1', provisional(1)]]);
+      expect(tasksOf(first).u1).toEqual({
+        at: 500,
+        moreSubagents: 1,
+        moreFiles: 1,
+        checking: true,
+      });
+      expect((first[REVIEW_KEY] as Json).tasks).toMatchObject({ u1: { checking: true } });
+      const done = found === 0 ? { done: true as const } : {};
+      const second = write(first, [['u1', settles(found, done)]]);
+      expect(tasksOf(second).u1, String(found)).toEqual({
+        at: 500,
+        ...(found > 0 ? { moreSubagents: found, moreFiles: found } : { done: true }),
+      });
+    }
+  });
+
+  it('a record of the same task that counts already (and is not done): no mark, and the one for what is not read is left out; the settling write then joins (never lower)', () => {
+    const before = write({}, [['u1', { at: 5, moreSubagents: 2, moreFiles: 4 }]]);
+    const first = write(before, [['u1', provisional(1)]]);
+    expect(tasksOf(first).u1).toEqual({ at: 500, moreSubagents: 2, moreFiles: 4 });
+    const second = write(first, [['u1', settles(0)]]);
+    expect(tasksOf(second).u1).toEqual({ at: 500, moreSubagents: 2, moreFiles: 4 });
+    // A done record without counts gets the mark: the task end reopens it.
+    const done = write({}, [['u1', { at: 5, done: true }]]);
+    expect(tasksOf(write(done, [['u1', provisional(1)]])).u1).toMatchObject({ checking: true });
+  });
+
+  it('another write between (another window’s task end, its own `at`; a fold of the record): the mark goes, and the settling write joins the counts (never lower)', () => {
+    const first = write({}, [['u1', provisional(1)]]);
+    const other = write(first, [
+      ['u1', { at: 600, mergeAgain: true, taskEnd: true, moreSubagents: 1, moreFiles: 1 }],
+    ]);
+    expect(tasksOf(other).u1?.checking).toBeUndefined();
+    expect(tasksOf(write(other, [['u1', settles(0)]])).u1).toMatchObject({
+      moreSubagents: 1,
+      moreFiles: 1,
+    });
+    // A fold turned sources into counts: no longer the provisional write's alone.
+    const tasks = new Map(
+      Object.entries(
+        tasksOf(
+          write({}, [['u1', { ...provisional(1), subagents: [{ session: 's1', from: 'm1' }] }]]),
+        ),
+      ),
+    );
+    expect(tasks.get('u1')?.checking).toBe(true);
+    foldTasks(tasks, undefined, 10);
+    expect(tasks.get('u1')).toMatchObject({ moreSubagents: 2, moreFiles: 2, folded: true });
+    expect(tasks.get('u1')?.checking).toBeUndefined();
+  });
+
+  it('in one burst: a provisional write not yet sent and the one that settles it are one task end with the latter’s counts; with another task end of the burst it stays provisional', async () => {
+    for (const second of ['settles', 'task end'] as const) {
+      const opencode = fakeOpenCode({});
+      const states = new ReviewStates(new MetadataWriter(() => opencode.client));
+      await Promise.all([
+        states.setTasks('ses_a', new Map([['u1', provisional(1)]])),
+        states.setTasks(
+          'ses_a',
+          new Map([
+            [
+              'u1',
+              second === 'settles'
+                ? settles(0)
+                : { at: 500, mergeAgain: true, taskEnd: true, moreSubagents: 0, moreFiles: 0 },
+            ],
+          ]),
+        ),
+      ]);
+      expect(opencode.writes, second).toHaveLength(1);
+      expect(tasksOf(opencode.metadata()).u1, second).toEqual(
+        second === 'settles'
+          ? { at: 500 }
+          : { at: 500, moreSubagents: 1, moreFiles: 1, checking: true },
+      );
+      states.dispose();
+    }
+  });
+
+  it('review 3 of #350, N1 and N3: `folded` stays next to carried counts alone; a write that adds only the mark is written; a burst keeps an earlier patch’s mark', async () => {
+    const carried = write({}, [
+      ['u1', { at: 1, carriedSubagents: 2, carriedFiles: 2, folded: true }],
+    ]);
+    expect(tasksOf(carried).u1?.folded).toBe(true);
+    const plain = write({}, [['u2', { at: 1, moreSubagents: 1, moreFiles: 1 }]]);
+    expect(
+      withStates(
+        plain,
+        new Map(),
+        1_000,
+        new Map([['u2', { at: 1, moreSubagents: 1, moreFiles: 1, folded: true }]]),
+      ),
+    ).toBeDefined();
+    const opencode = fakeOpenCode({});
+    const states = new ReviewStates(new MetadataWriter(() => opencode.client));
+    await Promise.all([
+      states.setTasks(
+        'ses_a',
+        new Map([['u3', { at: 1, moreSubagents: 1, moreFiles: 1, folded: true }]]),
+      ),
+      states.setTasks('ses_a', new Map([['u3', { at: 1, moreSubagents: 2, moreFiles: 2 }]])),
+    ]);
+    expect(tasksOf(opencode.metadata()).u3).toEqual({
+      at: 1,
+      moreSubagents: 2,
+      moreFiles: 2,
+      folded: true,
+    });
+    states.dispose();
+  });
+
+  it('review 3 of #350, N6: a `setTasks` while a write runs that then fails resolves with its own write; `set` and `setTasks` after `dispose` fail and write nothing', async () => {
+    const opencode = fakeOpenCode({});
+    let release = () => undefined as void;
+    const gate = new Promise<void>((resolve) => {
+      release = resolve;
+    });
+    let calls = 0;
+    const client = {
+      session: opencode.client.session,
+      updateSession: (sessionID: string, body: UpdateSessionBody) =>
+        calls++ === 0
+          ? gate.then(() =>
+              Promise.reject(new OpenCodeError(500, 'ServerError', 'down', undefined)),
+            )
+          : opencode.client.updateSession(sessionID, body),
+    };
+    const states = new ReviewStates(new MetadataWriter(() => client));
+    const first = states.setTasks('ses_a', new Map([['u1', { at: 1 }]]));
+    await new Promise((resolve) => setTimeout(resolve, 0));
+    const later = states.setTasks('ses_a', new Map([['u2', { at: 2 }]]));
+    release();
+    await expect(first).rejects.toThrow('down');
+    await later;
+    expect(tasksOf(opencode.metadata())).toEqual({ u2: { at: 2 } });
+    states.dispose();
+    await expect(states.setTasks('ses_a', new Map([['u3', { at: 3 }]]))).rejects.toBeInstanceOf(
+      Error,
+    );
+    await expect(
+      states.set('ses_a', 't1', 1, new Map([['a.ts', 'accepted']])),
+    ).rejects.toBeInstanceOf(Error);
+    expect(opencode.writes).toHaveLength(1);
+  });
+});
+
+describe('review 3 of #350, N6: `folded` through a cut', () => {
+  it('a cut (`baseTo`) keeps the mark with the counts; a write of another `to` (another task) drops it', () => {
+    const start =
+      withStates(
+        {},
+        new Map(),
+        1,
+        new Map([['u1', { at: 1, to: 'u3', moreSubagents: 3, moreFiles: 3, folded: true }]]),
+      ) ?? {};
+    const cut =
+      withStates(start, new Map(), 1, new Map([['u1', { at: 1, to: 'u2', baseTo: 'u3' }]])) ?? {};
+    expect(reviewOf(cut).tasks.u1).toEqual({
+      at: 1,
+      to: 'u2',
+      moreSubagents: 3,
+      moreFiles: 3,
+      folded: true,
+    });
+    const other = withStates(start, new Map(), 1, new Map([['u1', { at: 1, to: 'u4' }]])) ?? {};
+    expect(reviewOf(other).tasks.u1).toEqual({ at: 1, to: 'u4' });
+  });
+});

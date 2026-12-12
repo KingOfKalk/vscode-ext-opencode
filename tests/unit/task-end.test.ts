@@ -134,6 +134,27 @@ describe('TaskEndDetector (SPEC-SUB-04)', () => {
     expect(detector.startOf('R')).toBe(0);
   });
 
+  it('#348 (review 1 of #346, N4): when it saw a task begin, by the caller’s clock; null for a task busy at the first look, begun in a look after a resync, or an unknown root', () => {
+    expect(detector.seenStartOf('R')).toBeNull();
+    // Busy at the first look: begun before this detector looked.
+    detector.observe('R', busy(5), 100);
+    expect(detector.seenStartOf('R')).toBeNull();
+    detector.observe('R', quiet(5), 200);
+    expect(detector.poll(1_200)).toEqual(['R']);
+    // Quiet, then busy in a look: seen at that look's time, also after the task was reported.
+    detector.observe('R', busy(50), 2_000);
+    detector.observe('R', busy(60), 2_500);
+    expect(detector.seenStartOf('R')).toBe(2_000);
+    detector.observe('R', quiet(60), 3_000);
+    expect(detector.poll(4_000)).toEqual(['R']);
+    expect(detector.seenStartOf('R')).toBe(2_000);
+    // Begun in a look after a resync: what came before was not seen.
+    detector.observe('R', busy(70), 5_000, true);
+    expect(detector.seenStartOf('R')).toBeNull();
+    detector.forget('R');
+    expect(detector.seenStartOf('R')).toBeNull();
+  });
+
   it('does not take a newer start for a restart on a look after a resync, but a busy tree still is work', () => {
     detector.observe('R', quiet(1), 0);
     // The snapshot's record has a newer start: its time is the server's, not that of an event.

@@ -409,7 +409,8 @@ export function activate(context: vscode.ExtensionContext): void {
     logger: instance.logger,
     refused: unattended,
     // A task end makes its task result, and only a flag it set is news (#235).
-    taskEnded: (rootID, taskStart) => taskResults.ended(rootID, taskStart),
+    // #348: with when this window saw the task begin (both `Date.now()`), for the backstop.
+    taskEnded: (rootID, taskStart, seenStart) => taskResults.ended(rootID, taskStart, seenStart),
     reviewNews: (sessionID) => taskResults.reviewNews(sessionID),
   });
   const sessionDeps: SessionCommandDeps = {

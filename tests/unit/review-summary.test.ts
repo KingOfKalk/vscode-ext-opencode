@@ -27,6 +27,7 @@ import {
 } from '../../src/review/states';
 import {
   CHECK_TIMEOUT_MS,
+  historyDeps,
   type HistoryPage,
   MAX_CALL_DEPTH,
   MAX_CALL_PAGES,
@@ -93,19 +94,21 @@ class FakeStore implements SummaryStore {
   reviewTurns(id: string) {
     return this.turns.get(id) ?? [];
   }
-  /** The subagents of a session at any depth, deepest first (#303). */
+  /** The subagents of a session at any depth, deepest first (#303), with their depth (#348). */
   descendants(id: string) {
-    const found: { id: string }[] = [];
-    const walk = (parent: string) => {
+    const found: { id: string; depth?: number }[] = [];
+    const walk = (parent: string, depth: number) => {
       for (const record of this.records.values()) {
         if (record.parentID !== parent) continue;
-        walk(record.id);
-        found.push({ id: record.id });
+        walk(record.id, depth + 1);
+        found.push(this.depths ? { id: record.id, depth } : { id: record.id });
       }
     };
-    walk(id);
+    walk(id, 1);
     return found;
   }
+  /** Whether `descendants` names the depths (as `SessionStore` does; #348, N3). */
+  depths = true;
   /** The session, its parent and so on to its root (#303). */
   ancestry(id: string) {
     const chain = [id];
@@ -2814,7 +2817,11 @@ describe('the subagents of a task (SPEC-CHG-10, #303)', () => {
   });
 
   it('#343 (review 2 of #350, R2-N5): a record whose sources a size fold turned into counts (`folded`): the task result says its counts are a lower bound (`atLeast`), until Accept all clears them; without the mark, it does not', async () => {
-    for (const folded of [true, false]) {
+    for (const [folded, count] of [
+      [true, 1],
+      [false, 1],
+      [true, 5],
+    ] as const) {
       const first = setup();
       subagent(first.store, 'ses_c1', [indexed('msg_c1', 105, ['c.ts'])]);
       first.store.turns.set('ses_a', [indexed('msg_u1', 100, ['a.ts'])]);
@@ -2835,8 +2842,8 @@ describe('the subagents of a task (SPEC-CHG-10, #303)', () => {
               at: stored.at,
               ...(stored.to === undefined ? {} : { to: stored.to }),
               subagents: [],
-              moreSubagents: 1,
-              moreFiles: 1,
+              moreSubagents: count,
+              moreFiles: count,
               ...(folded ? { folded: true as const } : {}),
             },
           ],
@@ -2848,7 +2855,7 @@ describe('the subagents of a task (SPEC-CHG-10, #303)', () => {
       review.set('ses_a', 'msg_u1', [change('a.ts')]);
       summary.refreshAll();
       await settle();
-      expect(view(summary).moreChanges).toBe(1);
+      expect(view(summary).moreChanges).toBe(count);
       expect(view(summary).atLeast).toBe(folded ? true : undefined);
       await summary.acceptAll('ses_a', 'msg_u1');
       await settle();
@@ -6302,10 +6309,36 @@ describe("a reverted task keeps its subagents' changes reviewable (#322, SPEC-CH
         await settle();
         expect(tasks(store).msg_u1).toMatchObject({ dropped: true, moreSubagents: 1 });
         expect(tasks(store).msg_u2).toBeUndefined();
+        // Review 3 of #350, N5: the flag stays meanwhile (the new task's view keeps the carry).
+        expect(flagged(store)).toBe(true);
         expect(later(env, 'msg_u3', 300)).toBe(true);
         await settle();
         expect(tasks(store).msg_u1).toBeUndefined();
         expect(tasks(store).msg_u3).toMatchObject({ carriedSubagents: 1, carriedFiles: 1 });
+      });
+
+      it('review 3 of #350, N5: a failed take-over of a source deleted after the commit (listed, `cleared` in this window): the flag stays, and after a reload the committed task’s record counts it again', async () => {
+        const env = await task((one) => child(one, 'ses_d1', 'msg_d1', 106, ['d.ts']));
+        const { store } = env;
+        stage(store);
+        await settle();
+        await commitLoaded(env);
+        expect(tasks(store).msg_u1?.subagents).toEqual([{ session: 'ses_d1', from: 'msg_d1' }]);
+        remove(env, 'ses_d1');
+        await settle();
+        vi.spyOn(env.writer, 'update').mockImplementation(() =>
+          Promise.reject(new OpenCodeError(500, 'ServerError', 'down', undefined)),
+        );
+        next(env);
+        await settle();
+        expect(tasks(store).msg_u1?.subagents).toEqual([{ session: 'ses_d1', from: 'msg_d1' }]);
+        expect(tasks(store).msg_u2).toBeUndefined();
+        expect(flagged(store)).toBe(true);
+        const metadata = store.metadata('ses_a');
+        env.summary.dispose();
+        const reload = setup({ metadata });
+        await settle();
+        expect(flagged(reload.store)).toBe(true);
       });
 
       it('#343 (review 1 of #342): a take-over written but not read back yet: a second task end takes nothing over; once read back, the committed task’s record is gone', async () => {
@@ -8977,7 +9010,7 @@ describe('the leftovers of the task result reviews (#334, SPEC-CHG-10)', () => {
       }
     });
 
-    it(`M1 (review 1 of #346): a check that takes longer than ${String(CHECK_TIMEOUT_MS)} ms: the record waits until then, then is written with one file for what was not read; a late answer is dropped`, async () => {
+    it(`M1 (review 1 of #346): a check that takes longer than ${String(CHECK_TIMEOUT_MS)} ms: the record is written at once with one file for what is not read yet (#348), settled at the time limit with one file for what was not read; a late answer is dropped`, async () => {
       vi.useFakeTimers();
       try {
         let answer: ((page: HistoryPage) => void) | undefined;
@@ -8991,14 +9024,20 @@ describe('the leftovers of the task result reviews (#334, SPEC-CHG-10)', () => {
         rootTask(env, [], false);
         expect(summary.ended('ses_a', 100)).toBe(true);
         await settleLong();
-        expect(tasks(store).msg_u1).toBeUndefined();
+        // #348: provisional, with the mark.
+        expect(tasks(store).msg_u1).toMatchObject({
+          moreSubagents: 1,
+          moreFiles: 1,
+          checking: true,
+        });
         expect(flagged(store)).toBe(true);
         vi.advanceTimersByTime(CHECK_TIMEOUT_MS - 1);
         await settleLong();
-        expect(tasks(store).msg_u1).toBeUndefined();
+        expect(tasks(store).msg_u1?.checking).toBe(true);
         vi.advanceTimersByTime(1);
         await settleLong();
-        expect(tasks(store).msg_u1).toBeDefined();
+        expect(tasks(store).msg_u1).toMatchObject({ moreSubagents: 1, moreFiles: 1 });
+        expect(tasks(store).msg_u1?.checking).toBeUndefined();
         expect(view(summary).moreChanges).toBe(1);
         expect(view(summary).unresolved).toBe(2);
         answer?.({ messages: [user('msg_u1', 100), step('msg_v1', 100, [call('ses_d1')])] });
@@ -9008,6 +9047,475 @@ describe('the leftovers of the task result reviews (#334, SPEC-CHG-10)', () => {
       } finally {
         vi.useRealTimers();
       }
+    });
+
+    describe('#348: the backstop of #341, the rest (review 1 of #346; review 3 of #350)', () => {
+      /** A step of a session that changed `files` (its snapshot names them). */
+      const stepWith = (id: string, at: number, files: string[]): Message => ({
+        ...(step(id, at) as Extract<Message, { kind: 'assistant' }>),
+        files,
+        snapshot: true,
+      });
+
+      it('pre-existing: a live subagent that worked while this window was blind (no index turns of its steps) counts one file each: 0, 1 and 3; one whose steps this window saw does not', async () => {
+        for (const count of [0, 1, 3]) {
+          const children = ids(count, 'ses_c');
+          const bySession: Record<string, Message[]> = {
+            ses_s1: [user('msg_s1a', 101), stepWith('msg_s1b', 102, [])],
+          };
+          for (const id of children) {
+            bySession[id] = [user(`msg_${id}a`, 101), stepWith(`msg_${id}b`, 102, ['c.ts'])];
+          }
+          const { history } = histories(bySession);
+          const env = setup({ history });
+          const { store, summary } = env;
+          for (const id of children) store.add(id, { parentID: 'ses_a', agent: 'explore' });
+          // Seen: its turn and step are in the index; it changed nothing.
+          store.add('ses_s1', { parentID: 'ses_a', agent: 'explore' });
+          store.turns.set('ses_s1', [indexed('msg_s1a', 101, [], { steps: new Set(['msg_s1b']) })]);
+          rootTask(env, [...children, 'ses_s1']);
+          expect(summary.ended('ses_a', 100), String(count)).toBe(true);
+          await settleLong();
+          const label = String(count);
+          expect(childTasks(store), label).toBeUndefined();
+          expect(view(summary).moreChanges ?? 0, label).toBe(count);
+          expect(view(summary).unresolved, label).toBe(1 + count);
+          expect(flagged(store), label).toBe(true);
+          results?.dispose();
+        }
+      });
+
+      it('pre-existing, very large: 1,000 live subagents that worked unseen: at most 4 histories read at a time, 100 read, one file each, the rest one file', async () => {
+        const live = ids(1000, 'ses_c');
+        let running = 0;
+        let most = 0;
+        let reads = 0;
+        const history = async (sessionID: string): Promise<HistoryPage | undefined> => {
+          running++;
+          reads++;
+          most = Math.max(most, running);
+          await Promise.resolve();
+          await Promise.resolve();
+          running--;
+          return sessionID === 'ses_a'
+            ? { messages: [] }
+            : {
+                messages: [
+                  user(`msg_${sessionID}a`, 101),
+                  stepWith(`msg_${sessionID}b`, 102, ['c.ts']),
+                ],
+              };
+        };
+        const env = setup({ history });
+        const { store, summary } = env;
+        for (const id of live) store.add(id, { parentID: 'ses_a', agent: 'explore' });
+        rootTask(env, []);
+        summary.ended('ses_a', 100);
+        await settleLong();
+        await settleLong();
+        expect(most).toBeLessThanOrEqual(4);
+        expect(most).toBeGreaterThan(1);
+        expect(reads - 1).toBe(MAX_CALL_SESSIONS);
+        expect(view(summary).unresolved).toBe(1 + MAX_CALL_SESSIONS + 1);
+      });
+
+      it('M3: no earlier record: the calls before the turn that ran when the task started count one file together (0, 1, 3 and 1,000), not a "(deleted)" source each; the task’s own call is one', async () => {
+        for (const count of [0, 1, 3, 1000]) {
+          const earlier = ids(count, 'ses_e');
+          const { history } = histories({
+            ses_a: [
+              // IDs ascend: these come before msg_u1.
+              user('msg_a0', 50),
+              step(
+                'msg_b0',
+                50,
+                earlier.map((child) => call(child)),
+              ),
+              idle('msg_c0', 51),
+              user('msg_u1', 100),
+              step('msg_v1', 100, [call('ses_d1')]),
+              step('msg_w9', 101),
+            ],
+          });
+          const env = setup({ history });
+          const { store, summary } = env;
+          rootTask(env, [], false);
+          summary.ended('ses_a', 100);
+          await settleLong();
+          const label = String(count);
+          expect(childTasks(store), label).toEqual([{ session: 'ses_d1', from: 'msg_v1' }]);
+          expect(view(summary).moreChanges ?? 0, label).toBe(1 + (count > 0 ? 1 : 0));
+          expect(view(summary).unresolved, label).toBe(2 + (count > 0 ? 1 : 0));
+          results?.dispose();
+        }
+      });
+
+      it('M3: no earlier record: a live subagent called before the task’s turn that worked in it is read whole: its call in the task is a source, its earlier call one file', async () => {
+        const { history } = histories({
+          ses_a: [
+            user('msg_u0', 50),
+            step('msg_v0', 50, [call('ses_c1')]),
+            user('msg_u1', 2_000),
+            step('msg_w9', 2_001),
+          ],
+          ses_c1: [
+            user('msg_c1a', 50),
+            step('msg_c1b', 60, [call('ses_g0')]),
+            user('msg_c1c', 2_100),
+            step('msg_c1d', 2_100, [call('ses_g1')]),
+          ],
+        });
+        const env = setup({ history });
+        const { store, summary } = env;
+        store.add('ses_c1', {
+          parentID: 'ses_a',
+          agent: 'explore',
+          time: { created: 50, updated: 2_100 },
+        });
+        store.turns.set('ses_a', [
+          indexed('msg_u1', 2_000, ['a.ts'], { steps: new Set(['msg_w9']) }),
+        ]);
+        env.review.set('ses_a', 'msg_u1', [change('a.ts')]);
+        // The task started (the server's clock) at 2,000: the turn that ran then is msg_u1.
+        summary.ended('ses_a', 2_000);
+        await settleLong();
+        expect(childTasks(store)).toEqual([{ session: 'ses_g1', from: 'msg_c1d' }]);
+        expect(view(summary).moreChanges ?? 0).toBe(2);
+      });
+
+      it('N4: a skewed server clock hides no task: blind when this window did not see the task begin (server ahead), not blind when it did (server behind); the bound skips a record written right before the task end', async () => {
+        const cases = [
+          // [the task's start by the server, seen at (this window), blind]
+          [5_000_000, null, true],
+          [100, 1_000_500, false],
+          [100, 999_000, true],
+          [5_000_000, 1_000_500, false],
+        ] as const;
+        for (const [start, seenAt, blind] of cases) {
+          const { history, reads } = histories({
+            ses_a: [user('msg_u1', start), step('msg_v1', start, [call('ses_d1')])],
+          });
+          const env = setup({ history });
+          const { store, summary } = env;
+          store.turns.set('ses_a', [indexed('msg_u1', start, ['a.ts'])]);
+          env.review.set('ses_a', 'msg_u1', [change('a.ts')]);
+          env.tick(1_000);
+          summary.ended('ses_a', start, seenAt);
+          await settleLong();
+          const label = `${String(start)} ${String(seenAt)}`;
+          expect(reads.length > 0, label).toBe(blind);
+          expect(childTasks(store), label).toEqual(
+            blind ? [{ session: 'ses_d1', from: 'msg_v1' }] : undefined,
+          );
+          results?.dispose();
+        }
+        // Another window's record of this very task, written 500 ms before this window's task end
+        // (its `at` this machine's clock), with the server far ahead: no bound, the call is found.
+        const { history } = histories({
+          ses_a: [user('msg_u1', 5_000_000), step('msg_v1', 5_000_000, [call('ses_d1')])],
+        });
+        const env = setup({
+          history,
+          metadata: { [REVIEW_KEY]: { turns: {}, tasks: { msg_u1: { at: 1_000_500 } } } },
+        });
+        // A resync after its turn: blind by either rule, so the bound alone decides.
+        env.store.turns.set('ses_a', [indexed('msg_u1', 5_000_000, ['a.ts'], { gapAfter: true })]);
+        env.review.set('ses_a', 'msg_u1', [change('a.ts')]);
+        env.tick(1_000);
+        env.summary.ended('ses_a', 5_000_000);
+        await settleLong();
+        expect(childTasks(env.store)).toEqual([{ session: 'ses_d1', from: 'msg_v1' }]);
+      });
+
+      it('M1 and N1: the record is written at once with one file for what the check has not read (the mark `checking`), and settled once it is done: 0 found (the file goes; with nothing else, `done` and the flag off), 1 and 3 found', async () => {
+        for (const count of [0, 1, 3]) {
+          for (const files of [true, false]) {
+            let answer: ((page: HistoryPage) => void) | undefined;
+            const env = setup({
+              history: () =>
+                new Promise<HistoryPage>((resolve) => {
+                  answer = resolve;
+                }),
+            });
+            const { store, summary } = env;
+            store.turns.set('ses_a', [
+              indexed('msg_u1', 100, files ? ['a.ts'] : [], { steps: new Set(['msg_w9']) }),
+            ]);
+            if (files) env.review.set('ses_a', 'msg_u1', [change('a.ts')]);
+            const label = `${String(count)} ${String(files)}`;
+            // N1: waits while the check runs, also with nothing known yet.
+            expect(summary.ended('ses_a', 100), label).toBe(true);
+            await settleLong();
+            expect(tasks(store).msg_u1, label).toMatchObject({
+              moreSubagents: 1,
+              moreFiles: 1,
+              checking: true,
+            });
+            expect(flagged(store), label).toBe(true);
+            answer?.({
+              messages: [
+                user('msg_u1', 100),
+                step(
+                  'msg_v1',
+                  100,
+                  ids(count).map((child) => call(child)),
+                ),
+                step('msg_w9', 101),
+              ],
+            });
+            await settleLong();
+            const record = tasks(store).msg_u1;
+            expect(record?.checking, label).toBeUndefined();
+            expect(record?.moreSubagents, label).toBeUndefined();
+            expect(record?.subagents?.length ?? 0, label).toBe(count);
+            expect(record?.done === true, label).toBe(!files && count === 0);
+            expect(flagged(store), label).toBe(files || count > 0);
+            results?.dispose();
+          }
+        }
+      });
+
+      it('M1: a reload during the check keeps the record with its one file (an over-mark, as v0.5.0 reads it); another window’s write meanwhile, or a record that counted already, keeps its counts (never lower)', async () => {
+        // A reload: the window goes before the check ends.
+        const first = setup({ history: () => new Promise<HistoryPage>(() => undefined) });
+        rootTask(first, [], false);
+        first.summary.ended('ses_a', 100);
+        await settleLong();
+        const metadata = first.store.metadata('ses_a');
+        first.summary.dispose();
+        const second = setup({ metadata });
+        rootTask(second, [], false);
+        await settleLong();
+        expect(reviewOf(second.store.metadata('ses_a')).tasks.msg_u1).toMatchObject({
+          moreSubagents: 1,
+          moreFiles: 1,
+        });
+        expect(flagged(second.store)).toBe(true);
+        results?.dispose();
+        // Another window's task end of the same task during the check (its own `at`).
+        for (const kind of ['other window', 'counted before'] as const) {
+          let answer: ((page: HistoryPage) => void) | undefined;
+          const env = setup({
+            history: () =>
+              new Promise<HistoryPage>((resolve) => {
+                answer = resolve;
+              }),
+            ...(kind === 'counted before'
+              ? {
+                  metadata: {
+                    [REVIEW_KEY]: {
+                      turns: {},
+                      tasks: { msg_u1: { at: 5, moreSubagents: 2, moreFiles: 4 } },
+                    },
+                  },
+                }
+              : {}),
+          });
+          const { store, summary } = env;
+          rootTask(env, [], false);
+          summary.ended('ses_a', 100);
+          await settleLong();
+          if (kind === 'other window') {
+            expect(tasks(store).msg_u1?.checking).toBe(true);
+            store.setMetadata(
+              'ses_a',
+              withStates(
+                store.metadata('ses_a'),
+                new Map(),
+                1_000_000,
+                new Map([
+                  [
+                    'msg_u1',
+                    {
+                      at: 1_000_001,
+                      mergeAgain: true,
+                      taskEnd: true,
+                      moreSubagents: 1,
+                      moreFiles: 1,
+                    },
+                  ],
+                ]),
+              ) ?? {},
+            );
+          } else {
+            // No mark on a record that counted already, and no one more.
+            expect(tasks(store).msg_u1, kind).toMatchObject({ moreSubagents: 2, moreFiles: 4 });
+            expect(tasks(store).msg_u1?.checking, kind).toBeUndefined();
+          }
+          answer?.({ messages: [user('msg_u1', 100), step('msg_w9', 101)] });
+          await settleLong();
+          expect(tasks(store).msg_u1, kind).toMatchObject(
+            kind === 'other window'
+              ? { moreSubagents: 1, moreFiles: 1 }
+              : { moreSubagents: 2, moreFiles: 4 },
+          );
+          results?.dispose();
+        }
+      });
+
+      it('N3: the depth comes from the store’s walk, also without `ancestry`: one deeper than the cap counts one file', async () => {
+        const chain = Array.from(
+          { length: MAX_CALL_DEPTH + 1 },
+          (_, i) => `ses_l${String(i + 1).padStart(2, '0')}`,
+        );
+        const last = `ses_l${String(MAX_CALL_DEPTH).padStart(2, '0')}`;
+        const { history } = histories({
+          [last]: childMessages('l', ['ses_g1']),
+          [`ses_l${String(MAX_CALL_DEPTH + 1)}`]: childMessages('m', ['ses_g2']),
+        });
+        const env = setup({ history });
+        const { store, summary } = env;
+        (store as { ancestry?: unknown }).ancestry = undefined;
+        chain.forEach((id, i) =>
+          store.add(id, { parentID: i === 0 ? 'ses_a' : chain[i - 1], agent: 'explore' }),
+        );
+        rootTask(env, []);
+        summary.ended('ses_a', 100);
+        await settleLong();
+        expect(childTasks(store)).toEqual([{ session: 'ses_g1', from: 'msg_lb' }]);
+        // The deleted grandchild's file, and one for the one past the depth.
+        expect(view(summary).moreChanges ?? 0).toBe(2);
+      });
+
+      it('N7: a live subagent whose parent was deleted first (the store’s tree does not reach it) is read too: 0, 1 and 3 deleted subagents of it are sources', async () => {
+        for (const count of [0, 1, 3]) {
+          const grandchildren = ids(count, 'ses_g');
+          const { history } = histories({ ses_o1: childMessages('o1', grandchildren) });
+          const env = setup({ history });
+          const { store, summary } = env;
+          seen(store, 'ses_p1', []);
+          store.add('ses_o1', { parentID: 'ses_p1', agent: 'explore' });
+          store.emit(['ses_o1']);
+          gone(store, 'ses_p1');
+          rootTask(env, ['ses_p1']);
+          summary.ended('ses_a', 100);
+          await settleLong();
+          const label = String(count);
+          expect(
+            (childTasks(store) ?? []).filter(
+              (one) => (one as { session: string }).session !== 'ses_p1',
+            ),
+            label,
+          ).toEqual(grandchildren.map((session) => ({ session, from: 'msg_o1b' })));
+          results?.dispose();
+        }
+      });
+
+      it('N5: a look past the session list that rejects keeps the child a deleted source (one file)', async () => {
+        const env = setup({ sessionExists: () => Promise.reject(new Error('down')) });
+        const { store, summary } = env;
+        for (let i = 0; i < MAX_SESSIONS; i++) store.add(`ses_z${String(i)}`);
+        rootTask(env, ['ses_d1']);
+        summary.ended('ses_a', 100);
+        await settleLong();
+        expect(childTasks(store)).toEqual([{ session: 'ses_d1', from: 'msg_v1' }]);
+        expect(view(summary).unresolved).toBe(2);
+      });
+
+      it('N5: the record after a turn at the step cap, once it has its name, reads the calls by ID: no file for steps not read', async () => {
+        const env = setup();
+        const { store, review, summary } = env;
+        const stepIDs = Array.from(
+          { length: 1000 },
+          (_, i) => `msg_s${String(i).padStart(4, '0')}`,
+        );
+        store.turns.set('ses_a', [
+          indexed(UNKNOWN_TURN, 100, ['a.ts'], { steps: new Set(stepIDs) }),
+        ]);
+        store.history.set('ses_a', [user('msg_u1', 100)]);
+        review.set('ses_a', 'msg_u1', [change('a.ts')]);
+        expect(summary.ended('ses_a', 100)).toBe(true);
+        await settle();
+        expect(tasks(store).msg_u1).toBeUndefined();
+        store.turns.set('ses_a', [indexed('msg_u1', 100, ['a.ts'], { steps: new Set(stepIDs) })]);
+        store.emit(['ses_a']);
+        await settleLong();
+        expect(tasks(store).msg_u1).toBeDefined();
+        expect(tasks(store).msg_u1?.moreFiles).toBeUndefined();
+        expect(view(summary).unresolved).toBe(1);
+      });
+
+      it('N5: a later task end of the root while the check is held open keeps what the check needs (`blindGone`), and both records take it', async () => {
+        const answers: ((page: HistoryPage) => void)[] = [];
+        const env = setup({
+          history: () =>
+            new Promise<HistoryPage>((resolve) => {
+              answers.push(resolve);
+            }),
+        });
+        const { store, summary } = env;
+        store.add('ses_c1', { parentID: 'ses_a', agent: 'explore' });
+        resync(store);
+        gone(store, 'ses_c1');
+        rootTask(env, [], false);
+        summary.ended('ses_a', 100);
+        await settleLong();
+        store.turns.set('ses_a', [...store.reviewTurns('ses_a'), indexed('msg_u2', 200, ['b.ts'])]);
+        env.review.set('ses_a', 'msg_u2', [change('b.ts')]);
+        summary.ended('ses_a', 200);
+        await settleLong();
+        expect(answers).toHaveLength(2);
+        for (const answer of answers) {
+          answer({
+            messages: [user('msg_u1', 100), step('msg_w9', 101), user('msg_u2', 200)],
+          });
+        }
+        await settleLong();
+        // The subagent there at the resync and gone since: counted (each check counts it once) in
+        // both records, settled.
+        for (const from of ['msg_u1', 'msg_u2']) {
+          expect(tasks(store)[from]?.moreSubagents, from).toBe(1);
+          expect(tasks(store)[from]?.moreFiles, from).toBeGreaterThanOrEqual(1);
+          expect(tasks(store)[from]?.checking, from).toBeUndefined();
+        }
+      });
+
+      it('N5: `historyDeps`: a page oldest first with its older cursor; no client: undefined; a session: true, 404: false, another error: undefined', async () => {
+        const raw = (id: string, created: number) => ({
+          id,
+          type: 'user',
+          text: id,
+          time: { created },
+        });
+        const pages: Record<string, { messages: unknown[]; older?: string }> = {
+          latest: { messages: [raw('msg_3', 3), raw('msg_2', 2)], older: 'c1' },
+          c1: { messages: [raw('msg_1', 1), { type: 'user' }] },
+        };
+        const cursors: (string | undefined)[] = [];
+        let connected = true;
+        const deps = historyDeps(() =>
+          connected
+            ? ({
+                messagePage: (_id: string, options: { cursor?: string }) => {
+                  cursors.push(options.cursor);
+                  return Promise.resolve(pages[options.cursor ?? 'latest']);
+                },
+                session: (id: string) =>
+                  id === 'ses_ok'
+                    ? Promise.resolve({ id })
+                    : Promise.reject(
+                        id === 'ses_gone'
+                          ? new OpenCodeError(404, 'NotFound', 'not found', {})
+                          : new OpenCodeError(500, 'Internal', 'boom', {}),
+                      ),
+              } as unknown as Parameters<typeof historyDeps>[0] extends () => infer C ? C : never)
+            : undefined,
+        );
+        const latest = await deps.history('ses_a');
+        expect(latest?.messages.map((message) => message.id)).toEqual(['msg_2', 'msg_3']);
+        expect(latest?.older).toBe('c1');
+        const older = await deps.history('ses_a', 'c1');
+        // The one without an ID is left out; no older page.
+        expect(older?.messages.map((message) => message.id)).toEqual(['msg_1']);
+        expect(older && 'older' in older).toBe(false);
+        expect(cursors).toEqual([undefined, 'c1']);
+        expect(await deps.sessionExists('ses_ok')).toBe(true);
+        expect(await deps.sessionExists('ses_gone')).toBe(false);
+        expect(await deps.sessionExists('ses_err')).toBeUndefined();
+        connected = false;
+        expect(await deps.history('ses_a')).toBeUndefined();
+        expect(await deps.sessionExists('ses_ok')).toBeUndefined();
+      });
     });
   });
 

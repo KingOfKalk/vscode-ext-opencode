@@ -315,6 +315,12 @@ export type ViewConnectionState = ConnectionState | 'restricted';
  * `true`, `reverted` only with `turn`. Optional: an older webview sends none, and the host acts as
  * before; an older host drops neither (it passes on only the fields it knows). Saved state is
  * unchanged.
+ * 5 (v0.6.0, #343; review 3 of #350, N2): `ViewTaskResult.atLeast` and the strings `filesAtLeast`
+ * and `moreAtLeast` of `TaskResultStrings` (SPEC-CHG-10, FR-CHG-11): part of a task result's counts
+ * stands for subagents a size fold of the task record counted as one file each, so the counts are
+ * a lower bound, shown as "at least". Only `true`. Optional: an older webview shows the plain
+ * counts; an older host sends none, and a webview of 5 shows the plain counts too. Saved state is
+ * unchanged.
  */
 export const PROTOCOL = 5;
 

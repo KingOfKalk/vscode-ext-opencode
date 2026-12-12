@@ -68,9 +68,10 @@ export interface NotifierDeps {
   };
   /**
    * A task of a root ended (SPEC-CHG-10, #235: the task result), before the notifier decides
-   * "finished"; the one source of task ends.
+   * "finished"; the one source of task ends. `seenStart`: when this window saw the task begin
+   * (`Date.now()`), null if it did not (#348).
    */
-  taskEnded?: (rootID: string, taskStart: number) => boolean;
+  taskEnded?: (rootID: string, taskStart: number, seenStart: number | null) => boolean;
   /**
    * Whether a `review` flag that appeared is news: a task end in this window set it, not a reload,
    * another window or a mode switch (#235). Without it, every one is.
@@ -96,7 +97,12 @@ export class Notifier implements vscode.Disposable {
             granted: (requestID: string) => refused.granted?.(requestID) === true,
           }
         : {}),
-      ...(taskEnded ? { ended: (rootID: string, start: number) => taskEnded(rootID, start) } : {}),
+      ...(taskEnded
+        ? {
+            ended: (rootID: string, start: number, seen: number | null) =>
+              taskEnded(rootID, start, seen),
+          }
+        : {}),
       ...(reviewNews ? { reviewNews: (id: string) => reviewNews(id) } : {}),
     });
     this.snapshotSeen = deps.store.sessions().length > 0;
