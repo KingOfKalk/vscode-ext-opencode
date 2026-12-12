@@ -87,7 +87,10 @@ export function parseRules(raw: unknown): Rule[] | undefined {
   return rules;
 }
 
-/** How a wildcard is matched: `ignoreCase` for the case-insensitive reading (the server's case rule is not known, m2). */
+/**
+ * How a wildcard is matched: `ignoreCase` for the case-insensitive reading (the server's case rule
+ * is not known, m2).
+ */
 export interface MatchOptions {
   ignoreCase?: boolean;
 }

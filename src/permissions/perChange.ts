@@ -26,7 +26,8 @@
 //   `config.updated` (every such session again, at most once a second), and a resync. Only what
 //   differs is written; rules of another window at least as strict as ours are left (M6), and
 //   after repeated overwrites by another window this one stops and says so. A failed write is
-//   tried again with a growing delay up to every minute (M4, N5) and reported once ("Edits of … are not held"), with Retry.
+//   tried again with a growing delay up to every minute (M4, N5) and reported once ("Edits of …
+//   are not held"), with Retry.
 //
 // The agent's rules come from its `GET /api/agent` entry, which holds the config's rules once the
 // agent catalog has loaded (it loads on demand and then sends `agent.updated`; before that an entry
@@ -269,7 +270,8 @@ function typeOf(error: unknown): string {
 /**
  * Whether an agent list agrees with the config documents, so it was read after the catalog loaded:
  * every agent a document names (and does not disable) is listed with every rule the document gives
- * it, and every agent's rules hold every top-level rule of every document. A document whose rules cannot be read never agrees.
+ * it, and every agent's rules hold every top-level rule of every document. A document whose rules
+ * cannot be read never agrees.
  */
 export function catalogAgrees(agents: readonly Json[], config: readonly Json[]): boolean {
   const listed = new Map<string, Set<string>>();
