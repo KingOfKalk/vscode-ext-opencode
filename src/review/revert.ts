@@ -40,6 +40,7 @@ import {
 import { isUnnamed } from '../store/state';
 import type { FileNow, RevertFiles } from './files';
 import { limitsForTextSize } from './patch';
+import { outcomeUnknown, type RevertGate } from './revertGate';
 import { fileSides, type Side, type TurnFile } from './sides';
 
 // Moved to sides.ts and files.ts (#232); kept here for the callers of the revert.
@@ -81,6 +82,11 @@ export interface RevertStore {
    * right after sees the new boundary before `session.revert.staged` arrives.
    */
   applyStagedRevert?(sessionID: string, staged: Json | undefined): void;
+  /**
+   * The `204` of `DELETE …/revert`: no revert at once, so a send right after Undo revert does not
+   * make a revert final that is gone already (`session.revert.cleared` sets the same).
+   */
+  applyClearedRevert?(sessionID: string): void;
 }
 
 /** What the planner needs of the client of the running instance (`ApiClient` has it). */
@@ -102,6 +108,12 @@ export interface RevertDeps {
    * Unset: the default of the setting.
    */
   maxTextSizeKB?: () => number | undefined;
+  /**
+   * Marks each call to OpenCode (stage, clear, commit) while it runs, so that a send waits for it,
+   * and refuses a call while a send is on its way (SPEC-CHG-07, #354). The chat actions get the
+   * same gate.
+   */
+  gate?: RevertGate;
 }
 
 /** A user message a revert can go to (the Quick Pick, `/undo`). */
@@ -138,6 +150,17 @@ export type RevertOutcome =
   /** `busy`: the session or a subagent works, or OpenCode said 409 (FR-CHG-20). */
   | { ok: false; reason: 'busy' }
   | { ok: false; reason: 'disconnected' }
+  /** `sending`: a message to the session is on its way (#354); OpenCode was not called. */
+  | { ok: false; reason: 'sending' }
+  /** `pending`: another revert call of the session is on its way (#354); not called either. */
+  | { ok: false; reason: 'pending' }
+  /** `held`: an earlier revert call's outcome is not known yet (#354); not called either. */
+  | { ok: false; reason: 'held' }
+  /**
+   * `unknown`: OpenCode did not answer this call in time, or the network failed (#354): it may
+   * still finish, and the gate holds the session until that is clear.
+   */
+  | { ok: false; reason: 'unknown' }
   /** OpenCode refused it; its message (FR-CHG-19: "Revert not possible: <reason>"). */
   | { ok: false; reason: 'rejected'; message: string };
 
@@ -248,6 +271,20 @@ export class RevertPlanner {
     return this.deps.store.treeBusy(sessionID);
   }
 
+  /**
+   * What the gate refuses now (SPEC-CHG-07, #354): a message to the session on its way
+   * (`sending`: OpenCode may not have taken it yet, and its busy check would let a stage through),
+   * a revert call still on its way (`pending`), or one of unknown outcome (`held`). Undefined
+   * without a gate.
+   */
+  gated(sessionID: string): 'sending' | 'pending' | 'held' | undefined {
+    const { gate } = this.deps;
+    if (gate?.sending(sessionID)) return 'sending';
+    if (gate?.calling(sessionID)) return 'pending';
+    if (gate?.held(sessionID)) return 'held';
+    return undefined;
+  }
+
   /** Whether the instance is connected: without it nothing is checked or reverted. */
   connected(): boolean {
     return this.deps.client() !== undefined;
@@ -331,9 +368,15 @@ export class RevertPlanner {
     });
   }
 
-  /** `DELETE …/revert`: Undo revert. */
+  /**
+   * `DELETE …/revert`: Undo revert. Its `204` clears the store's revert at once, as the answer of
+   * a stage sets it: a send that waited for it then has no revert to make final.
+   */
   async clear(sessionID: string): Promise<RevertOutcome> {
-    return this.call(sessionID, 'clear', (client) => client.revertClear(sessionID));
+    return this.call(sessionID, 'clear', async (client) => {
+      await client.revertClear(sessionID);
+      this.deps.store.applyClearedRevert?.(sessionID);
+    });
   }
 
   /** `revert/commit`: the revert becomes final. */
@@ -343,21 +386,35 @@ export class RevertPlanner {
 
   // Internals
 
+  /**
+   * A call to OpenCode. The checks and the gate's mark happen in one synchronous step, so a send
+   * that starts meanwhile either waits for this call or has refused it (#354). The store gets the
+   * answer inside the marked call: a send that waited for it sees it.
+   */
   private async call(
     sessionID: string,
     what: string,
     run: (client: RevertClient) => Promise<void>,
   ): Promise<RevertOutcome> {
     if (this.blocked(sessionID)) return { ok: false, reason: 'busy' };
+    const gated = this.gated(sessionID);
+    if (gated) {
+      this.deps.log.debug(`Revert ${what} of session ${sessionID} refused: ${gated}`);
+      return { ok: false, reason: gated };
+    }
     const client = this.deps.client();
     if (!client) return { ok: false, reason: 'disconnected' };
     try {
-      await run(client);
+      const { gate } = this.deps;
+      await (gate ? gate.track(sessionID, () => run(client)) : run(client));
       this.deps.log.debug(`Revert ${what} of session ${sessionID}`);
       return { ok: true };
     } catch (error) {
       const type = error instanceof OpenCodeError ? error.type : 'Error';
       this.deps.log.warn(`Revert ${what} of session ${sessionID} failed: ${type}`);
+      // No answer in time, or the network failed: it may still finish, and the gate holds the
+      // session (#354); "not possible" would be wrong.
+      if (this.deps.gate && outcomeUnknown(error)) return { ok: false, reason: 'unknown' };
       return failed(error);
     }
   }

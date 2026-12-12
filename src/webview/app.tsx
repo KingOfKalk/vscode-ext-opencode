@@ -208,6 +208,16 @@ const REVERT_ACTIONS: ReadonlySet<WebviewAction> = new Set([
   WEBVIEW_ACTIONS.undoRevert,
 ]);
 
+/**
+ * A message, a Retry or a Continue waits for its result (SPEC-CHG-07, issue 354): the revert
+ * buttons are inert meanwhile, as the host refuses a revert until OpenCode has answered the
+ * message. `now` reads the signals without subscribing (in a click).
+ */
+function messageOnItsWay(state: ChatState, now = false): boolean {
+  const read = (one: { value: boolean; peek(): boolean }) => (now ? one.peek() : one.value);
+  return read(state.sending) || read(state.retrying) || read(state.continuing);
+}
+
 /** Statuses during which an answer is under way (SPEC-API-06). */
 const ANSWERING: readonly DisplayStatus[] = [
   'working',
@@ -716,7 +726,7 @@ function RevertNotice({ state, api }: Props) {
   if (!revert || session?.presence !== 'known' || !session.revert) return null;
   const busy = session.busy === true || (session.subagents ?? 0) > 0;
   const stuck = busy || state.connection.value?.state !== 'connected';
-  const inert = stuck || state.reverting.value;
+  const inert = stuck || state.reverting.value || messageOnItsWay(state);
   const held = session.held === true && (session.queue?.length ?? 0) > 0;
   return (
     <div {...elementProps('chat.revert-notice')} class="oc-hint" role="status">
@@ -731,7 +741,7 @@ function RevertNotice({ state, api }: Props) {
         aria-disabled={inert ? 'true' : undefined}
         onClick={() => {
           // The current wait, not the one of the last render: its result may have come since.
-          if (stuck || state.reverting.peek()) return;
+          if (stuck || state.reverting.peek() || messageOnItsWay(state, true)) return;
           state.reverting.value = true;
           postCommand(api, session.id, WEBVIEW_ACTIONS.undoRevert);
         }}
@@ -890,7 +900,8 @@ export function App(props: Props) {
   // SPEC-CHG-07: the revert buttons, and the boundary from which on the messages are dimmed.
   const revertStrings = strings?.revert;
   const boundary = session?.revert?.messageID;
-  const reverting = state.reverting.value;
+  // Inert while a revert, or a message, waits for its result (issue 354).
+  const reverting = state.reverting.value || messageOnItsWay(state);
   // Not connected: nothing reverts, the buttons are inert as while the agent works.
   const offline = state.connection.value?.state !== 'connected';
   const diffs = state.diffs.value;
@@ -929,7 +940,7 @@ export function App(props: Props) {
               }
               // One revert at a time: the buttons wait for the result (SPEC-CHG-07).
               if (REVERT_ACTIONS.has(action)) {
-                if (state.reverting.peek()) return;
+                if (state.reverting.peek() || messageOnItsWay(state, true)) return;
                 state.reverting.value = true;
               }
               postCommand(api, sessionID, action, args);

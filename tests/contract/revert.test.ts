@@ -2,9 +2,10 @@
 // decisions 3, 11 and 12 of #16) through the extension's planner against the released OpenCode
 // binaries and the mock LLM: the targets, the pre-checks on real turn diffs (also while a revert
 // is staged), stage, clear and commit, a revert another client made, the commit before a send
-// (also right after the stage's answer, #347) and before a compaction, a change between two turns,
-// a file changed and changed back in a turn, a file the user saved while a shell call ran (C1b of
-// #247), and CRLF files under `text=auto` (C2).
+// (also right after the stage's answer, #347; a send during the stage waits for it, a revert during
+// a send is refused, #354) and before a compaction, a change between two turns, a file changed
+// and changed back in a turn, a file the user saved while a shell call ran (C1b of #247), and CRLF
+// files under `text=auto` (C2).
 // OpenCode's snapshots need Git: the tests start OpenCode in a fresh repository.
 import { execFileSync } from 'node:child_process';
 import { existsSync, readFileSync, writeFileSync } from 'node:fs';
@@ -14,6 +15,7 @@ import { type FileNow, isClean, RevertPlanner, type RevertFiles } from '../../sr
 import { SaveRecorder } from '../../src/review/saves';
 import { cleanUp, type Sandbox } from './harness';
 import { afterTool, both, fromUser, notAfterTool, type ToolCall } from './mock-llm';
+import { STAGE_RESTORE, slowGit, type SlowGit } from './slow-git';
 import { closeStacks, connect, idle, newSession, type Setup, until } from './stack';
 import { TARGETS } from './versions';
 
@@ -94,8 +96,40 @@ function plannerOf(setup: Setup): RevertPlanner {
     store: setup.store,
     client: () => (setup.connection.state === 'connected' ? setup.connection.client : undefined),
     files: filesOf(setup),
+    gate: setup.revertGate,
     log: { debug: () => {}, warn: (message) => setup.lines.push(`warn ${message}`) },
   });
+}
+
+/**
+ * A stack whose OpenCode runs a `git` that holds the calls the test names (`slow-git.ts`); `options`
+ * as `connect`'s.
+ */
+async function slowSetup(
+  binary: string,
+  version: string,
+  options: { revertWaitMs?: number } = {},
+): Promise<{ setup: Setup; slow: SlowGit }> {
+  let slow: SlowGit | undefined;
+  const setup = await connect(binary, version, {
+    beforeStart: repo,
+    env: (sandbox) => (slow = slowGit(sandbox)).env,
+    ...options,
+  });
+  if (!slow) throw new Error('no slow git');
+  return { setup, slow };
+}
+
+/** What the model's request for the prompt `marker` held, without the system prompt. */
+function modelSaw(setup: Setup, marker: string): { users: string[]; lines: string[] } {
+  const request = setup.mock.turns().find(fromUser(marker));
+  const history = (request?.body.messages ?? []).filter((message) => message.role !== 'system');
+  const users = history
+    .filter((message) => message.role === 'user')
+    .map((message) =>
+      typeof message.content === 'string' ? message.content : JSON.stringify(message.content),
+    );
+  return { users, lines: history.map((message) => JSON.stringify(message)) };
 }
 
 const read = (setup: Setup, path: string): string | null => {
@@ -251,16 +285,9 @@ describe.each(TARGETS)('OpenCode $version: revert and undo revert', ({ binary, v
     );
     await until('committed', () => store.session(id)?.revert === undefined);
     await until('the reverted turn is gone', () => !planner.isTarget(id, t2));
-    const request = setup.mock.turns().find(fromUser('T3 right after'));
-    const history = (request?.body.messages ?? []).filter((message) => message.role !== 'system');
-    const users = history
-      .filter((message) => message.role === 'user')
-      .map((message) =>
-        typeof message.content === 'string' ? message.content : JSON.stringify(message.content),
-      );
+    const { users, lines } = modelSaw(setup, 'T3 right after');
     expect(users).toEqual(['T1 a file', 'T3 right after']);
     // Nothing of the reverted turn either: its prompt, its write call or the tool result.
-    const lines = history.map((message) => JSON.stringify(message));
     expect(
       lines.some((line) => /T2 another|two\.txt/.test(line)),
       lines.join('\n'),
@@ -268,6 +295,156 @@ describe.each(TARGETS)('OpenCode $version: revert and undo revert', ({ binary, v
     expect(planner.isTarget(id, t1)).toBe(true);
     expect(planner.isTarget(id, t2)).toBe(false);
     expect(read(setup, 'two.txt')).toBeNull();
+  });
+
+  // #354: OpenCode takes a prompt while a stage still restores the files with Git and starts its
+  // turn on the history before the revert (probe P7 "while the stage request still runs"). The
+  // extension holds the send until the stage has answered. A `git` that holds the stage's own Git
+  // call (`STAGE_RESTORE`) keeps the stage running until the test releases it, so the send meets a
+  // stage that is still running, whatever the speed of the machine.
+  it('a message sent while /undo is still running waits for it, then commits the revert and goes (SPEC-CHG-07, #354)', async () => {
+    const { setup, slow } = await slowSetup(binary, version);
+    const { store } = setup;
+    const planner = plannerOf(setup);
+    const id = await newSession(setup);
+    store.registerOpenSessions(() => [id]);
+    toolTurn(setup, 'T1', [{ name: 'write', args: { path: 'one.txt', content: 'one\n' } }]);
+    const t1 = await send(setup, id, 'T1 a file');
+    toolTurn(setup, 'T2', [{ name: 'write', args: { path: 'two.txt', content: 'two\n' } }]);
+    const t2 = await send(setup, id, 'T2 another');
+
+    const order: string[] = [];
+    slow.hold(STAGE_RESTORE);
+    try {
+      const staging = planner.stage(id, t2).then((outcome) => {
+        order.push('stage answered');
+        return outcome;
+      });
+      await until('the stage runs Git', () => slow.held().length > 0);
+      expect(setup.revertGate.busy(id)).toBe(true);
+      const sending = setup.actions.send(id, 'T3 during the stage').then((outcome) => {
+        order.push('send answered');
+        return outcome;
+      });
+      // The stage is held in Git: the send has the slot and waits, a second one is refused, and so
+      // is a second revert call.
+      expect(await setup.actions.send(id, 'T4 too')).toEqual({
+        ok: false,
+        error: 'A message to this session is already on its way.',
+      });
+      expect(await planner.stage(id, t1)).toEqual({ ok: false, reason: 'pending' });
+      expect(order).toEqual([]);
+      slow.release();
+
+      expect(await staging).toEqual({ ok: true });
+      // The send found the revert in the store and made it final first: queued, after the commit.
+      expect(await sending).toEqual({ ok: true, queued: true });
+      expect(order).toEqual(['stage answered', 'send answered']);
+      await until('the model got the message', () =>
+        setup.mock.turns().some(fromUser('T3 during the stage')),
+      );
+      await until('committed', () => store.session(id)?.revert === undefined);
+      await until('the reverted turn is gone', () => !planner.isTarget(id, t2));
+      const { users, lines } = modelSaw(setup, 'T3 during the stage');
+      expect(users).toEqual(['T1 a file', 'T3 during the stage']);
+      expect(
+        lines.some((line) => /T2 another|two\.txt/.test(line)),
+        lines.join('\n'),
+      ).toBe(false);
+      expect(planner.isTarget(id, t1)).toBe(true);
+      expect(setup.mock.turns().some(fromUser('T4 too'))).toBe(false);
+      expect(read(setup, 'two.txt')).toBeNull();
+      expect(slow.held()).toHaveLength(1);
+    } finally {
+      slow.release();
+    }
+  });
+
+  it('a message that waited longer than the limit is not sent and says why; the next one goes (SPEC-CHG-07, #354)', async () => {
+    const { setup, slow } = await slowSetup(binary, version, { revertWaitMs: 300 });
+    const { store } = setup;
+    const planner = plannerOf(setup);
+    const id = await newSession(setup);
+    store.registerOpenSessions(() => [id]);
+    toolTurn(setup, 'T1', [{ name: 'write', args: { path: 'one.txt', content: 'one\n' } }]);
+    await send(setup, id, 'T1 a file');
+    toolTurn(setup, 'T2', [{ name: 'write', args: { path: 'two.txt', content: 'two\n' } }]);
+    const t2 = await send(setup, id, 'T2 another');
+
+    slow.hold(STAGE_RESTORE);
+    try {
+      const staging = planner.stage(id, t2);
+      await until('the stage runs Git', () => slow.held().length > 0);
+      expect(await setup.actions.send(id, 'T3 too late')).toEqual({
+        ok: false,
+        error: 'A revert of this session is still running. Try again once it has finished.',
+      });
+      expect(setup.mock.turns().some(fromUser('T3 too late'))).toBe(false);
+      expect(
+        setup.lines.some((line) => line.includes(`A revert of session ${id} still runs`)),
+      ).toBe(true);
+      slow.release();
+      expect(await staging).toEqual({ ok: true });
+      expect(setup.revertGate.busy(id)).toBe(false);
+      expect(await setup.actions.send(id, 'T3 later')).toEqual({ ok: true, queued: true });
+      await until('the model got the message', () => setup.mock.turns().some(fromUser('T3 later')));
+      expect(modelSaw(setup, 'T3 later').users).toEqual(['T1 a file', 'T3 later']);
+    } finally {
+      slow.release();
+    }
+  });
+
+  // #354, the other order: a send whose context items are still checked has not reached OpenCode,
+  // whose busy check would let a stage through. The planner refuses the stage until the send has
+  // been answered; the check of the chips is held by the test, so the window is a state.
+  it('a revert while a message is still on its way is refused and changes nothing; the message goes on the whole history (SPEC-CHG-07, #354)', async () => {
+    let checked: (() => void) | undefined;
+    const asked: string[] = [];
+    const setup = await connect(binary, version, {
+      beforeStart: repo,
+      context: (text) => {
+        asked.push(text);
+        return new Promise((resolve) => {
+          checked = () => {
+            resolve({ ok: true, text, files: [], agents: [] });
+          };
+        });
+      },
+    });
+    const { store } = setup;
+    const planner = plannerOf(setup);
+    const id = await newSession(setup);
+    store.registerOpenSessions(() => [id]);
+    toolTurn(setup, 'T1', [{ name: 'write', args: { path: 'one.txt', content: 'one\n' } }]);
+    await send(setup, id, 'T1 a file');
+    toolTurn(setup, 'T2', [{ name: 'write', args: { path: 'two.txt', content: 'two\n' } }]);
+    const t2 = await send(setup, id, 'T2 another');
+
+    const sending = setup.actions.send(id, 'T3 with a chip', [
+      { kind: 'file', uri: `file://${join(setup.sandbox.work, 'one.txt')}`, label: 'one.txt' },
+    ]);
+    await until('the chips are checked', () => checked !== undefined);
+    expect(setup.revertGate.sending(id)).toBe(true);
+    expect(await planner.stage(id, t2)).toEqual({ ok: false, reason: 'sending' });
+    expect(await planner.clear(id)).toEqual({ ok: false, reason: 'sending' });
+    expect(store.session(id)?.revert).toBeUndefined();
+    expect(read(setup, 'two.txt')).toBe('two\n');
+    checked?.();
+    expect(await sending).toEqual({ ok: true });
+    // The mark stays until the store shows the turn; then it ends.
+    await until('the send mark ended', () => !setup.revertGate.sending(id));
+    await until('the model got the message', () =>
+      setup.mock.turns().some(fromUser('T3 with a chip')),
+    );
+    expect(modelSaw(setup, 'T3 with a chip').users).toEqual([
+      'T1 a file',
+      'T2 another',
+      'T3 with a chip',
+    ]);
+    const session = await setup.connection.client?.session(id);
+    expect((session as { revert?: unknown } | undefined)?.revert).toBeUndefined();
+    expect(read(setup, 'two.txt')).toBe('two\n');
+    expect(asked).toEqual(['T3 with a chip']);
   });
 
   it('names a change between two turns, and a file changed and changed back in a turn (FR-CHG-19, P1, P2)', async () => {
