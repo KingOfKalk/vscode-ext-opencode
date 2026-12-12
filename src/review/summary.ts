@@ -3361,6 +3361,8 @@ export class TaskResults implements TaskLookup {
       }
       for (const source of gone) source.cleared = true;
       const mine = this.liveOf(rootID, task);
+      // #343: this window's count before the take-over, which a write of its own may hold yet.
+      const counted = mine?.counted;
       if (mine) {
         if (held.sessions > 0) {
           mine.held = held;
@@ -3382,7 +3384,7 @@ export class TaskResults implements TaskLookup {
       const foreign = stored?.rest !== undefined || stored?.otherSubagents !== undefined;
       if (left.length === 0 && held.sessions === 0 && !foreign) {
         this.live.get(rootID)?.delete(task.from);
-        patches.set(task.from, gonePatch(task, stored));
+        patches.set(task.from, gonePatch(task, stored, counted));
         continue;
       }
       // Without `mergeAgain`: the list is replaced by the sources left, the counts by what this
@@ -3397,7 +3399,7 @@ export class TaskResults implements TaskLookup {
         carriedSubagents: 0,
         carriedFiles: 0,
         // #343 (review 2 of #344): a count another window wrote since stays (over-mark).
-        baseCounts: countsRead(task, stored, mine?.counted),
+        baseCounts: countsRead(task, stored, counted),
       };
       if (task.to !== undefined) patch.to = task.to;
       patches.set(task.from, patch);
@@ -4699,7 +4701,12 @@ export class TaskResults implements TaskLookup {
         const kept = this.dropTask(sessionID, task, reads, out);
         patches.set(
           task.from,
-          kept?.patch ?? gonePatch(task, this.reviewOf(sessionID).tasks[task.from]),
+          kept?.patch ??
+            gonePatch(
+              task,
+              this.reviewOf(sessionID).tasks[task.from],
+              this.liveOf(sessionID, task)?.counted,
+            ),
         );
         if (kept) {
           this.keepLive(sessionID, kept.task);
@@ -5206,7 +5213,11 @@ function joinViewStates(
  * list (`base`) and its counts (`baseCounts`), so the record stays, `dropped`, with a source or a
  * count another window wrote in it since (`orGone`; review 1 of #344, N2; over-mark).
  */
-const gonePatch = (task: TaskRecord, stored: StoredTask | undefined): Exclude<TaskPatch, null> => {
+const gonePatch = (
+  task: TaskRecord,
+  stored: StoredTask | undefined,
+  counted?: { sessions: number; files: number },
+): Exclude<TaskPatch, null> => {
   const patch: Exclude<TaskPatch, null> = {
     at: task.at,
     dropped: true,
@@ -5220,7 +5231,7 @@ const gonePatch = (task: TaskRecord, stored: StoredTask | undefined): Exclude<Ta
     orGone: true,
   };
   if (task.to !== undefined) patch.to = task.to;
-  patch.baseCounts = countsRead(task, stored);
+  patch.baseCounts = countsRead(task, stored, counted);
   return patch;
 };
 
