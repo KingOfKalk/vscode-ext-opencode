@@ -246,6 +246,11 @@ export interface BrokerDeps {
    * its agent's rules has not passed yet (`PerChangeRules.allowable`, M3). A reject always goes.
    */
   allowable?(request: PermissionRequest): boolean;
+  /**
+   * Whether that check keeps failing or cannot pass as things are (`PerChangeRules.checkFailing`,
+   * N8): the refusal then says only Reject goes, not "in a moment".
+   */
+  checkFailing?(request: PermissionRequest): boolean;
 }
 
 export interface ReplyOptions {
@@ -389,6 +394,24 @@ export class PermissionBroker {
    */
   async approveByGrant(requestID: string): Promise<AutoOutcome> {
     return this.approveAutomatically(requestID, 'session-grant');
+  }
+
+  /**
+   * Why these requests cannot be allowed yet, if one of them is a held edit whose check against its
+   * agent's rules has not passed (M3); undefined if they can. Only a reject goes meanwhile.
+   */
+  private unchecked(requests: readonly PermissionRequest[]): string | undefined {
+    const { deps } = this;
+    const blocked = requests.filter((request) => deps.allowable?.(request) === false);
+    if (blocked.length === 0) return undefined;
+    if (blocked.some((request) => deps.checkFailing?.(request) === true)) {
+      return deps.t(
+        'This edit could not be checked against the agent’s rules: only Reject is possible.',
+      );
+    }
+    return deps.t(
+      'This edit is still being checked against the agent’s rules. Answer again in a moment.',
+    );
   }
 
   /**
@@ -543,13 +566,9 @@ export class PermissionBroker {
     // A second click while the first is on its way, or before its event came.
     if (this.replying(request.id)) return { ok: true };
     // A held edit whose check against its agent's rules has not passed: only a reject (M3).
-    if (decision !== 'reject' && this.deps.allowable?.(request) === false) {
-      return {
-        ok: false,
-        error: t(
-          'This edit is still being checked against the agent’s rules. Answer again in a moment.',
-        ),
-      };
+    if (decision !== 'reject') {
+      const unchecked = this.unchecked([request]);
+      if (unchecked !== undefined) return { ok: false, error: unchecked };
     }
     if (decision === 'always' && !(wholeCard ? this.cardCanSave(request) : this.canSave(request))) {
       return { ok: false, error: t('This request cannot be saved for the project.') };
@@ -679,14 +698,8 @@ export class PermissionBroker {
       return { ok: false, error: t('This request cannot be saved for the project.') };
     }
     // A held edit whose check against its agent's rules has not passed: only a reject (M3).
-    if (pending.some((request) => this.deps.allowable?.(request) === false)) {
-      return {
-        ok: false,
-        error: t(
-          'This edit is still being checked against the agent’s rules. Answer again in a moment.',
-        ),
-      };
-    }
+    const unchecked = this.unchecked(pending);
+    if (unchecked !== undefined) return { ok: false, error: unchecked };
     // All on one card, as the user saw them: a card of more than `MAX_STEP` splits anew as its first
     // requests settle, and then the card the answer names changed (issue 135).
     const card = this.cardOf(first);

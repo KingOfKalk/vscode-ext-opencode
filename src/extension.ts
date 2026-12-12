@@ -240,6 +240,7 @@ export function activate(context: vscode.ExtensionContext): void {
     grants,
     held,
     allowable: (request) => perChange.rules?.allowable(request) !== false,
+    checkFailing: (request) => perChange.rules?.checkFailing(request) === true,
   });
   // Answers and dismisses forms and questions from the chat editors (SPEC-PERM-05); never logs an
   // answer or a reason.

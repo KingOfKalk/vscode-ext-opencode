@@ -66,6 +66,11 @@ export interface ReviewModesDeps {
     enter(sessionID: string): Promise<void>;
     leave(sessionID: string): Promise<void>;
   };
+  /**
+   * The first delay before a new child's rules are tried again (default 1 s, doubled up to 60 s):
+   * its mode follows only once they are there, and it is held meanwhile (N5).
+   */
+  retryMs?: number;
 }
 
 export class ReviewModes {
@@ -355,17 +360,29 @@ export class ReviewModes {
     this.wanted.set(childID, { mode: parent, switchNo });
     this.deps.log.debug(`Subagent session ${childID} gets the review mode ${parent}`);
     const { rules } = this.deps;
-    // "Per change": the child's rules (its own agent's) before its mode (M1). If they cannot be
-    // written the mode still follows the parent, so its requests are held, and the rules report
-    // the failure and try again (perChange.ts).
-    const rulesFirst =
-      parent === 'perChange' && rules
-        ? rules.enter(childID).catch(() => {
-            this.deps.log.debug(`The review rules of subagent session ${childID} wait`);
-          })
-        : Promise.resolve();
-    rulesFirst
-      .then(() => this.write(childID, parent))
+    // "Per change": the child's rules (its own agent's) before its mode (M1), never the mode without
+    // them (N5). Until they are there the switch's wish holds its requests (over-hold), and they
+    // are tried again with a growing delay for as long as it is this switch's and the child is.
+    const current = () =>
+      !this.disposed &&
+      this.wanted.get(childID)?.switchNo === switchNo &&
+      store.session(childID) !== undefined;
+    const enterRules = async (): Promise<boolean> => {
+      if (parent !== 'perChange' || !rules) return true;
+      for (let attempt = 0; current(); attempt++) {
+        try {
+          await rules.enter(childID);
+          return true;
+        } catch {
+          this.deps.log.debug(`The review rules of subagent session ${childID} wait`);
+          const delay = Math.min((this.deps.retryMs ?? 1000) * 2 ** attempt, 60_000);
+          await new Promise((resolve) => setTimeout(resolve, delay));
+        }
+      }
+      return false;
+    };
+    enterRules()
+      .then((entered) => (entered && current() ? this.write(childID, parent) : undefined))
       .catch(() => undefined)
       .finally(() => {
         if (this.wanted.get(childID)?.switchNo === switchNo) this.wanted.delete(childID);

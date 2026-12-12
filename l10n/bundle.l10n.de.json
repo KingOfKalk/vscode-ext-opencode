@@ -886,5 +886,6 @@
   "The review rules of \"{0}\" could not be removed: its edits still ask for approval.": "Die Prüfregeln von „{0}“ konnten nicht entfernt werden: Änderungen dieser Sitzung fragen weiterhin nach Ihrer Genehmigung.",
   "Another window keeps writing other review rules for \"{0}\", so this window stopped writing them: its edits are still held.": "Ein anderes Fenster schreibt immer wieder andere Prüfregeln für „{0}“, daher schreibt dieses Fenster sie nicht mehr: Änderungen dieser Sitzung werden weiterhin angehalten.",
   "The review rules of {0} session are not as this window wrote them: its edits still ask for approval.": "Die Prüfregeln von {0} Sitzung sind nicht so, wie dieses Fenster sie geschrieben hat: Änderungen dieser Sitzung fragen weiterhin nach Ihrer Genehmigung.",
-  "The review rules of {0} sessions are not as this window wrote them: their edits still ask for approval.": "Die Prüfregeln von {0} Sitzungen sind nicht so, wie dieses Fenster sie geschrieben hat: Änderungen dieser Sitzungen fragen weiterhin nach Ihrer Genehmigung."
+  "The review rules of {0} sessions are not as this window wrote them: their edits still ask for approval.": "Die Prüfregeln von {0} Sitzungen sind nicht so, wie dieses Fenster sie geschrieben hat: Änderungen dieser Sitzungen fragen weiterhin nach Ihrer Genehmigung.",
+  "This edit could not be checked against the agent’s rules: only Reject is possible.": "Diese Änderung konnte nicht mit den Regeln des Agenten abgeglichen werden: Nur Ablehnen ist möglich."
 }
