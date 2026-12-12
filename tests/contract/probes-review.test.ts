@@ -1526,92 +1526,76 @@ describe.each(TARGETS)('OpenCode $version', ({ binary }) => {
     expect(names(await changes(instance, id))).toEqual(['f1.txt', 's.txt']);
   });
 
-  it('P7 (SPEC-CHG-07): a new prompt commits the staged revert before its turn starts; the model sees no message from the boundary on', async () => {
-    const { mock, sandbox } = await prepare();
-    repo(sandbox.work, { 'keep.txt': 'keep\n' });
-    const instance = await startOpencode({ binary, sandbox });
-    const stream = await instance.events();
-    const id = (await createSession(instance, sandbox.work)).id as string;
-    toolTurn(mock, 'T1', [{ name: 'write', args: { path: 'f1.txt', content: 'f1\n' } }]);
-    await send(instance, stream, id, 'T1');
-    toolTurn(mock, 'T2', [{ name: 'write', args: { path: 'f2.txt', content: 'f2\n' } }]);
-    const u2 = await send(instance, stream, id, 'T2');
-    // The new prompt goes out once the stage is published (the stream lags behind the API, #41);
-    // the next probe sends it right after the stage's answer. The flake of #311 ("the request
-    // still held T2") was no race: `T2` was in the sandbox path in the system prompt
-    // (`opencode-contract-6ZT2nP`), so only the user messages are compared (#347).
-    const staging = stream.mark();
-    const staged = await instance.api('POST', `/api/session/${id}/revert/stage`, {
-      messageID: u2,
-      files: true,
-    });
-    expect(staged.status).toBe(200);
-    await stream.waitFor(
-      'session.revert.staged',
-      (e) => e.type === 'session.revert.staged' && e.data.sessionID === id,
-      { from: staging },
-    );
-    expect((await instance.api('GET', `/api/session/${id}`)).body.data.revert).toEqual(
-      staged.body.data,
-    );
-    const from = stream.mark();
-    const u3 = await send(instance, stream, id, 'T3');
-    const types = typesOf(stream, id, from);
-    expect(types.indexOf('session.revert.committed')).toBeGreaterThan(-1);
-    expect(types.indexOf('session.revert.committed')).toBeLessThan(
-      types.indexOf('session.execution.started'),
-    );
-    expect(
-      eventsOf(stream, id, from).find((e) => e.type === 'session.revert.committed')?.data.to,
-    ).toBe(u2);
-    const request = transcript(mock.turns().find(fromUser('T3')));
-    expect(request.filter((line) => line.startsWith('user'))).toEqual(['user: T1', 'user: T3']);
-    expect(read(join(sandbox.work, 'f2.txt'))).toBeNull();
-    expect((await ids(instance, id, 'user')).at(-1)).toBe(u3);
-    expect(await ids(instance, id, 'user')).not.toContain(u2);
-  });
-
-  it('P7 (SPEC-CHG-07, #347): a prompt sent right after the stage answers, without waiting for its event', async () => {
-    const { mock, sandbox } = await prepare();
-    repo(sandbox.work, { 'keep.txt': 'keep\n' });
-    const instance = await startOpencode({ binary, sandbox });
-    const stream = await instance.events();
-    const id = (await createSession(instance, sandbox.work)).id as string;
-    toolTurn(mock, 'T1', [{ name: 'write', args: { path: 'f1.txt', content: 'f1\n' } }]);
-    await send(instance, stream, id, 'T1');
-    toolTurn(mock, 'T2', [{ name: 'write', args: { path: 'f2.txt', content: 'f2\n' } }]);
-    const u2 = await send(instance, stream, id, 'T2');
-    // No wait for `session.revert.staged`, as the extension does not wait (#347): OpenCode stores
-    // the stage before it answers, so the prompt commits it. In 200 runs per tested version (also
-    // with CONTRACT_STREAM_DELAY_MS=300 and on two busy CPUs) the model never saw T2.
-    const from = stream.mark();
-    const staged = await instance.api('POST', `/api/session/${id}/revert/stage`, {
-      messageID: u2,
-      files: true,
-    });
-    expect(staged.status).toBe(200);
-    const u3 = await send(instance, stream, id, 'T3');
-    const types = typesOf(stream, id, from);
-    const request = transcript(mock.turns().find(fromUser('T3')));
-    const seen = JSON.stringify({
-      types,
-      request: request.filter((line) => !line.startsWith('system')),
-    });
-    expect(types.indexOf('session.revert.committed'), seen).toBeGreaterThan(-1);
-    expect(types.indexOf('session.revert.committed'), seen).toBeLessThan(
-      types.indexOf('session.execution.started'),
-    );
-    expect(
-      eventsOf(stream, id, from).find((e) => e.type === 'session.revert.committed')?.data.to,
-    ).toBe(u2);
-    expect(
-      request.filter((line) => line.startsWith('user')),
-      seen,
-    ).toEqual(['user: T1', 'user: T3']);
-    expect(read(join(sandbox.work, 'f2.txt'))).toBeNull();
-    expect((await ids(instance, id, 'user')).at(-1)).toBe(u3);
-    expect(await ids(instance, id, 'user')).not.toContain(u2);
-  });
+  // #347: the extension does not wait for `session.revert.staged` before a send, so the probe runs
+  // both ways. OpenCode stores the stage before it answers, and `Session.prompt` commits a stored
+  // revert before it admits the prompt, so a prompt right after the answer commits it too; in 200
+  // runs per tested version (50 of them on two busy CPUs) the model never saw the reverted turn.
+  // The flake of #311 ("the request still held T2") was most likely the old check, which searched
+  // the system prompt too: a later local failure had `T2` only in the sandbox path there
+  // (`opencode-contract-6ZT2nP`). So the user messages are compared, and the other lines are
+  // searched for the reverted turn by word (`T2`, its file `f2.txt`).
+  it.each([
+    { wait: true, when: 'once the stage is published' },
+    { wait: false, when: 'right after the stage answers, without waiting for its event (#347)' },
+  ])(
+    'P7 (SPEC-CHG-07): a new prompt commits the staged revert before its turn starts, sent $when; the model sees no message from the boundary on',
+    async ({ wait }) => {
+      const { mock, sandbox } = await prepare();
+      repo(sandbox.work, { 'keep.txt': 'keep\n' });
+      const instance = await startOpencode({ binary, sandbox });
+      const stream = await instance.events();
+      const id = (await createSession(instance, sandbox.work)).id as string;
+      toolTurn(mock, 'T1', [{ name: 'write', args: { path: 'f1.txt', content: 'f1\n' } }]);
+      await send(instance, stream, id, 'T1');
+      toolTurn(mock, 'T2', [{ name: 'write', args: { path: 'f2.txt', content: 'f2\n' } }]);
+      const u2 = await send(instance, stream, id, 'T2');
+      const staging = stream.mark();
+      const staged = await instance.api('POST', `/api/session/${id}/revert/stage`, {
+        messageID: u2,
+        files: true,
+      });
+      expect(staged.status).toBe(200);
+      if (wait) {
+        // The stream lags behind the API (#41): wait until the stage is published.
+        await stream.waitFor(
+          'session.revert.staged',
+          (e) => e.type === 'session.revert.staged' && e.data.sessionID === id,
+          { from: staging },
+        );
+        expect((await instance.api('GET', `/api/session/${id}`)).body.data.revert).toEqual(
+          staged.body.data,
+        );
+      }
+      const from = stream.mark();
+      const u3 = await send(instance, stream, id, 'T3');
+      const types = typesOf(stream, id, from);
+      const request = mock.turns().find(fromUser('T3'));
+      const history = transcript(request).filter((line) => !line.startsWith('system'));
+      // Whole messages, tool calls included (the write of f2.txt is in no message's content).
+      const messages = (request?.body.messages ?? [])
+        .filter((message) => message.role !== 'system')
+        .map((message) => JSON.stringify(message));
+      const seen = JSON.stringify({ types, messages });
+      expect(types.indexOf('session.revert.committed'), seen).toBeGreaterThan(-1);
+      expect(types.indexOf('session.revert.committed'), seen).toBeLessThan(
+        types.indexOf('session.execution.started'),
+      );
+      expect(
+        eventsOf(stream, id, from).find((e) => e.type === 'session.revert.committed')?.data.to,
+      ).toBe(u2);
+      expect(
+        history.filter((line) => line.startsWith('user')),
+        seen,
+      ).toEqual(['user: T1', 'user: T3']);
+      expect(
+        messages.some((line) => /\bT2\b|f2\.txt/.test(line)),
+        seen,
+      ).toBe(false);
+      expect(read(join(sandbox.work, 'f2.txt'))).toBeNull();
+      expect((await ids(instance, id, 'user')).at(-1)).toBe(u3);
+      expect(await ids(instance, id, 'user')).not.toContain(u2);
+    },
+  );
 
   it('P7 (SPEC-CHG-07): a staged revert survives an instance restart (record and files); a queued prompt to the idle session commits it', async () => {
     const { mock, sandbox } = await prepare();

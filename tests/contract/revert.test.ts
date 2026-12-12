@@ -241,9 +241,10 @@ describe.each(TARGETS)('OpenCode $version: revert and undo revert', ({ binary, v
     toolTurn(setup, 'T2', [{ name: 'write', args: { path: 'two.txt', content: 'two\n' } }]);
     const t2 = await send(setup, id, 'T2 another');
 
-    // The store has the revert from the stage's answer, so the send makes it final
-    // (`revert/commit`) and queues the message at once, before `session.revert.staged` arrives.
+    // The store has the revert from the stage's answer (possibly before `session.revert.staged`
+    // arrives), so the send makes it final (`revert/commit`) first: `queued: true` shows it did.
     expect(await planner.stage(id, t2)).toEqual({ ok: true });
+    expect(store.session(id)?.revert?.messageID).toBe(t2);
     expect(await setup.actions.send(id, 'T3 right after')).toEqual({ ok: true, queued: true });
     await until('the model got the message', () =>
       setup.mock.turns().some(fromUser('T3 right after')),
@@ -251,12 +252,19 @@ describe.each(TARGETS)('OpenCode $version: revert and undo revert', ({ binary, v
     await until('committed', () => store.session(id)?.revert === undefined);
     await until('the reverted turn is gone', () => !planner.isTarget(id, t2));
     const request = setup.mock.turns().find(fromUser('T3 right after'));
-    const users = (request?.body.messages ?? [])
+    const history = (request?.body.messages ?? []).filter((message) => message.role !== 'system');
+    const users = history
       .filter((message) => message.role === 'user')
       .map((message) =>
         typeof message.content === 'string' ? message.content : JSON.stringify(message.content),
       );
     expect(users).toEqual(['T1 a file', 'T3 right after']);
+    // Nothing of the reverted turn either: its prompt, its write call or the tool result.
+    const lines = history.map((message) => JSON.stringify(message));
+    expect(
+      lines.some((line) => /T2 another|two\.txt/.test(line)),
+      lines.join('\n'),
+    ).toBe(false);
     expect(planner.isTarget(id, t1)).toBe(true);
     expect(planner.isTarget(id, t2)).toBe(false);
     expect(read(setup, 'two.txt')).toBeNull();
