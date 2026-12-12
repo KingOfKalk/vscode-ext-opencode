@@ -1,9 +1,10 @@
 // Revert to before a message, Undo revert, `/undo` and `/redo` (SPEC-CHG-07, FR-CHG-04, -05, -19,
 // decisions 3, 11 and 12 of #16) through the extension's planner against the released OpenCode
 // binaries and the mock LLM: the targets, the pre-checks on real turn diffs (also while a revert
-// is staged), stage, clear and commit, a revert another client made, the commit before a send and
-// before a compaction, a change between two turns, a file changed and changed back in a turn, a
-// file the user saved while a shell call ran (C1b of #247), and CRLF files under `text=auto` (C2).
+// is staged), stage, clear and commit, a revert another client made, the commit before a send
+// (also right after the stage's answer, #347) and before a compaction, a change between two turns,
+// a file changed and changed back in a turn, a file the user saved while a shell call ran (C1b of
+// #247), and CRLF files under `text=auto` (C2).
 // OpenCode's snapshots need Git: the tests start OpenCode in a fresh repository.
 import { execFileSync } from 'node:child_process';
 import { existsSync, readFileSync, writeFileSync } from 'node:fs';
@@ -226,6 +227,46 @@ describe.each(TARGETS)('OpenCode $version: revert and undo revert', ({ binary, v
     await until('the reverted turn is gone', () => !planner.isTarget(id, t2));
     expect(planner.isTarget(id, t1)).toBe(true);
     expect(read(setup, 'one.txt')).toBe('one\n');
+    expect(read(setup, 'two.txt')).toBeNull();
+  });
+
+  it('a message sent right after /undo answers does not reach the model with the reverted turn (SPEC-CHG-07, #347)', async () => {
+    const setup = await connect(binary, version, { beforeStart: repo });
+    const { store } = setup;
+    const planner = plannerOf(setup);
+    const id = await newSession(setup);
+    store.registerOpenSessions(() => [id]);
+    toolTurn(setup, 'T1', [{ name: 'write', args: { path: 'one.txt', content: 'one\n' } }]);
+    const t1 = await send(setup, id, 'T1 a file');
+    toolTurn(setup, 'T2', [{ name: 'write', args: { path: 'two.txt', content: 'two\n' } }]);
+    const t2 = await send(setup, id, 'T2 another');
+
+    // The store has the revert from the stage's answer (possibly before `session.revert.staged`
+    // arrives), so the send makes it final (`revert/commit`) first: `queued: true` shows it did.
+    expect(await planner.stage(id, t2)).toEqual({ ok: true });
+    expect(store.session(id)?.revert?.messageID).toBe(t2);
+    expect(await setup.actions.send(id, 'T3 right after')).toEqual({ ok: true, queued: true });
+    await until('the model got the message', () =>
+      setup.mock.turns().some(fromUser('T3 right after')),
+    );
+    await until('committed', () => store.session(id)?.revert === undefined);
+    await until('the reverted turn is gone', () => !planner.isTarget(id, t2));
+    const request = setup.mock.turns().find(fromUser('T3 right after'));
+    const history = (request?.body.messages ?? []).filter((message) => message.role !== 'system');
+    const users = history
+      .filter((message) => message.role === 'user')
+      .map((message) =>
+        typeof message.content === 'string' ? message.content : JSON.stringify(message.content),
+      );
+    expect(users).toEqual(['T1 a file', 'T3 right after']);
+    // Nothing of the reverted turn either: its prompt, its write call or the tool result.
+    const lines = history.map((message) => JSON.stringify(message));
+    expect(
+      lines.some((line) => /T2 another|two\.txt/.test(line)),
+      lines.join('\n'),
+    ).toBe(false);
+    expect(planner.isTarget(id, t1)).toBe(true);
+    expect(planner.isTarget(id, t2)).toBe(false);
     expect(read(setup, 'two.txt')).toBeNull();
   });
 
