@@ -80,6 +80,7 @@ const ROUTES = [
   'POST /api/session/{sessionID}/form/{formID}/reply',
   'POST /api/session/{sessionID}/fork',
   'GET /api/agent',
+  'GET /api/config',
   'GET /api/model',
   'GET /api/model/default',
   'GET /api/provider',
@@ -279,6 +280,45 @@ describe.each(TARGETS)('OpenCode $version', ({ binary, version }) => {
         ]),
       );
     }
+  });
+
+  // #356: the session rules review mode "per change" writes (SPEC-PERM-06).
+  it('replaces the session rules with PATCH {permissions}: session.permissions and GET carry the new list; GET /api/config lists the config documents', async () => {
+    const { sandbox } = await prepare({
+      config: { permissions: [{ action: 'shell', resource: '*', effect: 'ask' }] },
+    });
+    const instance = await startOpencode({ binary, sandbox });
+    const stream = await instance.events();
+    const session = await createSession(instance, sandbox.work);
+    const rules = [
+      { action: 'edit', resource: '*', effect: 'ask' },
+      { action: 'edit', resource: 'secret/*', effect: 'deny' },
+    ];
+    for (const permissions of [rules, rules.slice(1), []]) {
+      const from = stream.mark();
+      const patched = await instance.api('PATCH', `/api/session/${session.id}`, { permissions });
+      expect(patched.status).toBe(204);
+      const event = await stream.waitFor(
+        'session.permissions',
+        (e) => e.type === 'session.permissions' && e.data.sessionID === session.id,
+        { from },
+      );
+      expect(event.data).toEqual({ sessionID: session.id, permissions });
+      const fetched = await instance.api('GET', `/api/session/${session.id}`);
+      expect(fetched.body.data.permissions).toEqual(permissions);
+    }
+    const config = await instance.api('GET', '/api/config');
+    expect(config.status).toBe(200);
+    expect(config.body).toEqual(
+      expect.arrayContaining([
+        expect.objectContaining({
+          type: 'document',
+          info: expect.objectContaining({
+            permissions: [{ action: 'shell', resource: '*', effect: 'ask' }],
+          }),
+        }),
+      ]),
+    );
   });
 
   it('creates, gets, lists, renames, updates metadata of and deletes sessions', async () => {
