@@ -62,7 +62,8 @@ export class SignalDetector {
    * or one a session grant covers (unattended.ts): its card waits for the user, so it needs their
    * approval like any other. `granted`: whether a session grant answers the request by itself
    * (#86), so it needs no approval. `ended`: a task of the root ended (SPEC-CHG-10, #235), with the
-   * execution start it began with; called in `due` for every task that ended, also one that was
+   * execution start it began with and when this window saw it begin (null: not seen, #348);
+   * called in `due` for every task that ended, also one that was
    * stopped or failed, before its review check; true if that task waits for review (`due`).
    * `reviewNews`: whether a `review` flag that appeared is news (a task end in this window set it).
    * Without it, every one is.
@@ -71,7 +72,7 @@ export class SignalDetector {
     private readonly options: {
       refused?: (requestID: string) => boolean;
       granted?: (requestID: string) => boolean;
-      ended?: (rootID: string, taskStart: number) => boolean;
+      ended?: (rootID: string, taskStart: number, seenStart: number | null) => boolean;
       reviewNews?: (sessionID: string) => boolean;
     } = {},
   ) {}
@@ -203,7 +204,11 @@ export class SignalDetector {
       const flagged = source.hasFlag(rootID, 'review');
       let waits: boolean | undefined;
       try {
-        waits = this.options.ended?.(rootID, this.tasks.startOf(rootID));
+        waits = this.options.ended?.(
+          rootID,
+          this.tasks.startOf(rootID),
+          this.tasks.seenStartOf(rootID),
+        );
       } catch {
         // The task result's failure must not cost the notification.
       }

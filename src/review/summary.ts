@@ -248,9 +248,65 @@ interface CallCheck {
   live: Set<string>;
   /** What the checks could not read: each counts one file (unknown) until Accept all. */
   unknown: number;
+  /**
+   * Without the root's previous record to start from (#348, review 1 of #346, M3): the children of
+   * the calls before the task's start as its time puts it (the root's turn that ran then, and
+   * `since` for the descendants), which may be of an earlier task. Together they count one file at
+   * most (`unseenCalls`), not one each.
+   */
+  earlier: Map<string, { at: number; from: string; name?: string }>;
+  /**
+   * There, a step of a live descendant before that start that this window did not see and that
+   * may have changed files (#348): one file at most, together with `earlier`.
+   */
+  earlierSteps?: true;
   /** A run that ran out of time (`CHECK_TIMEOUT_MS`): it reads no further. */
   stopped?: true;
+  /**
+   * What a record written while the check runs takes (#348, M1; `TaskResults.provisional`): one file
+   * more for what the check has not read (`unseenCalls` adds it), and `subagents`, set there, 1 if
+   * that file is a subagent more too (nothing else was unknown), else 0 (review 1 of #355, N3).
+   */
+  provisional?: { subagents?: number };
 }
+
+/**
+ * A task end a check of its calls is for (#341): its window's first turn, the detector's start of
+ * it (both the server's clock), when it ended (this window's) and its first user turn with a name.
+ */
+interface CheckedTask {
+  lo: number;
+  taskStart: number;
+  at: number;
+  firstUser?: string | undefined;
+  /**
+   * Review 1 of #355, M2: the earlier of the task end and the time from which this window may have
+   * missed something of this task (when it saw the task begin, else `blindAt`), by this window's
+   * clock: a record written after it may be of this task's time, so it is no bound.
+   */
+  before: number;
+}
+
+/** An empty `CallCheck`. */
+const newCheck = (): CallCheck => ({
+  running: 0,
+  calls: new Map(),
+  live: new Set(),
+  unknown: 0,
+  earlier: new Map(),
+});
+
+/**
+ * The record of the root's previous task bounds a check's read (#341) only if its task end (`at`)
+ * is at least this long before the task end and before this window may have missed something of the
+ * task (`CheckedTask.before`: when it saw the task begin, else `blindAt`; review 1 of #355, M2),
+ * and names user turns before the task's first named one (#348, review 1 of #346, N4): a record
+ * of this task, by another window, comes about when this window's task end does (the task-end
+ * detector's hold of 1 s, and a margin), or after this window saw part of it. The record's `at` is
+ * its writer's clock, the others this window's: the windows of one machine share it; windows on
+ * other machines may be skewed, and a clock may be set back (residuals). No server time.
+ */
+export const BOUND_MARGIN_MS = 2_000;
 
 /**
  * The backstop of a task end that may have missed a subagent (#341) reads the calls of the root's
@@ -414,6 +470,12 @@ interface PendingTask {
   waits: boolean;
   /** When the task ended (review 1 of #303, N6): its subagents' turns are taken up to then. */
   at?: number;
+  /**
+   * The record written at once while the check of its calls runs (#348, review 1 of #346, M1),
+   * by its `from`, with one file more for what the check has not read yet: the record once the
+   * check is done settles it (`TaskPatch.settles`).
+   */
+  provisional?: { from: string };
 }
 
 /** What the summary reads of the session store (`SessionStore` has all of it). */
@@ -426,7 +488,7 @@ export interface SummaryStore {
   setFlag(id: string, flag: Flag, on: boolean): void;
   onDidChange(listener: (change: StoreChange) => void): { dispose(): void };
   /** Every session below `id` (#303: a task's subagents); without it a task takes none. */
-  descendants?(id: string): readonly { id: string }[];
+  descendants?(id: string): readonly { id: string; depth?: number }[];
   /** The cursor of the next older page of its history, if any (review 2 of #322, R2-M2). */
   olderCursor?(id: string): string | undefined;
   /** The sessions from `id` up to its root, `id` first (#303). */
@@ -836,11 +898,14 @@ export class TaskResults implements TaskLookup {
   /**
    * A task of `rootID` ended (the task-end detector, before it decides "finished"): its record is
    * written, its combined set read, and in "Per task" the flag set at once when the index names a
-   * path in its turns. `taskStart` is the execution start the task began with. True if this task
-   * waits for review (the detector then says "waits for review", also when an earlier task set
-   * the flag already; review 1, I3), false if not ("finished").
+   * path in its turns. `taskStart` is the execution start the task began with. `seenStart`: when
+   * this window saw the task begin (the detector's look, this window's clock), null if it did not
+   * (it worked at the detector's first look, or since a resync); left out, the server's
+   * `taskStart` stands in for it (#348, review 1 of #346, N4). True if this task waits for review
+   * (the detector then says "waits for review", also when an earlier task set the flag already;
+   * review 1, I3), false if not ("finished").
    */
-  ended(rootID: string, taskStart: number): boolean {
+  ended(rootID: string, taskStart: number, seenStart?: number | null): boolean {
     if (this.disposed) return false;
     const root = this.deps.store.session(rootID);
     if (!root || root.parentID !== undefined) return false;
@@ -888,7 +953,9 @@ export class TaskResults implements TaskLookup {
     // children past the store's session list, is recorded once the check of its calls is done.
     const user = turns.some((turn) => turn.synthetic !== true);
     const blind =
-      user && this.deps.history !== undefined && this.blindFor(window.lo, taskStart, turns);
+      user &&
+      this.deps.history !== undefined &&
+      this.blindFor(window.lo, taskStart, turns, seenStart);
     const check =
       blind ||
       (user &&
@@ -898,16 +965,31 @@ export class TaskResults implements TaskLookup {
     if (unnamed || check) {
       // The flag first (the notifier decides right after this), the record once the turns have
       // names (and the check is done); the flag stays meanwhile (review 2, R2-1).
-      this.wait(rootID, { ...window, waits, at });
-      if (waits) this.announce(rootID, () => this.deps.store.setFlag(rootID, 'review', true));
-      if (check) this.startCheck(rootID, window.lo, taskStart, blind);
+      // #348 (review 1 of #346, N1): a task end whose check runs waits too, so that no "finished"
+      // comes before a flag the check sets without news; the record clears it if nothing turns up.
+      const holds = waits || (check && this.deps.mode(rootID) === 'perTask');
+      const task: PendingTask = { ...window, waits: holds, at };
+      this.wait(rootID, task);
+      if (holds) this.announce(rootID, () => this.deps.store.setFlag(rootID, 'review', true));
+      if (check) {
+        const before = Math.min(at, seenStart ?? this.blindAt);
+        this.startCheck(
+          rootID,
+          { lo: window.lo, taskStart, at, firstUser: firstUser?.id, before },
+          blind,
+        );
+        // #348 (M1): the record at once, settled once the check is done.
+        if (!unnamed && this.pending.get(rootID)?.includes(task) === true) {
+          this.provisional(rootID, task);
+        }
+      }
       if (unnamed) {
         void this.deps.review.nameNow(rootID).then(
           () => this.retry(rootID),
           () => this.retry(rootID),
         );
       }
-      return waits;
+      return holds;
     }
     const from = this.record(rootID, { ...window, at }, true);
     if (!waits || from === undefined) return false;
@@ -931,7 +1013,11 @@ export class TaskResults implements TaskLookup {
         before.lo = Math.min(before.lo, last.lo);
         before.hi = Math.max(before.hi, last.hi);
         before.waits ||= last.waits;
-        if (last.at !== undefined) before.at = Math.max(before.at ?? last.at, last.at);
+        // Review 1 of #355, N5: a task end whose record was written while its check runs keeps its
+        // `at`, so that the record once the check is done still settles it.
+        if (last.at !== undefined && before.provisional === undefined) {
+          before.at = Math.max(before.at ?? last.at, last.at);
+        }
       }
     }
     this.pending.set(rootID, tasks);
@@ -944,7 +1030,21 @@ export class TaskResults implements TaskLookup {
   private retry(rootID: string): void {
     const tasks = this.pending.get(rootID);
     const check = this.checks.get(rootID);
-    if (check !== undefined && check.running > 0) return;
+    const hasNames = (task: PendingTask, turns: readonly IndexedTurn[]) =>
+      !turns.some((turn) => turn.at >= task.lo && turn.at <= task.hi && isUnnamed(turn.id));
+    if (check !== undefined && check.running > 0) {
+      // #348 (review 1 of #346, M1): a task end whose turns got their names while the check runs
+      // is recorded at once too, and settled with the others once the check is done.
+      if (tasks && !this.disposed && this.deps.store.session(rootID)) {
+        const turns = this.deps.store.reviewTurns(rootID);
+        for (const task of tasks) {
+          if (task.provisional === undefined && hasNames(task, turns)) {
+            this.provisional(rootID, task);
+          }
+        }
+      }
+      return;
+    }
     if (!tasks || this.disposed) {
       this.checks.delete(rootID);
       return;
@@ -956,10 +1056,7 @@ export class TaskResults implements TaskLookup {
     }
     const turns = this.deps.store.reviewTurns(rootID);
     // The naming waits (a failure a moment ago): tried again with the next change of the root.
-    const named = tasks.filter(
-      (task) =>
-        !turns.some((turn) => turn.at >= task.lo && turn.at <= task.hi && isUnnamed(turn.id)),
-    );
+    const named = tasks.filter((task) => hasNames(task, turns));
     if (named.length === 0) return;
     const left = tasks.filter((task) => !named.includes(task));
     if (left.length > 0) this.pending.set(rootID, left);
@@ -972,13 +1069,17 @@ export class TaskResults implements TaskLookup {
   /**
    * The task of the root's index turns in the window: its record, the read, the flag (`announce`:
    * as news of a task end). Its `from`, if it has a user turn. `check`: what the check of the
-   * root's calls found (#341), if the task end waited for one.
+   * root's calls found (#341), if the task end waited for one. `provisional`: the record written
+   * while that check runs (#348, review 1 of #346, M1; `check` counts one file for what it has not
+   * read), which takes nothing over yet (`carry`) and which the record once the check is done
+   * settles (`window.provisional`).
    */
   private record(
     rootID: string,
-    window: { lo: number; hi: number; at?: number },
+    window: { lo: number; hi: number; at?: number; provisional?: PendingTask['provisional'] },
     announce: boolean,
     check?: CallCheck,
+    provisional = false,
   ): string | undefined {
     if (this.disposed || !this.deps.store.session(rootID)) return undefined;
     const turns = this.deps.store
@@ -1008,17 +1109,34 @@ export class TaskResults implements TaskLookup {
       check,
     );
     // #337: what the commits of earlier tasks left counted: files of descendants that are no
-    // source, without rows, as the folded deleted ones (#323), until Accept all.
-    const carry = this.carryOf(rootID, first.id);
+    // source, without rows, as the folded deleted ones (#323), until Accept all. Not yet by a
+    // provisional record (#348): those records keep counting until the record that settles it.
+    const carry = provisional ? undefined : this.carryOf(rootID, first.id);
     const others = carry ? withCarry(own, carry) : own;
+    // #348 (M1): the record that settles this window's provisional one of the same task end.
+    const settling = !provisional && window.provisional?.from === first.id;
     // Review 1 of #342, B1: counts another window's task end wrote for this task (what it took over
-    // from a commit, descendants this window did not see) keep it from `done`.
+    // from a commit, descendants this window did not see) keep it from `done`. Of this window's
+    // provisional record that this record settles (#348: its mark, that write's `at`), only what
+    // the settle leaves (review 2 of #355, N3): it lowers the subagents and files by at most one
+    // and never the carried ones, so a record another window raised meanwhile keeps this window's
+    // task open too.
     const stored = this.reviewOf(rootID).tasks[first.id];
+    const ownStored = settling && stored?.checking === at;
+    const storedCounts =
+      stored !== undefined &&
+      stored.to === to &&
+      (ownStored
+        ? (stored.moreSubagents ?? 0) > 1 ||
+          (stored.moreFiles ?? 0) > 1 ||
+          (stored.carriedSubagents ?? 0) > 0 ||
+          (stored.carriedFiles ?? 0) > 0
+        : hasCounts(recordOf(first.id, stored)));
     const named =
       turns.some((turn) => turn.paths.size > 0 || turn.more > 0) ||
       sources.length > 0 ||
       others !== undefined ||
-      (stored !== undefined && stored.to === to && hasCounts(recordOf(first.id, stored)));
+      storedCounts;
     const task: LiveTask = { from: first.id, at, unlisted };
     if (sources.length > 0) task.subagents = sources;
     if (others) task.others = others;
@@ -1043,6 +1161,18 @@ export class TaskResults implements TaskLookup {
       patch.moreSubagents = own.sessions;
       patch.moreFiles = own.files;
     }
+    // #348 (review 1 of #346, M1): written while the check runs, with one file for what it has not
+    // read (in `own`); the record once it is done names its counts, 0 too, to settle them.
+    if (provisional) {
+      // What it added for what the check has not read: one file, and one subagent if nothing else
+      // was unknown (review 1 of #355, N3: the unknown files count as one subagent together).
+      patch.provisional = { subagents: check?.provisional?.subagents ?? 1, files: 1 };
+      window.provisional = { from: first.id };
+    } else if (settling) {
+      patch.settles = at;
+      patch.moreSubagents = own?.sessions ?? 0;
+      patch.moreFiles = own?.files ?? 0;
+    }
     // Apart from its own counts (#337): another window that saw this task end may count more of its
     // own descendants, or have taken nothing over (the record was written already), and each pair
     // joins with the larger value.
@@ -1050,6 +1180,8 @@ export class TaskResults implements TaskLookup {
     if (carry) {
       patch.carriedSubagents = carry.sessions;
       patch.carriedFiles = carry.files;
+      // #343 (review 3 of #350, N1): counts a fold made a lower bound stay one when carried.
+      if (carry.tasks.some(({ task: one }) => one.folded === true)) patch.folded = true;
       for (const [from, one] of this.carry(rootID, carry)) patches.set(from, one);
       this.deps.log.debug(
         `A task of session ${rootID} took over ${String(carry.sessions)} subagents counted by commits of ${String(carry.tasks.length)} tasks`,
@@ -1078,7 +1210,7 @@ export class TaskResults implements TaskLookup {
       },
     );
     this.deps.log.debug(
-      `A task of session ${rootID} ended: ${String(user.length)} user turns, ${String(turns.length - user.length)} others, ${String(sources.length)} subagents`,
+      `A task of session ${rootID} ended${provisional ? ' (recorded while its subagent calls are checked)' : ''}: ${String(user.length)} user turns, ${String(turns.length - user.length)} others, ${String(sources.length)} subagents`,
     );
     // The combined set: the turn's entry, or the range read; the subagents' sets a few at a time.
     this.deps.review.changes(rootID, rangeKey(first.id, to));
@@ -1387,19 +1519,18 @@ export class TaskResults implements TaskLookup {
     const found: { at: number; deleted: boolean; source: TaskSource }[] = [];
     const named = new Set<string>();
     let live = 0;
+    /** A child this window neither has, nor kept, nor let go (nor took already). */
+    const unseen = (child: string | undefined): child is string =>
+      child !== undefined &&
+      child !== '' &&
+      child !== rootID &&
+      !named.has(child) &&
+      !listed.has(child) &&
+      store.session(child) === undefined &&
+      kept?.has(child) !== true &&
+      released?.has(child) !== true;
     const take = (child: string | undefined, at: number, from: string, name?: string) => {
-      if (
-        child === undefined ||
-        child === '' ||
-        child === rootID ||
-        named.has(child) ||
-        listed.has(child) ||
-        store.session(child) !== undefined ||
-        kept?.has(child) === true ||
-        released?.has(child) === true
-      ) {
-        return;
-      }
+      if (!unseen(child)) return;
       named.add(child);
       // #341 (review 2 of #340, Nit 4): OpenCode still has it, past the store's session list.
       if (check?.live.has(child) === true) {
@@ -1429,6 +1560,22 @@ export class TaskResults implements TaskLookup {
     // #341: the calls the check found: in the root's messages it read past the store's, and in
     // its descendants' (a deleted grandchild).
     for (const [child, call] of check?.calls ?? []) take(child, call.at, call.from, call.name);
+    // #348 (review 1 of #346, M3): without a record to start from, the calls before the task's
+    // start as its time puts it, and the unseen steps of live descendants there, may be of an
+    // earlier task: one file for all of them, not a "(deleted)" source each (over-mark).
+    let earlier = check?.earlierSteps === true;
+    for (const child of check?.earlier.keys() ?? []) {
+      if (earlier) break;
+      earlier = unseen(child) && check?.live.has(child) !== true;
+    }
+    if (earlier) unknown++;
+    // #348 (review 1 of #346, M1): a record written while the check runs lists none of them: the
+    // check may find them live, or of an earlier task. Its one file for what the check has not read
+    // stands for them until the record that settles it, which lists them.
+    if (check?.provisional !== undefined) {
+      check.provisional.subagents = unknown === 0 ? 1 : 0;
+      return { found: [], live: 0, unknown: unknown + 1 };
+    }
     if (found.length > 0 || live > 0 || unknown > 0) {
       this.deps.log.debug(
         `A task of session ${rootID} ended with ${String(found.length)} subagent calls whose sessions are gone and were not seen, ${String(live)} past the session list, ${String(unknown)} parts not read`,
@@ -1439,32 +1586,41 @@ export class TaskResults implements TaskLookup {
 
   /**
    * Whether a task end of a task that started at `lo` (the index's first turn of it) or with
-   * `taskStart` (the detector's) may have missed a subagent (#341): this window started, or a
-   * resync came, after the task did (`blindAt`; the server's clock against this window's, with a
-   * margin), or a resync came after one of its turns (`gapAfter`). Otherwise this window saw every
-   * session of the task come, and each one's delete.
+   * `taskStart` (the detector's) may have missed a subagent (#341): a resync came after one of its
+   * turns (`gapAfter`), or this window did not see the task begin (`seenStart` null: it worked at
+   * the detector's first look, or since a resync), or saw it begin by the time it started or a
+   * resync came (`blindAt`). Both times are this window's clock (#348, review 1 of #346, N4): a
+   * server clock ahead of this window's hides no task. Without `seenStart` (a caller without the
+   * detector), the task's start by the server's clock against `blindAt`, with a margin. Otherwise
+   * this window saw every session of the task come, and each one's delete.
    */
-  private blindFor(lo: number, taskStart: number, turns: readonly IndexedTurn[]): boolean {
+  private blindFor(
+    lo: number,
+    taskStart: number,
+    turns: readonly IndexedTurn[],
+    seenStart?: number | null,
+  ): boolean {
+    if (turns.some((turn) => turn.gapAfter === true)) return true;
+    if (seenStart !== undefined) return seenStart === null || seenStart <= this.blindAt;
     const start = taskStart > 0 ? Math.min(lo, taskStart) : lo;
-    return (
-      this.blindAt >= start - TASK_START_SLACK_MS || turns.some((turn) => turn.gapAfter === true)
-    );
+    return this.blindAt >= start - TASK_START_SLACK_MS;
   }
 
   /**
    * Starts a check of the root's calls (`checkCalls`); the root's records wait for it (#341), at most
    * `CHECK_TIMEOUT_MS` (review 1 of #346, M1): a check that fails or runs out of time counts one file.
+   * Meanwhile the task end's record is written at once, and settled once the check is done (#348).
    */
-  private startCheck(rootID: string, lo: number, taskStart: number, blind: boolean): void {
+  private startCheck(rootID: string, task: CheckedTask, blind: boolean): void {
     let check = this.checks.get(rootID);
     if (!check) {
-      check = { running: 0, calls: new Map(), live: new Set(), unknown: 0 };
+      check = newCheck();
       this.checks.set(rootID, check);
     }
     check.running++;
     const into = check;
     // This run's findings, joined into the root's only when it ends in time (review 1 of #346, M1).
-    const run: CallCheck = { running: 0, calls: new Map(), live: new Set(), unknown: 0 };
+    const run = newCheck();
     let settled = false;
     const settle = (found: boolean) => {
       if (settled) return;
@@ -1472,10 +1628,15 @@ export class TaskResults implements TaskLookup {
       clearTimeout(timer);
       this.checkTimers.delete(timer);
       if (found) {
-        for (const [child, call] of run.calls)
+        for (const [child, call] of run.calls) {
           if (!into.calls.has(child)) into.calls.set(child, call);
+        }
+        for (const [child, call] of run.earlier) {
+          if (!into.earlier.has(child)) into.earlier.set(child, call);
+        }
         for (const child of run.live) into.live.add(child);
         into.unknown = plus(into.unknown, run.unknown);
+        if (run.earlierSteps === true) into.earlierSteps = true;
       } else {
         // Not read in time, or not at all: one file (over-mark), and the record is written.
         run.stopped = true;
@@ -1491,7 +1652,7 @@ export class TaskResults implements TaskLookup {
       settle(false);
     }, CHECK_TIMEOUT_MS);
     this.checkTimers.add(timer);
-    void this.checkCalls(rootID, lo, taskStart, blind, run).then(
+    void this.checkCalls(rootID, task, blind, run).then(
       () => settle(true),
       (error: unknown) => {
         this.deps.log.warn(
@@ -1503,16 +1664,39 @@ export class TaskResults implements TaskLookup {
   }
 
   /**
+   * #348 (review 1 of #346, M1): the record of a task end whose check runs, written at once with
+   * one file more (unknown) for what the check has not read yet, and with what checks of the root
+   * found so far: a reload or a close during the check keeps an over-mark instead of no record
+   * (v0.5.0 keeps the counts and the mark as keys it does not read, and shows nothing for them, as
+   * for every count). The record once the check is done settles it (`retry`).
+   */
+  private provisional(rootID: string, task: PendingTask): void {
+    if (task.provisional !== undefined) return;
+    const found = this.checks.get(rootID) ?? newCheck();
+    this.record(rootID, task, false, { ...found, provisional: {} }, true);
+  }
+
+  /**
    * The check of a task end that may have missed a subagent (#341, plan of #341; `blindFor`), or
    * whose calls name a child the store lacks while its session list is cut (`MAX_SESSIONS`):
    * - The root's messages of the task: from the first user turn after the last user turn of the
-   *   root's previous recorded task (none: from the start of its history) to the end. From the
-   *   store where it holds them (its chat editor open, the pages loaded reach back that far), else
-   *   read from OpenCode (`SummaryDeps.history`), at most `MAX_CALL_PAGES` pages: a chat editor
-   *   that is closed, a history loaded in part, the turns of the task before a reload.
+   *   root's previous recorded task (`BOUND_MARGIN_MS`) to the end. From the store where it holds
+   *   them (its chat editor open, the pages loaded reach back that far), else read from OpenCode
+   *   (`SummaryDeps.history`), at most `MAX_CALL_PAGES` pages: a chat editor that is closed, a
+   *   history loaded in part, the turns of the task before a reload.
+   * - Without such a record, or past what the read reached (#348, review 1 of #346, M3): the whole
+   *   history read, but the task from the user turn that ran when it started by its time (the
+   *   server's, as the messages'). What came before may be of an earlier task: its calls (and the
+   *   descendants' before then, `since`) count one file together (`CallCheck.earlier`), not a
+   *   "(deleted)" source each. A whole read is the one that shows no call came before.
    * - The messages since the task's first message of each descendant the store has, down to
-   *   `MAX_CALL_DEPTH`, that worked since then (`activeSince`), the shallow ones first, at most
-   *   `MAX_CALL_SESSIONS`: their calls name a subagent of theirs deleted unseen (a grandchild).
+   *   `MAX_CALL_DEPTH` (the store's depth, #348 N3), that worked since then (`activeSince`; without
+   *   a record, all of them, read whole), the shallow ones first, at most `MAX_CALL_SESSIONS`:
+   *   their calls name a subagent of theirs deleted unseen (a grandchild). Also the live ones kept
+   *   below a parent deleted first, which the store's tree does not reach (#348 N7).
+   * - A live descendant's steps there that no index turn holds and that may have changed files
+   *   (#348, the pre-existing case of review 1 of #346): it worked while this window was blind, and
+   *   no turn of it names them; one file each.
    * - What it cannot read counts one file each (unknown): a history read no further (the page cap,
    *   a failed read, no connection), the descendants past the cap and past the depth, and each
    *   descendant gone since the root's last task end that was there when this window may have
@@ -1524,21 +1708,24 @@ export class TaskResults implements TaskLookup {
    */
   private async checkCalls(
     rootID: string,
-    lo: number,
-    taskStart: number,
+    task: CheckedTask,
     blind: boolean,
     into: CallCheck,
   ): Promise<void> {
     const { store } = this.deps;
-    const start = taskStart > 0 ? Math.min(lo, taskStart) : lo;
-    // The root's previous task: the last user turn of the latest record that ended before this
-    // task began (this window's clock against the server's: with a margin).
+    const start = task.taskStart > 0 ? Math.min(task.lo, task.taskStart) : task.lo;
+    // The root's previous task: the last user turn of the latest record written at least
+    // `BOUND_MARGIN_MS` before this task end and before this window may have missed something of
+    // it (review 1 of #355, M2), before its first named user turn (#348, N4: this window's clock
+    // against the records', no server time).
     let bound: string | undefined;
     let boundAt = -Infinity;
-    for (const task of this.tasksOf(rootID)) {
-      if (task.at + TASK_START_SLACK_MS > start || task.at < boundAt) continue;
-      boundAt = task.at;
-      bound = task.to ?? task.from;
+    for (const one of this.tasksOf(rootID)) {
+      const last = one.to ?? one.from;
+      if (one.at > task.before - BOUND_MARGIN_MS || one.at < boundAt) continue;
+      if (task.firstUser !== undefined && !isBefore(last, task.firstUser)) continue;
+      boundAt = one.at;
+      bound = last;
     }
     const after = bound;
     const root = blind
@@ -1551,22 +1738,32 @@ export class TaskResults implements TaskLookup {
     // From the first user turn after the bound, as the index starts turns (a steered message
     // starts none, review 2 of #340, M1).
     const starts = new Set(store.reviewTurns(rootID).map((turn) => turn.id));
+    const userTurns = turnsOf(root.messages, starts).filter((turn) => turn.synthetic !== true);
+    const exact =
+      after === undefined ? undefined : userTurns.find((turn) => isBefore(after, turn.id));
+    // #348 (M3): else the user turn that ran when the task started (the server's clock, as its
+    // start), or the first message read.
+    const estimated = exact === undefined;
     const first =
-      after === undefined
-        ? root.messages[0]?.id
-        : turnsOf(root.messages, starts).find(
-            (turn) => turn.synthetic !== true && isBefore(after, turn.id),
-          )?.id;
-    const found: { child: string; at: number; from: string; name?: string }[] = [];
-    const callsIn = (messages: readonly Message[], keep: (message: Message) => boolean) => {
+      (exact ?? userTurns.findLast((turn) => turn.at <= start + TASK_START_SLACK_MS))?.id ??
+      root.messages[0]?.id;
+    type Call = { child: string; at: number; from: string; name?: string };
+    const found: Call[] = [];
+    const early: Call[] = [];
+    /** `where`: whether a message is of the task, before it (and maybe of an earlier task), or neither. */
+    const callsIn = (
+      messages: readonly Message[],
+      where: (message: Message) => 'task' | 'earlier' | undefined,
+    ) => {
       for (const message of messages) {
-        if (message.kind !== 'assistant' || !keep(message)) continue;
+        if (message.kind !== 'assistant') continue;
+        const into = where(message) === 'task' ? found : where(message) === 'earlier' ? early : [];
         for (const part of message.parts) {
           if (part.kind !== 'tool') continue;
           const child = subagentChild(part);
           if (child === undefined || child === '') continue;
           const name = callAgent(part.input);
-          found.push({
+          into.push({
             child,
             at: message.time.created,
             from: message.id,
@@ -1575,31 +1772,59 @@ export class TaskResults implements TaskLookup {
         }
       }
     };
-    if (first !== undefined) callsIn(root.messages, (message) => !isBefore(message.id, first));
-    // The descendants' calls since the task's first message (the server's clock): all of them
-    // where the root's could not be read that far.
+    if (first !== undefined) {
+      callsIn(root.messages, (message) =>
+        !isBefore(message.id, first) ? 'task' : estimated ? 'earlier' : undefined,
+      );
+    }
+    // The descendants' calls since the task's first message (the server's clock). Without a record
+    // to start from (#348, M3), each is read whole, and its calls before then are `earlier`.
     const firstAt = root.messages.find((message) => message.id === first)?.time.created;
-    const since = !root.complete
-      ? -Infinity
-      : Math.min(start, firstAt ?? start) - TASK_START_SLACK_MS;
-    const depthOf = (id: string) => Math.max(1, (store.ancestry?.(id).length ?? 2) - 1);
+    const since = Math.min(start, firstAt ?? start) - TASK_START_SLACK_MS;
+    const readFrom = estimated ? -Infinity : since;
     const active: { id: string; depth: number }[] = [];
     let deep = false;
-    for (const { id } of blind ? (store.descendants?.(rootID) ?? []) : []) {
+    const consider = (id: string, depth: number) => {
       const session = store.session(id);
-      if (!session || !activeSince(session, since)) continue;
-      const depth = depthOf(id);
+      if (!session || !activeSince(session, readFrom)) return;
       if (depth > MAX_CALL_DEPTH) deep = true;
       else active.push({ id, depth });
+    };
+    if (blind) {
+      const listed = new Set<string>();
+      for (const one of store.descendants?.(rootID) ?? []) {
+        listed.add(one.id);
+        // #348 (review 1 of #346, N3): the depth the store's walk gives; else from the ancestry.
+        consider(one.id, one.depth ?? Math.max(1, (store.ancestry?.(one.id).length ?? 2) - 1));
+      }
+      // #348 (N7): live ones kept below a parent deleted first, which the store's tree does not
+      // reach: at least as deep as their chain up to that parent.
+      for (const id of this.subtree.get(rootID)?.keys() ?? []) {
+        if (listed.has(id) || store.session(id) === undefined) continue;
+        consider(id, Math.max(2, store.ancestry?.(id).length ?? 2));
+      }
     }
     if (deep) into.unknown = plus(into.unknown, 1);
     active.sort((a, b) => a.depth - b.depth || (a.id < b.id ? -1 : 1));
     if (active.length > MAX_CALL_SESSIONS) into.unknown = plus(into.unknown, 1);
     const toRead = active.slice(0, MAX_CALL_SESSIONS);
+    const ofTask = (message: Message) =>
+      message.time.created >= since ? 'task' : estimated ? 'earlier' : undefined;
     const readOne = async (id: string) => {
-      const own = await this.historyOf(id, (message) => message.time.created < since);
+      const own = await this.historyOf(id, (message) => message.time.created < readFrom);
       if (!own.complete) into.unknown = plus(into.unknown, 1);
-      callsIn(own.messages, (message) => message.time.created >= since);
+      callsIn(own.messages, ofTask);
+      // #348 (the pre-existing case of review 1 of #346): its steps that no index turn holds, which
+      // may have changed files: it worked while this window was blind.
+      const seen = new Set(store.reviewTurns(id).flatMap((turn) => [...turn.steps]));
+      let missed = false;
+      for (const message of own.messages) {
+        if (message.kind !== 'assistant' || seen.has(message.id) || !mayChange(message)) continue;
+        const where = ofTask(message);
+        if (where === 'task') missed = true;
+        else if (where === 'earlier') into.earlierSteps = true;
+      }
+      if (missed) into.unknown = plus(into.unknown, 1);
     };
     // A few at a time (`MAX_SOURCE_READS`), as the reads of the subagents' sets.
     let next = 0;
@@ -1634,6 +1859,14 @@ export class TaskResults implements TaskLookup {
       } catch {
         // Not known: counted as deleted (over-mark, with that label).
       }
+    }
+    for (const call of early) {
+      if (into.calls.has(call.child) || into.earlier.has(call.child)) continue;
+      into.earlier.set(call.child, {
+        at: call.at,
+        from: call.from,
+        ...(call.name === undefined ? {} : { name: call.name }),
+      });
     }
   }
 
@@ -3341,7 +3574,9 @@ export class TaskResults implements TaskLookup {
    * larger of this window's and the record's); the patches write each record without those
    * sources, with only what it holds counted (0 removes the counts), or remove it if no source is
    * left. They go with the write of the task end that takes the counts over, so a failed write
-   * keeps both where they were.
+   * leaves the records as they were. This window changed its view first (review 3 of #350, N5):
+   * it keeps the carry in the new task's live view (`others`) until a reload, which reads the
+   * records as they were again, so nothing is lost (over-mark).
    */
   private carry(rootID: string, carry: Carry): Map<string, TaskPatch> {
     const patches = new Map<string, TaskPatch>();
@@ -4820,9 +5055,10 @@ export class TaskResults implements TaskLookup {
     // #339 (review 1 of #344, M1; review 2, R2-N1, R2-N2): another window's re-key this window can
     // see (`allSourcesOf` took it over already for this window's live sources).
     this.takeOver(sources, task.subagents ?? []);
-    // What no chat can resolve: counted. Not a path the root's own change has too: the revert
-    // restored that file, a subagent's later write with it (#322, review 1 M2), so it no longer
-    // counted while the revert was staged; while the root's set is not known, every path counts.
+    // What no chat can resolve: counted, also on a path the root's own change has too: the revert
+    // restored that file to the start of the root's step, which keeps a subagent's write before it,
+    // and what this window's check found out of the file goes into no record (#341, review 1 of
+    // #346, M2; #348 for those of "N more subagents").
     const mine = this.liveOf(rootID, task);
     // #332: the subagents' changes the staged revert took out of their files (this commit's check,
     // or the one an earlier commit of the task kept).
@@ -4854,13 +5090,17 @@ export class TaskResults implements TaskLookup {
     const others = mine?.others;
     if (others) {
       if (others.accepted !== true) {
+        // #348 (review 1 of #346, M2, the issue's first comment): a path the main session changed
+        // too counts here as well, as for a deleted source (`deletedOpen` without `out`): the revert
+        // restores the file to the start of the main session's step, which keeps a write of the
+        // subagent before it, and no check of that change goes into the record (over-mark).
         const open = (paths: Iterable<string>) =>
-          [...paths].filter((path) => others.taken?.has(path) !== true && !restored(path)).length;
+          [...paths].filter((path) => others.taken?.has(path) !== true).length;
         const known = new Set(sources.map((source) => source.sessionID));
         for (const source of others.sources ?? []) {
           const files = open(source.paths);
           const unknown = source.unknown === true;
-          // Each of its files taken on its row (or restored by the revert): nothing left.
+          // Each of its files taken on its row: nothing left.
           if (files === 0 && !unknown) continue;
           if (store.session(source.sessionID) === undefined) count(files, unknown);
           else if (!known.has(source.sessionID)) {
@@ -4869,7 +5109,7 @@ export class TaskResults implements TaskLookup {
             this.sourceRoots.set(source.sessionID, rootID);
           }
         }
-        // The paths kept, less those taken or restored; and, whole, what is counted past them (the
+        // The paths kept, less those taken on a row; and, whole, what is counted past them (the
         // paths past the `MAX_VIEW_CHANGES` kept, `more` of the index, the folded ones): no row
         // could take those (review 1 of #336, N7; over-mark).
         const { rest } = others;
@@ -5362,6 +5602,13 @@ const activeSince = (session: SessionRecord, since: number): boolean => {
   if (Math.max(created, updated, busy ?? -Infinity, idle ?? -Infinity) >= since) return true;
   return busy !== undefined && (idle === undefined || idle < busy);
 };
+
+/**
+ * Whether a step may have changed files (#348): it names some (`files`, its snapshot's), or it has
+ * not ended yet. An ended step that names none changed none.
+ */
+const mayChange = (message: Extract<Message, { kind: 'assistant' }>): boolean =>
+  (message.files?.length ?? 0) > 0 || !message.complete;
 
 /**
  * `SummaryDeps.history` and `.sessionExists` from the API client (#341): undefined without a

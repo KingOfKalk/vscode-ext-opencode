@@ -237,6 +237,18 @@ export interface StoredTask {
    * result says "at least". Only `true` is read; it goes with the counts.
    */
   folded?: true;
+  /**
+   * The `at` of a task end's write made while its check of the calls runs (#348, review 1 of #346,
+   * M1): its `moreSubagents` and `moreFiles` hold one more for what the check has not read yet.
+   * v0.5.0 keeps this key and the counts as keys it does not read (it shows nothing for them, as
+   * for every count). The task end's record once the check is done (`TaskPatch.settles`, that `at`)
+   * takes the counts it found, but at most one lower than the record's (review 1 of #355, M3). A
+   * write that only joins below those counts (another window's task end that counts less, a second
+   * such write) keeps the mark; any other write drops it (one that counts as much or more, a fold,
+   * this window's own `done` or Accept all), and the record's counts then join as before (never
+   * lower). Only a whole number is read.
+   */
+  checking?: number;
   /** The record's other keys (a later version's), written back as they came. */
   rest?: Json;
 }
@@ -259,12 +271,23 @@ export interface StoredTask {
  * it was made from (never stored): its `base` and `baseCounts` merge with that record as with one
  * of the same `to` (#343, review 2 of #344). `priors`: the lists of earlier writes of the same burst
  * that each replaced the list (never stored), applied in order before this one's, as if each had
- * been written and read back (#343, review 1 of #344).
+ * been written and read back (#343, review 1 of #344). `provisional` (never stored): a task end
+ * written while the check of its calls runs (#348, review 1 of #346, M1), whose `moreSubagents` and
+ * `moreFiles` include what it added for what the check has not read (`subagents`, 0 or 1, and
+ * `files`, 1): on a record of the same task that counts already (and is not `done`), that is left
+ * out and no mark set, as the record stays open anyway (review 1 of #355, N3: a subagent only if
+ * it added one); else the record gets the mark `checking` with this write's `at`. `settles` (never
+ * stored): the `at` of that write, on the task end's record once the check is done: on a record of
+ * the same task with that mark, its counts are set to this write's, also lower, but at most one
+ * lower than the record's (and a `done` of it counts while nothing is left counted), as every
+ * write since joined below them (M3); else they join as for any task end.
  */
 export type TaskPatch =
-  | (Omit<StoredTask, 'rest' | 'otherAgain' | 'otherSubagents'> & {
+  | (Omit<StoredTask, 'rest' | 'otherAgain' | 'otherSubagents' | 'checking'> & {
       mergeAgain?: true;
       taskEnd?: true;
+      provisional?: { subagents: number; files: number };
+      settles?: number;
       base?: readonly StoredSource[];
       orGone?: true;
       baseTo?: string;
@@ -409,6 +432,11 @@ function readTasks(raw: Json, review: StoredReview): void {
     // #322: only `true` is read; another value stays in `rest` (its root turns count: over-mark).
     if (task.dropped === true) stored.dropped = true;
     if (task.folded === true) stored.folded = true;
+    // #348: the `at` of the write that set it; another value stays in `rest`.
+    const checking = task.checking;
+    if (typeof checking === 'number' && Number.isSafeInteger(checking) && checking >= 0) {
+      stored.checking = checking;
+    }
     const rest = restOf(task, [
       'to',
       'at',
@@ -421,6 +449,7 @@ function readTasks(raw: Json, review: StoredReview): void {
       'carriedFiles',
       ...(task.dropped === true ? ['dropped'] : []),
       ...(task.folded === true ? ['folded'] : []),
+      ...(stored.checking !== undefined ? ['checking'] : []),
     ]);
     if (rest) stored.rest = rest;
     review.tasks[from] = stored;
@@ -622,6 +651,16 @@ function boundAgain(sources: StoredSource[]): StoredSource[] {
   );
 }
 
+/**
+ * Whether `list` names a subagent session `listed` does not (review 1 of #355, M1; review 2, N2):
+ * such a task end ends a `done`, and drops the mark `checking`.
+ */
+const newSources = (
+  listed: readonly StoredSource[] | undefined,
+  list: readonly StoredSource[] | undefined,
+): boolean =>
+  (list ?? []).some((one) => !(listed ?? []).some((known) => known.session === one.session));
+
 /** Two lists of subagent sources say the same (#303). */
 const sameSources = (
   a: readonly StoredSource[] | undefined,
@@ -739,14 +778,49 @@ function combinePatches(earlier: Patch, later: Patch): Patch {
   // #339 (P1): the record's list that the list to write was made from.
   const from = subagents !== undefined && mergeAgain !== true ? base : earlier.base;
   if (from !== undefined) out.base = from;
+  // #343 (review 3 of #350, N3): the mark of a lower bound stays with a later write of the burst.
+  if (earlier.folded === true) out.folded = true;
+  // #348 (review 1 of #346, M1): a task end's provisional write not yet written, and the record
+  // that settles it, in one burst: one task end with the latter's counts, never below the former's
+  // less what it added for what the check had not read. With another task end of the burst that
+  // counts below that and names no new source, it stays provisional, with its `at` for the
+  // settling write (review 1 of #355, N2; review 2, N1); else the counts join, never lower.
+  const settles =
+    later.settles !== undefined &&
+    earlier.provisional !== undefined &&
+    earlier.at === later.settles;
+  // What the provisional write added for what its check had not read (review 2 of #355, N1): the
+  // same boundary as the record's mark (`patchedTasks`).
+  const added = (key: (typeof COUNTS)[number]): number =>
+    earlier.provisional === undefined
+      ? 0
+      : key === 'moreSubagents'
+        ? earlier.provisional.subagents
+        : key === 'moreFiles'
+          ? earlier.provisional.files
+          : 0;
+  if (settles) delete out.settles;
+  else if (
+    earlier.provisional !== undefined &&
+    mergeAgain === true &&
+    COUNTS.every((key) => (later[key] ?? 0) <= (earlier[key] ?? 0) - added(key)) &&
+    !newSources(earlier.subagents, later.subagents)
+  ) {
+    out.provisional = earlier.provisional;
+    out.at = earlier.at;
+  }
   // Review 1 of #303, M2: the counts of the later write, else the earlier one's; a task end joins.
+  // The write that settles a provisional one joins with what that one had less what it added
+  // (review 2 of #355, N1: a task end between them in the burst counted no more than that).
   for (const key of COUNTS) {
     const value =
       later[key] === undefined
         ? earlier[key]
-        : mergeAgain === true
-          ? Math.max(later[key], earlier[key] ?? 0)
-          : later[key];
+        : settles
+          ? Math.max(later[key], (earlier[key] ?? 0) - added(key))
+          : mergeAgain === true
+            ? Math.max(later[key], earlier[key] ?? 0)
+            : later[key];
     if (value === undefined) delete out[key];
     else out[key] = value;
   }
@@ -857,9 +931,17 @@ const taskJson = (task: StoredTask): Json => {
     json.carriedFiles = task.carriedFiles;
   }
   if (task.dropped === true) json.dropped = true;
-  if (task.folded === true && (json.moreSubagents !== undefined || json.moreFiles !== undefined)) {
+  // #343 (review 3 of #350, N1): also next to the counts a take-over carried.
+  if (
+    task.folded === true &&
+    (json.moreSubagents !== undefined ||
+      json.moreFiles !== undefined ||
+      json.carriedSubagents !== undefined ||
+      json.carriedFiles !== undefined)
+  ) {
     json.folded = true;
   }
+  if (task.checking !== undefined) json.checking = task.checking;
   return json;
 };
 
@@ -882,7 +964,11 @@ const plusCount = (value: number | undefined, n: number): number =>
  * 2. then, in that order again but `dropped` records only last of all, their sources become
  *    counts: each listed source (also each entry of a later version's raw list) one subagent and
  *    one file more in `moreSubagents` and `moreFiles`, so the task stays open until Accept all, as
- *    for the descendants past `MAX_TASK_SUBAGENTS`.
+ *    for the descendants past `MAX_TASK_SUBAGENTS`, with the mark `folded` (and without `checking`,
+ *    #348). This step shrinks a record only where a source's IDs are longer than a few characters
+ *    (review 3 of #350, N4): OpenCode's are about 30, but a source of very short IDs (`s1`, `m1`)
+ *    takes fewer characters than the counts and the mark; the loop ends all the same, and nothing
+ *    is dropped.
  * Over-mark, never under-mark: no count and no record goes, and a version that reads none of it
  * (v0.5.0 reads `again: true` and keeps the counts as unknown keys) marks more, never less. What
  * this version cannot fold (a record it cannot read, a later version's keys but a raw source list)
@@ -959,6 +1045,8 @@ function foldSized(
         task.moreSubagents = plusCount(task.moreSubagents, count);
         task.moreFiles = plusCount(task.moreFiles, count);
         task.folded = true;
+        // #348: the counts are no longer the provisional write's alone: they join from now on.
+        delete task.checking;
       }
       resize(from, task);
     }
@@ -1002,8 +1090,35 @@ function patchedTasks(
     // is no task end (review 2 of #342, M1).
     const taskEnd = patch.taskEnd === true;
     const counted = (one: Patch | StoredTask) => COUNTS.some((key) => (one[key] ?? 0) > 0);
-    const keepsDone = was?.done === true && sameTask && !(taskEnd && counted(patch));
-    if ((patch.done && !(taskEnd && sameTask && !was.done && counted(was))) || keepsDone) {
+    // #348 (review 1 of #346, M1): the record of a task end once its check is done, on a record that
+    // still has the mark of its own write while the check ran (`checking`, that write's `at`): every
+    // write since joined below its counts (review 1 of #355, M3), so this write's take their place,
+    // also lower, but at most one lower than the record's.
+    const settled = patch.settles !== undefined && sameTask && was.checking === patch.settles;
+    // That write on a record of the same task that counts already (and is not done): what it added
+    // for what the check has not read is left out (a subagent only if it added one: review 1 of
+    // #355, N3), and no mark is set. The record may be settled by the window whose mark it has
+    // before this check ends (review 2, N4): both checks read the same tree from OpenCode, so the
+    // first one's settle holds what this one would find, less only what that window saw itself.
+    const counting = sameTask && was.done !== true && counted(was);
+    const provisional = patch.provisional;
+    const less = (key: (typeof COUNTS)[number]): number =>
+      provisional === undefined || !counting
+        ? 0
+        : key === 'moreSubagents'
+          ? provisional.subagents
+          : key === 'moreFiles'
+            ? provisional.files
+            : 0;
+    if (provisional !== undefined && !counting) task.checking = patch.at;
+    // Review 1 of #355, M1: a task end that names a subagent the record does not list ends a `done`
+    // too, as counts do: Accept all while the check ran took only what was known then.
+    const adds = taskEnd && sameTask && newSources(was.subagents, patch.subagents);
+    const keepsDone = was?.done === true && sameTask && !(taskEnd && (counted(patch) || adds));
+    if (
+      (patch.done && !(taskEnd && sameTask && !was.done && counted(was) && !settled)) ||
+      keepsDone
+    ) {
       task.done = true;
     }
     // #322: once a commit took its root turns back, every write of the same task keeps it so.
@@ -1084,18 +1199,51 @@ function patchedTasks(
     // #344: two windows' commits, the larger count, never their sum). A commit that cuts the task
     // (`baseTo`, its old `to`) merges with that record's counts as with its own.
     const counts = sameTask || (patch.baseTo !== undefined && was?.to === patch.baseTo);
+    // #348 (M1): a write that settles its own provisional one sets them (`settled`), at most one
+    // lower than the record's subagents and files (review 1 of #355, M3); a provisional one on a
+    // record that counts already leaves out what it added for what the check has not read.
+    // `below`: every count the write names is below the record's mark (M3: it keeps the mark).
+    let below = true;
     for (const key of COUNTS) {
-      const named = patch[key];
+      const given = patch[key];
+      const named = given === undefined ? undefined : Math.max(0, given - less(key));
       const kept = counts ? was?.[key] : undefined;
       const moved =
         patch.baseCounts !== undefined && counts && (kept ?? 0) !== (patch.baseCounts[key] ?? 0);
+      const one = key === 'moreSubagents' || key === 'moreFiles' ? 1 : 0;
+      if (named !== undefined && named > (kept ?? 0) - one) below = false;
       const value =
         named === undefined
           ? kept
-          : moved || patch.mergeAgain === true
-            ? Math.max(named, kept ?? 0)
-            : named;
+          : settled
+            ? Math.max(named, (kept ?? 0) - one)
+            : moved || patch.mergeAgain === true
+              ? Math.max(named, kept ?? 0)
+              : named;
       if (value !== undefined && value > 0) task[key] = value;
+    }
+    // A settled task end's `done` holds only where nothing is left counted (M3: the counts may stay
+    // one above what it found).
+    if (settled && was.done !== true && counted(task)) delete task.done;
+    // Review 1 of #355, M3: a write of the same task that only joins below the counts of a record
+    // with the mark (another window's task end that counts less, such as one that saw every
+    // subagent and counts none, or a second provisional one) and names no subagent the record does
+    // not list (review 2, N2: else a settle's `done` could land over it) leaves the counts, the
+    // `done` and the sources' count as they were: the mark stays, so the write that settles it
+    // still can take the one for what was not read away. Else the counts join (never lower).
+    if (
+      sameTask &&
+      was.checking !== undefined &&
+      !settled &&
+      task.checking === undefined &&
+      below &&
+      task.done === was.done &&
+      task.dropped === was.dropped &&
+      cut.length === 0 &&
+      !newSources(was.subagents, patch.subagents) &&
+      COUNTS.every((key) => task[key] === was[key])
+    ) {
+      task.checking = was.checking;
     }
     // #343 (review 2 of #350, R2-N5): a lower bound stays one while the counts stay (`taskJson`).
     if (patch.folded === true || (counts && was?.folded === true)) task.folded = true;
@@ -1135,7 +1283,10 @@ function patchedTasks(
       was.moreFiles === task.moreFiles &&
       was.carriedSubagents === task.carriedSubagents &&
       was.carriedFiles === task.carriedFiles &&
-      was.dropped === task.dropped
+      was.dropped === task.dropped &&
+      // #343 (review 3 of #350, N3): a write that adds or drops only the mark is a change too.
+      was.folded === task.folded &&
+      was.checking === task.checking
     )
       continue;
     next.set(from, task);
