@@ -1040,12 +1040,61 @@ describe('OpenCode’s calls (FR-CHG-20)', () => {
     expect(await planner.stage(SID, turn(0))).toEqual({ ok: true });
   });
 
-  it('a stage that times out holds the session: a second call is refused as pending (#354)', async () => {
+  it('a stage that times out says its outcome is not known, and holds the session: a second call is refused as held (#354, review 2)', async () => {
+    for (const error of [
+      new OpenCodeError(0, 'TimeoutError', 'No answer within 30 s.', undefined),
+      new OpenCodeError(0, 'NetworkError', 'fetch failed', undefined),
+    ]) {
+      const world = worldOf([{}]);
+      const gate = new RevertGate({
+        store: { session: () => world.record, onDidChange: () => ({ dispose: () => undefined }) },
+      });
+      const { planner, client, log } = setup(world, gate);
+      client.revertStage.mockRejectedValueOnce(error);
+      expect(await planner.stage(SID, turn(0))).toEqual({ ok: false, reason: 'unknown' });
+      expect(gate.held(SID)).toBe(true);
+      expect(gate.calling(SID)).toBe(false);
+      expect(planner.gated(SID)).toBe('held');
+      expect(await planner.stage(SID, turn(0))).toEqual({ ok: false, reason: 'held' });
+      expect(await planner.clear(SID)).toEqual({ ok: false, reason: 'held' });
+      expect(log.debug).toHaveBeenCalledWith(`Revert stage of session ${SID} refused: held`);
+      expect(client.revertStage).toHaveBeenCalledTimes(1);
+      expect(client.revertClear).not.toHaveBeenCalled();
+      gate.dispose();
+      expect(planner.gated(SID)).toBeUndefined();
+    }
+  });
+
+  it('a call on its way is pending, and one that OpenCode refused or the extension cancelled is rejected, not unknown (#354)', async () => {
     const world = worldOf([{}]);
-    const gate = new RevertGate({
-      store: { session: () => world.record, onDidChange: () => ({ dispose: () => undefined }) },
-    });
-    const { planner, client, log } = setup(world, gate);
+    const gate = new RevertGate();
+    const { planner, client } = setup(world, gate);
+    let answer: () => void = () => undefined;
+    client.revertStage.mockImplementationOnce(
+      () =>
+        new Promise<Json | undefined>((resolve) => {
+          answer = () => {
+            resolve(undefined);
+          };
+        }),
+    );
+    const staging = planner.stage(SID, turn(0));
+    expect(planner.gated(SID)).toBe('pending');
+    expect(await planner.clear(SID)).toEqual({ ok: false, reason: 'pending' });
+    answer();
+    expect(await staging).toEqual({ ok: true });
+    for (const error of [
+      new OpenCodeError(0, 'AbortError', 'Cancelled.', undefined),
+      new OpenCodeError(400, 'BadRequest', 'No', undefined),
+    ]) {
+      client.revertStage.mockRejectedValueOnce(error);
+      expect(await planner.stage(SID, turn(0))).toMatchObject({ ok: false, reason: 'rejected' });
+      expect(gate.busy(SID)).toBe(false);
+    }
+  });
+
+  it('without a gate a timeout is rejected as before', async () => {
+    const { planner, client } = setup(worldOf([{}]));
     client.revertStage.mockRejectedValueOnce(
       new OpenCodeError(0, 'TimeoutError', 'No answer within 30 s.', undefined),
     );
@@ -1054,14 +1103,6 @@ describe('OpenCode’s calls (FR-CHG-20)', () => {
       reason: 'rejected',
       message: 'No answer within 30 s.',
     });
-    expect(gate.held(SID)).toBe(true);
-    expect(planner.gated(SID)).toBe('pending');
-    expect(await planner.stage(SID, turn(0))).toEqual({ ok: false, reason: 'pending' });
-    expect(await planner.clear(SID)).toEqual({ ok: false, reason: 'pending' });
-    expect(client.revertStage).toHaveBeenCalledTimes(1);
-    expect(client.revertClear).not.toHaveBeenCalled();
-    expect(log.debug).toHaveBeenCalledWith(`Revert stage of session ${SID} refused: pending`);
-    gate.dispose();
   });
 
   it('Undo revert clears the store’s revert with its 204, inside the marked call (review 1 of #354, N8)', async () => {

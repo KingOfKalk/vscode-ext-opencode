@@ -10,7 +10,7 @@ import { plural } from '../plural';
 import type { InboxItem, Message, ServerStatus, TurnOutcome, UserMessage } from '../store/model';
 import type { Descendant, StoreChange } from '../store/store';
 import { isBefore } from '../store/state';
-import { REVERT_WAIT_MS, type RevertGate } from '../review/revertGate';
+import { REVERT_WAIT_MS, SEND_MARK_MS, type RevertGate } from '../review/revertGate';
 import { notifyText, safeType } from '../ui/safeText';
 import { CancelCascade } from './cancel';
 import type { PreparedContext } from './context';
@@ -154,6 +154,8 @@ export interface ActionDeps {
   revertGate?: RevertGate;
   /** {@link REVERT_WAIT_MS}, shorter in the tests. */
   revertWaitMs?: number;
+  /** {@link SEND_MARK_MS}, shorter in the tests. */
+  sendMarkMs?: number;
 }
 
 /** The body of a prompt: the text, the files by URI and the agents (SPEC-CHAT-05, -09). */
@@ -210,8 +212,14 @@ export class ChatActionRunner {
    * before the event. One whose removal failed leaves the set; the rest leave it with the inbox.
    */
   private readonly bulkRemoved = new Map<string, Set<string>>();
-  /** Ends the waits of "Compact and retry" and of Edit on dispose. */
+  /** Ends the waits of "Compact and retry", of Edit and of the sends' marks on dispose. */
   private readonly waits = new Set<() => void>();
+  /**
+   * Per session, the idle time the store showed right before a send that OpenCode took (a prompt,
+   * a command, held messages steered), for `exclusive`: the gate keeps the send's mark until the
+   * store shows the turn (SPEC-CHG-07, #354). One entry at most per session: one send at a time.
+   */
+  private readonly posted = new Map<string, number | undefined>();
 
   /** The display language, for the plural forms. */
   private get language(): string {
@@ -458,8 +466,10 @@ export class ChatActionRunner {
     const { t } = this.deps;
     // A command the user runs is wanted: a cancel still watching the session lets it run.
     this.cascade.endWatch(sessionID);
+    const idleBefore = this.deps.store.session(sessionID)?.time.idle;
     try {
       await client.command(sessionID, queued ? { ...body, delivery: 'queue' } : body);
+      this.posted.set(sessionID, idleBefore);
       this.deps.store.clearInterrupted(sessionID);
       return queued ? { ok: true, queued: true } : OK;
     } catch (error) {
@@ -901,8 +911,10 @@ export class ChatActionRunner {
       if (refused) return refused;
       // The user wants them now: a cancel still watching the session lets the execution run.
       this.cascade.endWatch(sessionID);
+      const idleBefore = store.session(sessionID)?.time.idle;
       try {
         await ready.client.steerInbox(sessionID, first.id);
+        this.posted.set(sessionID, idleBefore);
         this.deps.store.clearInterrupted(sessionID);
         return OK;
       } catch (error) {
@@ -1071,23 +1083,79 @@ export class ChatActionRunner {
       // for, with the slot taken: a second message meanwhile is refused as above. OpenCode would
       // admit a prompt now and start its turn on the history before the revert (#354); after the
       // wait the message sees the revert, which the commit before the send makes final. From the
-      // end of the wait until OpenCode has answered, the gate refuses a revert call in turn.
+      // end of the wait until OpenCode has answered, and on until the store shows the turn
+      // (`keepUntilWorking`), the gate refuses a revert call in turn.
       const { revertGate, revertWaitMs, log, t } = this.deps;
       if (revertGate) {
         release = await revertGate.acquire(sessionID, revertWaitMs ?? REVERT_WAIT_MS);
         if (!release) {
-          log.warn(`A revert of session ${sessionID} still runs: not sending after waiting for it`);
+          // Only held: no call runs any more, but the outcome of one is not known yet.
+          const held = !revertGate.calling(sessionID);
+          log.warn(
+            held
+              ? `The outcome of a revert of session ${sessionID} is not known: not sending after waiting for it`
+              : `A revert of session ${sessionID} still runs: not sending after waiting for it`,
+          );
           return {
             ok: false,
-            error: t('A revert of this session is still running. Try again once it has finished.'),
+            error: held
+              ? t(
+                  'The outcome of a revert of this session is not known yet. Try again once it is clear (2 minutes at most).',
+                )
+              : t('A revert of this session is still running. Try again once it has finished.'),
           };
         }
       }
       return await run();
     } finally {
-      release?.();
+      const posted = this.posted.has(sessionID);
+      const idleBefore = this.posted.get(sessionID);
+      this.posted.delete(sessionID);
+      if (release && posted) this.keepUntilWorking(sessionID, idleBefore, release);
+      else release?.();
       this.sending.delete(sessionID);
     }
+  }
+
+  /**
+   * SPEC-CHG-07 (#354): OpenCode took a send (a prompt answers with the inbox item), but the store
+   * learns of the turn only from the stream, after that answer; until then the planner's own check
+   * (`treeBusy`) would let a revert call through. So the send's mark stays until the store shows
+   * the session working, or a new idle time (the turn ran and ended already), or the session gone,
+   * {@link SEND_MARK_MS} at most, and on dispose. A send that failed frees the mark at once.
+   */
+  private keepUntilWorking(
+    sessionID: string,
+    idleBefore: number | undefined,
+    release: () => void,
+  ): void {
+    const { store, sendMarkMs } = this.deps;
+    const working = (): boolean => {
+      const session = store.session(sessionID);
+      return (
+        session === undefined ||
+        store.serverStatus(sessionID) !== 'idle' ||
+        session.time.idle !== idleBefore
+      );
+    };
+    if (working()) {
+      release();
+      return;
+    }
+    let end: () => void = () => undefined;
+    const subscription = store.onDidChange(() => {
+      if (working()) end();
+    });
+    const timer = setTimeout(() => end(), sendMarkMs ?? SEND_MARK_MS);
+    const stop = (): void => {
+      end = () => undefined;
+      subscription.dispose();
+      clearTimeout(timer);
+      this.waits.delete(stop);
+      release();
+    };
+    end = stop;
+    this.waits.add(stop);
   }
 
   private async prompt(
@@ -1099,8 +1167,10 @@ export class ChatActionRunner {
     const { t } = this.deps;
     // A message the user sends is wanted: a cancel still watching the session lets it run.
     this.cascade.endWatch(sessionID);
+    const idleBefore = this.deps.store.session(sessionID)?.time.idle;
     try {
       await client.prompt(sessionID, body);
+      this.posted.set(sessionID, idleBefore);
       // Any new message clears "Interrupted" (SPEC-INST-07), at once: its events come later, and
       // a second Continue meanwhile must not send again.
       this.deps.store.clearInterrupted(sessionID);

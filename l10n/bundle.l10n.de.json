@@ -880,5 +880,7 @@
   "The main session’s changes to {0} files of this task are discarded already, but a subagent’s change to each of them is still to review: accept them.": "Die Änderungen der Hauptsitzung an {0} Dateien dieser Aufgabe sind bereits verworfen, die Änderung eines Subagenten an jeder davon ist aber noch zu prüfen: Nehmen Sie sie an.",
   "A revert of this session is still running. Try again once it has finished.": "Ein Zurücksetzen dieser Sitzung läuft noch. Versuchen Sie es erneut, sobald es abgeschlossen ist.",
   "A message to this session is on its way. Try again once it has been sent.": "Eine Nachricht an diese Sitzung ist unterwegs. Versuchen Sie es erneut, sobald sie gesendet wurde.",
-  "This message was reverted.": "Diese Nachricht wurde zurückgesetzt."
+  "This message was reverted.": "Diese Nachricht wurde zurückgesetzt.",
+  "The outcome of a revert of this session is not known yet. Try again once it is clear (2 minutes at most).": "Das Ergebnis eines Zurücksetzens dieser Sitzung ist noch nicht bekannt. Versuchen Sie es erneut, sobald es geklärt ist (höchstens 2 Minuten).",
+  "OpenCode has not answered the revert yet. It may still finish; messages to this session wait until that is clear (2 minutes at most).": "OpenCode hat auf das Zurücksetzen noch nicht geantwortet. Es kann noch abgeschlossen werden; Nachrichten an diese Sitzung warten, bis das geklärt ist (höchstens 2 Minuten)."
 }

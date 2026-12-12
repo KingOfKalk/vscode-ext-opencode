@@ -40,7 +40,7 @@ import {
 import { isUnnamed } from '../store/state';
 import type { FileNow, RevertFiles } from './files';
 import { limitsForTextSize } from './patch';
-import type { RevertGate } from './revertGate';
+import { outcomeUnknown, type RevertGate } from './revertGate';
 import { fileSides, type Side, type TurnFile } from './sides';
 
 // Moved to sides.ts and files.ts (#232); kept here for the callers of the revert.
@@ -152,8 +152,15 @@ export type RevertOutcome =
   | { ok: false; reason: 'disconnected' }
   /** `sending`: a message to the session is on its way (#354); OpenCode was not called. */
   | { ok: false; reason: 'sending' }
-  /** `pending`: an earlier revert call's outcome is not known yet (#354); not called either. */
+  /** `pending`: another revert call of the session is on its way (#354); not called either. */
   | { ok: false; reason: 'pending' }
+  /** `held`: an earlier revert call's outcome is not known yet (#354); not called either. */
+  | { ok: false; reason: 'held' }
+  /**
+   * `unknown`: OpenCode did not answer this call in time, or the network failed (#354): it may
+   * still finish, and the gate holds the session until that is clear.
+   */
+  | { ok: false; reason: 'unknown' }
   /** OpenCode refused it; its message (FR-CHG-19: "Revert not possible: <reason>"). */
   | { ok: false; reason: 'rejected'; message: string };
 
@@ -267,12 +274,14 @@ export class RevertPlanner {
   /**
    * What the gate refuses now (SPEC-CHG-07, #354): a message to the session on its way
    * (`sending`: OpenCode may not have taken it yet, and its busy check would let a stage through),
-   * or a revert call still on its way or of unknown outcome (`pending`). Undefined without a gate.
+   * a revert call still on its way (`pending`), or one of unknown outcome (`held`). Undefined
+   * without a gate.
    */
-  gated(sessionID: string): 'sending' | 'pending' | undefined {
+  gated(sessionID: string): 'sending' | 'pending' | 'held' | undefined {
     const { gate } = this.deps;
     if (gate?.sending(sessionID)) return 'sending';
-    if (gate?.busy(sessionID)) return 'pending';
+    if (gate?.calling(sessionID)) return 'pending';
+    if (gate?.held(sessionID)) return 'held';
     return undefined;
   }
 
@@ -403,6 +412,9 @@ export class RevertPlanner {
     } catch (error) {
       const type = error instanceof OpenCodeError ? error.type : 'Error';
       this.deps.log.warn(`Revert ${what} of session ${sessionID} failed: ${type}`);
+      // No answer in time, or the network failed: it may still finish, and the gate holds the
+      // session (#354); "not possible" would be wrong.
+      if (this.deps.gate && outcomeUnknown(error)) return { ok: false, reason: 'unknown' };
       return failed(error);
     }
   }

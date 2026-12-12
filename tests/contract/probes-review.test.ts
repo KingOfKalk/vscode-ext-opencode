@@ -1619,50 +1619,54 @@ describe.each(TARGETS)('OpenCode $version', ({ binary }) => {
     const u2 = await send(instance, stream, id, 'T2');
     const from = stream.mark();
     slow.hold(STAGE_RESTORE);
-    const staging = instance.api('POST', `/api/session/${id}/revert/stage`, {
-      messageID: u2,
-      files: true,
-    });
-    await eventually('the stage runs Git', () => (slow.held().length > 0 ? true : undefined));
-    const sent = await instance.api('POST', `/api/session/${id}/prompt`, { text: 'T3' });
-    expect(sent.status, JSON.stringify(sent.body)).toBe(200);
-    await eventually('the model got T3 while the stage is held', () =>
-      mock.turns().some(fromUser('T3')) ? true : undefined,
-    );
-    slow.release();
-    const staged = await staging;
-    expect(staged.status, JSON.stringify(staged.body)).toBe(200);
-    expect(slow.held()).toHaveLength(1);
-    await executionEnd(stream, id, { from });
-    await stream.waitFor(
-      'session.revert.staged',
-      (e) => e.type === 'session.revert.staged' && e.data.sessionID === id,
-      { from },
-    );
+    try {
+      const staging = instance.api('POST', `/api/session/${id}/revert/stage`, {
+        messageID: u2,
+        files: true,
+      });
+      await eventually('the stage runs Git', () => (slow.held().length > 0 ? true : undefined));
+      const sent = await instance.api('POST', `/api/session/${id}/prompt`, { text: 'T3' });
+      expect(sent.status, JSON.stringify(sent.body)).toBe(200);
+      await eventually('the model got T3 while the stage is held', () =>
+        mock.turns().some(fromUser('T3')) ? true : undefined,
+      );
+      slow.release();
+      const staged = await staging;
+      expect(staged.status, JSON.stringify(staged.body)).toBe(200);
+      expect(slow.held()).toHaveLength(1);
+      await executionEnd(stream, id, { from });
+      await stream.waitFor(
+        'session.revert.staged',
+        (e) => e.type === 'session.revert.staged' && e.data.sessionID === id,
+        { from },
+      );
 
-    const types = typesOf(stream, id, from);
-    const seen = JSON.stringify(types);
-    // The turn started, and ended well, before the revert was published.
-    expect(types.indexOf('session.execution.started'), seen).toBeGreaterThan(-1);
-    expect(types.indexOf('session.execution.started'), seen).toBeLessThan(
-      types.indexOf('session.revert.staged'),
-    );
-    expect(types, seen).toContain('session.execution.succeeded');
-    // The model saw the turn that was reverted meanwhile.
-    const history = transcript(mock.turns().find(fromUser('T3'))).filter(
-      (line) => !line.startsWith('system'),
-    );
-    expect(
-      history.filter((line) => line.startsWith('user')),
-      JSON.stringify(history),
-    ).toEqual(['user: T1', 'user: T2', 'user: T3']);
-    // The stage's answer is the revert, and the new message sits after its boundary.
-    expect(staged.body.data.messageID).toBe(u2);
-    expect((await instance.api('GET', `/api/session/${id}`)).body.data.revert).toEqual(
-      staged.body.data,
-    );
-    expect(await ids(instance, id, 'user')).toEqual([u1, u2, sent.body.data.id]);
-    expect(read(join(sandbox.work, 'f2.txt'))).toBeNull();
+      const types = typesOf(stream, id, from);
+      const seen = JSON.stringify(types);
+      // The turn started, and ended well, before the revert was published.
+      expect(types.indexOf('session.execution.started'), seen).toBeGreaterThan(-1);
+      expect(types.indexOf('session.execution.started'), seen).toBeLessThan(
+        types.indexOf('session.revert.staged'),
+      );
+      expect(types, seen).toContain('session.execution.succeeded');
+      // The model saw the turn that was reverted meanwhile.
+      const history = transcript(mock.turns().find(fromUser('T3'))).filter(
+        (line) => !line.startsWith('system'),
+      );
+      expect(
+        history.filter((line) => line.startsWith('user')),
+        JSON.stringify(history),
+      ).toEqual(['user: T1', 'user: T2', 'user: T3']);
+      // The stage's answer is the revert, and the new message sits after its boundary.
+      expect(staged.body.data.messageID).toBe(u2);
+      expect((await instance.api('GET', `/api/session/${id}`)).body.data.revert).toEqual(
+        staged.body.data,
+      );
+      expect(await ids(instance, id, 'user')).toEqual([u1, u2, sent.body.data.id]);
+      expect(read(join(sandbox.work, 'f2.txt'))).toBeNull();
+    } finally {
+      slow.release();
+    }
   });
 
   it('P7 (SPEC-CHG-07): a staged revert survives an instance restart (record and files); a queued prompt to the idle session commits it', async () => {

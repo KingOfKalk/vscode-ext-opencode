@@ -16,7 +16,7 @@ import { RECHECK_MS } from '../../src/chat/cancel';
 import type { ContextRecheck } from '../../src/chat/contextCommands';
 import { type ContextItem, MAX_PROMPT_LENGTH } from '../../src/chat/protocol';
 import { type RevertClient, RevertPlanner } from '../../src/review/revert';
-import { RevertGate } from '../../src/review/revertGate';
+import { RevertGate, SEND_MARK_MS } from '../../src/review/revertGate';
 import { SessionStore } from '../../src/store/store';
 import { format } from './l10n-format';
 
@@ -686,6 +686,8 @@ describe('ChatActionRunner', () => {
 
   describe('a revert call of the session still runs (SPEC-CHG-07, #354)', () => {
     const STILL = 'A revert of this session is still running. Try again once it has finished.';
+    const HELD =
+      'The outcome of a revert of this session is not known yet. Try again once it is clear (2 minutes at most).';
     let reverts: RevertGate;
     let stage: { finish(): void; fail(error: Error): void };
     /** A runner that waits for `reverts`; the stage of `ses_a` is on its way. */
@@ -825,7 +827,11 @@ describe('ChatActionRunner', () => {
       const sent = runner.send('ses_a', 'During the stage');
       stage.fail(new OpenCodeError(0, 'NetworkError', 'fetch failed', undefined));
       await vi.advanceTimersByTimeAsync(5_000);
-      expect(await sent).toEqual({ ok: false, error: STILL });
+      // No call runs any more: the message names the unknown outcome, not a running revert.
+      expect(await sent).toEqual({ ok: false, error: HELD });
+      expect(warn).toHaveBeenCalledWith(
+        'The outcome of a revert of session ses_a is not known: not sending after waiting for it',
+      );
       expect(calls).toEqual([]);
       expect(reverts.held('ses_a')).toBe(true);
     });
@@ -901,7 +907,11 @@ describe('ChatActionRunner', () => {
       expect(reverts.sending('ses_other')).toBe(false);
       release();
       expect(await sent).toEqual({ ok: true });
+      // OpenCode answered; the mark stays until the store shows the turn (review 2, finding 3).
+      expect(reverts.sending('ses_a')).toBe(true);
+      store.applyEvent(ev('session.execution.started', { sessionID: 'ses_a' }));
       expect(reverts.sending('ses_a')).toBe(false);
+      store.applyEvent(ev('session.execution.succeeded', { sessionID: 'ses_a' }));
       // A send that fails ends its mark too.
       gate = undefined;
       fail.prompt = new OpenCodeError(500, 'unknown', 'boom', undefined);
@@ -1066,8 +1076,101 @@ describe('ChatActionRunner', () => {
       expect(stages).toEqual([]);
       release();
       expect(await sent).toEqual({ ok: true });
+      // Answered, but the stream has not told the turn yet: still refused (review 2, finding 3).
+      expect(await planner.stage('ses_a', 'msg_3')).toEqual({ ok: false, reason: 'sending' });
+      store.applyEvent(ev('session.execution.started', { sessionID: 'ses_a' }));
+      store.applyEvent(ev('session.execution.succeeded', { sessionID: 'ses_a' }));
       expect(await planner.stage('ses_a', 'msg_3')).toEqual({ ok: true });
       expect(stages).toEqual(['msg_3']);
+    });
+
+    describe('the mark lasts until the store shows the turn (review 2, finding 3)', () => {
+      it('keeps it SEND_MARK_MS at most when the stream tells nothing, then frees it', async () => {
+        expect(await runner.send('ses_a', 'Quiet stream')).toEqual({ ok: true });
+        expect(reverts.sending('ses_a')).toBe(true);
+        await vi.advanceTimersByTimeAsync(SEND_MARK_MS - 1);
+        expect(reverts.sending('ses_a')).toBe(true);
+        await vi.advanceTimersByTimeAsync(1);
+        expect(reverts.sending('ses_a')).toBe(false);
+        // Another session's turn ends nothing.
+        expect(await runner.send('ses_a', 'Again')).toEqual({ ok: true });
+        store.applyEvent(ev('session.execution.started', { sessionID: 'ses_c' }));
+        expect(reverts.sending('ses_a')).toBe(true);
+      });
+
+      it('frees it at once when the session works already, or its turn ended during the call', async () => {
+        store.applyEvent(ev('session.execution.started', { sessionID: 'ses_a' }));
+        expect(await runner.send('ses_a', 'Queued')).toEqual({ ok: true, queued: true });
+        expect(reverts.sending('ses_a')).toBe(false);
+        store.applyEvent(ev('session.execution.succeeded', { sessionID: 'ses_a' }));
+
+        let release = () => undefined as void;
+        gate = new Promise<void>((resolve) => {
+          release = resolve;
+        });
+        const sent = runner.send('ses_a', 'Fast turn');
+        await vi.advanceTimersByTimeAsync(1);
+        // The whole turn ran before OpenCode's answer came.
+        store.applyEvent(ev('session.execution.started', { sessionID: 'ses_a' }));
+        store.applyEvent(ev('session.execution.succeeded', { sessionID: 'ses_a' }));
+        expect(reverts.sending('ses_a')).toBe(true);
+        release();
+        expect(await sent).toEqual({ ok: true });
+        expect(reverts.sending('ses_a')).toBe(false);
+      });
+
+      it('a command and held messages keep it too; a send that failed or timed out frees it at once', async () => {
+        expect(await runner.command('ses_a', 'init', 'now')).toEqual({ ok: true });
+        expect(reverts.sending('ses_a')).toBe(true);
+        store.applyEvent(ev('session.execution.started', { sessionID: 'ses_a' }));
+        expect(reverts.sending('ses_a')).toBe(false);
+        store.applyEvent(ev('session.execution.succeeded', { sessionID: 'ses_a' }));
+
+        held(2);
+        expect(await runner.sendQueueNow('ses_a')).toEqual({ ok: true });
+        expect(reverts.sending('ses_a')).toBe(true);
+        store.applyEvent(ev('session.execution.started', { sessionID: 'ses_a' }));
+        expect(reverts.sending('ses_a')).toBe(false);
+        store.applyEvent(ev('session.execution.succeeded', { sessionID: 'ses_a' }));
+
+        for (const error of [
+          new OpenCodeError(500, 'unknown', 'boom', undefined),
+          new OpenCodeError(0, 'TimeoutError', 'No answer within 30 s.', undefined),
+        ]) {
+          fail.prompt = error;
+          expect((await runner.send('ses_a', 'Fails')).ok).toBe(false);
+          expect(reverts.sending('ses_a')).toBe(false);
+        }
+        fail.command = new OpenCodeError(500, 'unknown', 'boom', undefined);
+        expect((await runner.command('ses_a', 'init', 'now')).ok).toBe(false);
+        expect(reverts.sending('ses_a')).toBe(false);
+      });
+
+      it('frees it when the session is gone', async () => {
+        expect(await runner.send('ses_a', 'Then deleted')).toEqual({ ok: true });
+        expect(reverts.sending('ses_a')).toBe(true);
+        store.applyEvent(ev('session.deleted', { sessionID: 'ses_a' }));
+        expect(reverts.sending('ses_a')).toBe(false);
+      });
+
+      it('ends every mark on dispose, and leaves no timer (n sessions)', async () => {
+        const ids = Array.from({ length: 50 }, (_, index) => `ses_n${String(index)}`);
+        store.applySnapshot({
+          sessions: ids.map((id, index) => ({ id, time: { created: index, updated: index } })),
+          active: {},
+          permissions: [],
+          forms: [],
+          messages: new Map(),
+          inbox: new Map(),
+        });
+        const before = vi.getTimerCount();
+        for (const id of ids) expect(await runner.send(id, 'Hello')).toEqual({ ok: true });
+        expect(ids.every((id) => reverts.sending(id))).toBe(true);
+        expect(vi.getTimerCount()).toBe(before + ids.length);
+        runner.dispose();
+        expect(ids.some((id) => reverts.sending(id))).toBe(false);
+        expect(vi.getTimerCount()).toBe(before);
+      });
     });
 
     it('waits for nothing without a gate (the tests above, and every other runner)', async () => {

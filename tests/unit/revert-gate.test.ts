@@ -339,5 +339,86 @@ describe('RevertGate', () => {
       expect(listeners.size).toBe(0);
       expect(vi.getTimerCount()).toBe(0);
     });
+
+    it('tells a call on its way (`calling`) from a hold (`held`): both are busy', async () => {
+      const gate = new RevertGate();
+      const call = pending();
+      void gate.track('ses_a', () => call.promise).catch(() => undefined);
+      expect([gate.calling('ses_a'), gate.held('ses_a'), gate.busy('ses_a')]).toEqual([
+        true,
+        false,
+        true,
+      ]);
+      call.fail(timeout());
+      await vi.advanceTimersByTimeAsync(0);
+      expect([gate.calling('ses_a'), gate.held('ses_a'), gate.busy('ses_a')]).toEqual([
+        false,
+        true,
+        true,
+      ]);
+      expect(gate.calling('ses_b')).toBe(false);
+      gate.dispose();
+    });
+
+    it('logs when a hold starts and when an event ends it, with the session only (review 2, N8)', async () => {
+      const { sessions, store, emit } = storeOf();
+      sessions.set('ses_a', {});
+      const debug = vi.fn<(message: string) => void>();
+      const warn = vi.fn<(message: string) => void>();
+      const gate = new RevertGate({ store, log: { warn, debug } });
+      const call = pending();
+      void gate.track('ses_a', () => call.promise).catch(() => undefined);
+      call.fail(timeout());
+      await vi.advanceTimersByTimeAsync(0);
+      expect(debug.mock.calls).toEqual([
+        ['The outcome of a revert of session ses_a is not known: holding it'],
+      ]);
+      sessions.set('ses_a', { revert: { messageID: 'msg_2', snapshot: 'snap' } });
+      emit({ sessionIDs: new Set(['ses_a']) });
+      expect(debug.mock.calls.at(-1)).toEqual([
+        'The outcome of a revert of session ses_a is known now',
+      ]);
+      expect(debug).toHaveBeenCalledTimes(2);
+      expect(warn).not.toHaveBeenCalled();
+      gate.dispose();
+    });
+
+    it('a call that settles after dispose starts no hold and no timer (review 2, N4)', async () => {
+      const gate = new RevertGate({ holdMs: 1_000 });
+      const call = pending();
+      const tracked = gate.track('ses_a', () => call.promise);
+      void tracked.catch(() => undefined);
+      gate.dispose();
+      call.fail(timeout());
+      await expect(tracked).rejects.toThrow('No answer within 30 s.');
+      expect(gate.held('ses_a')).toBe(false);
+      expect(gate.busy('ses_a')).toBe(false);
+      expect(vi.getTimerCount()).toBe(0);
+    });
+  });
+
+  describe('mark: a send that needs no wait (review 2, finding 3)', () => {
+    it('marks the session at once, each mark counts, and a second release changes nothing', () => {
+      const gate = new RevertGate();
+      const one = gate.mark('ses_a');
+      const two = gate.mark('ses_a');
+      expect(gate.sending('ses_a')).toBe(true);
+      expect(gate.sending('ses_b')).toBe(false);
+      one();
+      one();
+      expect(gate.sending('ses_a')).toBe(true);
+      two();
+      expect(gate.sending('ses_a')).toBe(false);
+      expect(vi.getTimerCount()).toBe(0);
+    });
+
+    it('marks nothing after dispose', () => {
+      const gate = new RevertGate();
+      gate.dispose();
+      const release = gate.mark('ses_a');
+      expect(gate.sending('ses_a')).toBe(false);
+      release();
+      expect(gate.sending('ses_a')).toBe(false);
+    });
   });
 });

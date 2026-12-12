@@ -55,6 +55,21 @@ function outcomeOf(outcome: RevertOutcome, undo: boolean): ActionOutcome {
         ok: false,
         error: t('A revert of this session is still running. Try again once it has finished.'),
       };
+    case 'held':
+      return {
+        ok: false,
+        error: t(
+          'The outcome of a revert of this session is not known yet. Try again once it is clear (2 minutes at most).',
+        ),
+      };
+    // No answer in time: it may still land, so not "not possible".
+    case 'unknown':
+      return {
+        ok: false,
+        error: t(
+          'OpenCode has not answered the revert yet. It may still finish; messages to this session wait until that is clear (2 minutes at most).',
+        ),
+      };
     case 'rejected': {
       const reason = notifyText(outcome.message);
       return {

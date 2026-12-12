@@ -148,6 +148,13 @@ describe('Revert to before this message (FR-CHG-04, -19)', () => {
       error: 'A revert of this session is still running. Try again once it has finished.',
     };
     expect(await all()).toEqual(Array.from({ length: 5 }, () => pending));
+    planner.gated.mockReturnValue('held');
+    const held = {
+      ok: false,
+      error:
+        'The outcome of a revert of this session is not known yet. Try again once it is clear (2 minutes at most).',
+    };
+    expect(await all()).toEqual(Array.from({ length: 5 }, () => held));
     expect(planner.checkRevert).not.toHaveBeenCalled();
     expect(planner.checkUndo).not.toHaveBeenCalled();
     expect(planner.stage).not.toHaveBeenCalled();
@@ -175,6 +182,26 @@ describe('Revert to before this message (FR-CHG-04, -19)', () => {
     expect(await actions.undoRevert(SID)).toEqual({
       ok: false,
       error: 'A revert of this session is still running. Try again once it has finished.',
+    });
+  });
+
+  it('says that the outcome is not known when OpenCode did not answer the revert in time, not "not possible" (#354, review 2)', async () => {
+    const { planner, actions } = setup();
+    const unknown = {
+      ok: false,
+      error:
+        'OpenCode has not answered the revert yet. It may still finish; messages to this session wait until that is clear (2 minutes at most).',
+    };
+    planner.stage.mockResolvedValueOnce({ ok: false, reason: 'unknown' } as never);
+    expect(await actions.revert(SID, 'msg_3')).toEqual(unknown);
+    planner.boundary.mockReturnValue('msg_1');
+    planner.clear.mockResolvedValueOnce({ ok: false, reason: 'unknown' } as never);
+    expect(await actions.undoRevert(SID)).toEqual(unknown);
+    planner.clear.mockResolvedValueOnce({ ok: false, reason: 'held' } as never);
+    expect(await actions.undoRevert(SID)).toEqual({
+      ok: false,
+      error:
+        'The outcome of a revert of this session is not known yet. Try again once it is clear (2 minutes at most).',
     });
   });
 

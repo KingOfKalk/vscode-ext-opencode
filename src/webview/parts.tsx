@@ -818,13 +818,17 @@ function RevertButton({ message, context }: MessageProps) {
 /**
  * Why the step failed (SPEC-CHAT-16): the cause in words, OpenCode's message with a lead-in, and
  * Retry; a context overflow also offers "Compact and retry". While the session works the buttons
- * wait: it takes no new message then.
+ * wait: it takes no new message then. On a reverted message they are inert.
  */
 function ErrorBlock({ message, context }: MessageProps) {
   const { error } = message;
   const { strings } = context;
   if (!error) return null;
   const cause = `oc-cause-${message.id}`;
+  // SPEC-CHG-07, SPEC-CHAT-16: a reverted message is not sent again (the host refuses it too), so
+  // both buttons are inert on a dimmed message.
+  const reverted = context.revert !== undefined && isReverted(message.id, context.revert.boundary);
+  const inert = context.retrying || reverted;
   return (
     <div
       {...elementProps('chat.error-block')}
@@ -853,20 +857,24 @@ function ErrorBlock({ message, context }: MessageProps) {
             {...elementProps('chat.retry-message')}
             class="oc-button"
             type="button"
-            disabled={context.retrying}
-            onClick={() => context.command(WEBVIEW_ACTIONS.retryMessage, { message: message.id })}
+            disabled={inert}
+            onClick={() => {
+              if (!reverted) context.command(WEBVIEW_ACTIONS.retryMessage, { message: message.id });
+            }}
           >
             {strings.retry}
           </button>
           {error.overflow && !context.treeBusy && (
             <button
               {...elementProps('chat.compact-and-retry')}
-              disabled={context.retrying}
+              disabled={inert}
               class="oc-button"
               type="button"
-              onClick={() =>
-                context.command(WEBVIEW_ACTIONS.compactAndRetry, { message: message.id })
-              }
+              onClick={() => {
+                if (!reverted) {
+                  context.command(WEBVIEW_ACTIONS.compactAndRetry, { message: message.id });
+                }
+              }}
             >
               {strings.compactAndRetry}
             </button>

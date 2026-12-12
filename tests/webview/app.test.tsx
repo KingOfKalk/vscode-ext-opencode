@@ -1223,6 +1223,57 @@ describe('chat editor webview', () => {
       ).toBeNull();
     });
 
+    it('Retry and "Compact and retry" are inert on a reverted message, and send nothing (SPEC-CHG-07, SPEC-CHAT-16, review 2 of issue 354)', async () => {
+      const [u0, a0, u1, a1] = turns(2);
+      if (!u0 || !a0 || !u1 || !a1) throw new Error('no turns');
+      const failed = (message: ViewMessage, cause: string): ViewMessage => ({
+        ...message,
+        error: { cause, message: 'x', type: 'provider.invalid-request', overflow: true },
+      });
+      const messages = [
+        u0,
+        failed(a0, 'Before the boundary'),
+        u1,
+        failed(a1, 'After the boundary'),
+      ];
+      await run(init({ session: { ...idle, revert: { messageID: 'msg_0001u' } }, messages }));
+      const buttons = (cause: string) => {
+        const block = within(screen.getByRole('group', { name: cause }));
+        return [
+          block.getByRole<HTMLButtonElement>('button', { name: 'Retry' }),
+          block.getByRole<HTMLButtonElement>('button', { name: 'Compact and retry' }),
+        ];
+      };
+      posted = [];
+      for (const button of buttons('After the boundary')) {
+        expect(button.disabled).toBe(true);
+        fireEvent.click(button);
+      }
+      expect(posted).toEqual([]);
+      // A message before the boundary is not reverted: both go.
+      const [retry] = buttons('Before the boundary');
+      expect(buttons('Before the boundary').map((button) => button.disabled)).toEqual([
+        false,
+        false,
+      ]);
+      if (retry) fireEvent.click(retry);
+      expect(posted).toEqual([
+        {
+          type: 'command',
+          command: WEBVIEW_ACTIONS.retryMessage.command,
+          sessionID: 'ses_a',
+          message: 'msg_0000v',
+        },
+      ]);
+      await host({ type: 'result', protocol: PROTOCOL, action: 'retry', ok: true });
+      // Undo revert: the message is no longer reverted, and its buttons work again.
+      await host(init({ session: idle, messages }));
+      expect(buttons('After the boundary').map((button) => button.disabled)).toEqual([
+        false,
+        false,
+      ]);
+    });
+
     it('is inert while not connected, and sends nothing', async () => {
       await run(
         init({
