@@ -5368,21 +5368,23 @@ describe("a reverted task keeps its subagents' changes reviewable (#322, SPEC-CH
       expect(flagged(store)).toBe(true);
     });
 
-    it('#348 (review 1 of #346, M2): a descendant with no user turn whose files the main session changed too (1 of 1, 1 of 3, 3 of 3): counted after the commit, as no check of its change goes into the record (before: such a path counted as restored)', async () => {
-      const cases = [
+    it('#348 (review 1 of #346, M2): a descendant with no user turn whose files the main session changed too (0 of 1, 1 of 1, 1 of 3, 3 of 3, 1 of 1,000): counted after the commit, as no check of its change goes into the record (before: such a path counted as restored)', async () => {
+      const cases: [string[], string[], number][] = [
+        [['o1.ts'], ['a.ts'], 1],
         [['a.ts'], ['a.ts'], 1],
         [['a.ts', 'o1.ts', 'o2.ts'], ['a.ts'], 3],
         [['a.ts', 'b.ts', 'c.ts'], ['a.ts', 'b.ts', 'c.ts'], 3],
-      ] as const;
+        [['a.ts', ...paths(999, 'o')], ['a.ts'], 1_000],
+      ];
       for (const [files, mine, counted] of cases) {
         const env = setup();
-        env.store.turns.set('ses_a', [indexed('msg_u1', 100, [...mine])]);
+        env.store.turns.set('ses_a', [indexed('msg_u1', 100, mine)]);
         env.review.set(
           'ses_a',
           'msg_u1',
           mine.map((path) => change(path)),
         );
-        orphan(env, 'ses_o1', [...files]);
+        orphan(env, 'ses_o1', files);
         env.summary.ended('ses_a', 100);
         await settle();
         const { store } = env;
@@ -5390,13 +5392,40 @@ describe("a reverted task keeps its subagents' changes reviewable (#322, SPEC-CH
         await settle();
         commit(env);
         await settle();
-        const label = files.join();
+        const label = `${String(files.length)} ${files[0] ?? ''}`;
         expect(tasks(store).msg_u1, label).toMatchObject({
           dropped: true,
           moreSubagents: 1,
           moreFiles: counted,
         });
         expect(flagged(store), label).toBe(true);
+        env.summary.dispose();
+      }
+    });
+
+    it(`review 2 of #355, N7: the ${String(MAX_TASK_SUBAGENTS + 1)}st subagent (past the sources) changed only a file the main session changed too: live, the commit makes it a source; deleted, it counts one file (before: taken as restored)`, async () => {
+      for (const deleted of [false, true]) {
+        const env = await task((one) => {
+          for (let i = 0; i < MAX_TASK_SUBAGENTS; i++) {
+            const at = String(i).padStart(2, '0');
+            child(one, `ses_c${at}`, `msg_c${at}`, 101 + i, [`b${String(i)}.ts`]);
+          }
+          child(one, 'ses_c50', 'msg_c50', 101 + MAX_TASK_SUBAGENTS, ['a.ts']);
+        });
+        const { store } = env;
+        if (deleted) remove(env, 'ses_c50');
+        stage(store);
+        await settle();
+        commit(env);
+        await settle();
+        const record = tasks(store).msg_u1;
+        const label = String(deleted);
+        expect(record?.dropped, label).toBe(true);
+        expect(record?.subagents?.length, label).toBe(
+          deleted ? MAX_TASK_SUBAGENTS : MAX_TASK_SUBAGENTS + 1,
+        );
+        expect(record?.moreSubagents, label).toBe(deleted ? 1 : undefined);
+        expect(record?.moreFiles, label).toBe(deleted ? 1 : undefined);
         env.summary.dispose();
       }
     });
@@ -9475,6 +9504,43 @@ describe('the leftovers of the task result reviews (#334, SPEC-CHG-10)', () => {
         expect(tasks(store).msg_a1?.subagents).toEqual([{ session: 'ses_d1', from: 'msg_a2' }]);
       });
 
+      it('review 2 of #355, N7 (M2): a task seen to begin, then a resync during it: a record whose task end is exactly 2 s before the task was seen to begin bounds the read, 1 ms later or before the resync less 2 s it does not (the earlier call then counts one file)', async () => {
+        const cases = [
+          // [the record's `at`, bounds]
+          [1_008_000, true],
+          [1_008_001, false],
+          [1_015_000, false],
+        ] as const;
+        for (const [at, bounds] of cases) {
+          const { history } = histories({
+            ses_a: [
+              user('msg_a1', 100),
+              step('msg_a2', 100, [call('ses_d1')]),
+              user('msg_b1', 5_000),
+              step('msg_b2', 5_001),
+            ],
+          });
+          const env = setup({
+            history,
+            metadata: { [REVIEW_KEY]: { turns: {}, tasks: { msg_a1: { at } } } },
+          });
+          const { store, summary } = env;
+          store.turns.set('ses_a', [indexed('msg_b1', 5_000, ['a.ts'])]);
+          env.review.set('ses_a', 'msg_b1', [change('a.ts')]);
+          // Seen to begin at 1,010,000; a resync at 1,020,000; the task end at 1,030,000.
+          env.tick(20_000);
+          resync(store);
+          env.tick(10_000);
+          summary.ended('ses_a', 5_000, 1_010_000);
+          await settleLong();
+          const label = String(at);
+          const record = tasks(store).msg_b1;
+          expect(record?.subagents, label).toBeUndefined();
+          expect(record?.moreFiles, label).toBe(bounds ? undefined : 1);
+          results?.dispose();
+        }
+      });
+
       it('review 1 of #355, M3: another window’s task end between the record written while the check runs and the one that settles it leaves no phantom file: its real count 0 goes, 1 stays', async () => {
         for (const real of [0, 1]) {
           let answer: ((page: HistoryPage) => void) | undefined;
@@ -9530,6 +9596,34 @@ describe('the leftovers of the task result reviews (#334, SPEC-CHG-10)', () => {
         await settleLong();
         expect(childTasks(store)).toBeUndefined();
         expect(view(summary).moreChanges ?? 0).toBe(0);
+      });
+
+      it('review 2 of #355, N3: a settle that keeps counts above what this window found (a `done` record with counts, as v0.5.0 leaves it) keeps this window’s task open too, as the record is', async () => {
+        let answer: ((page: HistoryPage) => void) | undefined;
+        const env = setup({
+          history: () =>
+            new Promise<HistoryPage>((resolve) => {
+              answer = resolve;
+            }),
+          metadata: {
+            [REVIEW_KEY]: {
+              turns: {},
+              tasks: { msg_u1: { at: 5, done: true, moreSubagents: 1, moreFiles: 5 } },
+            },
+          },
+        });
+        const { store, summary } = env;
+        store.turns.set('ses_a', [indexed('msg_u1', 100, [], { steps: new Set(['msg_w9']) })]);
+        env.review.set('ses_a', 'msg_u1', []);
+        summary.ended('ses_a', 100);
+        await settleLong();
+        expect(tasks(store).msg_u1).toMatchObject({ moreFiles: 5, checking: 1_000_000 });
+        answer?.({ messages: [user('msg_u1', 100), step('msg_w9', 101)] });
+        await settleLong();
+        expect(tasks(store).msg_u1?.moreFiles).toBe(4);
+        expect(tasks(store).msg_u1?.done).toBeUndefined();
+        expect(flagged(store)).toBe(true);
+        expect(summary.tasksOf('ses_a')[0]?.done === true).toBe(false);
       });
 
       it('N3: the depth comes from the store’s walk, also without `ancestry`: one deeper than the cap counts one file', async () => {

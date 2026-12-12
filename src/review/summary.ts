@@ -297,14 +297,14 @@ const newCheck = (): CallCheck => ({
 });
 
 /**
- * The record of the root's previous task bounds a check's read (#341) only if it was written at
- * least this long before the task end and before this window may have missed something of the
+ * The record of the root's previous task bounds a check's read (#341) only if its task end (`at`)
+ * is at least this long before the task end and before this window may have missed something of the
  * task (`CheckedTask.before`: when it saw the task begin, else `blindAt`; review 1 of #355, M2),
  * and names user turns before the task's first named one (#348, review 1 of #346, N4): a record
  * of this task, by another window, comes about when this window's task end does (the task-end
  * detector's hold of 1 s, and a margin), or after this window saw part of it. The record's `at` is
  * its writer's clock, the others this window's: the windows of one machine share it; windows on
- * other machines may be skewed (a residual). No server time.
+ * other machines may be skewed, and a clock may be set back (residuals). No server time.
  */
 export const BOUND_MARGIN_MS = 2_000;
 
@@ -1116,18 +1116,27 @@ export class TaskResults implements TaskLookup {
     // #348 (M1): the record that settles this window's provisional one of the same task end.
     const settling = !provisional && window.provisional?.from === first.id;
     // Review 1 of #342, B1: counts another window's task end wrote for this task (what it took over
-    // from a commit, descendants this window did not see) keep it from `done`; not the counts of
-    // this window's provisional record that this record settles (#348: its mark, that record's `at`).
+    // from a commit, descendants this window did not see) keep it from `done`. Of this window's
+    // provisional record that this record settles (#348: its mark, that write's `at`), only what
+    // the settle leaves (review 2 of #355, N3): it lowers the subagents and files by at most one
+    // and never the carried ones, so a record another window raised meanwhile keeps this window's
+    // task open too.
     const stored = this.reviewOf(rootID).tasks[first.id];
     const ownStored = settling && stored?.checking === at;
+    const storedCounts =
+      stored !== undefined &&
+      stored.to === to &&
+      (ownStored
+        ? (stored.moreSubagents ?? 0) > 1 ||
+          (stored.moreFiles ?? 0) > 1 ||
+          (stored.carriedSubagents ?? 0) > 0 ||
+          (stored.carriedFiles ?? 0) > 0
+        : hasCounts(recordOf(first.id, stored)));
     const named =
       turns.some((turn) => turn.paths.size > 0 || turn.more > 0) ||
       sources.length > 0 ||
       others !== undefined ||
-      (stored !== undefined &&
-        stored.to === to &&
-        !ownStored &&
-        hasCounts(recordOf(first.id, stored)));
+      storedCounts;
     const task: LiveTask = { from: first.id, at, unlisted };
     if (sources.length > 0) task.subagents = sources;
     if (others) task.others = others;
@@ -5100,7 +5109,7 @@ export class TaskResults implements TaskLookup {
             this.sourceRoots.set(source.sessionID, rootID);
           }
         }
-        // The paths kept, less those taken or restored; and, whole, what is counted past them (the
+        // The paths kept, less those taken on a row; and, whole, what is counted past them (the
         // paths past the `MAX_VIEW_CHANGES` kept, `more` of the index, the folded ones): no row
         // could take those (review 1 of #336, N7; over-mark).
         const { rest } = others;
