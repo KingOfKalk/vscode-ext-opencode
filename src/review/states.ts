@@ -1564,13 +1564,6 @@ export const MAX_ODD_TRIES = 3;
  */
 export const MAX_PENDING_CHARS = MAX_TASKS_CHARS / 4;
 
-/**
- * A record kept in the workspace state is replayed after a reload for at most this long after its
- * task end (7 days; review 1 of #361, m7): an older one is dropped at the start, so a join from
- * long ago does not open a task again that was resolved since.
- */
-export const MAX_PENDING_AGE_MS = 7 * 24 * 60 * 60 * 1000;
-
 /** Whether a task record names something a join adds (a source, a count, `again`). */
 const joinsSomething = (task: StoredTask): boolean =>
   (task.subagents?.length ?? 0) > 0 ||
@@ -1824,14 +1817,13 @@ function joinJson(join: TaskJoin): Json {
 
 /**
  * The joins of one session as the workspace state had them, read as task records are (but the
- * list whole); those whose task ended before `oldest` are left out (`MAX_PENDING_AGE_MS`).
+ * list whole).
  */
-function joinsOf(raw: unknown, oldest: number): Map<string, TaskJoin> {
+function joinsOf(raw: unknown): Map<string, TaskJoin> {
   const joins = new Map<string, TaskJoin>();
   if (!isRecord(raw)) return joins;
   const { tasks } = reviewOf({ [REVIEW_KEY]: { tasks: raw } }, Number.MAX_SAFE_INTEGER);
   for (const [from, task] of Object.entries(tasks)) {
-    if (task.at < oldest) continue;
     const record: StoredTask = { at: task.at };
     if (task.to !== undefined) record.to = task.to;
     if (task.again !== undefined) record.again = task.again;
@@ -1904,11 +1896,6 @@ interface Journal {
   flushing?: Map<string, TaskJoin>;
   /** Of the writes not ended yet, by `PendingWrite.id`. */
   batches: Map<number, Map<string, TaskJoin>>;
-  /**
-   * Replayed after a reload and answered with 404 (review 1 of #361, m7): another instance may
-   * answer so. Kept for the next start (until `MAX_PENDING_AGE_MS`), not tried in this window.
-   */
-  parked?: Map<string, TaskJoin>;
 }
 
 /** What `ReviewStates` keeps across a reload, and where it logs (#352). */
@@ -1919,8 +1906,6 @@ export interface ReviewStatesOptions {
    */
   persist?: { load(): unknown; save(value: Json | undefined): void | PromiseLike<void> };
   log?: { debug(message: string): void; warn(message: string): void };
-  /** The time in ms (default `Date.now`): the age of a record kept across a reload. */
-  now?: () => number;
 }
 
 /**
@@ -1939,9 +1924,10 @@ export interface ReviewStatesOptions {
  * they are owed from the start. Each joins with the record as it is then: never a write frozen at
  * failure time, never a burst-merge across the wait (the next writes of the session go as usual,
  * review 2 of #350, R2-M1). A write of this window that cuts or drops a task moves the joins of
- * that task with it (`retarget`, review 1 of #361, m3). A 404 drops the session's owed joins
- * (parks them if they all came from before a reload, m7), another refusal (4xx) the write's; turn
- * states are not retried.
+ * that task with it, and one that replaces a task's list the sources it re-keyed or removed
+ * (`retarget`, review 1 of #361, m3; review 2, Minor 1). A 404 drops the session's owed joins
+ * (keeps them owed while the session has not been found since a reload, m7; review 2, Minor 2),
+ * another refusal (4xx) those the failing write carried; turn states are not retried.
  */
 export class ReviewStates {
   private readonly pending = new Map<string, PendingWrite>();
@@ -1953,11 +1939,16 @@ export class ReviewStates {
   private readonly odd = new Map<string, number>();
   /** Sessions whose owed joins go one task at a time (an `odd` error of several, m6). */
   private readonly split = new Set<string>();
-  /** Sessions whose owed joins all came from before the reload (m7). */
+  /**
+   * Sessions with joins from before the reload that no write of this window found yet (m7): a 404
+   * may come from another instance, so it keeps them owed.
+   */
   private readonly reloaded = new Set<string>();
   private writes = 0;
   /** The workspace state as last saved, to save only a change. */
   private saved: string;
+  /** The sessions the workspace state leaves out (`boundJoins`), warned of once. */
+  private left = new Set<string>();
   private disposed = false;
   /** Called with the metadata a write is about to send; returns it with more, or undefined. */
   finish: ((sessionID: string, metadata: Json) => Json | undefined) | undefined;
@@ -1969,10 +1960,9 @@ export class ReviewStates {
     // #352: what the last window had not written goes first.
     const raw = options.persist?.load();
     if (isRecord(raw)) {
-      const oldest = (options.now ?? Date.now)() - MAX_PENDING_AGE_MS;
       for (const [sessionID, joins] of Object.entries(raw)) {
         if (!isKey(sessionID)) continue;
-        const owed = joinsOf(joins, oldest);
+        const owed = joinsOf(joins);
         if (owed.size === 0) continue;
         this.journals.set(sessionID, { owed, batches: new Map() });
         this.reloaded.add(sessionID);
@@ -2090,8 +2080,6 @@ export class ReviewStates {
       if (join) joins.set(from, join);
     }
     if (joins.size === 0) return;
-    // This window writes the session itself: a 404 of it is no other instance's (m7).
-    this.reloaded.delete(sessionID);
     const journal = this.journalOf(sessionID);
     const batch = journal.batches.get(id) ?? new Map<string, TaskJoin>();
     addJoins(batch, joins);
@@ -2143,14 +2131,21 @@ export class ReviewStates {
 
   /**
    * A write of a session ended (#352): its joins go, unless it failed in a way that is worth a
-   * retry; then they are owed. One that was written moves the joins of a task it cut or dropped
-   * with it (`retarget`), and owes those its burst merge joined with loss (m5).
+   * retry; then they are owed. One that was written found the session (`reloaded`), moves the
+   * joins of a task it cut, dropped or whose list it replaced with it (`retarget`), owes what its
+   * burst merge dropped (m5), and tries what is owed now (review 2 of #361, Minor 2).
    */
   private ended(sessionID: string, write: PendingWrite, failed?: { error: unknown }): void {
-    if (!failed) this.retarget(sessionID, write.tasks);
+    if (!failed) {
+      this.reloaded.delete(sessionID);
+      this.retarget(sessionID, write.tasks);
+    }
     const journal = this.journals.get(sessionID);
     const batch = journal?.batches.get(write.id);
-    if (!journal || !batch) return;
+    if (!journal || !batch) {
+      if (!failed) this.flush(sessionID);
+      return;
+    }
     journal.batches.delete(write.id);
     if (failed) {
       const failure = failureOf(failed.error);
@@ -2170,46 +2165,79 @@ export class ReviewStates {
       const lost = new Map<string, TaskJoin>();
       for (const from of write.lossy) {
         const join = batch.get(from);
-        if (!join) continue;
-        // The sources and counts the merge dropped; not an `again` of another `to`, which the
-        // merge leaves out on purpose (#295: the later task end's turns decide it).
+        const patch = write.tasks.get(from);
+        if (!join || !patch) continue;
+        // What the merge dropped: the sources of the earlier patches whose session the written
+        // list neither names nor replaced (review 2 of #361, Minor 1), and the counts. Not an
+        // `again` of another `to`, which the merge leaves out on purpose (#295: the later task
+        // end's turns decide it).
+        const decided = new Set<string>();
+        for (const list of [
+          patch.base,
+          patch.subagents,
+          ...(patch.priors ?? []).flatMap((prior) => [prior.base, prior.list]),
+        ]) {
+          for (const source of list ?? []) decided.add(source.session);
+        }
         const record = { ...join.record };
         delete record.again;
+        const left = record.subagents?.filter((source) => !decided.has(source.session));
+        if (left !== undefined && left.length > 0) record.subagents = left;
+        else delete record.subagents;
         const owed: TaskJoin = { ...join, record };
         if (joinAdds(owed)) lost.set(from, owed);
       }
-      if (lost.size > 0) {
-        this.owe(sessionID, lost);
-        this.flush(sessionID);
-      }
+      if (lost.size > 0) this.owe(sessionID, lost);
+      this.flush(sessionID);
     }
     this.tidy(sessionID);
     this.save();
   }
 
   /**
-   * A write of this window that cut a task (`baseTo`) or dropped it (`dropped`) was written
-   * (review 1 of #361, m3): the joins of that task still owed or on their way follow it, so a
-   * retry does not widen the cut back to the reverted turns or bring the task back as a live one.
-   * A join whose `to` is the cut's old one gets the cut's (`cutFrom`: where the record is still at
-   * the old one), and every join of a dropped task `dropped`.
+   * A write of this window that cut a task (`baseTo`), dropped it (`dropped`) or replaced its list
+   * (`base`) was written (review 1 of #361, m3; review 2, Minor 1): the joins of that task still
+   * owed or on their way follow it, so a retry does not widen the cut back to the reverted turns,
+   * bring the task back as a live one, set a re-keyed source back to its old range (#332, #339) or
+   * bring back a source the write removed. A source of the join as the replaced list had it takes
+   * the written list's range, or goes where that list left it out (`followList`). A join whose
+   * `to` is the cut's old one gets the cut's (`cutFrom`: where the record is still at the old
+   * one), and every join of a dropped task `dropped`; both without their `again`, which the cut
+   * or drop wrote for the turns it left (Nit 4).
    */
   private retarget(sessionID: string, tasks: ReadonlyMap<string, TaskPatch>): void {
     const journal = this.journals.get(sessionID);
     if (!journal) return;
     for (const [from, patch] of tasks) {
-      if (patch === null || (patch.baseTo === undefined && patch.dropped !== true)) continue;
+      if (patch === null) continue;
+      const lists: { base: readonly StoredSource[]; list: readonly StoredSource[] }[] = [];
+      for (const prior of patch.priors ?? []) {
+        if (prior.base !== undefined) lists.push({ base: prior.base, list: prior.list });
+      }
+      if (patch.base !== undefined && patch.subagents !== undefined && patch.mergeAgain !== true) {
+        lists.push({ base: patch.base, list: patch.subagents });
+      }
+      if (lists.length === 0 && patch.baseTo === undefined && patch.dropped !== true) continue;
       for (const part of [journal.owed, journal.flushing, ...journal.batches.values()]) {
         const join = part?.get(from);
         if (!part || !join) continue;
         const record = { ...join.record };
         const moved: TaskJoin = { ...join, record };
+        for (const { base, list } of lists) {
+          const sources = followList(record.subagents, base, list);
+          if (sources === undefined) delete record.subagents;
+          else record.subagents = sources;
+        }
         if (patch.baseTo !== undefined && record.to === patch.baseTo) {
           if (patch.to === undefined) delete record.to;
           else record.to = patch.to;
           moved.cutFrom = patch.baseTo;
+          delete record.again;
         }
-        if (patch.dropped === true) record.dropped = true;
+        if (patch.dropped === true) {
+          record.dropped = true;
+          delete record.again;
+        }
         part.set(from, moved);
       }
     }
@@ -2222,23 +2250,24 @@ export class ReviewStates {
 
   /**
    * A 404: the session is gone, and so are the records it owes (`failed`: those of the write that
-   * heard it). If they all came from before a reload, another instance may have answered: they are
-   * kept for the next start instead (m7).
+   * heard it; other writes on their way fail on their own). While no write of this window found
+   * the session since a reload (`reloaded`), another instance may have answered: they stay owed
+   * and are tried again as after any failure, with `retryNow`, and after a write of the session
+   * (m7; review 2 of #361, Minor 2), and kept for the next start.
    */
   private gone(sessionID: string, failed: ReadonlyMap<string, TaskJoin>): void {
     const journal = this.journals.get(sessionID);
     if (journal && this.reloaded.has(sessionID)) {
-      const parked = journal.parked ?? new Map<string, TaskJoin>();
-      addJoins(parked, failed);
-      addJoins(parked, journal.owed);
-      journal.parked = parked;
+      const owed = new Map(failed);
+      addJoins(owed, journal.owed);
+      journal.owed = owed;
       this.options.log?.debug(
-        `Session ${sessionID} was not found: its task records from before the reload wait for the next start`,
+        `Session ${sessionID} was not found: its task records from before the reload are tried again`,
       );
-    } else {
-      if (journal) delete journal.parked;
-      this.options.log?.debug(`Session ${sessionID} is gone: its task records are not written`);
+      this.retryLater(sessionID);
+      return;
     }
+    this.options.log?.debug(`Session ${sessionID} is gone: its task records are not written`);
     if (journal) journal.owed.clear();
     this.stopTimer(sessionID);
     this.failures.delete(sessionID);
@@ -2275,6 +2304,7 @@ export class ReviewStates {
       .then(
         () => {
           journal.flushing = undefined;
+          this.reloaded.delete(sessionID);
           this.failures.delete(sessionID);
           this.odd.delete(sessionID);
           this.options.log?.debug(
@@ -2359,13 +2389,7 @@ export class ReviewStates {
   /** Forgets a session that has nothing left to write (or keep). */
   private tidy(sessionID: string): void {
     const journal = this.journals.get(sessionID);
-    if (
-      !journal ||
-      journal.owed.size > 0 ||
-      journal.flushing ||
-      journal.batches.size > 0 ||
-      (journal.parked?.size ?? 0) > 0
-    ) {
+    if (!journal || journal.owed.size > 0 || journal.flushing || journal.batches.size > 0) {
       return;
     }
     this.journals.delete(sessionID);
@@ -2380,12 +2404,18 @@ export class ReviewStates {
   private save(): void {
     const persist = this.options.persist;
     if (!persist) return;
-    const { value, notes } = this.snapshot();
+    const { value, left } = this.snapshot();
+    // The bound's warning, once per session it leaves out (review 1 of #361, n10; review 2, Nit 6).
+    for (const sessionID of left) {
+      if (this.left.has(sessionID)) continue;
+      this.options.log?.warn(
+        `The task records to retry of session ${sessionID} are past the size kept for a reload; they are tried in this window only`,
+      );
+    }
+    this.left = new Set(left);
     const text = JSON.stringify(value ?? null);
     if (text === this.saved) return;
     this.saved = text;
-    // The bound's warnings, once per change of what is saved (review 1 of #361, n10).
-    for (const note of notes) this.options.log?.warn(note);
     const failed = (error: unknown) => {
       // Tried again with the next save, also of the same records (n11).
       if (this.saved === text) this.saved = '';
@@ -2402,18 +2432,13 @@ export class ReviewStates {
   /**
    * The joins not known to be written, by session and task, as the workspace state keeps them:
    * per session at most `MAX_REVIEW_TASKS` (the newest, as the record keeps), in all at most
-   * `MAX_PENDING_CHARS` (`boundJoins`), with the parked ones. Undefined if none.
+   * `MAX_PENDING_CHARS` (`boundJoins`). Undefined if none.
    */
-  private snapshot(): { value: Json | undefined; notes: string[] } {
+  private snapshot(): { value: Json | undefined; left: string[] } {
     const sessions = new Map<string, Map<string, TaskJoin>>();
     for (const [sessionID, journal] of this.journals) {
       const all = new Map<string, TaskJoin>();
-      for (const part of [
-        journal.parked,
-        journal.flushing,
-        journal.owed,
-        ...journal.batches.values(),
-      ]) {
+      for (const part of [journal.flushing, journal.owed, ...journal.batches.values()]) {
         if (part) addJoins(all, part);
       }
       if (all.size > 0) sessions.set(sessionID, all);
@@ -2427,15 +2452,14 @@ export class ReviewStates {
  * session the newest `MAX_REVIEW_TASKS` (by `at`; the record keeps no more, the oldest go first
  * there too); then, past `MAX_PENDING_CHARS`, the largest sessions fold (`foldTasks`; the counts
  * of folded sources go to `TaskJoin.extra`, so they are added to the record's: review 1 of #361,
- * M1); only if that is not enough, the sessions whose newest record is oldest go whole. `notes`:
- * the warnings for those.
+ * M1); only if that is not enough, the sessions whose newest record is oldest go whole (`left`).
  */
 function boundJoins(sessions: Map<string, Map<string, TaskJoin>>): {
   value: Json | undefined;
-  notes: string[];
+  left: string[];
 } {
-  const notes: string[] = [];
-  if (sessions.size === 0) return { value: undefined, notes };
+  const left: string[] = [];
+  if (sessions.size === 0) return { value: undefined, left };
   const out: Json = {};
   const sizes = new Map<string, number>();
   const sessionJson = (joins: Map<string, TaskJoin>) =>
@@ -2455,7 +2479,7 @@ function boundJoins(sessions: Map<string, Map<string, TaskJoin>>): {
   const totalOf = () =>
     2 + Math.max(0, sizes.size - 1) + [...sizes.values()].reduce((n, size) => n + size, 0);
   let total = totalOf();
-  if (total <= MAX_PENDING_CHARS) return { value: out, notes };
+  if (total <= MAX_PENDING_CHARS) return { value: out, left };
   // Fold the largest sessions first, each by what is too much, as far as it goes; then all the way
   // (the fold does not count the keys of a join, `extra` and `taskEnd`).
   for (const whole of [false, true]) {
@@ -2499,7 +2523,7 @@ function boundJoins(sessions: Map<string, Map<string, TaskJoin>>): {
       total = totalOf();
     }
   }
-  if (total <= MAX_PENDING_CHARS) return { value: out, notes };
+  if (total <= MAX_PENDING_CHARS) return { value: out, left };
   const newestAt = (sessionID: string) =>
     Math.max(...[...(sessions.get(sessionID)?.values() ?? [])].map((join) => join.record.at));
   for (const sessionID of [...sizes.keys()].sort((a, b) => newestAt(a) - newestAt(b))) {
@@ -2507,11 +2531,46 @@ function boundJoins(sessions: Map<string, Map<string, TaskJoin>>): {
     delete out[sessionID];
     sizes.delete(sessionID);
     total = totalOf();
-    notes.push(
-      `The task records to retry of session ${sessionID} are past the size kept for a reload; they are tried in this window only`,
-    );
+    left.push(sessionID);
   }
-  return { value: out, notes };
+  return { value: out, left };
+}
+
+/** Two sources of one session with the same range (`again` aside). */
+const sameRange = (a: StoredSource, b: StoredSource): boolean =>
+  a.session === b.session && a.from === b.from && a.to === b.to;
+
+/**
+ * The sources of a join after a write of this window that replaced the task's list `base` with
+ * `list` was written (review 2 of #361, Minor 1), as `mergeSources` takes such a write: a source
+ * with the range `base` had takes the range `list` gives it (a re-key, #332), or goes where
+ * `list` leaves it out (resolved, gone, taken over); one the join has otherwise (a range the write
+ * did not know) stays, and joins as both changed (the widest range: over-mark).
+ */
+function followList(
+  sources: readonly StoredSource[] | undefined,
+  base: readonly StoredSource[],
+  list: readonly StoredSource[],
+): StoredSource[] | undefined {
+  if (sources === undefined) return undefined;
+  const bySession = (one: readonly StoredSource[]) => {
+    const map = new Map<string, StoredSource>();
+    for (const source of one) if (!map.has(source.session)) map.set(source.session, source);
+    return map;
+  };
+  const was = bySession(base);
+  const now = bySession(list);
+  const out: StoredSource[] = [];
+  for (const source of sources) {
+    const before = was.get(source.session);
+    if (before === undefined || !sameRange(source, before)) {
+      out.push(source);
+      continue;
+    }
+    const after = now.get(source.session);
+    if (after !== undefined) out.push(sameRange(after, before) ? source : after);
+  }
+  return out.length > 0 ? out : undefined;
 }
 
 /**

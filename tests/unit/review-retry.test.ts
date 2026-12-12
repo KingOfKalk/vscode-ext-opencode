@@ -10,7 +10,6 @@ import type { Json } from '../../src/api/json';
 import { MetadataWriter, NotConnectedError } from '../../src/permissions/modes';
 import {
   MAX_ODD_TRIES,
-  MAX_PENDING_AGE_MS,
   MAX_PENDING_CHARS,
   MAX_REVIEW_TASKS,
   MAX_TASK_SUBAGENTS,
@@ -334,10 +333,7 @@ describe('#352: a join meets the record as it is now (withStates `joins`)', () =
         u1: { at: 10, to: 'u3', taskEnd: true, extraSubagents: 50, extraFiles: 50, folded: true },
       },
     });
-    const states = new ReviewStates(new MetadataWriter(() => opencode.client), {
-      persist,
-      now: () => 0,
-    });
+    const states = new ReviewStates(new MetadataWriter(() => opencode.client), { persist });
     states.retryNow();
     await new Promise((resolve) => setTimeout(resolve, 0));
     expect(opencode.tasks().u1).toMatchObject({
@@ -416,7 +412,6 @@ describe('#352: a join meets the record as it is now (withStates `joins`)', () =
 
 describe('#352: ReviewStates tries failed task records again', () => {
   beforeEach(() => {
-    // Records kept across a reload are replayed only for MAX_PENDING_AGE_MS: the clock starts at 0.
     vi.useFakeTimers({ now: 0 });
   });
   afterEach(() => {
@@ -679,7 +674,10 @@ describe('#352: ReviewStates tries failed task records again', () => {
     };
     const states = new ReviewStates(new MetadataWriter(() => client));
     const first = states
-      .setTasks('ses_a', new Map([['u1', end('u3', [source(1), source(2)])]]))
+      .setTasks(
+        'ses_a',
+        new Map([['u1', { ...end('u3', [source(1), source(2)]), again: ['x.ts'] }]]),
+      )
       .catch((error: unknown) => error);
     await vi.advanceTimersByTimeAsync(0);
     const cut = states.setTasks('ses_a', new Map([['u1', cutOf('u3', 'u2', [source(1)])]]));
@@ -690,6 +688,8 @@ describe('#352: ReviewStates tries failed task records again', () => {
     await vi.advanceTimersByTimeAsync(RETRY_DELAYS_MS[0] ?? 0);
     expect(opencode.tasks().u1?.to).toBe('u2');
     expect(sessionsOf(opencode.tasks().u1?.subagents)).toEqual(['ses_s1', 'ses_s2']);
+    // The `again` of the reverted turns stays out (review 2 of #361, Nit 4).
+    expect(opencode.tasks().u1?.again).toBeUndefined();
     states.dispose();
   });
 
@@ -722,6 +722,68 @@ describe('#352: ReviewStates tries failed task records again', () => {
     expect(opencode.tasks().u1).toBeUndefined();
     await vi.advanceTimersByTimeAsync(10 * 60_000);
     expect(opencode.tasks().u1).toMatchObject({ dropped: true });
+    states.dispose();
+  });
+
+  /** A re-key of source 1 (`TaskResults.rekey`): its range cut back from `msg_t9` to `msg_t5`. */
+  const rekey = (others: StoredSource[] = []): Exclude<TaskPatch, null> => ({
+    at: 10,
+    to: 'u3',
+    subagents: [source(1, { to: 'msg_t5' }), ...others],
+    base: [source(1, { to: 'msg_t9' }), ...others],
+  });
+
+  it('review 2 of #361, Minor 1: an owed task end, then this window’s re-key of its source is written (the retry ahead of it fails too): the retry keeps the narrow range (#332, #339)', async () => {
+    const opencode = fakeOpenCode(
+      recorded({ u1: { at: 10, to: 'u3', subagents: [source(1, { to: 'msg_t9' })] } }),
+    );
+    opencode.failWith((call) => (call <= 1 ? down() : undefined));
+    const states = new ReviewStates(new MetadataWriter(() => opencode.client));
+    await expect(
+      states.setTasks(
+        'ses_a',
+        new Map([['u1', end('u3', [source(1, { to: 'msg_t9' }), source(2)])]]),
+      ),
+    ).rejects.toThrow('down');
+    await states.setTasks('ses_a', new Map([['u1', rekey([source(2)])]]));
+    await vi.advanceTimersByTimeAsync(10 * 60_000);
+    const task = opencode.tasks().u1;
+    expect(task?.subagents).toEqual([source(1, { to: 'msg_t5' }), source(2)]);
+    states.dispose();
+  });
+
+  it('review 2 of #361, Minor 1: a task end and a cut that re-keys its source in one burst (no failure; the burst merge keeps the cut): the cut’s range stays, and only the source the cut did not know is owed', async () => {
+    const opencode = fakeOpenCode(
+      recorded({ u1: { at: 10, to: 'u3', subagents: [source(1, { to: 'msg_t9' })] } }),
+    );
+    const states = new ReviewStates(new MetadataWriter(() => opencode.client));
+    await Promise.all([
+      states.setTasks(
+        'ses_a',
+        new Map([['u1', end('u3', [source(1, { to: 'msg_t9' }), source(2)])]]),
+      ),
+      states.setTasks('ses_a', new Map([['u1', { ...rekey(), to: 'u2', baseTo: 'u3' }]])),
+    ]);
+    await vi.advanceTimersByTimeAsync(10 * 60_000);
+    const task = opencode.tasks().u1;
+    expect(task?.to).toBe('u2');
+    expect(task?.subagents).toEqual([source(1, { to: 'msg_t5' }), source(2)]);
+    states.dispose();
+  });
+
+  it('review 2 of #361, Minor 1: an owed task end, then this window removes one of its sources (resolved) and that is written: the retry does not bring it back; one the removal did not know stays', async () => {
+    const opencode = fakeOpenCode(recorded({ u1: { at: 10, to: 'u3', subagents: [source(1)] } }));
+    opencode.failWith((call) => (call <= 1 ? down() : undefined));
+    const states = new ReviewStates(new MetadataWriter(() => opencode.client));
+    await expect(
+      states.setTasks('ses_a', new Map([['u1', end('u3', [source(1), source(2), source(3)])]])),
+    ).rejects.toThrow('down');
+    await states.setTasks(
+      'ses_a',
+      new Map([['u1', { at: 10, to: 'u3', subagents: [source(2)], base: [source(1), source(2)] }]]),
+    );
+    await vi.advanceTimersByTimeAsync(10 * 60_000);
+    expect(sessionsOf(opencode.tasks().u1?.subagents)).toEqual(['ses_s2', 'ses_s3']);
     states.dispose();
   });
 
@@ -972,7 +1034,6 @@ describe('#352: ReviewStates tries failed task records again', () => {
 
 describe('#352: kept across a reload (the workspace state)', () => {
   beforeEach(() => {
-    // Records kept across a reload are replayed only for MAX_PENDING_AGE_MS: the clock starts at 0.
     vi.useFakeTimers({ now: 0 });
   });
   afterEach(() => {
@@ -1131,47 +1192,73 @@ describe('#352: kept across a reload (the workspace state)', () => {
     next.dispose();
   });
 
-  it('review 1 of #361, m7: a record kept longer than MAX_PENDING_AGE_MS after its task end is not replayed', async () => {
-    const now = 1_000_000_000_000;
+  it('review 2 of #361: a record kept for years is still replayed (no age limit)', async () => {
+    vi.setSystemTime(Date.UTC(2040, 0, 1));
     const opencode = fakeOpenCode();
     const { persist } = memory({
       ses_a: {
-        old: { at: now - MAX_PENDING_AGE_MS - 1, moreSubagents: 1, moreFiles: 1 },
-        young: { at: now - MAX_PENDING_AGE_MS + 1, moreSubagents: 1, moreFiles: 1 },
+        old: { at: 1, moreSubagents: 1, moreFiles: 1 },
+        young: { at: Date.UTC(2039, 11, 31), moreSubagents: 1, moreFiles: 1 },
       },
     });
-    const states = new ReviewStates(new MetadataWriter(() => opencode.client), {
-      persist,
-      now: () => now,
-    });
+    const states = new ReviewStates(new MetadataWriter(() => opencode.client), { persist });
     states.retryNow();
     await vi.advanceTimersByTimeAsync(0);
-    expect(Object.keys(opencode.tasks())).toEqual(['young']);
+    expect(Object.keys(opencode.tasks()).sort()).toEqual(['old', 'young']);
     states.dispose();
   });
 
-  it('review 1 of #361, m7: a 404 for records from before the reload parks them for the next start (another instance may answer so); a 404 of a session this window wrote drops them', async () => {
+  const notFound = () => new OpenCodeError(404, 'NotFound', 'no session', undefined);
+  const savedOf = (box: { value: unknown }) =>
+    Object.keys((box.value as Record<string, Json> | undefined)?.ses_a ?? {}).sort();
+
+  it('review 1 of #361, m7; review 2, Minor 2: a 404 for records from before the reload keeps them (another instance may answer so): tried again on the timer and with retryNow, written once the session is found; then a 404 drops', async () => {
     const opencode = fakeOpenCode();
     const { box, persist } = memory({ ses_a: { u1: { at: 1, moreSubagents: 1, moreFiles: 1 } } });
-    opencode.failWith(() => new OpenCodeError(404, 'NotFound', 'no session', undefined));
+    opencode.failWith(notFound);
     const states = new ReviewStates(new MetadataWriter(() => opencode.client), { persist });
     states.retryNow();
-    await vi.advanceTimersByTimeAsync(10 * 60_000);
-    expect(opencode.calls()).toBe(1);
-    expect(Object.keys((box.value as Record<string, Json>).ses_a ?? {})).toEqual(['u1']);
-    states.dispose();
-    // The next start, with the instance that has the session: written.
-    opencode.failWith(() => undefined);
-    const next = new ReviewStates(new MetadataWriter(() => opencode.client), { persist });
-    next.retryNow();
     await vi.advanceTimersByTimeAsync(0);
+    expect(opencode.calls()).toBe(1);
+    expect(savedOf(box)).toEqual(['u1']);
+    await vi.advanceTimersByTimeAsync(RETRY_DELAYS_MS[0] ?? 0);
+    expect(opencode.calls()).toBe(2);
+    states.retryNow();
+    await vi.advanceTimersByTimeAsync(0);
+    expect(opencode.calls()).toBe(3);
+    expect(savedOf(box)).toEqual(['u1']);
+    // The instance that has the session answers: the next retry writes them.
+    opencode.failWith(() => undefined);
+    await vi.advanceTimersByTimeAsync(10 * 60_000);
     expect(opencode.tasks().u1).toMatchObject({ moreSubagents: 1 });
     expect(box.value).toBeUndefined();
-    // A session this window writes itself: a 404 drops what it owes.
-    opencode.failWith(() => new OpenCodeError(404, 'NotFound', 'no session', undefined));
+    // The session was found: a 404 from now on drops what it owes.
+    opencode.failWith(notFound);
     await expect(
-      next.setTasks('ses_a', new Map([['u2', end(undefined, [source(2)])]])),
+      states.setTasks('ses_a', new Map([['u2', end(undefined, [source(2)])]])),
     ).rejects.toThrow('no session');
+    expect(box.value).toBeUndefined();
+    states.dispose();
+  });
+
+  it('review 2 of #361, Minor 2: records kept after a 404 from before the reload are written with the first write of the session that goes through, and survive a close before it', async () => {
+    const opencode = fakeOpenCode();
+    const { box, persist } = memory({ ses_a: { u1: { at: 1, moreSubagents: 1, moreFiles: 1 } } });
+    opencode.failWith(notFound);
+    const states = new ReviewStates(new MetadataWriter(() => opencode.client), { persist });
+    states.retryNow();
+    await vi.advanceTimersByTimeAsync(0);
+    // A write of this window to the session meets the 404 too: its records are kept with them.
+    await expect(
+      states.setTasks('ses_a', new Map([['u2', end(undefined, [source(2)])]])),
+    ).rejects.toThrow('no session');
+    expect(savedOf(box)).toEqual(['u1', 'u2']);
+    states.dispose();
+    const next = new ReviewStates(new MetadataWriter(() => opencode.client), { persist });
+    opencode.failWith(() => undefined);
+    await next.setTasks('ses_a', new Map([['u3', end(undefined, [source(3)])]]));
+    await vi.advanceTimersByTimeAsync(0);
+    expect(Object.keys(opencode.tasks()).sort()).toEqual(['u1', 'u2', 'u3']);
     expect(box.value).toBeUndefined();
     next.dispose();
   });
@@ -1233,7 +1320,11 @@ describe('#352: kept across a reload (the workspace state)', () => {
     expect(kept.length).toBeLessThan(45);
     expect(kept).toContain('ses_44');
     expect(kept).not.toContain('ses_0');
-    expect(warn).toHaveBeenCalledWith(expect.stringContaining('past the size kept for a reload'));
+    // One warning per session left out, not one per save (review 2 of #361, Nit 6).
+    const warned = warn.mock.calls.filter(([message]) =>
+      String(message).includes('past the size kept for a reload'),
+    );
+    expect(warned).toHaveLength(45 - kept.length);
     states.dispose();
   });
 });
