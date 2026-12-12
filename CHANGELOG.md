@@ -1,5 +1,52 @@
 # Changelog
 
+## [0.6.0](https://github.com/KingOfKalk/vscode-ext-opencode/compare/v0.5.0...v0.6.0) (2026-12-12)
+
+
+### Features
+
+* **chat:** tree connectors in the list of running subagents ([#330](https://github.com/KingOfKalk/vscode-ext-opencode/issues/330)) ([faff432](https://github.com/KingOfKalk/vscode-ext-opencode/commit/faff4328ff9f1c17db9c743e5e7f3ef8afc80919))
+* **chat:** usage over the session tree ([#306](https://github.com/KingOfKalk/vscode-ext-opencode/issues/306)) ([6420c71](https://github.com/KingOfKalk/vscode-ext-opencode/commit/6420c71b759a75a78dc6d75517377a3e4aed51ee))
+* **review:** a subagent deleted before the task end still shows its changes ([#329](https://github.com/KingOfKalk/vscode-ext-opencode/issues/329)) ([d148844](https://github.com/KingOfKalk/vscode-ext-opencode/commit/d148844b4ffd4c95e172eb7214e6d1daedcd94b1))
+* **review:** subagents' changes in the task result ([#320](https://github.com/KingOfKalk/vscode-ext-opencode/issues/320)) ([dafce4a](https://github.com/KingOfKalk/vscode-ext-opencode/commit/dafce4a1721cd5e45ca941b91baf03efe6742380))
+* **sessions:** subagent sessions as a tree in the Sessions view ([#307](https://github.com/KingOfKalk/vscode-ext-opencode/issues/307)) ([efaaad8](https://github.com/KingOfKalk/vscode-ext-opencode/commit/efaaad847389135acef9085a7b050f903539d81f))
+* **subagents:** child requests across the tree, and inherited modes checked ([#315](https://github.com/KingOfKalk/vscode-ext-opencode/issues/315)) ([eee8fe0](https://github.com/KingOfKalk/vscode-ext-opencode/commit/eee8fe04cb0fab1033f822b3cca21753d4b98125))
+* **subagents:** one text budget per message for subagent blocks ([#321](https://github.com/KingOfKalk/vscode-ext-opencode/issues/321)) ([b0de195](https://github.com/KingOfKalk/vscode-ext-opencode/commit/b0de1954799142557cc13c499f651e9a94a0076c))
+* **subagents:** the "N agents" pill and the list of running subagents ([#325](https://github.com/KingOfKalk/vscode-ext-opencode/issues/325)) ([c52214c](https://github.com/KingOfKalk/vscode-ext-opencode/commit/c52214cf08b5a7a59275bdd5f63bc33e34fd5370))
+* **subagents:** the subagent block in the parent's stream ([#317](https://github.com/KingOfKalk/vscode-ext-opencode/issues/317)) ([17fe6e7](https://github.com/KingOfKalk/vscode-ext-opencode/commit/17fe6e7a09802fbc4dffec7ea685428bed5324ae))
+* **subagents:** the subagent's chat editor, its header, read-only while it works ([#310](https://github.com/KingOfKalk/vscode-ext-opencode/issues/310)) ([62c45ae](https://github.com/KingOfKalk/vscode-ext-opencode/commit/62c45ae1294c488d7ac32353d50e790a6f9f4f2a))
+
+
+### Bug Fixes
+
+* **review:** a commit at the task's last user turn keeps the marks of earlier subagent results ([#319](https://github.com/KingOfKalk/vscode-ext-opencode/issues/319)) ([c4d8121](https://github.com/KingOfKalk/vscode-ext-opencode/commit/c4d812159ceb4ed15e760ee403b3428305d964c7))
+* **review:** a committed revert keeps the changes of subagents only the task result listed ([#336](https://github.com/KingOfKalk/vscode-ext-opencode/issues/336)) ([3b6c3cc](https://github.com/KingOfKalk/vscode-ext-opencode/commit/3b6c3cc4d098c7109f87f42c77f50b32b5bab8e1))
+* **review:** a deleted subagent's later write on a shared path stays to review ([#335](https://github.com/KingOfKalk/vscode-ext-opencode/issues/335)) ([f9d9689](https://github.com/KingOfKalk/vscode-ext-opencode/commit/f9d96893385a22413e57a3113c2fe5757e72d272))
+* **review:** a reverted task keeps its subagents' changes reviewable ([#326](https://github.com/KingOfKalk/vscode-ext-opencode/issues/326)) ([b75a50a](https://github.com/KingOfKalk/vscode-ext-opencode/commit/b75a50ad0e3cc1d87099097687de0fc50a16b58a))
+* **review:** a task's file resolves only when every turn that changed it has a state ([#305](https://github.com/KingOfKalk/vscode-ext-opencode/issues/305)) ([2c5eb53](https://github.com/KingOfKalk/vscode-ext-opencode/commit/2c5eb53f4f9f7f069427c76f6abb97fc5945ffdc))
+* **review:** again marks across windows, commits and unreadable records ([#314](https://github.com/KingOfKalk/vscode-ext-opencode/issues/314)) ([0288716](https://github.com/KingOfKalk/vscode-ext-opencode/commit/0288716fa83c3af7d05f3f805b63b8a47babbed8))
+* **review:** backstop for deleted subagents: bounded history read, provisional record, clock skew and review leftovers ([#355](https://github.com/KingOfKalk/vscode-ext-opencode/issues/355)) ([c03f87e](https://github.com/KingOfKalk/vscode-ext-opencode/commit/c03f87e4222fe32a7dc87b962ada478645c99dbe))
+* **review:** backstop for deleted subagents: grandchildren, steps past the cap, partly loaded history ([#346](https://github.com/KingOfKalk/vscode-ext-opencode/issues/346)) ([22aa72c](https://github.com/KingOfKalk/vscode-ext-opencode/commit/22aa72c34a7ee2924b1680482b3530fe3ef3d07a))
+* **review:** clear the counts a committed revert keeps ([#342](https://github.com/KingOfKalk/vscode-ext-opencode/issues/342)) ([73929ac](https://github.com/KingOfKalk/vscode-ext-opencode/commit/73929acee90494f66f0c22fcdf288c953e32acc6))
+* **review:** keep the review record under OpenCode's metadata size limit ([#350](https://github.com/KingOfKalk/vscode-ext-opencode/issues/350)) ([3344bf0](https://github.com/KingOfKalk/vscode-ext-opencode/commit/3344bf0c753b957c2cc7b01f939bf85930587fba))
+* **review:** remaining review findings of the restored-row check ([#344](https://github.com/KingOfKalk/vscode-ext-opencode/issues/344)) ([532e66f](https://github.com/KingOfKalk/vscode-ext-opencode/commit/532e66f212da9eaa4e5013290076e742d200988d))
+* **review:** remaining task result review findings of [#322](https://github.com/KingOfKalk/vscode-ext-opencode/issues/322) and [#323](https://github.com/KingOfKalk/vscode-ext-opencode/issues/323) ([#340](https://github.com/KingOfKalk/vscode-ext-opencode/issues/340)) ([d47b6e6](https://github.com/KingOfKalk/vscode-ext-opencode/commit/d47b6e6b2452c7c3b800dbf97a8943c1eb9f982b))
+* **review:** rows a revert already restored are not left to review ([#338](https://github.com/KingOfKalk/vscode-ext-opencode/issues/338)) ([970d9e9](https://github.com/KingOfKalk/vscode-ext-opencode/commit/970d9e9784d0b534e4525170c9f6306d83bba334))
+
+
+### Tests
+
+* **contract:** make probe P6 wait for the children before checking the interrupt ([#351](https://github.com/KingOfKalk/vscode-ext-opencode/issues/351)) ([70bf7f9](https://github.com/KingOfKalk/vscode-ext-opencode/commit/70bf7f96709f481223d633882719d12b9fcd0d25))
+* **contract:** probe a prompt right after a revert stage and compare only user messages in P7 ([#353](https://github.com/KingOfKalk/vscode-ext-opencode/issues/353)) ([aea8a1a](https://github.com/KingOfKalk/vscode-ext-opencode/commit/aea8a1ac89ab0ba42726849b98dbea5e1645bff9))
+* **contract:** probe the child sessions of subagents ([#308](https://github.com/KingOfKalk/vscode-ext-opencode/issues/308)) ([88fec98](https://github.com/KingOfKalk/vscode-ext-opencode/commit/88fec980d6c079ede57f26dc29e02be2eb71a534))
+* **contract:** the task result's subagent sources ([#328](https://github.com/KingOfKalk/vscode-ext-opencode/issues/328)) ([97b2e1f](https://github.com/KingOfKalk/vscode-ext-opencode/commit/97b2e1f41b67f4b357cfebdae3ed22043bfcebd9))
+
+
+### Continuous Integration
+
+* give the Contract job 30 minutes ([#313](https://github.com/KingOfKalk/vscode-ext-opencode/issues/313)) ([ddd39a6](https://github.com/KingOfKalk/vscode-ext-opencode/commit/ddd39a678f005ab71b85ec9061f575dfbf3f825d))
+* run the Contract job per OpenCode version and harden the P7 prompt probe ([#345](https://github.com/KingOfKalk/vscode-ext-opencode/issues/345)) ([aa2734b](https://github.com/KingOfKalk/vscode-ext-opencode/commit/aa2734b7aa8ff448f0582f0341b16bfbd8339baf))
+
 ## [0.5.0](https://github.com/KingOfKalk/vscode-ext-opencode/compare/v0.4.0...v0.5.0) (2026-12-09)
 
 
