@@ -9,6 +9,7 @@ import type { Translate } from '../instance/messages';
 import { plural } from '../plural';
 import type { InboxItem, Message, ServerStatus, TurnOutcome, UserMessage } from '../store/model';
 import type { Descendant, StoreChange } from '../store/store';
+import { REVERT_WAIT_MS, type RevertGate } from '../review/revertGate';
 import { notifyText, safeType } from '../ui/safeText';
 import { CancelCascade } from './cancel';
 import type { PreparedContext } from './context';
@@ -144,6 +145,14 @@ export interface ActionDeps {
    * (SPEC-CHAT-05, #194); without it Edit refuses a message that has any.
    */
   restore?: ContextRestorer;
+  /**
+   * The revert calls on their way (SPEC-CHG-07, #354): a message, a command, a Retry, a Continue,
+   * held messages and a compaction wait for one of their session before they go; without a gate
+   * nothing waits.
+   */
+  revertGate?: RevertGate;
+  /** {@link REVERT_WAIT_MS}, shorter in the tests. */
+  revertWaitMs?: number;
 }
 
 /** The body of a prompt: the text, the files by URI and the agents (SPEC-CHAT-05, -09). */
@@ -1052,6 +1061,18 @@ export class ChatActionRunner {
     }
     this.sending.set(sessionID, kind);
     try {
+      // A revert call of the session that still runs is waited for, with the slot taken: a second
+      // message meanwhile is refused as above. OpenCode would admit a prompt now and start its turn
+      // on the history before the revert (#354); after the wait the message sees the revert, which
+      // the commit before the send makes final.
+      const { revertGate, revertWaitMs, log, t } = this.deps;
+      if (revertGate && !(await revertGate.idle(sessionID, revertWaitMs ?? REVERT_WAIT_MS))) {
+        log.warn('A revert still runs: not sending after waiting for it');
+        return {
+          ok: false,
+          error: t('A revert of this session is still running. Try again once it has finished.'),
+        };
+      }
       return await run();
     } finally {
       this.sending.delete(sessionID);

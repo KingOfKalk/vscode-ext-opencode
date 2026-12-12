@@ -13,6 +13,7 @@ import { spawnInstance } from '../../src/instance/process';
 import { type Persisted, SessionRecovery } from '../../src/instance/recovery';
 import { Logger } from '../../src/log/logger';
 import type { AssistantMessage } from '../../src/store/model';
+import { RevertGate } from '../../src/review/revertGate';
 import { SessionStore } from '../../src/store/store';
 import { cliEnvironment, KEY_VARIABLE, prepare, type Sandbox, sleep } from './harness';
 import type { MockLlm } from './mock-llm';
@@ -83,6 +84,8 @@ export interface Setup {
    * last writes: only the fallback check of SPEC-INST-07 is left.
    */
   forgetStoredSets: () => void;
+  /** The revert calls on their way: give it to the planner, so that a send waits (#354). */
+  revertGate: RevertGate;
   /** Send, Stop, Retry and Continue, as the chat editors run them. */
   actions: ChatActionRunner;
 }
@@ -116,10 +119,17 @@ export async function connect(
     config?: Record<string, unknown>;
     beforeStart?: (sandbox: Sandbox) => void;
     restore?: ContextRestorer;
+    /** Replaces variables of OpenCode's environment (a `git` that waits, #354). */
+    env?: (sandbox: Sandbox) => Record<string, string | undefined>;
+    /** `ActionDeps.revertWaitMs`: how long a send waits for a revert call. */
+    revertWaitMs?: number;
   } = {},
 ): Promise<Setup> {
   const { mock, sandbox } = await prepare(options.config ? { config: options.config } : {});
-  const env: Record<string, string | undefined> = cliEnvironment(sandbox);
+  const env: Record<string, string | undefined> = {
+    ...cliEnvironment(sandbox),
+    ...options.env?.(sandbox),
+  };
   if (options.mockKey === false) delete env[KEY_VARIABLE];
   if (options.userConfig) {
     mkdirSync(join(sandbox.config, 'opencode'), { recursive: true });
@@ -188,11 +198,14 @@ export async function connect(
     });
   late.connection = connected;
   late.recovery = newRecovery();
+  const revertGate = new RevertGate();
   const actions = new ChatActionRunner({
     store,
     client: () => (connected.state === 'connected' ? connected.client : undefined),
     log: logger,
     t: format,
+    revertGate,
+    ...(options.revertWaitMs === undefined ? {} : { revertWaitMs: options.revertWaitMs }),
     ...(options.restore ? { restore: options.restore } : {}),
   });
   const states: ConnectionState[] = [];
@@ -238,6 +251,7 @@ export async function connect(
       void late.recovery?.dispose();
       late.recovery = newRecovery();
     },
+    revertGate,
     actions,
     second: () => {
       const instance = manager.instance;

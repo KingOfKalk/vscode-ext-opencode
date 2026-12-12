@@ -20,6 +20,7 @@ import {
   type RevertClient,
   RevertPlanner,
 } from '../../src/review/revert';
+import { RevertGate } from '../../src/review/revertGate';
 import type { Message, SessionRecord, ToolPart } from '../../src/store/model';
 import { parseFileDiff, parseRevert } from '../../src/store/model';
 
@@ -132,7 +133,7 @@ function worldOf(turns: readonly TurnSpec[] = []): World {
   };
 }
 
-function setup(world: World) {
+function setup(world: World, gate?: RevertGate) {
   const log = { debug: vi.fn<(m: string) => void>(), warn: vi.fn<(m: string) => void>() };
   const reads = { diffs: 0, files: 0, maxDiffs: 0, maxFiles: 0, diffCalls: [] as string[] };
   const client = {
@@ -190,6 +191,7 @@ function setup(world: World) {
     },
     log,
     maxTextSizeKB: () => world.maxTextSizeKB,
+    ...(gate ? { gate } : {}),
   });
   return { planner, client, log, reads };
 }
@@ -972,6 +974,48 @@ describe('OpenCode’s calls (FR-CHG-20)', () => {
     expect(await planner.clear(SID)).toEqual({ ok: false, reason: 'busy' });
     expect(client.revertStage).not.toHaveBeenCalled();
     expect(client.revertClear).not.toHaveBeenCalled();
+  });
+
+  it('marks the gate from the call to its answer, for stage, clear and commit (#354)', async () => {
+    const gate = new RevertGate();
+    const { planner, client } = setup(worldOf([{}]), gate);
+    const open: (() => void)[] = [];
+    const hold = () =>
+      new Promise<undefined>((resolve) => {
+        open.push(() => resolve(undefined));
+      });
+    client.revertStage.mockImplementationOnce(hold);
+    client.revertClear.mockImplementationOnce(hold);
+    client.revertCommit.mockImplementationOnce(hold);
+    for (const call of [
+      () => planner.stage(SID, turn(0)),
+      () => planner.clear(SID),
+      () => planner.commit(SID),
+    ]) {
+      expect(gate.busy(SID)).toBe(false);
+      const running = call();
+      expect(gate.busy(SID)).toBe(true);
+      expect(gate.busy('ses_other')).toBe(false);
+      open.shift()?.();
+      expect(await running).toEqual({ ok: true });
+      expect(gate.busy(SID)).toBe(false);
+    }
+  });
+
+  it('frees the gate when the call fails, and never marks a call it refuses (#354)', async () => {
+    const world = worldOf([{}]);
+    const gate = new RevertGate();
+    const { planner, client } = setup(world, gate);
+    client.revertStage.mockRejectedValueOnce(new OpenCodeError(400, 'BadRequest', 'No', undefined));
+    expect(await planner.stage(SID, turn(0))).toMatchObject({ ok: false, reason: 'rejected' });
+    expect(gate.busy(SID)).toBe(false);
+    world.busy = true;
+    expect(await planner.stage(SID, turn(0))).toEqual({ ok: false, reason: 'busy' });
+    expect(gate.busy(SID)).toBe(false);
+    world.busy = false;
+    world.connected = false;
+    expect(await planner.stage(SID, turn(0))).toEqual({ ok: false, reason: 'disconnected' });
+    expect(gate.busy(SID)).toBe(false);
   });
 
   it('is disconnected without a client', async () => {

@@ -37,6 +37,7 @@ import {
   notAfterTool,
   type ToolCall,
 } from './mock-llm';
+import { slowGit } from './slow-git';
 import { TARGETS } from './versions';
 import { MAX_SSE_BYTES, SseLimitError, SseParser } from '../../src/api/sse';
 
@@ -1597,6 +1598,68 @@ describe.each(TARGETS)('OpenCode $version', ({ binary }) => {
       expect(await ids(instance, id, 'user')).not.toContain(u2);
     },
   );
+
+  // #354: OpenCode checks that the session works only when a stage starts, then restores the files
+  // with Git before it publishes the revert. A prompt it takes meanwhile is no revert yet: it
+  // starts a turn on the history before the revert, and the stage lands after that turn (or under
+  // it). OpenCode does not serialize the two, so the extension does (`RevertGate`). A `git` that
+  // waits (`slow-git.ts`) keeps the stage request running, and the test waits until Git runs for
+  // it, so the window is a state, not luck.
+  it('P7 (SPEC-CHG-07, #354): a prompt sent while the stage request still runs starts its turn on the history before the revert, and the stage answers 200 under it', async () => {
+    const { mock, sandbox } = await prepare();
+    repo(sandbox.work, { 'keep.txt': 'keep\n' });
+    const slow = slowGit(sandbox);
+    const instance = await startOpencode({ binary, sandbox, env: slow.env });
+    const stream = await instance.events();
+    const id = (await createSession(instance, sandbox.work)).id as string;
+    toolTurn(mock, 'T1', [{ name: 'write', args: { path: 'f1.txt', content: 'f1\n' } }]);
+    const u1 = await send(instance, stream, id, 'T1');
+    toolTurn(mock, 'T2', [{ name: 'write', args: { path: 'f2.txt', content: 'f2\n' } }]);
+    const u2 = await send(instance, stream, id, 'T2');
+    const from = stream.mark();
+    const before = slow.waiting();
+    slow.slow(1);
+    const staging = instance.api('POST', `/api/session/${id}/revert/stage`, {
+      messageID: u2,
+      files: true,
+    });
+    await eventually('the stage runs Git', () => (slow.waiting() > before ? true : undefined));
+    const sent = await instance.api('POST', `/api/session/${id}/prompt`, { text: 'T3' });
+    expect(sent.status, JSON.stringify(sent.body)).toBe(200);
+    const staged = await staging;
+    slow.fast();
+    expect(staged.status, JSON.stringify(staged.body)).toBe(200);
+    await executionEnd(stream, id, { from });
+    await stream.waitFor(
+      'session.revert.staged',
+      (e) => e.type === 'session.revert.staged' && e.data.sessionID === id,
+      { from },
+    );
+
+    const types = typesOf(stream, id, from);
+    const seen = JSON.stringify(types);
+    // The turn started, and ended well, before the revert was published.
+    expect(types.indexOf('session.execution.started'), seen).toBeGreaterThan(-1);
+    expect(types.indexOf('session.execution.started'), seen).toBeLessThan(
+      types.indexOf('session.revert.staged'),
+    );
+    expect(types, seen).toContain('session.execution.succeeded');
+    // The model saw the turn that was reverted meanwhile.
+    const history = transcript(mock.turns().find(fromUser('T3'))).filter(
+      (line) => !line.startsWith('system'),
+    );
+    expect(
+      history.filter((line) => line.startsWith('user')),
+      JSON.stringify(history),
+    ).toEqual(['user: T1', 'user: T2', 'user: T3']);
+    // The stage's answer is the revert, and the new message sits after its boundary.
+    expect(staged.body.data.messageID).toBe(u2);
+    expect((await instance.api('GET', `/api/session/${id}`)).body.data.revert).toEqual(
+      staged.body.data,
+    );
+    expect(await ids(instance, id, 'user')).toEqual([u1, u2, sent.body.data.id]);
+    expect(read(join(sandbox.work, 'f2.txt'))).toBeNull();
+  });
 
   it('P7 (SPEC-CHG-07): a staged revert survives an instance restart (record and files); a queued prompt to the idle session commits it', async () => {
     const { mock, sandbox } = await prepare();

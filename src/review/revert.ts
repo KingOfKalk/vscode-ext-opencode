@@ -40,6 +40,7 @@ import {
 import { isUnnamed } from '../store/state';
 import type { FileNow, RevertFiles } from './files';
 import { limitsForTextSize } from './patch';
+import type { RevertGate } from './revertGate';
 import { fileSides, type Side, type TurnFile } from './sides';
 
 // Moved to sides.ts and files.ts (#232); kept here for the callers of the revert.
@@ -102,6 +103,11 @@ export interface RevertDeps {
    * Unset: the default of the setting.
    */
   maxTextSizeKB?: () => number | undefined;
+  /**
+   * Marks each call to OpenCode (stage, clear, commit) while it runs, so that a send waits for it
+   * (SPEC-CHG-07, #354). The chat actions get the same gate.
+   */
+  gate?: RevertGate;
 }
 
 /** A user message a revert can go to (the Quick Pick, `/undo`). */
@@ -352,7 +358,8 @@ export class RevertPlanner {
     const client = this.deps.client();
     if (!client) return { ok: false, reason: 'disconnected' };
     try {
-      await run(client);
+      const { gate } = this.deps;
+      await (gate ? gate.track(sessionID, () => run(client)) : run(client));
       this.deps.log.debug(`Revert ${what} of session ${sessionID}`);
       return { ok: true };
     } catch (error) {

@@ -15,6 +15,7 @@ import { errorCause, viewError } from '../../src/chat/errors';
 import { RECHECK_MS } from '../../src/chat/cancel';
 import type { ContextRecheck } from '../../src/chat/contextCommands';
 import { type ContextItem, MAX_PROMPT_LENGTH } from '../../src/chat/protocol';
+import { RevertGate } from '../../src/review/revertGate';
 import { SessionStore } from '../../src/store/store';
 import { format } from './l10n-format';
 
@@ -679,6 +680,152 @@ describe('ChatActionRunner', () => {
       fail.prompt = new OpenCodeError(500, 'unknown', 'boom', undefined);
       expect((await actions.continueInterrupted('ses_a')).ok).toBe(false);
       expect(store.hasFlag('ses_a', 'interrupted')).toBe(true);
+    });
+  });
+
+  describe('a revert call of the session still runs (SPEC-CHG-07, #354)', () => {
+    const STILL = 'A revert of this session is still running. Try again once it has finished.';
+    let reverts: RevertGate;
+    let stage: { finish(): void; fail(error: Error): void };
+    /** A runner that waits for `reverts`; the stage of `ses_a` is on its way. */
+    let runner: ChatActionRunner;
+
+    const start = (sessionID = 'ses_a') => {
+      let finish: () => void = () => undefined;
+      let fail: (error: Error) => void = () => undefined;
+      const call = new Promise<void>((resolve, reject) => {
+        finish = resolve;
+        fail = reject;
+      });
+      const tracked = reverts.track(sessionID, () => call);
+      void tracked.catch(() => undefined);
+      stage = { finish, fail };
+    };
+
+    beforeEach(() => {
+      reverts = new RevertGate();
+      runner = new ChatActionRunner({
+        store,
+        client: () => client,
+        log: { debug: () => undefined, warn },
+        t: format,
+        revertGate: reverts,
+        revertWaitMs: 5_000,
+      });
+    });
+
+    afterEach(() => {
+      runner.dispose();
+    });
+
+    it('sends at once when none runs (0)', async () => {
+      expect(await runner.send('ses_a', 'Now')).toEqual({ ok: true });
+      expect(calls).toEqual([['prompt', 'ses_a', { text: 'Now' }]]);
+    });
+
+    it('holds the message until the stage has answered, then sends it (1)', async () => {
+      start();
+      const sent = runner.send('ses_a', 'During the stage');
+      await vi.advanceTimersByTimeAsync(4_000);
+      expect(calls).toEqual([]);
+      stage.finish();
+      expect(await sent).toEqual({ ok: true });
+      expect(calls).toEqual([['prompt', 'ses_a', { text: 'During the stage' }]]);
+    });
+
+    it('sends after a stage that failed, as if none had run', async () => {
+      start();
+      const sent = runner.send('ses_a', 'During the stage');
+      stage.fail(new OpenCodeError(400, 'BadRequest', 'No snapshot', undefined));
+      expect(await sent).toEqual({ ok: true });
+      expect(calls).toEqual([['prompt', 'ses_a', { text: 'During the stage' }]]);
+    });
+
+    it('lets one message wait and refuses the others as a second message always is (n)', async () => {
+      start();
+      const first = runner.send('ses_a', 'First');
+      const others = await Promise.all(
+        Array.from({ length: 30 }, (_, index) => runner.send('ses_a', `Other ${String(index)}`)),
+      );
+      expect(others).toEqual(
+        Array.from({ length: 30 }, () => ({
+          ok: false,
+          error: 'A message to this session is already on its way.',
+        })),
+      );
+      expect(await runner.compact('ses_a')).toEqual({
+        ok: false,
+        error: 'A message to this session is already on its way.',
+      });
+      stage.finish();
+      expect(await first).toEqual({ ok: true });
+      expect(calls).toEqual([['prompt', 'ses_a', { text: 'First' }]]);
+    });
+
+    it('gives up after the wait: nothing is sent, the reason is named, the next send works', async () => {
+      start();
+      const sent = runner.send('ses_a', 'Too late');
+      await vi.advanceTimersByTimeAsync(4_999);
+      expect(calls).toEqual([]);
+      await vi.advanceTimersByTimeAsync(1);
+      expect(await sent).toEqual({ ok: false, error: STILL });
+      expect(calls).toEqual([]);
+      expect(warn).toHaveBeenCalledWith('A revert still runs: not sending after waiting for it');
+      // The stage ends late: sends go again.
+      stage.finish();
+      expect(await runner.send('ses_a', 'Later')).toEqual({ ok: true });
+      expect(calls).toEqual([['prompt', 'ses_a', { text: 'Later' }]]);
+    });
+
+    it('a stage on its way for another session makes no session wait', async () => {
+      start('ses_other');
+      expect(await runner.send('ses_a', 'Not blocked')).toEqual({ ok: true });
+      expect(calls).toEqual([['prompt', 'ses_a', { text: 'Not blocked' }]]);
+      stage.finish();
+    });
+
+    it('refuses a message that is too long at once, and sends one of the longest length after the wait', async () => {
+      start();
+      expect(await runner.send('ses_a', 'x'.repeat(MAX_PROMPT_LENGTH + 1))).toEqual({
+        ok: false,
+        error: `The message is too long: ${String(MAX_PROMPT_LENGTH)} characters at most.`,
+      });
+      const longest = 'x'.repeat(MAX_PROMPT_LENGTH);
+      const sent = runner.send('ses_a', longest);
+      stage.finish();
+      expect(await sent).toEqual({ ok: true });
+      expect(calls).toEqual([['prompt', 'ses_a', { text: longest }]]);
+    });
+
+    it('a command, a Continue and held messages wait for it too', async () => {
+      start();
+      const command = runner.command('ses_a', 'init', 'now');
+      stage.finish();
+      expect(await command).toEqual({ ok: true });
+      expect(calls.map(([name]) => name)).toEqual(['command']);
+
+      calls.length = 0;
+      store.setFlag('ses_a', 'interrupted', true);
+      start();
+      const resumed = runner.continueInterrupted('ses_a');
+      await vi.advanceTimersByTimeAsync(1_000);
+      expect(calls).toEqual([]);
+      stage.finish();
+      expect(await resumed).toEqual({ ok: true });
+      expect(calls).toEqual([['prompt', 'ses_a', { text: CONTINUE_PROMPT }]]);
+
+      calls.length = 0;
+      start();
+      const queue = runner.sendQueueNow('ses_a');
+      await vi.advanceTimersByTimeAsync(5_000);
+      expect(await queue).toEqual({ ok: false, error: STILL });
+      expect(calls).toEqual([]);
+      stage.finish();
+    });
+
+    it('waits for nothing without a gate (the tests above, and every other runner)', async () => {
+      start();
+      expect(await actions.send('ses_a', 'No gate')).toEqual({ ok: true });
     });
   });
 

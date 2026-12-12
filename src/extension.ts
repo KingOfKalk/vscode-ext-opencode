@@ -31,6 +31,7 @@ import { maxTextBytes, ReviewManager } from './review/manager';
 import { RevertPlanner } from './review/revert';
 import { workspaceFiles } from './review/files';
 import { RevertActions } from './review/revertCommands';
+import { RevertGate } from './review/revertGate';
 import { SaveRecorder } from './review/saves';
 import { OpenEditorGuard } from './review/openEditors';
 import { vscodeOpenEditorsHost, watchWorkspaceFiles } from './review/openEditorsHost';
@@ -72,6 +73,7 @@ export function activate(context: vscode.ExtensionContext): void {
     start: () => host?.startForView(),
   });
   const instance = host;
+  const revertGate = new RevertGate();
   // Send, Stop and Retry (SPEC-CHAT-05, -07, -16); the text of a message is never logged.
   const actions = new ChatActionRunner({
     store: instance.store,
@@ -84,6 +86,8 @@ export function activate(context: vscode.ExtensionContext): void {
     context: prepareSend,
     // Edit of a queued message checks its files and subagents again before it removes it (#194).
     restore: (items) => recheckContext(items),
+    // A send waits for a revert call of its session that still runs (SPEC-CHG-07, #354).
+    revertGate,
   });
   const connectedClient = () =>
     instance.connection.status.state === 'connected' ? instance.connection.client : undefined;
@@ -159,6 +163,7 @@ export function activate(context: vscode.ExtensionContext): void {
         const kb = vscode.workspace.getConfiguration().get<unknown>(SETTINGS.diffMaxTextSizeKB);
         return typeof kb === 'number' ? kb : undefined;
       },
+      gate: revertGate,
     }),
     instance.logger,
   );
