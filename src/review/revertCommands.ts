@@ -44,6 +44,32 @@ function outcomeOf(outcome: RevertOutcome, undo: boolean): ActionOutcome {
       return { ok: false, error: t('Stop the agent first to revert.') };
     case 'disconnected':
       return { ok: false, error: t('Not connected to OpenCode.') };
+    // SPEC-CHG-07, #354: a send and a revert of one session never overlap.
+    case 'sending':
+      return {
+        ok: false,
+        error: t('A message to this session is on its way. Try again once it has been sent.'),
+      };
+    case 'pending':
+      return {
+        ok: false,
+        error: t('A revert of this session is still running. Try again once it has finished.'),
+      };
+    case 'held':
+      return {
+        ok: false,
+        error: t(
+          'The outcome of a revert of this session is not known yet. Try again once it is clear (2 minutes at most).',
+        ),
+      };
+    // No answer in time: it may still land, so not "not possible".
+    case 'unknown':
+      return {
+        ok: false,
+        error: t(
+          'OpenCode has not answered the revert yet. It may still finish; messages to this session wait until that is clear (2 minutes at most).',
+        ),
+      };
     case 'rejected': {
       const reason = notifyText(outcome.message);
       return {
@@ -245,9 +271,14 @@ export class RevertActions implements RevertControl {
     );
   }
 
-  /** Busy or not connected: nothing is checked or asked (FR-CHG-20). */
+  /**
+   * Busy, a message or a revert call on its way (#354), or not connected: nothing is checked or
+   * asked (FR-CHG-20). The planner checks the first three again when it calls OpenCode.
+   */
   private refusal(sessionID: string, undo: boolean): ActionOutcome | undefined {
     if (this.planner.blocked(sessionID)) return outcomeOf({ ok: false, reason: 'busy' }, undo);
+    const gated = this.planner.gated(sessionID);
+    if (gated) return outcomeOf({ ok: false, reason: gated }, undo);
     if (!this.planner.connected()) return outcomeOf({ ok: false, reason: 'disconnected' }, undo);
     return undefined;
   }

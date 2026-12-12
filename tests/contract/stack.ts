@@ -7,12 +7,17 @@ import { ApiClient } from '../../src/api/client';
 import { Connection, type ConnectionState } from '../../src/api/connection';
 import { ProviderCheck } from '../../src/api/providers';
 import { modelLimits } from '../../src/store/model';
-import { ChatActionRunner, type ContextRestorer } from '../../src/chat/actions';
+import {
+  ChatActionRunner,
+  type ContextPreparer,
+  type ContextRestorer,
+} from '../../src/chat/actions';
 import { InstanceManager } from '../../src/instance/manager';
 import { spawnInstance } from '../../src/instance/process';
 import { type Persisted, SessionRecovery } from '../../src/instance/recovery';
 import { Logger } from '../../src/log/logger';
 import type { AssistantMessage } from '../../src/store/model';
+import { RevertGate } from '../../src/review/revertGate';
 import { SessionStore } from '../../src/store/store';
 import { cliEnvironment, KEY_VARIABLE, prepare, type Sandbox, sleep } from './harness';
 import type { MockLlm } from './mock-llm';
@@ -83,6 +88,8 @@ export interface Setup {
    * last writes: only the fallback check of SPEC-INST-07 is left.
    */
   forgetStoredSets: () => void;
+  /** The revert calls on their way: give it to the planner, so that a send waits (#354). */
+  revertGate: RevertGate;
   /** Send, Stop, Retry and Continue, as the chat editors run them. */
   actions: ChatActionRunner;
 }
@@ -116,10 +123,19 @@ export async function connect(
     config?: Record<string, unknown>;
     beforeStart?: (sandbox: Sandbox) => void;
     restore?: ContextRestorer;
+    /** `ActionDeps.context`: checks the chips of a send (the extension's check needs VS Code). */
+    context?: ContextPreparer;
+    /** Replaces variables of OpenCode's environment (a `git` that waits, #354). */
+    env?: (sandbox: Sandbox) => Record<string, string | undefined>;
+    /** `ActionDeps.revertWaitMs`: how long a send waits for a revert call. */
+    revertWaitMs?: number;
   } = {},
 ): Promise<Setup> {
   const { mock, sandbox } = await prepare(options.config ? { config: options.config } : {});
-  const env: Record<string, string | undefined> = cliEnvironment(sandbox);
+  const env: Record<string, string | undefined> = {
+    ...cliEnvironment(sandbox),
+    ...options.env?.(sandbox),
+  };
   if (options.mockKey === false) delete env[KEY_VARIABLE];
   if (options.userConfig) {
     mkdirSync(join(sandbox.config, 'opencode'), { recursive: true });
@@ -188,12 +204,16 @@ export async function connect(
     });
   late.connection = connected;
   late.recovery = newRecovery();
+  const revertGate = new RevertGate({ store, log: logger });
   const actions = new ChatActionRunner({
     store,
     client: () => (connected.state === 'connected' ? connected.client : undefined),
     log: logger,
     t: format,
+    revertGate,
+    ...(options.revertWaitMs === undefined ? {} : { revertWaitMs: options.revertWaitMs }),
     ...(options.restore ? { restore: options.restore } : {}),
+    ...(options.context ? { context: options.context } : {}),
   });
   const states: ConnectionState[] = [];
   const transitions: { state: ConnectionState; at: number }[] = [];
@@ -238,6 +258,7 @@ export async function connect(
       void late.recovery?.dispose();
       late.recovery = newRecovery();
     },
+    revertGate,
     actions,
     second: () => {
       const instance = manager.instance;

@@ -109,6 +109,7 @@ export interface PartsContext {
   revert?: {
     strings: RevertStrings;
     boundary?: string | undefined;
+    /** A revert, or a message (issue 354), waits for its result: the buttons are inert. */
     reverting: boolean;
     offline?: boolean;
   };
@@ -798,7 +799,8 @@ export class MessageView extends Component<MessageViewProps> {
  * the message's box, at its left, shown while the pointer is over the message or the focus is in
  * it, as Copy of a code block. Inert (`aria-disabled`, so it keeps the focus) while the session or a
  * subagent works, with the tooltip "Stop the agent first to revert." (FR-CHG-20), while not
- * connected, and while a revert is on its way. The host reverts only to a user message the store lists.
+ * connected, and while a revert or a message (issue 354) is on its way. The host reverts only to a
+ * user message the store lists.
  */
 function RevertButton({ message, context }: MessageProps) {
   const revert = context.revert;
@@ -827,13 +829,17 @@ function RevertButton({ message, context }: MessageProps) {
 /**
  * Why the step failed (SPEC-CHAT-16): the cause in words, OpenCode's message with a lead-in, and
  * Retry; a context overflow also offers "Compact and retry". While the session works the buttons
- * wait: it takes no new message then.
+ * wait: it takes no new message then. On a reverted message they are inert.
  */
 function ErrorBlock({ message, context }: MessageProps) {
   const { error } = message;
   const { strings } = context;
   if (!error) return null;
   const cause = `oc-cause-${message.id}`;
+  // SPEC-CHG-07, SPEC-CHAT-16: a reverted message is not sent again (the host refuses it too), so
+  // both buttons are inert on a dimmed message.
+  const reverted = context.revert !== undefined && isReverted(message.id, context.revert.boundary);
+  const inert = context.retrying || reverted;
   return (
     <div
       {...elementProps('chat.error-block')}
@@ -862,20 +868,24 @@ function ErrorBlock({ message, context }: MessageProps) {
             {...elementProps('chat.retry-message')}
             class="oc-button"
             type="button"
-            disabled={context.retrying}
-            onClick={() => context.command(WEBVIEW_ACTIONS.retryMessage, { message: message.id })}
+            disabled={inert}
+            onClick={() => {
+              if (!reverted) context.command(WEBVIEW_ACTIONS.retryMessage, { message: message.id });
+            }}
           >
             {strings.retry}
           </button>
           {error.overflow && !context.treeBusy && (
             <button
               {...elementProps('chat.compact-and-retry')}
-              disabled={context.retrying}
+              disabled={inert}
               class="oc-button"
               type="button"
-              onClick={() =>
-                context.command(WEBVIEW_ACTIONS.compactAndRetry, { message: message.id })
-              }
+              onClick={() => {
+                if (!reverted) {
+                  context.command(WEBVIEW_ACTIONS.compactAndRetry, { message: message.id });
+                }
+              }}
             >
               {strings.compactAndRetry}
             </button>

@@ -915,5 +915,10 @@
   "The review rules of \"{0}\" could not be removed: its edits still ask for approval.": "The review rules of \"{0}\" could not be removed: its edits still ask for approval.",
   "Another window keeps writing other review rules for \"{0}\", so this window stopped writing them: its edits are still held.": "Another window keeps writing other review rules for \"{0}\", so this window stopped writing them: its edits are still held.",
   "The review rules of {0} session are not as this window wrote them: its edits still ask for approval.": "The review rules of {0} session are not as this window wrote them: its edits still ask for approval.",
-  "The review rules of {0} sessions are not as this window wrote them: their edits still ask for approval.": "The review rules of {0} sessions are not as this window wrote them: their edits still ask for approval."
+  "The review rules of {0} sessions are not as this window wrote them: their edits still ask for approval.": "The review rules of {0} sessions are not as this window wrote them: their edits still ask for approval.",
+  "A revert of this session is still running. Try again once it has finished.": "A revert of this session is still running. Try again once it has finished.",
+  "A message to this session is on its way. Try again once it has been sent.": "A message to this session is on its way. Try again once it has been sent.",
+  "This message was reverted.": "This message was reverted.",
+  "The outcome of a revert of this session is not known yet. Try again once it is clear (2 minutes at most).": "The outcome of a revert of this session is not known yet. Try again once it is clear (2 minutes at most).",
+  "OpenCode has not answered the revert yet. It may still finish; messages to this session wait until that is clear (2 minutes at most).": "OpenCode has not answered the revert yet. It may still finish; messages to this session wait until that is clear (2 minutes at most)."
 }
