@@ -5173,6 +5173,19 @@ const reviewCards: Fixture = {
                     removed: 9000,
                     cut: true,
                   },
+                ],
+                moreFiles: 2,
+                unshown: 3,
+                changed: 2,
+                overwrite: [0, 1],
+              },
+            }),
+            // A move, and a file that is not UTF-8 and cannot be checked (review 1 of issue 358).
+            heldCard(3, {
+              text: 'apply_patch src/build/rollup.ts, docs/legacy-notes.txt',
+              review: {
+                tool: 'apply_patch',
+                files: [
                   {
                     path: 'src/build/rollup.ts',
                     from: 'src/build/bundle.ts',
@@ -5189,11 +5202,9 @@ const reviewCards: Fixture = {
                     unknown: true,
                   },
                 ],
-                moreFiles: 2,
-                unshown: 4,
-                changed: 2,
+                unshown: 1,
                 unknown: 1,
-                overwrite: [0, 1, 4],
+                overwrite: [1],
               },
             }),
             heldCard(2, {

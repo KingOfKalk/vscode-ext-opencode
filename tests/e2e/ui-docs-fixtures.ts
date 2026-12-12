@@ -2347,12 +2347,11 @@ export const REVIEW_CARD: Step[] = [
 
 /**
  * Accept of a card that does not show its change in full (issue 358): a file changed since the
- * agent proposed the edit, a diff too large for the card, a moved file, a file that is not UTF-8
- * and cannot be checked, two more files; its confirmation.
+ * agent proposed the edit, a diff too large for the card, two more files; its confirmation.
  */
 export const REVIEW_CONFIRM: Step[] = [
   send(
-    'a held edit of seven files: changed, unsaved, cut, moved, not UTF-8, two more',
+    'a held edit of five files: changed, unsaved, cut, two more',
     heldTurn([
       heldCard(1, {
         text: 'apply_patch src/build/config.ts, src/generated/schema.ts',
@@ -2375,27 +2374,11 @@ export const REVIEW_CONFIRM: Step[] = [
               removed: 8800,
               cut: true,
             },
-            {
-              path: 'src/build/rollup.ts',
-              from: 'src/build/bundle.ts',
-              kind: 'modified',
-              added: 2,
-              removed: 2,
-            },
-            {
-              path: 'docs/legacy-notes.txt',
-              kind: 'modified',
-              added: 1,
-              removed: 1,
-              lossy: true,
-              unknown: true,
-            },
           ],
           moreFiles: 2,
-          unshown: 4,
+          unshown: 3,
           changed: 2,
-          unknown: 1,
-          overwrite: [0, 1, 4],
+          overwrite: [0, 1],
         },
       }),
     ]),
@@ -2411,6 +2394,44 @@ export const REVIEW_CONFIRM: Step[] = [
       await page.mouse.move(0, 0);
     },
   },
+];
+
+/**
+ * A card with a moved file and a file that is not UTF-8 and cannot be checked for changes of the
+ * user (review 1 of issue 358), their diffs not yet come.
+ */
+export const REVIEW_UNKNOWN: Step[] = [
+  send(
+    'a held edit of a moved file and a file that is not UTF-8',
+    heldTurn([
+      heldCard(1, {
+        text: 'apply_patch src/build/rollup.ts, docs/legacy-notes.txt',
+        review: {
+          tool: 'apply_patch',
+          files: [
+            {
+              path: 'src/build/rollup.ts',
+              from: 'src/build/bundle.ts',
+              kind: 'modified',
+              added: 1,
+              removed: 1,
+            },
+            {
+              path: 'docs/legacy-notes.txt',
+              kind: 'modified',
+              added: 1,
+              removed: 1,
+              lossy: true,
+              unknown: true,
+            },
+          ],
+          unshown: 1,
+          unknown: 1,
+          overwrite: [1],
+        },
+      }),
+    ]),
+  ),
 ];
 
 /** Reject... of a review card (issue 358): its step, with feedback, and another request of the step. */

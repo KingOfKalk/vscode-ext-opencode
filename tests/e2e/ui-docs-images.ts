@@ -515,6 +515,13 @@ export const IMAGES: Shot[] = [
     scope: 'chat.pending-area',
   },
   {
+    name: 'review-unknown',
+    state:
+      'a moved file and a file that is not UTF-8 and cannot be checked, before their diffs came',
+    steps: states.REVIEW_UNKNOWN,
+    scope: 'chat.pending-area',
+  },
+  {
     name: 'review-reject-step',
     state: 'the reject step, with feedback: another request of the step goes too',
     steps: states.REVIEW_REJECT_STEP,

@@ -627,7 +627,9 @@ In review mode "per change" every edit waits for the user (SPEC-CHG-09, #358): a
 
 ![A review card of a subagent's edit of two files: both rows open with their diffs](ui/review-card.png)
 
-![The confirmation of Accept on a card whose files changed since the agent proposed it, one with unsaved changes, with a diff too large for the card, a moved file, a file that is not UTF-8 and cannot be checked, and two more files](ui/review-confirm.png)
+![The confirmation of Accept on a card whose files changed since the agent proposed it, one with unsaved changes, with a diff too large for the card, and two more files](ui/review-confirm.png)
+
+![A review card with a moved file and a file that is not UTF-8 and cannot be checked for changes of the user](ui/review-unknown.png)
 
 ![The reject step of a review card whose step has another request, feedback typed](ui/review-reject-step.png)
 

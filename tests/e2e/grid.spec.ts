@@ -196,14 +196,18 @@ const PLACES: Place[] = [
     right: { content: 'text' },
   })),
   // A card: its text on the text column, its focus ring on the area's right edge.
-  ...['chat.permission-card', 'chat.form-card'].map((id): Place => ({
+  ...['chat.permission-card', 'chat.form-card', 'chat.review-card'].map((id): Place => ({
     id,
     left: { content: 'text' },
     right: { box: 'edge', content: 'text' },
   })),
-  ...['chat.permission-heading', 'chat.form-heading', 'chat.permission-actions'].map(
-    (id): Place => ({ id, left: { box: 'text' } }),
-  ),
+  ...[
+    'chat.permission-heading',
+    'chat.form-heading',
+    'chat.permission-actions',
+    'chat.review-heading',
+    'chat.review-actions',
+  ].map((id): Place => ({ id, left: { box: 'text' } })),
   ...['chat.form-actions'].map((id): Place => ({
     id,
     left: { box: 'text' },
@@ -214,13 +218,18 @@ const PLACES: Place[] = [
     (id): Place => ({ id, left: { box: 'text', content: 'inside' } }),
   ),
   // In a step, one column further in.
-  { id: 'chat.permission-step-item', left: { box: 'inside', content: 'grid' } },
+  ...['chat.permission-step-item', 'chat.review-step-item'].map((id): Place => ({
+    id,
+    left: { box: 'inside', content: 'grid' },
+  })),
   // A card's step: its bar on the text column, its content on the inside column.
   ...[
     'chat.permission-deny-step',
     'chat.permission-allow-confirm',
     'chat.permission-save-confirm',
     'chat.form-dismiss-step',
+    'chat.review-reject-step',
+    'chat.review-confirm',
   ].map((id): Place => ({
     id,
     left: { box: 'text', content: 'inside' },
@@ -233,6 +242,7 @@ const PLACES: Place[] = [
     'chat.form-own-text',
     'chat.form-reason',
     'chat.permission-feedback',
+    'chat.review-feedback',
   ].map((id): Place => ({ id, left: { box: 'grid', content: 'grid' }, right: { box: 'grid' } })),
   // The input box: on the edge column, its text and toolbar on the text column; Send and Stop end
   // on the right text column, and so does Jump to latest above it.
@@ -303,6 +313,9 @@ const STACKS: { id: string; ends?: false }[] = [
   { id: 'chat.permission-deny-step' },
   { id: 'chat.permission-allow-confirm' },
   { id: 'chat.permission-save-confirm' },
+  { id: 'chat.review-card' },
+  { id: 'chat.review-reject-step' },
+  { id: 'chat.review-confirm' },
   { id: 'chat.form-dismiss-step' },
   { id: 'chat.queue' },
   { id: 'chat.queue-held-step' },
@@ -331,10 +344,13 @@ const PADDINGS: { outer: string; inner?: string; sides: Side[] }[] = [
   // A card's left padding is the unit less the area's bar, which is outside the card.
   { outer: 'chat.permission-card', sides: ['top', 'right', 'bottom'] },
   { outer: 'chat.form-card', sides: ['top', 'right', 'bottom'] },
+  { outer: 'chat.review-card', sides: ['top', 'right', 'bottom'] },
   ...[
     'chat.permission-deny-step',
     'chat.permission-allow-confirm',
     'chat.permission-save-confirm',
+    'chat.review-reject-step',
+    'chat.review-confirm',
     'chat.form-dismiss-step',
   ].map((outer) => ({ outer, sides: ALL_SIDES })),
   { outer: 'chat.queue', sides: ['top', 'right', 'bottom'] },
@@ -643,6 +659,7 @@ function measureGrid(spec: {
     // "from subagent <name>" of a card (#304): a link in the heading, as text.
     'chat.permission-subagent-link',
     'chat.form-subagent-link',
+    'chat.review-subagent-link',
     // The block of a subagent call (issue 300): Open, the agent's name and "Show the whole result".
     'chat.subagent-open',
     'chat.subagent-agent',
