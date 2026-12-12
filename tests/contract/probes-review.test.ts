@@ -1536,10 +1536,10 @@ describe.each(TARGETS)('OpenCode $version', ({ binary }) => {
     await send(instance, stream, id, 'T1');
     toolTurn(mock, 'T2', [{ name: 'write', args: { path: 'f2.txt', content: 'f2\n' } }]);
     const u2 = await send(instance, stream, id, 'T2');
-    // The stream lags behind the API (#41): the new prompt goes out only once the stage is
-    // published. The extension does not wait for that; a prompt sent right after the stage's
-    // answer was not shown to be safe (the flake of #311: the request still held T2). This probe
-    // covers the prompt after the stage is published, not the one right after the answer.
+    // The new prompt goes out once the stage is published (the stream lags behind the API, #41);
+    // the next probe sends it right after the stage's answer. The flake of #311 ("the request
+    // still held T2") was no race: `T2` was in the sandbox path in the system prompt
+    // (`opencode-contract-6ZT2nP`), so only the user messages are compared (#347).
     const staging = stream.mark();
     const staged = await instance.api('POST', `/api/session/${id}/revert/stage`, {
       messageID: u2,
@@ -1565,8 +1565,49 @@ describe.each(TARGETS)('OpenCode $version', ({ binary }) => {
       eventsOf(stream, id, from).find((e) => e.type === 'session.revert.committed')?.data.to,
     ).toBe(u2);
     const request = transcript(mock.turns().find(fromUser('T3')));
-    expect(request.some((line) => line.includes('T1'))).toBe(true);
-    expect(request.some((line) => line.includes('T2'))).toBe(false);
+    expect(request.filter((line) => line.startsWith('user'))).toEqual(['user: T1', 'user: T3']);
+    expect(read(join(sandbox.work, 'f2.txt'))).toBeNull();
+    expect((await ids(instance, id, 'user')).at(-1)).toBe(u3);
+    expect(await ids(instance, id, 'user')).not.toContain(u2);
+  });
+
+  it('P7 (SPEC-CHG-07, #347): a prompt sent right after the stage answers, without waiting for its event', async () => {
+    const { mock, sandbox } = await prepare();
+    repo(sandbox.work, { 'keep.txt': 'keep\n' });
+    const instance = await startOpencode({ binary, sandbox });
+    const stream = await instance.events();
+    const id = (await createSession(instance, sandbox.work)).id as string;
+    toolTurn(mock, 'T1', [{ name: 'write', args: { path: 'f1.txt', content: 'f1\n' } }]);
+    await send(instance, stream, id, 'T1');
+    toolTurn(mock, 'T2', [{ name: 'write', args: { path: 'f2.txt', content: 'f2\n' } }]);
+    const u2 = await send(instance, stream, id, 'T2');
+    // No wait for `session.revert.staged`, as the extension does not wait (#347): OpenCode stores
+    // the stage before it answers, so the prompt commits it. In 200 runs per tested version (also
+    // with CONTRACT_STREAM_DELAY_MS=300 and on two busy CPUs) the model never saw T2.
+    const from = stream.mark();
+    const staged = await instance.api('POST', `/api/session/${id}/revert/stage`, {
+      messageID: u2,
+      files: true,
+    });
+    expect(staged.status).toBe(200);
+    const u3 = await send(instance, stream, id, 'T3');
+    const types = typesOf(stream, id, from);
+    const request = transcript(mock.turns().find(fromUser('T3')));
+    const seen = JSON.stringify({
+      types,
+      request: request.filter((line) => !line.startsWith('system')),
+    });
+    expect(types.indexOf('session.revert.committed'), seen).toBeGreaterThan(-1);
+    expect(types.indexOf('session.revert.committed'), seen).toBeLessThan(
+      types.indexOf('session.execution.started'),
+    );
+    expect(
+      eventsOf(stream, id, from).find((e) => e.type === 'session.revert.committed')?.data.to,
+    ).toBe(u2);
+    expect(
+      request.filter((line) => line.startsWith('user')),
+      seen,
+    ).toEqual(['user: T1', 'user: T3']);
     expect(read(join(sandbox.work, 'f2.txt'))).toBeNull();
     expect((await ids(instance, id, 'user')).at(-1)).toBe(u3);
     expect(await ids(instance, id, 'user')).not.toContain(u2);
