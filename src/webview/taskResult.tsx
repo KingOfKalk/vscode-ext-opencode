@@ -258,7 +258,14 @@ export function TaskResultBlock({
   const key = rangeKey(task.from, task.to);
   const heading = `oc-task-${domId(messageID)}`;
   const total = task.files.length + unlisted.length + (task.moreChanges ?? 0);
-  const files = fmt.counted(strings.files, total, language, fmt.exact(total, language));
+  // Issue 343 (review 2 of PR 350, R2-N5): counts that are a lower bound say so.
+  const atLeast = task.atLeast === true;
+  const files = fmt.counted(
+    (atLeast ? strings.filesAtLeast : undefined) ?? strings.files,
+    total,
+    language,
+    fmt.exact(total, language),
+  );
   const block = blockKey(messageID, 'changes', 0);
   const all = context.showAll.has(block);
   const shown = all ? task.files : task.files.slice(0, SHOWN_CHANGES);
@@ -450,7 +457,7 @@ export function TaskResultBlock({
       {task.moreChanges !== undefined && task.moreChanges > 0 && (
         <p {...elementProps('chat.task-note', 'more')} class="oc-note">
           {fmt.counted(
-            changes.more,
+            (atLeast ? strings.moreAtLeast : undefined) ?? changes.more,
             task.moreChanges,
             language,
             fmt.exact(task.moreChanges, language),

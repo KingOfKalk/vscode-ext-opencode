@@ -456,12 +456,8 @@ export function activate(context: vscode.ExtensionContext): void {
     sessions.follow(chats),
     { dispose: () => actions.dispose() },
     { dispose: () => review.dispose() },
-    // #343: ends the retries of failed writes of task records.
+    // #343: what is still waiting to be written is dropped, and its callers hear of it.
     { dispose: () => reviewStates.dispose() },
-    // #343 (review 1 of #350, N5): a failed write of task records goes again once connected.
-    instance.connection.onDidChangeState((status) => {
-      if (status.state === 'connected') reviewStates.retryNow();
-    }),
     { dispose: () => openEditors.dispose() },
     editorsHost,
     { dispose: () => pickerCommands.dispose() },

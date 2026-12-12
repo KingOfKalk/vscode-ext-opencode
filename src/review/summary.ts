@@ -606,6 +606,8 @@ export interface TaskRecord {
   moreFiles?: number;
   /** A committed revert took its root turns back (#322; `StoredTask.dropped`). */
   dropped?: true;
+  /** Its counts are a lower bound (#343, review 2 of #350, R2-N5; `StoredTask.folded`). */
+  folded?: true;
   /**
    * The record says `dropped`, but the store cannot tell yet that the root's turns are gone (review 2
    * of #322, R2-M1 and R2-M3): read as a live task, yet a Discard in a subagent's own chat offers no
@@ -1063,8 +1065,7 @@ export class TaskResults implements TaskLookup {
         if (taken.length > 0) this.refresh(rootID);
       },
       (error: unknown) => {
-        // Given up (#343: `ReviewStates` tries a failed write again until then): not taken over,
-        // the counts stay where they were (over-mark), for the next task end.
+        // Not taken over: the counts stay where they were (over-mark), for the next task end.
         for (const key of taken) this.takenOver.delete(key);
         for (const { task: one, unsure } of carry?.tasks ?? []) {
           for (const source of unsure) {
@@ -3698,6 +3699,10 @@ export class TaskResults implements TaskLookup {
     // Open past the rows: descendants that are no source, deleted subagents not all known (M2, M3).
     const open = this.pastRows(rootID, task, sources);
     more += open - recounted;
+    // #343 (review 2 of #350, R2-N5): part of that count stands for sources a size fold counted as
+    // one file each: the task result says "at least".
+    if (task.folded === true && open > 0) result.atLeast = true;
+    else delete result.atLeast;
     const files: ViewChange[] = [];
     let unresolved = 0;
     let changedAgain = 0;
@@ -4116,7 +4121,11 @@ export class TaskResults implements TaskLookup {
       }
       done.set(from, { ...patchOf(record), done: true });
     }
-    return done.size === 0 ? undefined : withStates(metadata, new Map(), this.now(), done);
+    // The write had the check of the whole metadata's size; `done` adds a few characters a record,
+    // within its margin (#343, review 2 of #350, R2-N4).
+    return done.size === 0
+      ? undefined
+      : withStates(metadata, new Map(), this.now(), done, { whole: false });
   }
 
   /** Looks at every root's flag again (the default review mode changed). */
@@ -5104,6 +5113,7 @@ const recordOf = (from: string, stored: StoredTask): TaskRecord => {
   const files = sum(stored.moreFiles, stored.carriedFiles);
   if (files !== undefined) record.moreFiles = files;
   if (stored.dropped === true) record.dropped = true;
+  if (stored.folded === true) record.folded = true;
   return record;
 };
 
