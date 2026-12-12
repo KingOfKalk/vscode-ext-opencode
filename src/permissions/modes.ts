@@ -88,11 +88,23 @@ export function withApproval(metadata: unknown, mode: ApprovalMode): Json {
 }
 
 /**
- * The review mode of a session (SPEC-CHG-11; FR-CHG-12): "per task" (the changes of a task are
- * reviewed after it) or "none". "Per change" joins in v0.7.0; until then a stored "perChange"
- * (another client, a later version) is an unknown value.
+ * The review mode of a session (SPEC-CHG-11; FR-CHG-12) as the picker, the Quick Pick, the setting
+ * and the task results know it: "per task" (the changes of a task are reviewed after it) or
+ * "none". "Per change" (`StoredReviewMode`) is built behind the gate `PER_CHANGE` (v0.7.0, #357):
+ * until #360 offers it, a stored "perChange" is an unknown value with the gate off, and shows as
+ * "per task" (the strictest mode these places know) with the gate on.
  */
 export type ReviewMode = 'perTask' | 'none';
+
+/** A review mode the metadata can hold: one of `ReviewMode`, or "per change" (behind `PER_CHANGE`). */
+export type StoredReviewMode = ReviewMode | 'perChange';
+
+/**
+ * The gate of review mode "per change" (F13 of the v0.7.0 plan, #357): off in a release, so a
+ * stored "perChange" stays an unknown value (another client, a later version) and nothing holds
+ * edits or writes session rules. The unit and contract tests switch it on; #360 removes it.
+ */
+export const PER_CHANGE: { enabled: boolean } = { enabled: false };
 
 /** The review modes in the order the picker lists them. */
 export const REVIEW_MODES: readonly ReviewMode[] = ['perTask', 'none'];
@@ -104,6 +116,11 @@ function isReviewMode(value: unknown): value is ReviewMode {
   return value === 'perTask' || value === 'none';
 }
 
+/** A mode the metadata may name: "per change" only with the gate on. */
+function isStoredReviewMode(value: unknown): value is StoredReviewMode {
+  return isReviewMode(value) || (value === 'perChange' && PER_CHANGE.enabled);
+}
+
 /**
  * The value of `opencode.reviewMode.default`: "perTask" or "none"; anything else (a value typed
  * into settings.json, a later version's value) is "perTask".
@@ -112,22 +129,39 @@ export function reviewDefault(setting: unknown): ReviewMode {
   return isReviewMode(setting) ? setting : DEFAULT_REVIEW_MODE;
 }
 
-/** The review mode the metadata names, or undefined for none or an unknown value. */
-export function explicitReview(metadata: unknown): ReviewMode | undefined {
+/**
+ * The review mode the metadata names, or undefined for none or an unknown value ("perChange" with
+ * the gate off).
+ */
+export function explicitReview(metadata: unknown): StoredReviewMode | undefined {
   const modes = isRecord(metadata) ? metadata[MODES_KEY] : undefined;
-  return isRecord(modes) && isReviewMode(modes.review) ? modes.review : undefined;
+  return isRecord(modes) && isStoredReviewMode(modes.review) ? modes.review : undefined;
 }
 
-/** The review mode that counts: the one the metadata names, else the default (`fallback`). */
+/** How a stored mode shows where only `ReviewMode` is known: "per change" as "per task". */
+export function shownReview(mode: StoredReviewMode): ReviewMode {
+  return mode === 'perChange' ? 'perTask' : mode;
+}
+
+/**
+ * The review mode that counts, as the picker and the task results know it: the one the metadata
+ * names ("per change" shows as "per task"), else the default (`fallback`).
+ */
 export function reviewOf(metadata: unknown, fallback: ReviewMode): ReviewMode {
-  return explicitReview(metadata) ?? fallback;
+  const named = explicitReview(metadata);
+  return named === undefined ? fallback : shownReview(named);
+}
+
+/** Whether the metadata puts the session in review mode "per change" (only with the gate on). */
+export function isPerChange(metadata: unknown): boolean {
+  return explicitReview(metadata) === 'perChange';
 }
 
 /**
  * The metadata with the review mode set, written whole (SPEC-CHG-11): every other key kept, also
  * the other keys of `vscodeExt.modes` (the approval mode, `withApproval`).
  */
-export function withReview(metadata: unknown, mode: ReviewMode): Json {
+export function withReview(metadata: unknown, mode: StoredReviewMode): Json {
   const base = isRecord(metadata) ? metadata : {};
   const modes = isRecord(base[MODES_KEY]) ? base[MODES_KEY] : {};
   return { ...base, [MODES_KEY]: { ...modes, review: mode } };
@@ -163,7 +197,9 @@ export class NotConnectedError extends Error {
 /**
  * Writes `Session.metadata` read-modify-write, one write per session at a time (SPEC-CHG-11): the
  * record is read from OpenCode right before the write, so the write keeps what other writers put
- * there meanwhile, and the writes of this window never overtake each other.
+ * there meanwhile, and the writes of this window never overtake each other. The session rules of
+ * review mode "per change" (`write`, perChange.ts) go through the same queue, with their marker in
+ * the metadata, so a rule write and a metadata write of this window never cross.
  */
 export class MetadataWriter {
   private readonly queues = new Map<string, Promise<void>>();
@@ -175,18 +211,29 @@ export class MetadataWriter {
    * returns the whole new one, or undefined to leave it as it is (no write).
    */
   update(sessionID: string, change: (metadata: Json) => Json | undefined): Promise<void> {
+    return this.write(sessionID, (record) => {
+      const changed = change(isRecord(record.metadata) ? record.metadata : {});
+      // The generated type of `Session.Metadata` has no fields; any JSON object is one.
+      return changed === undefined
+        ? undefined
+        : { metadata: changed as NonNullable<UpdateSessionBody['metadata']> };
+    });
+  }
+
+  /**
+   * Changes a session in one `PATCH`: `change` gets the record as OpenCode has it right now (`{}`
+   * if it has none) and returns the body, or undefined to leave it as it is (no write). A body
+   * with `metadata` replaces the whole object, one with `permissions` the whole rule list.
+   */
+  write(sessionID: string, change: (record: Json) => UpdateSessionBody | undefined): Promise<void> {
     const previous = this.queues.get(sessionID) ?? Promise.resolve();
     const next = previous.then(async () => {
       const client = this.client();
       if (!client) throw new NotConnectedError();
-      const record = await client.session(sessionID);
-      const current = isRecord(record?.metadata) ? record.metadata : {};
-      const changed = change(current);
-      if (changed === undefined) return;
-      // The generated type of `Session.Metadata` has no fields; any JSON object is one.
-      await client.updateSession(sessionID, {
-        metadata: changed as NonNullable<UpdateSessionBody['metadata']>,
-      });
+      const record = (await client.session(sessionID)) ?? {};
+      const body = change(record);
+      if (body === undefined) return;
+      await client.updateSession(sessionID, body);
     });
     // The next write waits for this one, whether it worked or not.
     const queued = next.then(
@@ -240,6 +287,11 @@ export interface ModesDeps {
     load(): Readonly<Record<string, number>>;
     save(optIns: Readonly<Record<string, number>>): void;
   };
+  /**
+   * An edit request held for review in "per change" (perChange.ts, F16): unattended mode never
+   * answers it, so the confirmation of a switch to unattended does not count it (SPEC-PERM-04 AC-3).
+   */
+  held?(request: PermissionRequest): boolean;
 }
 
 /** How a switch went: the sessions it could not write, by the message of the first failure. */
@@ -376,14 +428,17 @@ export class ApprovalModes {
   /**
    * The pending permission requests a switch of `sessionID` to unattended approves: those of the
    * session and of its descendants that are or become unattended ("Approve 2 pending requests
-   * now?", SPEC-PERM-04).
+   * now?", SPEC-PERM-04). Edit requests held for review in "per change" are not counted: they
+   * wait for the user whatever the approval mode (F16, SPEC-PERM-04 AC-3).
    */
   pendingAt(sessionID: string): number {
     const affected = new Set(this.targets(sessionID, 'unattended'));
     for (const descendant of this.deps.store.descendants(sessionID)) {
       if (this.isUnattended(descendant.id)) affected.add(descendant.id);
     }
-    return this.deps.store.permissions().filter((request) => affected.has(request.sessionID))
+    return this.deps.store
+      .permissions()
+      .filter((request) => affected.has(request.sessionID) && this.deps.held?.(request) !== true)
       .length;
   }
 

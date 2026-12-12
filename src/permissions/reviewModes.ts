@@ -31,6 +31,8 @@ import {
   type MetadataWriter,
   type ModesStore,
   type ReviewMode,
+  shownReview,
+  type StoredReviewMode,
   reviewOf,
   type SwitchOutcome,
   withReview,
@@ -45,8 +47,8 @@ interface Follower {
   childID: string;
   /** The number of the child's own write: a newer switch has another one. */
   switchNo: number;
-  mode: ReviewMode;
-  before: ReviewMode | undefined;
+  mode: StoredReviewMode;
+  before: StoredReviewMode | undefined;
 }
 
 export interface ReviewModesDeps {
@@ -55,11 +57,20 @@ export interface ReviewModesDeps {
   log: { debug(message: string): void; info(message: string): void; warn(message: string): void };
   /** The default of `opencode.reviewMode.default`, read each time (the setting can change). */
   defaultMode: () => ReviewMode;
+  /**
+   * The session rules of "per change" (perChange.ts, SPEC-PERM-06): a switch to it writes the rules
+   * of a session first and its mode only once they are there (a failure leaves the mode as it
+   * was); a switch away writes the mode first, then restores the rules (so edits ask until then).
+   */
+  rules?: {
+    enter(sessionID: string): Promise<void>;
+    leave(sessionID: string): Promise<void>;
+  };
 }
 
 export class ReviewModes {
   /** What a switch in progress wants per session, with its number: a newer switch takes over. */
-  private readonly wanted = new Map<string, { mode: ReviewMode; switchNo: number }>();
+  private readonly wanted = new Map<string, { mode: StoredReviewMode; switchNo: number }>();
   private switches = 0;
   /** The children created while a switch's write of its session was on its way, by switch. */
   private readonly followers = new Map<number, Follower[]>();
@@ -80,7 +91,10 @@ export class ReviewModes {
     this.listeners.clear();
   }
 
-  /** The review mode that counts for a session now: what OpenCode has, else the default. */
+  /**
+   * The review mode that counts for a session now: what OpenCode has, else the default. "Per
+   * change" shows as "per task" here until #360 offers it (`shownReview`).
+   */
   mode(sessionID: string): ReviewMode {
     return reviewOf(this.deps.store.session(sessionID)?.metadata, this.deps.defaultMode());
   }
@@ -90,7 +104,20 @@ export class ReviewModes {
    * counts. A switch to it changes nothing.
    */
   intent(sessionID: string): ReviewMode {
-    return this.wanted.get(sessionID)?.mode ?? this.mode(sessionID);
+    const wanted = this.wanted.get(sessionID)?.mode;
+    return wanted === undefined ? this.mode(sessionID) : shownReview(wanted);
+  }
+
+  /**
+   * Whether the session's edits are held for review (SPEC-PERM-06, gate `PER_CHANGE`): OpenCode has
+   * "per change" for it, or a switch of this window to it is on its way. A switch away holds them
+   * until OpenCode has the other mode: over-hold, never under.
+   */
+  perChange(sessionID: string): boolean {
+    return (
+      this.wanted.get(sessionID)?.mode === 'perChange' ||
+      explicitReview(this.deps.store.session(sessionID)?.metadata) === 'perChange'
+    );
   }
 
   /**
@@ -98,7 +125,7 @@ export class ReviewModes {
    * own yet (one that follows the default has none, and choosing the default pins it: a later change
    * of the setting must not move it), or a subagent session does not have it.
    */
-  needsWrite(sessionID: string, mode: ReviewMode): boolean {
+  needsWrite(sessionID: string, mode: StoredReviewMode): boolean {
     const own =
       this.wanted.get(sessionID)?.mode ??
       explicitReview(this.deps.store.session(sessionID)?.metadata);
@@ -121,7 +148,7 @@ export class ReviewModes {
    * those that do not have the mode named (by their metadata, or by a switch in progress that
    * this one takes over), parents before their children.
    */
-  targets(sessionID: string, mode: ReviewMode): string[] {
+  targets(sessionID: string, mode: StoredReviewMode): string[] {
     const { store } = this.deps;
     const below = store
       .descendants(sessionID)
@@ -142,7 +169,7 @@ export class ReviewModes {
    * failure for the session writes no child, one for a child does not stop the others, and those a
    * newer switch took over are left out.
    */
-  async set(sessionID: string, mode: ReviewMode): Promise<SwitchOutcome> {
+  async set(sessionID: string, mode: StoredReviewMode): Promise<SwitchOutcome> {
     const targets = this.targets(sessionID, mode);
     const switchNo = ++this.switches;
     // At once, before any write: a child created meanwhile sees what this switch is about to do.
@@ -174,7 +201,13 @@ export class ReviewModes {
         // A newer switch wants another mode for it: its own writes do it.
         if (this.wanted.get(id)?.switchNo !== switchNo) continue;
         try {
+          // "Per change": the rules first (F5, parents before their children), then the mode.
+          if (mode === 'perChange' && this.deps.rules) await this.deps.rules.enter(id);
           await this.write(id, mode);
+          // Away from it: the mode first, then the rules go (over-hold, never under).
+          if (mode !== 'perChange' && this.deps.rules) {
+            await this.deps.rules.leave(id).catch(() => undefined);
+          }
         } catch (error) {
           failed++;
           first ??= error instanceof Error ? error.message : String(error);
@@ -218,7 +251,7 @@ export class ReviewModes {
   }
 
   /** Writes the mode of one session, unless a newer switch wants another one by now. */
-  private async write(sessionID: string, mode: ReviewMode): Promise<void> {
+  private async write(sessionID: string, mode: StoredReviewMode): Promise<void> {
     try {
       await this.deps.writer.update(sessionID, (metadata) => {
         const wanted = this.wanted.get(sessionID);

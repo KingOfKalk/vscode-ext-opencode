@@ -1,0 +1,379 @@
+// SPEC-PERM-06 (FR-CHG-21, FR-PERM-09; #357): the session rules of review mode "per change". A
+// deny stays a deny across the agent's and the session's rules, every other edit asks, and only
+// edit rules are touched; the rules this extension wrote come out again only while they are the
+// last ones (F6). Each list is tried with 0, 1, n and a very large one.
+import { describe, expect, it } from 'vitest';
+import type { Json } from '../../src/api/json';
+import {
+  deniesEdit,
+  editEffect,
+  editRulesFor,
+  effectiveRules,
+  endsWith,
+  MARKER_KEY,
+  markerFits,
+  markerOf,
+  matchesEdit,
+  MAX_MARKER_CHARS,
+  parseRules,
+  type Rule,
+  ruleMatches,
+  sameRules,
+  withMarker,
+  withOurRules,
+  withoutOurRules,
+} from '../../src/permissions/editRules';
+import { catalogAgrees } from '../../src/permissions/perChange';
+
+const rule = (action: string, resource: string, effect: Rule['effect']): Rule => ({
+  action,
+  resource,
+  effect,
+});
+const ALLOW_ALL = rule('*', '*', 'allow');
+const ASK_EDITS = rule('edit', '*', 'ask');
+/** A rule list of `n` shell rules (no edit rule among them). */
+const filler = (n: number) =>
+  Array.from({ length: n }, (_, i) => rule('shell', `cmd${String(i)} *`, 'deny'));
+
+/** A small deterministic generator, so a failure names its seed. */
+function random(seed: number): () => number {
+  let state = seed >>> 0;
+  return () => {
+    state = (state * 1_664_525 + 1_013_904_223) >>> 0;
+    return state / 2 ** 32;
+  };
+}
+
+describe('reading a rule list', () => {
+  it('reads 0, 1, 30 and 1,000 rules whole, in order', () => {
+    for (const n of [0, 1, 30, 1000]) {
+      const list = filler(n);
+      expect(parseRules(structuredClone(list))).toEqual(list);
+    }
+  });
+
+  it('reads nothing of a list with one entry that is no rule: it is never written back or used to decide', () => {
+    for (const bad of [
+      null,
+      undefined,
+      {},
+      'edit',
+      [rule('edit', '*', 'ask'), { action: 'edit', resource: '*', effect: 'maybe' }],
+      [{ action: 'edit', resource: '*' }],
+      [{ action: 1, resource: '*', effect: 'ask' }],
+      [{ action: 'edit', resource: null, effect: 'deny' }],
+      [{ ...ASK_EDITS, extra: true }],
+      [null],
+      [['edit', '*', 'ask']],
+    ]) {
+      expect(parseRules(bad), JSON.stringify(bad)).toBeUndefined();
+    }
+  });
+});
+
+describe("OpenCode's wildcard for rules", () => {
+  it('matches the whole text, `*` across `/` and spaces, `?` one character, case-sensitively', () => {
+    expect(ruleMatches('src/*', 'src/deep/a.ts')).toBe(true);
+    expect(ruleMatches('src/*', 'other/src/a.ts')).toBe(false);
+    expect(ruleMatches('src/?.ts', 'src/a.ts')).toBe(true);
+    expect(ruleMatches('src/?.ts', 'src/ab.ts')).toBe(false);
+    expect(ruleMatches('S*', 'src')).toBe(false);
+    expect(ruleMatches('*', '')).toBe(true);
+  });
+
+  it('reads `\\` as `/` on both sides, and a trailing ` *` may match nothing', () => {
+    expect(ruleMatches('src\\*', 'src/a.ts')).toBe(true);
+    expect(ruleMatches('src/*', 'src\\a.ts')).toBe(true);
+    expect(ruleMatches('echo hi *', 'echo hi')).toBe(true);
+    expect(ruleMatches('echo hi *', 'echo high')).toBe(false);
+  });
+
+  it('ignores case only where OpenCode does (Windows)', () => {
+    expect(ruleMatches('SRC/*', 'src/a.ts')).toBe(false);
+    expect(ruleMatches('SRC/*', 'src/a.ts', { ignoreCase: true })).toBe(true);
+    expect(matchesEdit(rule('E*', '*', 'deny'))).toBe(false);
+    expect(matchesEdit(rule('E*', '*', 'deny'), { ignoreCase: true })).toBe(true);
+  });
+
+  it('matches a 4,000-character pattern and resource in linear time', () => {
+    const long = 'a'.repeat(4000);
+    expect(ruleMatches(long, long)).toBe(true);
+    expect(ruleMatches(`${'a*'.repeat(2000)}`, `${'a'.repeat(4000)}`)).toBe(true);
+    expect(ruleMatches(long, `${long}b`)).toBe(false);
+  });
+});
+
+describe('editRulesFor (SPEC-PERM-06 rule construction)', () => {
+  it('starts with `edit * ask`, then copies every rule whose action matches `edit` (`edit`, `*`, `e*`), `allow` as `ask`, `ask` and `deny` kept', () => {
+    expect(
+      editRulesFor([
+        ALLOW_ALL,
+        rule('edit', 'a/*', 'allow'),
+        rule('edit', 'b/*', 'ask'),
+        rule('edit', 'c/*', 'deny'),
+        rule('e*', 'd/*', 'deny'),
+        rule('*', 'f/*', 'allow'),
+      ]),
+    ).toEqual([
+      ASK_EDITS,
+      rule('edit', '*', 'ask'),
+      rule('edit', 'a/*', 'ask'),
+      rule('edit', 'b/*', 'ask'),
+      rule('edit', 'c/*', 'deny'),
+      rule('edit', 'd/*', 'deny'),
+      rule('edit', 'f/*', 'ask'),
+    ]);
+  });
+
+  it('leaves out rules of other actions, also `write`, `patch` and `E*` (they match no edit call, P3)', () => {
+    expect(
+      editRulesFor([
+        rule('shell', '*', 'allow'),
+        rule('read', '*', 'deny'),
+        rule('write', '*', 'deny'),
+        rule('patch', '*', 'deny'),
+        rule('E*', '*', 'deny'),
+        rule('edit?', '*', 'deny'),
+        rule('external_directory', '*', 'ask'),
+      ]),
+    ).toEqual([ASK_EDITS]);
+  });
+
+  it('for 0 rules is `edit * ask` alone; for 1, 30 and 1,000 rules one rule more than the edit rules among them', () => {
+    expect(editRulesFor([])).toEqual([ASK_EDITS]);
+    expect(editRulesFor([rule('edit', 'x', 'deny')])).toEqual([
+      ASK_EDITS,
+      rule('edit', 'x', 'deny'),
+    ]);
+    const thirty = [
+      ...filler(20),
+      ...Array.from({ length: 10 }, (_, i) => rule('edit', `p${String(i)}`, 'allow')),
+    ];
+    expect(editRulesFor(thirty)).toHaveLength(11);
+    const thousand = Array.from({ length: 1000 }, (_, i) =>
+      rule(i % 2 === 0 ? 'edit' : 'shell', `p${String(i)}`, i % 3 === 0 ? 'deny' : 'allow'),
+    );
+    const ours = editRulesFor(thousand);
+    expect(ours).toHaveLength(501);
+    expect(ours.every((r) => r.action === 'edit' && r.effect !== 'allow')).toBe(true);
+  });
+
+  it('keeps a 4,000-character pattern whole', () => {
+    const long = 'x'.repeat(4000);
+    expect(editRulesFor([rule('edit', long, 'deny')])).toEqual([
+      ASK_EDITS,
+      rule('edit', long, 'deny'),
+    ]);
+  });
+
+  it('AC-1: a plan-like agent (edits denied but for its folder) stays denied, its folder asks', () => {
+    const plan = [
+      ALLOW_ALL,
+      rule('edit', '*', 'deny'),
+      rule('edit', '/home/u/.opencode/plan/*', 'allow'),
+      rule('edit', 'cfg/*', 'deny'),
+    ];
+    const rules = [...plan, ...editRulesFor(plan)];
+    expect(editEffect(rules, 'free.txt')).toBe('deny');
+    expect(editEffect(rules, 'cfg/a.txt')).toBe('deny');
+    expect(editEffect(rules, '/home/u/.opencode/plan/p.md')).toBe('ask');
+    // The list does not end in `edit * deny`: the model keeps the edit tool (P3).
+    expect(editRulesFor(plan).at(-1)).not.toEqual(rule('edit', '*', 'deny'));
+  });
+
+  it('AC-2: a build-like agent (edits allowed) asks for every edit; its config denies stay denies', () => {
+    const build = [ALLOW_ALL, rule('edit', 'cfg/*', 'deny'), rule('edit', 'agt/*', 'allow')];
+    const rules = [...build, ...editRulesFor(build)];
+    expect(['cfg/a.txt', 'agt/a.txt', 'free.txt'].map((r) => editEffect(rules, r))).toEqual([
+      'deny',
+      'ask',
+      'ask',
+    ]);
+  });
+
+  it('a deny stays a deny and everything else asks, across agent and session rules, for 2,000 random rule lists', () => {
+    const actions = ['edit', '*', 'e*', 'E*', 'write', 'patch', 'shell', 'ed?t'];
+    const patterns = ['*', 'a/*', 'a/b/*', 'b/*', '*.ts', 'a/?.ts', 'c.txt', 'a\\*', 'x *'];
+    const resources = ['a/b/c.ts', 'a/x.ts', 'a/1.ts', 'b/y.js', 'c.txt', 'd.ts', 'x', 'x y'];
+    const effects: Rule['effect'][] = ['allow', 'ask', 'deny'];
+    for (let seed = 1; seed <= 2000; seed++) {
+      const next = random(seed);
+      const pick = <T>(list: readonly T[]): T => list[Math.floor(next() * list.length)] as T;
+      const list = (n: number) =>
+        Array.from({ length: n }, () => rule(pick(actions), pick(patterns), pick(effects)));
+      const agent = [ALLOW_ALL, ...list(Math.floor(next() * 6))];
+      const session = list(Math.floor(next() * 4));
+      const before = effectiveRules(agent, session);
+      const after = [...before, ...editRulesFor(before)];
+      for (const resource of resources) {
+        const was = editEffect(before, resource);
+        const is = editEffect(after, resource);
+        expect(is, `seed ${String(seed)} ${resource}`).toBe(was === 'deny' ? 'deny' : 'ask');
+      }
+      // Rules of other actions decide as before (FR-PERM-05).
+      for (const resource of resources) {
+        const shell = (rules: readonly Rule[]) =>
+          [...rules]
+            .reverse()
+            .find((r) => ruleMatches(r.action, 'shell') && ruleMatches(r.resource, resource))
+            ?.effect;
+        expect(shell(after), `seed ${String(seed)} shell ${resource}`).toBe(shell(before));
+      }
+    }
+  });
+});
+
+describe('effectiveRules', () => {
+  it("puts the agent's rules first, then the session's own: no config rules are added (they are in the agent's entry, P3)", () => {
+    const agent = [ALLOW_ALL, rule('edit', 'cfg/*', 'deny')];
+    const own = [rule('edit', 'own/*', 'deny')];
+    expect(effectiveRules(agent, own)).toEqual([...agent, ...own]);
+    expect(effectiveRules([], [])).toEqual([]);
+  });
+
+  it("a session's own deny stays a deny under ours", () => {
+    const agent = [ALLOW_ALL];
+    const own = [rule('edit', 'secret/*', 'deny')];
+    const session = withOurRules(own, editRulesFor(effectiveRules(agent, own)));
+    expect(editEffect([...agent, ...session], 'secret/k')).toBe('deny');
+    expect(editEffect([...agent, ...session], 'open/k')).toBe('ask');
+  });
+});
+
+describe('withOurRules and withoutOurRules (AC-3, F6)', () => {
+  const ours = editRulesFor([ALLOW_ALL, rule('edit', 'cfg/*', 'deny')]);
+  const marker = { agent: 'build', rules: ours };
+
+  it('appends ours and takes exactly them out again: 0, 1, 30 and 1,000 own rules come back the same', () => {
+    for (const n of [0, 1, 30, 1000]) {
+      const own = filler(n);
+      const written = withOurRules(own, ours);
+      expect(written).toHaveLength(n + ours.length);
+      expect(endsWith(written, ours)).toBe(true);
+      expect(withoutOurRules(written, marker)).toEqual(own);
+    }
+  });
+
+  it('leaves them while they are not the last rules: another client appended or changed one (F6)', () => {
+    const written = withOurRules(filler(3), ours);
+    expect(withoutOurRules([...written, rule('edit', 'x', 'allow')], marker)).toBeUndefined();
+    const changed = structuredClone(written);
+    changed[changed.length - 1] = rule('edit', 'cfg/*', 'ask');
+    expect(withoutOurRules(changed, marker)).toBeUndefined();
+    expect(withoutOurRules([], marker)).toBeUndefined();
+    expect(withoutOurRules(ours.slice(1), marker)).toBeUndefined();
+  });
+
+  it('compares rule by rule', () => {
+    expect(sameRules([], [])).toBe(true);
+    expect(sameRules(ours, structuredClone(ours))).toBe(true);
+    expect(sameRules(ours, ours.slice(1))).toBe(false);
+    expect(endsWith([], [])).toBe(true);
+  });
+});
+
+describe('deniesEdit (the race, F5)', () => {
+  const agent = [ALLOW_ALL, rule('edit', '*', 'deny'), rule('edit', 'notes/*', 'allow')];
+
+  it("denies where the agent's last matching rule denies, for any resource of the request", () => {
+    expect(deniesEdit(agent, ['src/a.ts'])).toBe(true);
+    expect(deniesEdit(agent, ['notes/a.md'])).toBe(false);
+    expect(deniesEdit(agent, ['notes/a.md', 'src/a.ts'])).toBe(true);
+    expect(deniesEdit(agent, [])).toBe(false);
+  });
+
+  it('1,000 resources and 1,000 rules', () => {
+    const many = [
+      ALLOW_ALL,
+      ...Array.from({ length: 999 }, (_, i) => rule('edit', `d${String(i)}/*`, 'deny')),
+    ];
+    const resources = Array.from({ length: 1000 }, (_, i) => `ok${String(i)}/f`);
+    expect(deniesEdit(many, resources)).toBe(false);
+    expect(deniesEdit(many, [...resources, 'd998/f'])).toBe(true);
+  });
+});
+
+describe('the marker `vscodeExt.perChange`', () => {
+  const marker = { agent: 'build', rules: [ASK_EDITS, rule('edit', 'cfg/*', 'deny')] };
+
+  it('is written with every other key kept, and taken out the same way', () => {
+    const metadata: Json = { other: 1, 'vscodeExt.modes': { review: 'perChange' } };
+    const written = withMarker(metadata, marker);
+    expect(written).toEqual({ ...metadata, [MARKER_KEY]: marker });
+    expect(markerOf(written)).toEqual(marker);
+    expect(withMarker(written, undefined)).toEqual(metadata);
+    expect(withMarker(undefined, undefined)).toEqual({});
+  });
+
+  it('keeps `changed` (F6) only as `true`', () => {
+    const changed = { ...marker, changed: true as const };
+    expect(markerOf(withMarker({}, changed))).toEqual(changed);
+    expect(markerOf({ [MARKER_KEY]: { ...marker, changed: 'yes' } })).toEqual(marker);
+    expect(markerOf({ [MARKER_KEY]: { ...marker, changed: false } })).toEqual(marker);
+  });
+
+  it('a marker that is not `{agent, rules}` is none', () => {
+    for (const raw of [
+      undefined,
+      null,
+      'x',
+      {},
+      { agent: 1, rules: [] },
+      { agent: 'b' },
+      { agent: 'b', rules: [{ action: 'edit' }] },
+    ]) {
+      expect(markerOf({ [MARKER_KEY]: raw }), JSON.stringify(raw)).toBeUndefined();
+    }
+    expect(markerOf(undefined)).toBeUndefined();
+  });
+
+  it('fits up to 1 MiB of JSON: 1,000 rules of 100 characters do, 1,000 of 4,000 do not', () => {
+    const of = (n: number, length: number) => ({
+      agent: 'build',
+      rules: Array.from({ length: n }, () => rule('edit', 'p'.repeat(length), 'deny')),
+    });
+    expect(markerFits(of(0, 1))).toBe(true);
+    expect(markerFits(of(1000, 100))).toBe(true);
+    expect(markerFits(of(1, 4000))).toBe(true);
+    expect(markerFits(of(1000, 4000))).toBe(false);
+    expect(JSON.stringify(of(1000, 4000)).length).toBeGreaterThan(MAX_MARKER_CHARS);
+  });
+});
+
+describe('catalogAgrees: an agent list read after the catalog loaded', () => {
+  const doc = (info: Json): Json => ({ type: 'document', path: '/c/opencode.json', info });
+  const agents = [
+    { id: 'build', permissions: [ALLOW_ALL, rule('edit', 'cfg/*', 'deny')] },
+    {
+      id: 'reviewer',
+      permissions: [ALLOW_ALL, rule('edit', 'cfg/*', 'deny'), rule('edit', '*', 'deny')],
+    },
+  ];
+
+  it('agrees with 0 config documents, and with 1 and 5 whose agents are listed and whose rules every agent has', () => {
+    expect(catalogAgrees(agents, [])).toBe(true);
+    expect(catalogAgrees(agents, [{ type: 'directory', path: '/c' }])).toBe(true);
+    expect(
+      catalogAgrees(agents, [
+        doc({ permissions: [rule('edit', 'cfg/*', 'deny')], agents: { reviewer: {} } }),
+      ]),
+    ).toBe(true);
+    const five = Array.from({ length: 5 }, () =>
+      doc({ permissions: [rule('edit', 'cfg/*', 'deny')] }),
+    );
+    expect(catalogAgrees(agents, five)).toBe(true);
+  });
+
+  it('does not agree before the catalog loaded: a config agent is missing, or an agent lacks a config rule', () => {
+    const early = [{ id: 'build', permissions: [ALLOW_ALL] }];
+    expect(catalogAgrees(early, [doc({ permissions: [rule('edit', 'cfg/*', 'deny')] })])).toBe(
+      false,
+    );
+    expect(catalogAgrees(early, [doc({ agents: { reviewer: { mode: 'subagent' } } })])).toBe(false);
+    // A disabled agent is not listed.
+    expect(catalogAgrees(early, [doc({ agents: { reviewer: { disabled: true } } })])).toBe(true);
+    // Rules it cannot read never agree.
+    expect(catalogAgrees(agents, [doc({ permissions: [{ action: 'edit' }] })])).toBe(false);
+  });
+});

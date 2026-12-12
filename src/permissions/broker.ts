@@ -235,6 +235,12 @@ export interface BrokerDeps {
   language?: string;
   /** The session grants ("Allow for this session", #86); without them it is never offered. */
   grants?: Pick<SessionGrants, 'offers' | 'fits' | 'grant'>;
+  /**
+   * An edit request held for review in "per change" (perChange.ts, SPEC-PERM-06): never answered
+   * automatically (unattended, a grant), never saved (`always`); only the user's own `once` or
+   * `reject` answers it.
+   */
+  held?(request: PermissionRequest): boolean;
 }
 
 export interface ReplyOptions {
@@ -380,12 +386,39 @@ export class PermissionBroker {
     return this.approveAutomatically(requestID, 'session-grant');
   }
 
+  /**
+   * Review mode "per change" (SPEC-PERM-06, F5): rejects a held edit request that its agent's rules
+   * deny, with `message` for the agent (perChange.ts). The other pending requests of its step go
+   * with it, as with any reject (SPEC-PERM-08), and are this window's answer (no note). The log
+   * line names the request ID only.
+   */
+  async rejectByRule(requestID: string, message: string): Promise<AutoOutcome> {
+    const { store } = this.deps;
+    const request = store.permission(requestID);
+    if (!request || this.replying(requestID)) return 'settled';
+    if (!this.deps.client()) return 'offline';
+    const step = stepOf(store.permissions(), request).map((other) => other.id);
+    const outcome = await this.answer(
+      request.sessionID,
+      request.id,
+      'reject',
+      { message, step },
+      false,
+    );
+    if (!outcome.ok) return 'failed';
+    if (outcome.sent !== true) return 'settled';
+    this.deps.log.info(`Rejected permission request ${request.id}: denied by the agent's rules`);
+    return 'approved';
+  }
+
   private async approveAutomatically(
     requestID: string,
     why: 'unattended' | 'session-grant',
   ): Promise<AutoOutcome> {
     const request = this.deps.store.permission(requestID);
     if (!request || this.replying(requestID)) return 'settled';
+    // A held edit waits for the user's review, whatever asked to approve it (F16).
+    if (this.deps.held?.(request) === true) return 'settled';
     if (!this.deps.client()) return 'offline';
     const outcome = await this.answer(request.sessionID, request.id, 'once', {}, false);
     if (!outcome.ok) return 'failed';
@@ -763,7 +796,11 @@ export class PermissionBroker {
    * only if OpenCode asks about all of its command (`canSaveCommand`, #138), as the card shows it.
    */
   private canSave(request: PermissionRequest): boolean {
-    return canSave(request) && canSaveCommand(this.deps.store, request);
+    return (
+      canSave(request) &&
+      canSaveCommand(this.deps.store, request) &&
+      this.deps.held?.(request) !== true
+    );
   }
 
   /** A deny that did not go: the other requests of its step are no longer expected to settle. */
