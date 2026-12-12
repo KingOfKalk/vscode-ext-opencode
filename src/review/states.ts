@@ -53,6 +53,10 @@
 //   clears them. They count as `moreSubagents` and `moreFiles` do, but apart from them: windows
 //   that see the same task end join each pair with the larger value, and one window's take-over
 //   must not hide behind another window's larger count of its own descendants.
+//   Size (#343): the `tasks` key stays within `MAX_TASKS_CHARS` characters of JSON. Past it,
+//   records are folded (`foldTasks`): first their `again` lists become `true`, then their sources
+//   become counts (`moreSubagents`, `moreFiles`, marked `folded`: a lower bound). Over-mark, never
+//   under-mark: no count and no record goes.
 // - Task-level states (#293): `ranges: {[from + \u0001 + to]: {at, files}}`, the shape of a turn, for a
 //   write on a task's row (Accept, Discard, Accept all): its paths, in the same write as the
 //   states of the turns that list them. A task-level state decides the task's row for the whole
@@ -66,6 +70,7 @@
 //   that write at once: the last write wins (OpenCode has no compare-and-set).
 // No VS Code API here: the unit tests drive it with a fake writer.
 import { isRecord, type Json, num } from '../api/json';
+import { MAX_SSE_BYTES } from '../api/sse';
 import type { MetadataWriter } from '../permissions/modes';
 import { RANGE_SEPARATOR } from '../chat/protocol';
 
@@ -106,6 +111,25 @@ export const MAX_TASK_SUBAGENTS = 50;
  * IDs): at most about 7 KB per record, 700 KB for `MAX_REVIEW_TASKS` records.
  */
 export const MAX_DROPPED_SOURCES = 2 * MAX_TASK_SUBAGENTS;
+
+/**
+ * The `tasks` key of the review object has at most this many characters of JSON (#343): 4 MiB, an
+ * eighth of the largest event the extension's stream takes (`MAX_SSE_BYTES`, 32 MiB). OpenCode
+ * itself takes metadata of any size probed (P12: 64 MiB is 204 in 2.4.1–2.4.3) and sends the whole
+ * object in `session.metadata.updated`, so that event, not OpenCode, is the limit: past 32 MiB the
+ * stream ends and every window reconnects. The rest is the margin for the other keys of the same
+ * metadata (the states of 2,000 turn entries and 2,000 range entries, up to 4,096 characters of
+ * path each, about 16.5 MB at worst; modes, grants, other clients). Without the fold, 100 records
+ * with 50 sources and full `again` lists were about 11.5 MB (review 1 of #342, N4).
+ */
+export const MAX_TASKS_CHARS = MAX_SSE_BYTES / 8;
+
+/**
+ * The whole metadata a write sends stays within this many characters of JSON where folding the
+ * task records can make it so (#343, review 1 of #350, N2): what the event stream takes in one
+ * message less 64 KiB for the event around it (its type, the session ID).
+ */
+export const MAX_METADATA_CHARS = MAX_SSE_BYTES - 64 * 1024;
 
 /** How many sources a task record names: more of a `dropped` one (#337, N6). */
 const sourceCap = (dropped: boolean): number =>
@@ -207,6 +231,12 @@ export interface StoredTask {
    */
   carriedSubagents?: number;
   carriedFiles?: number;
+  /**
+   * Its counts stand in part for sources a fold turned into counts (`foldTasks`; #343, review 2 of
+   * #350, R2-N5): one subagent and one file each, a lower bound of what they changed, so the task
+   * result says "at least". Only `true` is read; it goes with the counts.
+   */
+  folded?: true;
   /** The record's other keys (a later version's), written back as they came. */
   rest?: Json;
 }
@@ -225,6 +255,11 @@ export interface StoredTask {
  * count (or it is `done`), else it is written with what the merge kept. `baseCounts`: the counts
  * of the record it was made from (never stored): a count another window changed since is kept as
  * it is now, not set to the value the write names (#339, review 1 of #344, N2; over-mark).
+ * `baseTo`: of a write that names a new `to` (a commit that cuts the task), the `to` of the record
+ * it was made from (never stored): its `base` and `baseCounts` merge with that record as with one
+ * of the same `to` (#343, review 2 of #344). `priors`: the lists of earlier writes of the same burst
+ * that each replaced the list (never stored), applied in order before this one's, as if each had
+ * been written and read back (#343, review 1 of #344).
  */
 export type TaskPatch =
   | (Omit<StoredTask, 'rest' | 'otherAgain' | 'otherSubagents'> & {
@@ -232,6 +267,8 @@ export type TaskPatch =
       taskEnd?: true;
       base?: readonly StoredSource[];
       orGone?: true;
+      baseTo?: string;
+      priors?: readonly { base?: readonly StoredSource[]; list: readonly StoredSource[] }[];
       baseCounts?: {
         moreSubagents?: number;
         moreFiles?: number;
@@ -371,6 +408,7 @@ function readTasks(raw: Json, review: StoredReview): void {
     if (carriedFiles !== undefined) stored.carriedFiles = carriedFiles;
     // #322: only `true` is read; another value stays in `rest` (its root turns count: over-mark).
     if (task.dropped === true) stored.dropped = true;
+    if (task.folded === true) stored.folded = true;
     const rest = restOf(task, [
       'to',
       'at',
@@ -382,6 +420,7 @@ function readTasks(raw: Json, review: StoredReview): void {
       'carriedSubagents',
       'carriedFiles',
       ...(task.dropped === true ? ['dropped'] : []),
+      ...(task.folded === true ? ['folded'] : []),
     ]);
     if (rest) stored.rest = rest;
     review.tasks[from] = stored;
@@ -670,6 +709,15 @@ function combinePatches(earlier: Patch, later: Patch): Patch {
   // #322: a task whose root turns a commit took back stays so.
   if (earlier.dropped === true) out.dropped = true;
   // #303: the subagent sources of a task end stay with a later write of the same burst.
+  // #343 (review 1 of #344): two writes that each replace the list, the later one made from the
+  // record's list (`base`): the earlier one goes first (`priors`), as if it had been written and
+  // read back, so its change stays where the later one changed nothing of that source.
+  const bothReplace =
+    subagents !== undefined &&
+    mergeAgain !== true &&
+    base !== undefined &&
+    earlier.subagents !== undefined &&
+    earlier.mergeAgain !== true;
   const sources =
     subagents === undefined
       ? earlier.subagents
@@ -677,6 +725,17 @@ function combinePatches(earlier: Patch, later: Patch): Patch {
         ? joinSources(earlier.subagents, subagents, sourceCap(out.dropped === true))
         : subagents;
   if (sources !== undefined) out.subagents = sources;
+  if (bothReplace && earlier.subagents !== undefined) {
+    out.priors = [
+      ...(earlier.priors ?? []),
+      { ...(earlier.base === undefined ? {} : { base: earlier.base }), list: earlier.subagents },
+      ...(later.priors ?? []),
+    ];
+  } else if ((subagents === undefined || mergeAgain === true) && earlier.priors !== undefined) {
+    out.priors = [...earlier.priors, ...(later.priors ?? [])];
+  }
+  // #343 (review 1 of #350, N6): a cut's old `to` stays with a later write of the new one.
+  if (out.baseTo === undefined && earlier.baseTo !== undefined) out.baseTo = earlier.baseTo;
   // #339 (P1): the record's list that the list to write was made from.
   const from = subagents !== undefined && mergeAgain !== true ? base : earlier.base;
   if (from !== undefined) out.base = from;
@@ -798,8 +857,114 @@ const taskJson = (task: StoredTask): Json => {
     json.carriedFiles = task.carriedFiles;
   }
   if (task.dropped === true) json.dropped = true;
+  if (task.folded === true && (json.moreSubagents !== undefined || json.moreFiles !== undefined)) {
+    json.folded = true;
+  }
   return json;
 };
+
+/** The characters of one entry of the `tasks` object as JSON: its key, the colon, its value. */
+const entryChars = (from: string, json: unknown): number =>
+  JSON.stringify(from).length + 1 + JSON.stringify(json).length;
+
+/** A count of a task record plus `n`, at most `Number.MAX_SAFE_INTEGER`. */
+const plusCount = (value: number | undefined, n: number): number =>
+  Math.min(Number.MAX_SAFE_INTEGER, (value ?? 0) + n);
+
+/**
+ * Keeps the task records `tasks` (with the records this version cannot read, `other`) within
+ * `budget` characters of JSON as `withStates` writes them (#343). Past it, records are folded one
+ * at a time until the key fits: `done` records first, then the open ones, then those a commit took
+ * back (`dropped`), each oldest (by `at`, then `from`) first (review 1 of #350, N3):
+ * 1. their `again` lists, their own and their sources', become `true` (every listed path of the
+ *    task, or of that source, counts as changed again); a raw `again` this version reads as `true`
+ *    becomes `true`;
+ * 2. then, in that order again but `dropped` records only last of all, their sources become
+ *    counts: each listed source (also each entry of a later version's raw list) one subagent and
+ *    one file more in `moreSubagents` and `moreFiles`, so the task stays open until Accept all, as
+ *    for the descendants past `MAX_TASK_SUBAGENTS`.
+ * Over-mark, never under-mark: no count and no record goes, and a version that reads none of it
+ * (v0.5.0 reads `again: true` and keeps the counts as unknown keys) marks more, never less. What
+ * this version cannot fold (a record it cannot read, a later version's keys but a raw source list)
+ * stays as it came, so the key can stay above the budget. Changes `tasks`; returns how many records
+ * it changed.
+ */
+export function foldTasks(
+  tasks: Map<string, StoredTask>,
+  other: Json | undefined,
+  budget = MAX_TASKS_CHARS,
+): number {
+  return foldSized(tasks, other, budget).changed;
+}
+
+/**
+ * `foldTasks`, with the characters of the `tasks` key's JSON after it (review 2 of #350, R2-N4: so
+ * `withStates` need not serialise the key again).
+ */
+function foldSized(
+  tasks: Map<string, StoredTask>,
+  other: Json | undefined,
+  budget: number,
+): { changed: number; chars: number } {
+  const sizes = new Map<string, number>();
+  for (const [from, json] of Object.entries(other ?? {})) {
+    if (!tasks.has(from)) sizes.set(from, entryChars(from, json));
+  }
+  for (const [from, task] of tasks) sizes.set(from, entryChars(from, taskJson(task)));
+  let total = 2 + Math.max(0, sizes.size - 1);
+  for (const size of sizes.values()) total += size;
+  if (total <= budget) return { changed: 0, chars: total };
+  // #343 (review 1 of #350, N3): `done` records first (their marks show nowhere), then the open
+  // ones, then those a commit took back; each oldest first.
+  const rank = (task: StoredTask) => (task.done === true ? 0 : task.dropped === true ? 2 : 1);
+  const order = [...tasks].sort(
+    ([a, x], [b, y]) => rank(x) - rank(y) || x.at - y.at || (a < b ? -1 : 1),
+  );
+  const changed = new Set<string>();
+  const resize = (from: string, task: StoredTask) => {
+    const size = entryChars(from, taskJson(task));
+    total += size - (sizes.get(from) ?? 0);
+    sizes.set(from, size);
+    changed.add(from);
+  };
+  for (const [from, task] of order) {
+    if (total <= budget) break;
+    const lists =
+      Array.isArray(task.again) ||
+      task.otherAgain !== undefined ||
+      (task.subagents ?? []).some((source) => Array.isArray(source.again));
+    if (!lists) continue;
+    if (task.again !== undefined) task.again = true;
+    delete task.otherAgain;
+    if (task.subagents !== undefined) {
+      task.subagents = task.subagents.map((source) =>
+        Array.isArray(source.again) ? { ...source, again: true } : source,
+      );
+    }
+    resize(from, task);
+  }
+  // The sources of a record a commit took back go last, only if all else is not enough: they keep
+  // `knows` and `revertedSource`, so a Discard in a subagent's own chat does not write the reverted
+  // change back, and its commit's count stays as it is (N3, N8).
+  for (const dropped of [false, true]) {
+    for (const [from, task] of order) {
+      if (total <= budget) break;
+      if ((task.dropped === true) !== dropped) continue;
+      const listed = taskJson(task).subagents;
+      if (listed === undefined) continue;
+      const count = Array.isArray(listed) ? listed.length : 1;
+      delete task.subagents;
+      delete task.otherSubagents;
+      if (count > 0) {
+        task.moreSubagents = plusCount(task.moreSubagents, count);
+        task.moreFiles = plusCount(task.moreFiles, count);
+        task.folded = true;
+      }
+      resize(from, task);
+    }
+  }
+  return { changed: changed.size, chars: total };
+}
 
 /**
  * The task records with `patches` (#235): each record replaced (its unknown keys kept) or removed
@@ -822,9 +987,12 @@ function patchedTasks(
       }
       continue;
     }
+    const sameTask = was !== undefined && was.to === patch.to;
+    // #343 (review 1 of #344): a removal removes only the record of its own task (the same `from`
+    // and `to`); a record of the same start with another end stays as it is.
+    if (patch.orGone === true && !sameTask) continue;
     const task: StoredTask = { at: patch.at };
     if (patch.to !== undefined) task.to = patch.to;
-    const sameTask = was !== undefined && was.to === patch.to;
     // The same task recorded again (another window) stays done (review 1, M1). But a task end
     // (`taskEnd`) that found nothing to review is no `done` over counts another window's task end
     // wrote, and a `done` written first is none once a task end of the same task counts something
@@ -874,8 +1042,21 @@ function patchedTasks(
       // #339 (P1): a list made from an earlier copy of the record takes in what changed there since.
       const sources = merge
         ? joinSources(was.subagents, patch.subagents, cap)
-        : sameTask && patch.base !== undefined
-          ? mergeSources(patch.base, patch.subagents, was.subagents, cap, cut)
+        : (sameTask || (patch.baseTo !== undefined && was?.to === patch.baseTo)) &&
+            patch.base !== undefined
+          ? mergeSources(
+              patch.base,
+              patch.subagents,
+              (patch.priors ?? []).reduce<readonly StoredSource[] | undefined>(
+                (stored, prior) =>
+                  prior.base === undefined
+                    ? prior.list
+                    : mergeSources(prior.base, prior.list, stored, cap, cut),
+                was?.subagents,
+              ),
+              cap,
+              cut,
+            )
           : joinSources(patch.subagents, undefined, cap);
       if (sources !== undefined) task.subagents = sources;
       // A task end keeps a raw list of a later version (review 1 of #303, N5); `taskJson` adds to
@@ -883,7 +1064,9 @@ function patchedTasks(
       if (merge && was.otherSubagents !== undefined) task.otherSubagents = was.otherSubagents;
       // A write that replaces the list of the same task (Accept all, a commit) keeps it too, less
       // the sources it read and dropped (review 2 of #303, N4).
-      if (!merge && sameTask && was.otherSubagents !== undefined) {
+      // #343 (review 1 of #350, N7): so does a cut (`baseTo`), as with its own record.
+      const own = sameTask || (patch.baseTo !== undefined && was?.to === patch.baseTo);
+      if (!merge && own && was?.otherSubagents !== undefined) {
         const left = withoutDropped(was.otherSubagents, patch.base ?? was.subagents, [
           ...patch.subagents,
           ...(task.subagents ?? []),
@@ -897,20 +1080,25 @@ function patchedTasks(
     // Review 1 of #303, M2: a write that names a count sets it (a task end joins, 0 removes it); one
     // that names none keeps the record's.
     // #339 (review 1 of #344, N2): a count another window changed since the copy the write was made
-    // from (`baseCounts`) stays as it is now.
+    // from (`baseCounts`) stays as it is now, or the write's if that is larger (#343, review 2 of
+    // #344: two windows' commits, the larger count, never their sum). A commit that cuts the task
+    // (`baseTo`, its old `to`) merges with that record's counts as with its own.
+    const counts = sameTask || (patch.baseTo !== undefined && was?.to === patch.baseTo);
     for (const key of COUNTS) {
       const named = patch[key];
-      const kept = sameTask ? was[key] : undefined;
+      const kept = counts ? was?.[key] : undefined;
       const moved =
-        patch.baseCounts !== undefined && sameTask && (kept ?? 0) !== (patch.baseCounts[key] ?? 0);
+        patch.baseCounts !== undefined && counts && (kept ?? 0) !== (patch.baseCounts[key] ?? 0);
       const value =
-        named === undefined || moved
+        named === undefined
           ? kept
-          : patch.mergeAgain === true
+          : moved || patch.mergeAgain === true
             ? Math.max(named, kept ?? 0)
             : named;
       if (value !== undefined && value > 0) task[key] = value;
     }
+    // #343 (review 2 of #350, R2-N5): a lower bound stays one while the counts stay (`taskJson`).
+    if (patch.folded === true || (counts && was?.folded === true)) task.folded = true;
     // #339 (review 1 of #344, N3): each source the merge cut counts one subagent and one file.
     if (cut.length > 0) {
       const add = (value: number | undefined) =>
@@ -969,13 +1157,16 @@ function patchedTasks(
  * The metadata with new review states: `changes` by turn ID, each path set (`unreviewed` removes
  * its entry), trimmed to `MAX_REVIEW_ENTRIES`, and the task records of `tasks` (#235). Every other
  * key is kept, also those of other clients and those of the review object and its turns that this
- * version does not know. Undefined if nothing changes (no write).
+ * version does not know. Undefined if nothing changes (no write). `whole: false` leaves out the
+ * check of the whole metadata's size (`MAX_METADATA_CHARS`), for a change of a write that had it
+ * already and adds only a little (`finish`'s `done` flags; review 2 of #350, R2-N4).
  */
 export function withStates(
   metadata: Json,
   changes: ReadonlyMap<string, TurnStates>,
   now: number = Date.now(),
   tasks: ReadonlyMap<string, TaskPatch> = new Map(),
+  options: { whole?: boolean } = {},
 ): Json | undefined {
   const review = reviewOf(metadata, now);
   const turns = new Map(Object.entries(review.turns));
@@ -987,7 +1178,6 @@ export function withStates(
   const changedTurns = applyStates(turns, ofTurns);
   const changedRanges = applyStates(ranges, ofRanges);
   const changed = records !== undefined || changedTurns || changedRanges;
-  if (!changed) return undefined;
   const trimmed = trim(turns, review.acceptedBefore, new Set(ofTurns.keys()));
   const next: Json = {
     ...review.rest,
@@ -1004,6 +1194,9 @@ export function withStates(
     };
   }
   const kept = records ?? new Map(Object.entries(review.tasks));
+  // #343: within the budget; a fold of records already there is a change too.
+  const folded = foldSized(kept, review.otherTasks, MAX_TASKS_CHARS);
+  if (!changed && folded.changed === 0) return undefined;
   if (kept.size > 0 || review.otherTasks !== undefined) {
     next.tasks = {
       ...review.otherTasks,
@@ -1015,7 +1208,23 @@ export function withStates(
   else if (review.otherAcceptedBefore !== undefined) {
     next.acceptedBefore = review.otherAcceptedBefore;
   }
-  return { ...(isRecord(metadata) ? metadata : {}), [REVIEW_KEY]: next };
+  const out: Json = { ...(isRecord(metadata) ? metadata : {}), [REVIEW_KEY]: next };
+  // #343 (review 1 of #350, N2): the whole metadata within what the event stream takes. Past it
+  // (long paths in the states, other clients' keys), the task records fold further, to what is
+  // left; never is anything dropped, so the write may stay above it. One serialisation of the
+  // whole; the key's size comes from the fold (review 2 of #350, R2-N4).
+  if (options.whole === false || next.tasks === undefined) return out;
+  const whole = JSON.stringify(out).length;
+  if (whole > MAX_METADATA_CHARS) {
+    const budget = Math.max(0, folded.chars - (whole - MAX_METADATA_CHARS));
+    if (foldTasks(kept, review.otherTasks, budget) > 0) {
+      next.tasks = {
+        ...review.otherTasks,
+        ...Object.fromEntries([...kept].map(([from, task]) => [from, taskJson(task)])),
+      };
+    }
+  }
+  return out;
 }
 
 /** Sets `update`'s paths in `turns` (a turn or a range by ID); whether anything changed. */
@@ -1134,21 +1343,31 @@ function trim(
   return before === undefined ? { turns } : { turns, acceptedBefore: before };
 }
 
+/** A caller waiting for a write: settled once a write carried what it set. */
+interface Waiter {
+  resolve: () => void;
+  reject: (error: unknown) => void;
+}
+
 /** What one write of a session carries: states by turn, and task records (#235). */
 interface PendingWrite {
   turns: Map<string, TurnStates>;
   tasks: Map<string, TaskPatch>;
+  /** The callers of `set` and `setTasks` whose states or records this write carries. */
+  waiters: Waiter[];
 }
 
 /**
  * Writes review states, one write per session and burst: the states and task records set while a
  * write of the session waits for its turn in the `MetadataWriter` go with it. `finish` (the task
  * summary, #235) may add to the metadata of a write that changes something: the `done` of a task
- * whose last file the write resolves goes with it.
+ * whose last file the write resolves goes with it. A write that fails is not kept: its callers
+ * hear of it, and nothing in it is treated as written (trying it again is #352).
  */
 export class ReviewStates {
   private readonly pending = new Map<string, PendingWrite>();
   private readonly queued = new Map<string, Promise<void>>();
+  private disposed = false;
   /** Called with the metadata a write is about to send; returns it with more, or undefined. */
   finish: ((sessionID: string, metadata: Json) => Json | undefined) | undefined;
 
@@ -1164,42 +1383,61 @@ export class ReviewStates {
     at: number,
     files: ReadonlyMap<string, ReviewState>,
   ): Promise<void> {
+    if (this.disposed) return Promise.reject(new Error('The review states are disposed'));
     const session = this.pendingOf(sessionID);
     const turn = session.turns.get(turnID);
     session.turns.set(turnID, {
       at: turn?.at ?? at,
       files: new Map([...(turn?.files ?? []), ...files]),
     });
-    return this.write(sessionID);
+    return this.wait(sessionID, session);
   }
 
   /** Writes task records (#235): each replaced, or removed (null). Resolves as `set`. */
   setTasks(sessionID: string, tasks: ReadonlyMap<string, TaskPatch>): Promise<void> {
+    if (this.disposed) return Promise.reject(new Error('The review states are disposed'));
     const session = this.pendingOf(sessionID);
-    for (const [from, patch] of tasks) {
-      // Two patches of one task in one burst join (#295, M1), as they would one after the other.
-      const earlier = session.tasks.get(from);
-      session.tasks.set(from, earlier && patch !== null ? combinePatches(earlier, patch) : patch);
+    joinTasks(session.tasks, tasks);
+    return this.wait(sessionID, session);
+  }
+
+  /**
+   * Ends the writes (#343): the callers still waiting hear of it, and what they set is dropped
+   * (review 1 of #350, N4), so no later write carries it. A write already sent settles as it ends.
+   */
+  dispose(): void {
+    this.disposed = true;
+    const error = new Error('The review states are disposed');
+    for (const session of this.pending.values()) {
+      for (const waiter of session.waiters) waiter.reject(error);
     }
-    return this.write(sessionID);
+    this.pending.clear();
   }
 
   private pendingOf(sessionID: string): PendingWrite {
     let session = this.pending.get(sessionID);
     if (!session) {
-      session = { turns: new Map(), tasks: new Map() };
+      session = { turns: new Map(), tasks: new Map(), waiters: [] };
       this.pending.set(sessionID, session);
     }
     return session;
   }
 
-  private write(sessionID: string): Promise<void> {
-    const queued = this.queued.get(sessionID);
-    if (queued) return queued;
+  private wait(sessionID: string, session: PendingWrite): Promise<void> {
+    const done = new Promise<void>((resolve, reject) => {
+      session.waiters.push({ resolve, reject });
+    });
+    this.write(sessionID);
+    return done;
+  }
+
+  private write(sessionID: string): void {
+    if (this.queued.has(sessionID)) return;
+    let taken: PendingWrite | undefined;
     const write = this.writer.update(sessionID, (metadata) => {
       // From here on, new states wait for the next write.
       this.queued.delete(sessionID);
-      const taken = this.pending.get(sessionID);
+      taken = this.pending.get(sessionID);
       this.pending.delete(sessionID);
       if (!taken) return undefined;
       const next = withStates(metadata, taken.turns, Date.now(), taken.tasks);
@@ -1207,13 +1445,27 @@ export class ReviewStates {
       return this.finish?.(sessionID, next) ?? next;
     });
     this.queued.set(sessionID, write);
-    // A write that failed before its change ran (not connected) takes its states along.
-    void write.catch(() => {
-      if (this.queued.get(sessionID) === write) {
-        this.queued.delete(sessionID);
-        this.pending.delete(sessionID);
-      }
-    });
-    return write;
+    write.then(
+      () => {
+        for (const waiter of taken?.waiters ?? []) waiter.resolve();
+      },
+      (error: unknown) => {
+        // A write that failed before its change ran (not connected) takes its states along.
+        if (this.queued.get(sessionID) === write) {
+          this.queued.delete(sessionID);
+          taken = this.pending.get(sessionID);
+          this.pending.delete(sessionID);
+        }
+        for (const waiter of taken?.waiters ?? []) waiter.reject(error);
+      },
+    );
+  }
+}
+
+/** Adds `later` to the patches `into`: two patches of one task join (#295, M1), as one after the other. */
+function joinTasks(into: Map<string, TaskPatch>, later: ReadonlyMap<string, TaskPatch>): void {
+  for (const [from, patch] of later) {
+    const earlier = into.get(from);
+    into.set(from, earlier && patch !== null ? combinePatches(earlier, patch) : patch);
   }
 }

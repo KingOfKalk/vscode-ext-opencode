@@ -456,6 +456,8 @@ export function activate(context: vscode.ExtensionContext): void {
     sessions.follow(chats),
     { dispose: () => actions.dispose() },
     { dispose: () => review.dispose() },
+    // #343: what is still waiting to be written is dropped, and its callers hear of it.
+    { dispose: () => reviewStates.dispose() },
     { dispose: () => openEditors.dispose() },
     editorsHost,
     { dispose: () => pickerCommands.dispose() },

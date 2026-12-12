@@ -1113,6 +1113,14 @@ export interface TaskResultStrings {
    * set (an older host): no subagent's line either.
    */
   bySubagents?: Plural;
+  /**
+   * "at least {0} files changed": the heading's count of a task result whose counts are a lower
+   * bound (`ViewTaskResult.atLeast`; #343, review 2 of #350, R2-N5). Never set (an older host): the
+   * plain count.
+   */
+  filesAtLeast?: Plural;
+  /** "At least {0} more files are not listed here. ...": the note under the rows then. */
+  moreAtLeast?: Plural;
   /** "{0}: {1} file" and "{0}: {1} files": a subagent's line, {0} its name, {1} its files (#303). */
   subagentFiles?: Plural;
   /** "{0} (deleted)": a subagent's name once its session was deleted (#303). */
@@ -2378,6 +2386,12 @@ export interface ViewTaskResult {
   changedAgain?: number;
   /** A staged revert took the task's first turn back (SPEC-CHG-07): shown dimmed, no review. */
   reverted?: true;
+  /**
+   * Part of `moreChanges` (so of the heading's count) stands for subagents a size fold of the task
+   * record counted as one file each (#343, review 2 of #350, R2-N5): the counts are a lower bound,
+   * shown as "at least". Never set otherwise.
+   */
+  atLeast?: true;
   /**
    * A reverted task whose subagents changed files (#322): the revert of the root does not take
    * their changes back, so the rows a subagent changed keep Accept, Discard and Open diff, and the

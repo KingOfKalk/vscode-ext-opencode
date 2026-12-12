@@ -606,6 +606,8 @@ export interface TaskRecord {
   moreFiles?: number;
   /** A committed revert took its root turns back (#322; `StoredTask.dropped`). */
   dropped?: true;
+  /** Its counts are a lower bound (#343, review 2 of #350, R2-N5; `StoredTask.folded`). */
+  folded?: true;
   /**
    * The record says `dropped`, but the store cannot tell yet that the root's turns are gone (review 2
    * of #322, R2-M1 and R2-M3): read as a live task, yet a Discard in a subagent's own chat offers no
@@ -1840,6 +1842,13 @@ export class TaskResults implements TaskLookup {
     this.lastEnd.delete(rootID);
     for (const id of this.restoredChecks.keys()) {
       if (id.startsWith(`${rootID}\u0000`)) this.restoredChecks.delete(id);
+    }
+    // #343 (review 1 of #342): what this window took over of the root's records.
+    for (const id of this.takenOver.keys()) {
+      if (id.startsWith(`${rootID}\u0000`)) this.takenOver.delete(id);
+    }
+    for (const id of this.carriedUnsure) {
+      if (id.startsWith(`${rootID}\u0000`)) this.carriedUnsure.delete(id);
     }
     this.revertReads.delete(rootID);
     this.pathIndex = undefined;
@@ -3210,6 +3219,34 @@ export class TaskResults implements TaskLookup {
     );
   }
 
+  /**
+   * Lets go of what this window took over of the root's records that no longer need it (#343,
+   * review 1 of #342): a mark of `takenOver` and the entries of `carriedUnsure` of a task that is
+   * no record a commit took back any more, and an entry of a source its record no longer lists.
+   * Neither counts for anything then; past their caps the oldest went already.
+   */
+  private pruneCarried(rootID: string): void {
+    const listed = new Map<string, Set<string>>();
+    for (const task of this.tasksOf(rootID)) {
+      if (task.dropped !== true) continue;
+      listed.set(
+        task.from,
+        new Set(this.reviewSources(rootID, task).map((source) => source.sessionID)),
+      );
+    }
+    const prefix = `${rootID}\u0000`;
+    for (const key of this.takenOver.keys()) {
+      if (key.startsWith(prefix) && !listed.has(key.slice(prefix.length))) {
+        this.takenOver.delete(key);
+      }
+    }
+    for (const key of this.carriedUnsure) {
+      if (!key.startsWith(prefix)) continue;
+      const [from = '', sessionID = ''] = key.slice(prefix.length).split('\u0000');
+      if (listed.get(from)?.has(sessionID) !== true) this.carriedUnsure.delete(key);
+    }
+  }
+
   /** Adds to `carriedUnsure`, at most `MAX_GONE_SEEN` (the oldest goes). */
   private unsureCarried(key: string): void {
     this.carriedUnsure.delete(key);
@@ -3235,6 +3272,7 @@ export class TaskResults implements TaskLookup {
     const review = this.reviewOf(rootID);
     const complete = this.deps.store.sessions().length < MAX_SESSIONS;
     const carry: Carry = { sessions: 0, files: 0, tasks: [] };
+    this.pruneCarried(rootID);
     for (const task of this.tasksOf(rootID)) {
       if (task.dropped !== true || task.done || task.from === from) continue;
       const stored = review.tasks[task.from];
@@ -3311,12 +3349,21 @@ export class TaskResults implements TaskLookup {
     for (const { task, gone, unsure, held } of carry.tasks) {
       for (const source of unsure)
         this.unsureCarried(unsureKey(rootID, task.from, source.sessionID));
+      this.takenOver.delete(`${rootID}\u0000${task.from}`);
       this.takenOver.set(`${rootID}\u0000${task.from}`, {
         before: snapshotOf(task),
         settled: false,
       });
+      // #343 (review 1 of #342): at most `MAX_GONE_SEEN`, the oldest go (one forgotten may be
+      // taken over again: over-mark).
+      if (this.takenOver.size > MAX_GONE_SEEN) {
+        const oldest = this.takenOver.keys().next().value;
+        if (oldest !== undefined) this.takenOver.delete(oldest);
+      }
       for (const source of gone) source.cleared = true;
       const mine = this.liveOf(rootID, task);
+      // #343: this window's count before the take-over, which a write of its own may hold yet.
+      const counted = mine?.counted;
       if (mine) {
         if (held.sessions > 0) {
           mine.held = held;
@@ -3338,7 +3385,7 @@ export class TaskResults implements TaskLookup {
       const foreign = stored?.rest !== undefined || stored?.otherSubagents !== undefined;
       if (left.length === 0 && held.sessions === 0 && !foreign) {
         this.live.get(rootID)?.delete(task.from);
-        patches.set(task.from, gonePatch(task, stored));
+        patches.set(task.from, gonePatch(task, stored, counted));
         continue;
       }
       // Without `mergeAgain`: the list is replaced by the sources left, the counts by what this
@@ -3352,6 +3399,8 @@ export class TaskResults implements TaskLookup {
         moreFiles: held.files,
         carriedSubagents: 0,
         carriedFiles: 0,
+        // #343 (review 2 of #344): a count another window wrote since stays (over-mark).
+        baseCounts: countsRead(task, stored, counted),
       };
       if (task.to !== undefined) patch.to = task.to;
       patches.set(task.from, patch);
@@ -3650,6 +3699,10 @@ export class TaskResults implements TaskLookup {
     // Open past the rows: descendants that are no source, deleted subagents not all known (M2, M3).
     const open = this.pastRows(rootID, task, sources);
     more += open - recounted;
+    // #343 (review 2 of #350, R2-N5): part of that count stands for sources a size fold counted as
+    // one file each: the task result says "at least".
+    if (task.folded === true && open > 0) result.atLeast = true;
+    else delete result.atLeast;
     const files: ViewChange[] = [];
     let unresolved = 0;
     let changedAgain = 0;
@@ -4030,6 +4083,8 @@ export class TaskResults implements TaskLookup {
     );
     patch.subagents = kept;
     patch.base = task.subagents ?? [];
+    // #343 (review 1 of #350, M2): a count another window wrote since stays (over-mark).
+    patch.baseCounts = countsRead(task, this.reviewOf(rootID).tasks[task.from], mine?.counted);
     void this.deps.states
       .setTasks(rootID, new Map([[task.from, patch]]))
       .catch((error: unknown) => {
@@ -4066,7 +4121,11 @@ export class TaskResults implements TaskLookup {
       }
       done.set(from, { ...patchOf(record), done: true });
     }
-    return done.size === 0 ? undefined : withStates(metadata, new Map(), this.now(), done);
+    // The write had the check of the whole metadata's size; `done` adds a few characters a record,
+    // within its margin (#343, review 2 of #350, R2-N4).
+    return done.size === 0
+      ? undefined
+      : withStates(metadata, new Map(), this.now(), done, { whole: false });
   }
 
   /** Looks at every root's flag again (the default review mode changed). */
@@ -4653,7 +4712,12 @@ export class TaskResults implements TaskLookup {
         const kept = this.dropTask(sessionID, task, reads, out);
         patches.set(
           task.from,
-          kept?.patch ?? gonePatch(task, this.reviewOf(sessionID).tasks[task.from]),
+          kept?.patch ??
+            gonePatch(
+              task,
+              this.reviewOf(sessionID).tasks[task.from],
+              this.liveOf(sessionID, task)?.counted,
+            ),
         );
         if (kept) {
           this.keepLive(sessionID, kept.task);
@@ -4695,9 +4759,16 @@ export class TaskResults implements TaskLookup {
       if (last !== undefined) patch.to = last;
       if (task.done) patch.done = true;
       // #303: a commit in the root takes back none of its subagents' turns.
-      if (task.subagents !== undefined) patch.subagents = task.subagents;
+      // #343 (review 2 of #344): made from this window's copy of the record (`baseTo`, `base`,
+      // `baseCounts`), so a source or a count another window wrote since stays (over-mark).
+      if (task.to !== undefined) patch.baseTo = task.to;
+      if (task.subagents !== undefined) {
+        patch.subagents = task.subagents;
+        patch.base = task.subagents;
+      }
       if (task.moreSubagents !== undefined) patch.moreSubagents = task.moreSubagents;
       if (task.moreFiles !== undefined) patch.moreFiles = task.moreFiles;
+      patch.baseCounts = countsRead(task, this.reviewOf(sessionID).tasks[task.from]);
       const again = unknown ? true : normalAgain(left.later);
       if (again !== undefined) patch.again = again;
       patches.set(task.from, patch);
@@ -4907,6 +4978,8 @@ export class TaskResults implements TaskLookup {
       // #337: what the task took over from an earlier commit is in the counts now.
       carriedSubagents: 0,
       carriedFiles: 0,
+      // #343 (review 2 of #344): a count another window wrote since stays (over-mark).
+      baseCounts: countsRead(task, this.reviewOf(rootID).tasks[task.from], mine?.counted),
     };
     if (task.to !== undefined) {
       live.to = task.to;
@@ -5040,6 +5113,7 @@ const recordOf = (from: string, stored: StoredTask): TaskRecord => {
   const files = sum(stored.moreFiles, stored.carriedFiles);
   if (files !== undefined) record.moreFiles = files;
   if (stored.dropped === true) record.dropped = true;
+  if (stored.folded === true) record.folded = true;
   return record;
 };
 
@@ -5151,7 +5225,11 @@ function joinViewStates(
  * list (`base`) and its counts (`baseCounts`), so the record stays, `dropped`, with a source or a
  * count another window wrote in it since (`orGone`; review 1 of #344, N2; over-mark).
  */
-const gonePatch = (task: TaskRecord, stored: StoredTask | undefined): Exclude<TaskPatch, null> => {
+const gonePatch = (
+  task: TaskRecord,
+  stored: StoredTask | undefined,
+  counted?: { sessions: number; files: number },
+): Exclude<TaskPatch, null> => {
   const patch: Exclude<TaskPatch, null> = {
     at: task.at,
     dropped: true,
@@ -5165,14 +5243,29 @@ const gonePatch = (task: TaskRecord, stored: StoredTask | undefined): Exclude<Ta
     orGone: true,
   };
   if (task.to !== undefined) patch.to = task.to;
+  patch.baseCounts = countsRead(task, stored, counted);
+  return patch;
+};
+
+/**
+ * The counts a write of `task` was made from, for its `baseCounts` (#339, review 1 of #344, N2;
+ * #343, review 2 of #344): this window's copy of the record (`stored`, as last read; none for
+ * another task), and of `moreSubagents` and `moreFiles` the larger with this window's own count
+ * (`counted`, a write of its own that may not be read back yet, which the record holds then). A
+ * count another window changed since stays as it is now (over-mark).
+ */
+const countsRead = (
+  task: TaskRecord,
+  stored: StoredTask | undefined,
+  counted?: { sessions: number; files: number },
+): NonNullable<Exclude<TaskPatch, null>['baseCounts']> => {
   const read = stored !== undefined && stored.to === task.to ? stored : undefined;
-  patch.baseCounts = {
-    moreSubagents: read?.moreSubagents ?? 0,
-    moreFiles: read?.moreFiles ?? 0,
+  return {
+    moreSubagents: Math.max(read?.moreSubagents ?? 0, counted?.sessions ?? 0),
+    moreFiles: Math.max(read?.moreFiles ?? 0, counted?.files ?? 0),
     carriedSubagents: read?.carriedSubagents ?? 0,
     carriedFiles: read?.carriedFiles ?? 0,
   };
-  return patch;
 };
 
 /**

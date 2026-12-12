@@ -489,6 +489,21 @@ export function chatStrings(t: Translate): ChatStrings {
         heading: t('Task result: {0}, {1} to review', '{0}', '{1}'),
         headingReverted: t('Task result: {0}, reverted', '{0}'),
         files: { one: t('{0} file changed', '{0}'), other: t('{0} files changed', '{0}') },
+        // Counts that are a lower bound (#343, review 2 of #350, R2-N5).
+        filesAtLeast: {
+          one: t('at least {0} file changed', '{0}'),
+          other: t('at least {0} files changed', '{0}'),
+        },
+        moreAtLeast: {
+          one: t(
+            'At least {0} more file is not listed here: some subagents count as one file each. Open it in the diff editor or in the session’s changes.',
+            '{0}',
+          ),
+          other: t(
+            'At least {0} more files are not listed here: some subagents count as one file each. Open them in the diff editor or in the session’s changes.',
+            '{0}',
+          ),
+        },
         none: t('No files changed.'),
         acceptAll: t('Accept all'),
         discardAll: t('Discard all'),

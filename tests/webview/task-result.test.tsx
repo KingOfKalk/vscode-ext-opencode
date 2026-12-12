@@ -321,6 +321,40 @@ describe('the task result (SPEC-CHG-10, #235)', () => {
     ]);
   });
 
+  it('#343 (review 2 of #350, R2-N5): counts that are a lower bound say "at least", in the heading and the note of the rest (1 and n), also in German', async () => {
+    const cases: [number, string, string][] = [
+      [
+        1,
+        'Task result: at least 2 files changed, 2 to review',
+        'At least 1 more file is not listed here: some subagents count as one file each. Open it in the diff editor or in the session’s changes.',
+      ],
+      [
+        40,
+        'Task result: at least 41 files changed, 41 to review',
+        'At least 40 more files are not listed here: some subagents count as one file each. Open them in the diff editor or in the session’s changes.',
+      ],
+    ];
+    for (const [more, heading, note] of cases) {
+      stop?.();
+      root.replaceChildren();
+      await show(
+        task({ files: [row('src/a.ts')], moreChanges: more, unresolved: more + 1, atLeast: true }),
+      );
+      expect(within(region()).getByRole('heading').textContent).toBe(heading);
+      const notes = byID('chat.task-note').filter((one) => one.dataset.ocState === 'more');
+      expect(notes.map((one) => one.textContent)).toEqual([note]);
+    }
+    stop?.();
+    root.replaceChildren();
+    await show(
+      task({ files: [row('src/a.ts')], moreChanges: 1, unresolved: 2, atLeast: true }),
+      'de',
+    );
+    expect(screen.getByRole('heading', { name: /^Ergebnis der Aufgabe/ }).textContent).toBe(
+      'Ergebnis der Aufgabe: mindestens 2 Dateien geändert, 2 zu prüfen',
+    );
+  });
+
   it('German: the heading and the buttons', async () => {
     await show(task({ files: paths(2).map((path) => row(path)), unresolved: 2 }), 'de');
     expect(screen.getByRole('heading', { name: /^Ergebnis der Aufgabe/ }).textContent).toBe(
