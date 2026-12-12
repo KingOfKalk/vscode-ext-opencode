@@ -337,7 +337,7 @@ describe.each(TARGETS)('OpenCode $version', ({ binary }) => {
       await eventually('the child works in its shell', () =>
         existsSync(started) ? true : undefined,
       );
-      const [child] = descendantsOf(stream, parent);
+      const [child] = await waitChildren(stream, parent);
       const from = stream.mark();
       expect((await instance.api('DELETE', `/api/session/${child!}`)).status).toBe(204);
       await eventually('the child is deleted', () =>
