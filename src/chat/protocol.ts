@@ -1322,6 +1322,8 @@ export interface ReviewCardStrings {
   missing: string;
   /** "Checking whether this agent may edit files...": Accept waits (the race, F5). */
   checking: string;
+  /** "This edit could not be checked against the agent’s rules: only Reject is possible." */
+  checkFailed: string;
   /** "Its input is not available.": with `missing`, when the store has no input of the call. */
   missingInput: string;
   /** "Open diff" of a file's row (SPEC-CHG-04). */
@@ -2061,6 +2063,11 @@ export interface ViewReview {
    * and the host refuses it; Reject stays possible. Never set means checked.
    */
   checking?: true;
+  /**
+   * With `checking`: the check keeps failing or cannot pass as things are (#357): the card says
+   * only Reject goes, and the host refuses Accept.
+   */
+  checkFailed?: true;
 }
 
 /** A file of a review card. */

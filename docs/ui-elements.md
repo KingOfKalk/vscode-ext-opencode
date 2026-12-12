@@ -680,7 +680,7 @@ In review mode "per change" every edit waits for the user (SPEC-CHG-09, #358): a
 | `chat.review-overwrite` | Overwrite warning | review content, where files changed since the agent proposed the edit | "N files changed since the agent proposed this edit. Accepting overwrites your changes." ("1 file … your change.") | – |
 | `chat.review-overwrite-icon` | Overwrite icon | overwrite warning | Codicon `warning` | – |
 | `chat.review-overwrite-text` | Overwrite text | overwrite warning | the text of the warning, in the foreground colour | – |
-| `chat.review-checking` | Checking note | review content, while the check against the agent's deny rules runs | "Checking whether this agent may edit files..."; a status | – |
+| `chat.review-checking` | Checking note | review content, while the check against the agent's deny rules runs | "Checking whether this agent may edit files..."; while the check keeps failing, "This edit could not be checked against the agent’s rules: only Reject is possible."; a status | – |
 | `chat.review-actions` | Review actions | review card | Accept and Reject... | – |
 | `chat.review-accept` | Accept | review actions | the only primary button: replies `once` (`opencode.pending.accept`); the host answers only a held request pending in this chat editor's session tree, only what the card showed, and checks the files again first. Where the card does not show the change in full or a file changed, it opens the confirmation instead. Inert while checking, and for 0.75 s after the card appeared or its files changed (#135) | `settling` |
 | `chat.review-reject` | Reject... | review actions, at the end | opens the reject step; nothing goes to the host | – |

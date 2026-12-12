@@ -315,6 +315,32 @@ describe('Accept and Reject of a held edit (PermissionBroker)', () => {
     permissions.dispose();
   });
 
+  it('says only Reject goes when the rule check keeps failing', async () => {
+    const permissions = new PermissionBroker({
+      store,
+      client: () => ({
+        replyPermission: (_sessionID: string, requestID: string, body: PermissionReplyBody) => {
+          sent.push({ requestID, body });
+          return Promise.resolve();
+        },
+      }),
+      log,
+      t: format,
+      held: (request) => held.has(request.id),
+      guard: () => Promise.resolve(0),
+      allowable: () => false,
+      checkFailing: () => true,
+    });
+    expect(await permissions.accept('ses_a', 'per_1', { unlisted: true, overwrite: true })).toEqual(
+      {
+        ok: false,
+        error: 'This edit could not be checked against the agent’s rules: only Reject is possible.',
+      },
+    );
+    expect(sent).toEqual([]);
+    permissions.dispose();
+  });
+
   it('ignores Accept of a request that went or is not pending', async () => {
     const permissions = broker();
     expect(await permissions.accept('ses_a', 'per_gone')).toEqual({ ok: true });

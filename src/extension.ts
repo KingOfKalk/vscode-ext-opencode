@@ -255,20 +255,23 @@ export function activate(context: vscode.ExtensionContext): void {
     vscode.workspace.onDidCloseTextDocument(heldChanged),
     { dispose: () => clearTimeout(heldTimer) },
   );
-  // The rule check of a held edit (#357, M3) passes without a change of the store: while one runs,
-  // its card is looked at again each `HELD_REFRESH_MS`, and the review cards refresh once it passed.
+  // The rule check of a held edit (#357, M3) passes or fails without a change of the store: while
+  // one runs, its card is looked at again each `HELD_REFRESH_MS`, and the review cards refresh once
+  // it passed or its state changed (checking, failing).
   const checksPassed = new vscode.EventEmitter<void>();
-  let checking = new Set<string>();
+  let checking = new Map<string, boolean>();
   const checkTimer = setInterval(() => {
-    const now = new Set(
-      instance.store
-        .permissions()
-        .filter((request) => held(request) && perChange.rules?.allowable(request) === false)
-        .map((request) => request.id),
-    );
-    const passed = [...checking].some((id) => !now.has(id));
+    const now = new Map<string, boolean>();
+    for (const request of instance.store.permissions()) {
+      if (held(request) && perChange.rules?.allowable(request) === false) {
+        now.set(request.id, perChange.rules.checkFailing(request));
+      }
+    }
+    const changed =
+      [...checking].some(([id, failing]) => now.get(id) !== failing) ||
+      [...now.keys()].some((id) => !checking.has(id));
     checking = now;
-    if (passed) checksPassed.fire();
+    if (changed) checksPassed.fire();
   }, HELD_REFRESH_MS);
   context.subscriptions.push(checksPassed, { dispose: () => clearInterval(checkTimer) });
   // "Allow for this session" (SPEC-PERM-02, #86): only the grants this VS Code made count, kept in
@@ -546,6 +549,7 @@ export function activate(context: vscode.ExtensionContext): void {
       files: (requestID) => heldFiles.state(requestID),
       directory: (sessionID) => instance.store.session(sessionID)?.directory,
       allowable: (request) => perChange.rules?.allowable(request) !== false,
+      checkFailing: (request) => perChange.rules?.checkFailing(request) === true,
       onDidChange: (listener) => {
         const files = heldFiles.onDidChange(listener);
         const checks = checksPassed.event(listener);

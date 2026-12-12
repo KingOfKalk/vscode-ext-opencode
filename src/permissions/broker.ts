@@ -393,15 +393,12 @@ export class PermissionBroker {
     if (!this.isHeld(request)) {
       return { ok: false, error: t('This request is not held for review. Answer it on its card.') };
     }
-    // Its check against its agent's rules has not passed (#357, M3): the card shows it as waiting.
-    if (this.deps.allowable?.(request) === false) {
+    // Its check against its agent's rules has not passed (#357, M3): the card shows it as waiting,
+    // or as failing (only Reject goes).
+    const unchecked = this.unchecked([request]);
+    if (unchecked !== undefined) {
       log.debug(`Accept of held edit request ${request.id} waits for its rule check`);
-      return {
-        ok: false,
-        error: t(
-          'This edit is still being checked against the agent’s rules. Answer again in a moment.',
-        ),
-      };
+      return { ok: false, error: unchecked };
     }
     if (reviewListingOf(request).unshown > 0 && options.unlisted !== true) {
       return {

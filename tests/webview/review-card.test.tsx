@@ -362,6 +362,22 @@ describe('review cards (SPEC-CHG-09)', () => {
     expect(commands()).toEqual([expect.objectContaining({ request: 'per_1' })]);
   });
 
+  it('says only Reject goes when the check of the rules keeps failing', async () => {
+    await open([
+      held('per_1', [file('a.ts')], {
+        review: { tool: 'edit', files: [file('a.ts')], checking: true, checkFailed: true },
+      }),
+    ]);
+    await settle();
+    expect(at('chat.review-checking')?.textContent).toBe(
+      'This edit could not be checked against the agent’s rules: only Reject is possible.',
+    );
+    const accept = at('chat.review-accept') as HTMLElement;
+    expect(accept.getAttribute('aria-disabled')).toBe('true');
+    fireEvent.click(accept);
+    expect(commands()).toEqual([]);
+  });
+
   it('shows hidden characters as escapes and markup as text', async () => {
     await open([
       held('per_1', [file('src/\u202Eevil.ts'), file('<img src=x onerror=alert(1)>.ts')]),

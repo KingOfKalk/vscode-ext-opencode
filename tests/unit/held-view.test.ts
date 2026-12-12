@@ -138,6 +138,21 @@ describe('the review cards of a session tree (viewPending)', () => {
     ]);
     expect(card?.review?.changed).toBe(2);
     expect(card?.review?.checking).toBe(true);
+    expect(card?.review?.checkFailed).toBeUndefined();
+    const [failing] = viewPending(store, 's0', () => false, {
+      ...heldEdits,
+      allowable: () => false,
+      checkFailing: () => true,
+    });
+    expect(failing?.review).toMatchObject({ checking: true, checkFailed: true });
+    // A check that passed fails no more.
+    const [passed] = viewPending(store, 's0', () => false, {
+      ...heldEdits,
+      allowable: () => true,
+      checkFailing: () => true,
+    });
+    expect(passed?.review?.checking).toBeUndefined();
+    expect(passed?.review?.checkFailed).toBeUndefined();
   });
 
   it('drops the card of a request answered elsewhere or withdrawn', () => {

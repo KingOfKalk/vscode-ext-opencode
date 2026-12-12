@@ -367,6 +367,8 @@ export interface HeldView {
    * Until then the card waits and Accept is refused; Reject stays possible. Without it, always.
    */
   allowable?(request: PermissionRequest): boolean;
+  /** Whether that check keeps failing (`PerChangeRules.checkFailing`): the card says only Reject goes. */
+  checkFailing?(request: PermissionRequest): boolean;
   /** The folder of a session, for the paths a card shows (`SessionStore.session().directory`). */
   directory?(sessionID: string): string | undefined;
 }
@@ -407,7 +409,10 @@ function viewReview(source: ViewSource, request: PermissionRequest, held: HeldVi
   if (more > 0) review.moreFiles = more;
   if (listing.unshown > 0) review.unshown = listing.unshown;
   if (changed.size > 0) review.changed = changed.size;
-  if (held.allowable?.(request) === false) review.checking = true;
+  if (held.allowable?.(request) === false) {
+    review.checking = true;
+    if (held.checkFailing?.(request) === true) review.checkFailed = true;
+  }
   if (listing.missing) {
     review.missing = true;
     const input = call?.input;

@@ -390,7 +390,7 @@ stateDiagram-v2
 ```
 
 - `reviewing`: "Review needed: …" for a screen reader (assertive); the tool, "Review this change · N files", the files with their diffs and Open diff, the notes of a file with unsaved changes or changed since the agent proposed the edit, **Accept** (the only primary button; inert for 0.75 s after the card appeared or its files changed) and **Reject...**, last. The call says "Waiting for your review".
-- `checking`: the rule check of the request against its agent's deny rules (#357) has not passed: "Checking whether this agent may edit files...", Accept inert, and the broker refuses it; Reject stays.
+- `checking`: the rule check of the request against its agent's deny rules (#357) has not passed: "Checking whether this agent may edit files..." (while it keeps failing: "... only Reject is possible."), Accept inert, and the broker refuses it; Reject stays.
 - `confirming`: the card does not show the change in full (files after the first 50, a cut diff, no diff at all) or a file changed: the text says which, then "Accept anyway?" with **Accept anyway** and **Cancel**, which has the focus. Only its button sends `unlisted` and `overwrite`, never a command's arguments. Before it replies, the host reads the files again; a file changed since refuses Accept without `overwrite`, and the card shows it.
 - `rejecting`: the reject step in place of the buttons, as the deny step of a permission card: its heading names the other requests of the step, the feedback field has the focus (at most 10,000 characters), **Reject** and **Cancel**; without feedback the host sends "The user rejected this change.", so the agent goes on.
 - `sending`: "Sending...", `aria-busy`, every button inert, until OpenCode's `permission.replied` (or a withdrawal).

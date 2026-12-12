@@ -255,6 +255,9 @@ export function chatStrings(t: Translate): ChatStrings {
       missing: t('This change cannot be shown.'),
       missingInput: t('Its input is not available.'),
       checking: t('Checking whether this agent may edit files...'),
+      checkFailed: t(
+        'This edit could not be checked against the agent’s rules: only Reject is possible.',
+      ),
       openDiff: t('Open diff'),
       openDiffOf: t('Open diff of {0}', '{0}'),
       accept: t('Accept'),
