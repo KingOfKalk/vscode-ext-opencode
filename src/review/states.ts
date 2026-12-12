@@ -1062,12 +1062,12 @@ function foldSized(
 /**
  * The task records with `patches` (#235): each record replaced (its unknown keys kept) or removed
  * (null), then at most `MAX_REVIEW_TASKS`, the oldest by `at` (then ID) first, never one of
- * `patches` or `keep` (#352: the records a retried write joins). Undefined if nothing changes.
+ * `patches`. Undefined if nothing changes. (#352: a record a retried write joins goes by its `at` as any
+ * other, review 1 of #361, m4.)
  */
 function patchedTasks(
   tasks: Record<string, StoredTask>,
   patches: ReadonlyMap<string, TaskPatch>,
-  keep: ReadonlySet<string> = new Set(),
 ): Map<string, StoredTask> | undefined {
   const next = new Map(Object.entries(tasks));
   let changed = false;
@@ -1302,7 +1302,7 @@ function patchedTasks(
     const order = [...next].sort(([a, x], [b, y]) => x.at - y.at || (a < b ? -1 : 1));
     for (const [from] of order) {
       if (next.size <= MAX_REVIEW_TASKS) break;
-      if (patches.has(from) || keep.has(from)) continue;
+      if (patches.has(from)) continue;
       next.delete(from);
       changed = true;
     }
@@ -1333,7 +1333,7 @@ export function withStates(
   // #352: what failed before goes first, as if it had been written and read back.
   const joined = options.joins === undefined ? undefined : joinedTasks(review.tasks, options.joins);
   const start = joined?.tasks ?? review.tasks;
-  const records = patchedTasks(start, tasks, joined?.keys);
+  const records = patchedTasks(start, tasks);
   // A task's key (#293) is a task-level state: kept apart, with a cap of its own.
   const ofTurns = new Map([...changes].filter(([id]) => !id.includes(RANGE_SEPARATOR)));
   const ofRanges = new Map([...changes].filter(([id]) => id.includes(RANGE_SEPARATOR)));
@@ -1512,34 +1512,64 @@ function trim(
  * What a write of task records still has to bring to the record of its task when it failed, or a
  * reload cut it off (#352): only what joins, never what replaces or removes. Its `record` names
  * `at`, `to`, `again`, `subagents`, the counts, `dropped` and `folded`; never `done`, `checking`
- * or a removal. It joins with the record there when it is written (`joinedTasks`): sources
- * unioned, each count the larger (never a sum), `again` unioned, the wider `to`. So a retry or a
- * replay can never take back what another window wrote meanwhile (review 2 of #350, R2-M2), and
- * two of them join without loss (R2-M1). Over-mark, never under-mark (SPEC-CHG-10).
+ * or a removal. Its list of sources has no cap (review 1 of #361, M1): only the write caps it, and
+ * counts those past the cap on top of the record's counts. It joins with the record there when it
+ * is written (`joinedTasks`): sources unioned, each count the larger (never a sum: two views of
+ * the same descendants), `again` unioned, the wider `to`. So a retry or a replay can never take
+ * back what another window wrote meanwhile (review 2 of #350, R2-M2), and two of them join without
+ * loss (R2-M1). Over-mark, never under-mark (SPEC-CHG-10).
  */
 export interface TaskJoin {
   record: StoredTask;
   /** The `to` of the record a commit cut it from (`TaskPatch.baseTo`): where that is still the record's. */
   cutFrom?: string;
+  /**
+   * Subagents and files that stand for sources the bound of the workspace state folded (M1): other
+   * descendants than those the record counts, so they are added to its counts, never joined with
+   * the larger value; two joins add theirs too (over-mark).
+   */
+  extra?: { subagents: number; files: number };
+  /**
+   * Of a task end (`TaskPatch.taskEnd`; review 1 of #361, m2): as the task end itself, it ends a
+   * `done` where it counts anything or names a source the record does not list.
+   */
+  taskEnd?: true;
 }
 
-/** The waits before a failed write of task records is tried again (#352); the last one repeats. */
+/**
+ * The waits before a failed write of task records is tried again (#352); the last one repeats up
+ * to `SLOW_AFTER` failures in a row, then `SLOW_RETRY_MS`.
+ */
 export const RETRY_DELAYS_MS: readonly number[] = [1_000, 2_000, 5_000, 10_000, 30_000, 60_000];
+
+/** After this many failed retries in a row, a session's records are tried every `SLOW_RETRY_MS` (m7). */
+export const SLOW_AFTER = 10;
+
+/** The wait between retries once `SLOW_AFTER` failed in a row: 5 minutes (review 1 of #361, m7). */
+export const SLOW_RETRY_MS = 300_000;
 
 /**
  * A retry that fails otherwise than by OpenCode's answer or the connection (an error of this
- * version, such as a record it cannot handle) gives up after this many tries in a row (#352).
+ * version, such as a record it cannot handle) gives up after this many tries in a row (#352), for
+ * one task at a time (review 1 of #361, m6).
  */
 export const MAX_ODD_TRIES = 3;
 
 /**
  * The task records kept for a retry across a reload (#352) take at most this many characters of
- * JSON in the workspace state, all sessions together (1 MiB). Past it they fold as the `tasks` key
- * does (`foldTasks`: `again` lists to `true`, then sources to counts), so nothing goes; only if
- * that is not enough (about 7,000 records, folded, of all sessions) do the sessions whose newest
- * record is oldest go whole, with a warning.
+ * JSON in the workspace state, all sessions together (1 Mi UTF-16 code units, not bytes). Past
+ * it they fold as the `tasks` key does: `again` lists to `true`, then sources to counts that are
+ * added to the record's (`TaskJoin.extra`). Only if that is not enough (about 7,000 records,
+ * folded, of all sessions) do the sessions whose newest record is oldest go whole, with a warning.
  */
 export const MAX_PENDING_CHARS = MAX_TASKS_CHARS / 4;
+
+/**
+ * A record kept in the workspace state is replayed after a reload for at most this long after its
+ * task end (7 days; review 1 of #361, m7): an older one is dropped at the start, so a join from
+ * long ago does not open a task again that was resolved since.
+ */
+export const MAX_PENDING_AGE_MS = 7 * 24 * 60 * 60 * 1000;
 
 /** Whether a task record names something a join adds (a source, a count, `again`). */
 const joinsSomething = (task: StoredTask): boolean =>
@@ -1547,55 +1577,53 @@ const joinsSomething = (task: StoredTask): boolean =>
   task.again !== undefined ||
   COUNTS.some((key) => (task[key] ?? 0) > 0);
 
-/**
- * The sources of several lists, each session once (`joinSources`), at most `cap`; `over`: how many
- * more there were. A join counts those one subagent and one file each, as a fold does.
- */
-function unionSources(
+/** Whether a join adds something to a record (`joinsSomething`, or counts of folded sources). */
+const joinAdds = (join: TaskJoin): boolean =>
+  joinsSomething(join.record) || (join.extra?.subagents ?? 0) > 0 || (join.extra?.files ?? 0) > 0;
+
+/** The sources of several lists, each session once (`joinSources`), with no cap. */
+const allSources = (
   lists: readonly (readonly StoredSource[] | undefined)[],
-  cap: number,
-): { sources: StoredSource[] | undefined; over: number } {
-  const all = joinSources(
+): StoredSource[] | undefined =>
+  joinSources(
     lists.flatMap((list) => list ?? []),
     undefined,
     Number.MAX_SAFE_INTEGER,
   );
-  if (all === undefined) return { sources: undefined, over: 0 };
-  return all.length <= cap
-    ? { sources: all, over: 0 }
-    : { sources: all.slice(0, cap), over: all.length - cap };
-}
 
-/** Adds `over` sources past the cap to the counts of `task`, with the mark of a lower bound. */
-function countOver(task: StoredTask, over: number, folded: boolean): void {
-  if (over > 0) {
-    task.moreSubagents = plusCount(task.moreSubagents, over);
-    task.moreFiles = plusCount(task.moreFiles, over);
+/**
+ * Adds `subagents` and `files` to the counts of `task` (sources past the cap, folded sources),
+ * with the mark of a lower bound.
+ */
+function addCounts(task: StoredTask, subagents: number, files: number, folded: boolean): void {
+  if (subagents > 0) task.moreSubagents = plusCount(task.moreSubagents, subagents);
+  if (files > 0) task.moreFiles = plusCount(task.moreFiles, files);
+  if ((folded || subagents > 0 || files > 0) && COUNTS.some((key) => (task[key] ?? 0) > 0)) {
+    task.folded = true;
   }
-  if ((folded || over > 0) && COUNTS.some((key) => (task[key] ?? 0) > 0)) task.folded = true;
 }
 
 /**
  * The join of a task patch (#352): what of it a retry or a replay writes; undefined if nothing. A
  * removal (null, `orGone`) and `done` go: keeping a record, or leaving it open, is an over-mark,
- * and a `done` is judged again from what the record then says (review 1 of #350, M2). A list that
- * replaces the record's (`base`), and the earlier lists of its burst (`priors`), join with it
- * instead; counts of 0 (Accept all) and an `again` that clears join nothing. A count the check of
- * a task end added for what it had not read (`provisional`) stays in it, and no `checking` mark is
- * set (over-mark: one file more until Accept all).
+ * and a `done` is judged again from what the record then says (review 1 of #350, M2). A `done`
+ * this window judged (`done` without `taskEnd` or a cut) adds nothing at all: its `to` and `again`
+ * are copies of an older record (review 1 of #361, m3). A list that replaces the record's (`base`),
+ * and the earlier lists of its burst (`priors`), join with it instead; counts of 0 (Accept all)
+ * and an `again` that clears join nothing. A count the check of a task end added for what it had
+ * not read (`provisional`) stays in it, and no `checking` mark is set (over-mark: one file more
+ * until Accept all).
  */
 export function taskJoin(patch: TaskPatch): TaskJoin | undefined {
   if (patch === null || (patch.to !== undefined && !isKey(patch.to))) return undefined;
+  if (patch.done === true && patch.taskEnd !== true && patch.baseTo === undefined) return undefined;
   const record: StoredTask = { at: patch.at };
   if (patch.to !== undefined) record.to = patch.to;
   if (patch.dropped === true) record.dropped = true;
   if (patch.again === true || (patch.again !== undefined && patch.again.length > 0)) {
     record.again = patch.again === true ? true : (normalAgain(patch.again) ?? true);
   }
-  const { sources, over } = unionSources(
-    [...(patch.priors ?? []).map((prior) => prior.list), patch.subagents],
-    sourceCap(record.dropped === true),
-  );
+  const sources = allSources([...(patch.priors ?? []).map((prior) => prior.list), patch.subagents]);
   if (sources !== undefined) record.subagents = sources;
   for (const key of COUNTS) {
     const value = patch[key];
@@ -1603,10 +1631,11 @@ export function taskJoin(patch: TaskPatch): TaskJoin | undefined {
       record[key] = Number.isSafeInteger(value) ? value : Number.MAX_SAFE_INTEGER;
     }
   }
-  countOver(record, over, patch.folded === true);
-  // `dropped` alone (a commit's removal) joins only a record that is there.
-  if (!joinsSomething(record) && record.dropped !== true) return undefined;
+  if (patch.folded === true && COUNTS.some((key) => (record[key] ?? 0) > 0)) record.folded = true;
   const join: TaskJoin = { record };
+  if (patch.taskEnd === true) join.taskEnd = true;
+  // `dropped` alone (a commit's removal) joins only a record that is there.
+  if (!joinAdds(join) && record.dropped !== true) return undefined;
   if (patch.baseTo !== undefined && isKey(patch.baseTo)) join.cutFrom = patch.baseTo;
   return join;
 }
@@ -1614,15 +1643,31 @@ export function taskJoin(patch: TaskPatch): TaskJoin | undefined {
 /** The last user turn of a task: its `to`, else `from`. */
 const lastOf = (from: string, task: StoredTask): string => task.to ?? from;
 
+/** The `to` of a task joined from `was` and `add`: the cut's where `was` has its old `to`, else the wider. */
+function joinedTo(
+  from: string,
+  was: StoredTask,
+  add: StoredTask,
+  cutFrom: string | undefined,
+): string | undefined {
+  if (was.to === add.to) return was.to;
+  const cut = cutFrom !== undefined && was.to === cutFrom;
+  return cut || lastOf(from, add) > lastOf(from, was) ? add.to : was.to;
+}
+
 /**
  * The record `was` (of the task that starts with `from`) with `join` (#352); undefined if that
- * changes nothing. Without a record, the join's record, if it names something (a source, a count,
- * `again`). Else, read against the record as it is now: its sources and the join's unioned (those
- * past the cap counted, `countOver`), each count the larger, `again` unioned, `dropped` if either
- * says so, and the wider `to` (the later last user turn), but the join's where the record still
- * has the `to` a commit cut the join's from (`cutFrom`). A join that changes the record ends its
- * `done` and drops the mark `checking` (#348: its counts join from then on), and takes the later
- * `at`. Over-mark, never under-mark: nothing of the record goes, and nothing is lowered.
+ * changes nothing. Without a record, the join's record, if it adds something (a source, a count,
+ * `again`). Else, read against the record as it is now: its sources and the join's unioned, each
+ * count the larger, `again` unioned, `dropped` if either says so, and the wider `to` (the later
+ * last user turn), but the join's where the record still has the `to` a commit cut the join's from
+ * (`cutFrom`). Then, on top of the counts (review 1 of #361, M1): one subagent and one file for
+ * each source past the cap, and the join's `extra`. A join that changes the record ends its `done`
+ * and drops the mark `checking` (#348: its counts join from then on), and takes the later `at`. So
+ * does one of a task end (`taskEnd`) that counts anything or names a source the record does not
+ * list, over a `done`; and one that names more than the record's count less one (or a new source)
+ * over the mark, as `patchedTasks` lets a task end keep the mark only below that (m2). Over-mark,
+ * never under-mark: nothing of the record goes, and nothing is lowered.
  */
 function joinInto(
   from: string,
@@ -1630,35 +1675,46 @@ function joinInto(
   join: TaskJoin,
 ): StoredTask | undefined {
   const add = join.record;
+  const extra = join.extra ?? { subagents: 0, files: 0 };
+  const base: StoredTask = was === undefined ? { at: add.at } : { ...was };
   if (was === undefined) {
-    if (!joinsSomething(add)) return undefined;
-    return { ...add };
+    if (!joinAdds(join)) return undefined;
+    if (add.to !== undefined) base.to = add.to;
+  } else {
+    const to = joinedTo(from, was, add, join.cutFrom);
+    if (to === undefined) delete base.to;
+    else base.to = to;
   }
-  const task: StoredTask = { ...was };
-  if (was.to !== add.to) {
-    const cut = join.cutFrom !== undefined && was.to === join.cutFrom;
-    const to = cut || lastOf(from, add) > lastOf(from, was) ? add.to : was.to;
-    if (to === undefined) delete task.to;
-    else task.to = to;
-  }
+  const task = base;
   if (add.dropped === true) task.dropped = true;
   if (add.again !== undefined) {
-    const again = joinAgain(was.again, add.again);
+    const again = joinAgain(was?.again, add.again);
     if (again !== undefined) task.again = again;
     // A raw value this version read as `true` stays as it came (the union is `true` too).
     if (task.again !== true) delete task.otherAgain;
   }
-  const { sources, over } = unionSources(
-    [was.subagents, add.subagents],
-    sourceCap(task.dropped === true),
-  );
-  if (sources !== undefined) task.subagents = sources;
+  const all = allSources([was?.subagents, add.subagents]);
+  const cap = sourceCap(task.dropped === true);
+  const over = Math.max(0, (all?.length ?? 0) - cap);
+  if (all !== undefined) task.subagents = all.slice(0, cap);
   for (const key of COUNTS) {
-    const value = Math.max(was[key] ?? 0, add[key] ?? 0);
+    const value = Math.max(was?.[key] ?? 0, add[key] ?? 0);
     if (value > 0) task[key] = value;
   }
-  countOver(task, over, add.folded === true);
+  addCounts(task, over + extra.subagents, over + extra.files, add.folded === true);
+  if (was === undefined) return task;
+  const listsNew = newSources(was.subagents, add.subagents);
+  const counts = COUNTS.some((key) => (add[key] ?? 0) > 0) || extra.subagents + extra.files > 0;
+  const ends = join.taskEnd === true && was.done === true && (counts || listsNew);
+  const unmarks =
+    was.checking !== undefined &&
+    (listsNew ||
+      (['moreSubagents', 'moreFiles'] as const).some(
+        (key) => (add[key] ?? 0) > 0 && (add[key] ?? 0) > (was[key] ?? 0) - 1,
+      ));
   if (
+    !ends &&
+    !unmarks &&
     was.to === task.to &&
     was.dropped === task.dropped &&
     sameAgain(was.again, task.again) &&
@@ -1675,19 +1731,47 @@ function joinInto(
 }
 
 /**
- * Two joins of one task (#352), `later` after `earlier`: one that carries both, as `joinInto` joins
- * a record. A `later` cut of `earlier`'s `to` keeps the cut of where `earlier` came from.
+ * Two joins of one task (#352), `later` after `earlier`: one that carries both, without loss (its
+ * list has no cap, review 1 of #361, M1): sources and `again` unioned, each count the larger, the
+ * folded sources' counts (`extra`) added, `dropped` and `taskEnd` if either has it, the later
+ * `at`, and the `to` as `joinInto` joins it. A `later` cut of `earlier`'s `to` keeps the cut of
+ * where `earlier` came from.
  */
 function joinJoins(from: string, earlier: TaskJoin, later: TaskJoin): TaskJoin {
-  const record = joinInto(from, earlier.record, later) ?? { ...earlier.record };
-  record.at = Math.max(earlier.record.at, later.record.at);
+  const a = earlier.record;
+  const b = later.record;
+  const record: StoredTask = { at: Math.max(a.at, b.at) };
+  const to = joinedTo(from, a, b, later.cutFrom);
+  if (to !== undefined) record.to = to;
+  if (a.dropped === true || b.dropped === true) record.dropped = true;
+  const again =
+    a.again !== undefined || b.again !== undefined ? joinAgain(a.again, b.again) : undefined;
+  if (again !== undefined) record.again = again;
+  const sources = allSources([a.subagents, b.subagents]);
+  if (sources !== undefined) record.subagents = sources;
+  for (const key of COUNTS) {
+    const value = Math.max(a[key] ?? 0, b[key] ?? 0);
+    if (value > 0) record[key] = value;
+  }
+  if ((a.folded === true || b.folded === true) && COUNTS.some((key) => (record[key] ?? 0) > 0)) {
+    record.folded = true;
+  }
   const join: TaskJoin = { record };
-  const cutOfEarlier = later.cutFrom !== undefined && earlier.record.to === later.cutFrom;
+  const subagents = (earlier.extra?.subagents ?? 0) + (later.extra?.subagents ?? 0);
+  const files = (earlier.extra?.files ?? 0) + (later.extra?.files ?? 0);
+  if (subagents > 0 || files > 0) {
+    join.extra = {
+      subagents: Math.min(Number.MAX_SAFE_INTEGER, subagents),
+      files: Math.min(Number.MAX_SAFE_INTEGER, files),
+    };
+  }
+  if (earlier.taskEnd === true || later.taskEnd === true) join.taskEnd = true;
+  const cutOfEarlier = later.cutFrom !== undefined && a.to === later.cutFrom;
   const cutFrom = cutOfEarlier
     ? (earlier.cutFrom ?? later.cutFrom)
-    : record.to === later.record.to && record.to === earlier.record.to
+    : record.to === b.to && record.to === a.to
       ? (later.cutFrom ?? earlier.cutFrom)
-      : record.to === later.record.to
+      : record.to === b.to
         ? later.cutFrom
         : earlier.cutFrom;
   if (cutFrom !== undefined) join.cutFrom = cutFrom;
@@ -1704,50 +1788,70 @@ function addJoins(into: Map<string, TaskJoin>, joins: ReadonlyMap<string, TaskJo
 
 /**
  * The task records with `joins` (#352): each joined with the record of its task as it is now
- * (`joinInto`). `keys`: the tasks of the joins, which the cap of `MAX_REVIEW_TASKS` spares in that
- * write as it spares the patches.
+ * (`joinInto`). The cap of `MAX_REVIEW_TASKS` then goes by `at` as for any record (review 1 of
+ * #361, m4), so a join of an old task never pushes out a newer record.
  */
 function joinedTasks(
   tasks: Record<string, StoredTask>,
   joins: ReadonlyMap<string, TaskJoin>,
-): { tasks: Record<string, StoredTask>; changed: boolean; keys: Set<string> } {
+): { tasks: Record<string, StoredTask>; changed: boolean } {
   const out = Object.assign(Object.create(null), tasks) as Record<string, StoredTask>;
-  const keys = new Set<string>();
   let changed = false;
   for (const [from, join] of joins) {
     if (!isKey(from) || (join.record.to !== undefined && !isKey(join.record.to))) continue;
-    keys.add(from);
     const task = joinInto(from, own(out, from), join);
     if (task === undefined) continue;
     out[from] = task;
     changed = true;
   }
-  return { tasks: out, changed, keys };
+  return { tasks: out, changed };
 }
 
-/** A join as the workspace state keeps it: the record's JSON (`taskJson`) and `cutFrom`. */
+/**
+ * A join as the workspace state keeps it: the record's JSON (`taskJson`, its whole list) and
+ * `cutFrom`, `taskEnd`, `extraSubagents`, `extraFiles`.
+ */
 function joinJson(join: TaskJoin): Json {
   const json = taskJson(join.record);
   if (join.cutFrom !== undefined) json.cutFrom = join.cutFrom;
+  if (join.taskEnd === true) json.taskEnd = true;
+  if (join.extra !== undefined) {
+    json.extraSubagents = join.extra.subagents;
+    json.extraFiles = join.extra.files;
+  }
   return json;
 }
 
-/** The joins of one session as the workspace state had them, read as task records are. */
-function joinsOf(raw: unknown): Map<string, TaskJoin> {
+/**
+ * The joins of one session as the workspace state had them, read as task records are (but the
+ * list whole); those whose task ended before `oldest` are left out (`MAX_PENDING_AGE_MS`).
+ */
+function joinsOf(raw: unknown, oldest: number): Map<string, TaskJoin> {
   const joins = new Map<string, TaskJoin>();
   if (!isRecord(raw)) return joins;
   const { tasks } = reviewOf({ [REVIEW_KEY]: { tasks: raw } }, Number.MAX_SAFE_INTEGER);
   for (const [from, task] of Object.entries(tasks)) {
+    if (task.at < oldest) continue;
     const record: StoredTask = { at: task.at };
     if (task.to !== undefined) record.to = task.to;
     if (task.again !== undefined) record.again = task.again;
-    if (task.subagents !== undefined) record.subagents = task.subagents;
+    const entry = raw[from];
+    const sources = sourcesOf(
+      isRecord(entry) ? entry.subagents : undefined,
+      Number.MAX_SAFE_INTEGER,
+    );
+    if (sources.length > 0) record.subagents = sources;
     for (const key of COUNTS) if (task[key] !== undefined) record[key] = task[key];
     if (task.dropped === true) record.dropped = true;
     if (task.folded === true) record.folded = true;
-    if (!joinsSomething(record) && record.dropped !== true) continue;
     const join: TaskJoin = { record };
-    const cutFrom = task.rest?.cutFrom;
+    const rest = task.rest ?? {};
+    const subagents = countOf(rest.extraSubagents) ?? 0;
+    const files = countOf(rest.extraFiles) ?? 0;
+    if (subagents > 0 || files > 0) join.extra = { subagents, files };
+    if (rest.taskEnd === true) join.taskEnd = true;
+    if (!joinAdds(join) && record.dropped !== true) continue;
+    const cutFrom = rest.cutFrom;
     if (typeof cutFrom === 'string' && isKey(cutFrom)) join.cutFrom = cutFrom;
     joins.set(from, join);
   }
@@ -1783,6 +1887,11 @@ interface PendingWrite {
   id: number;
   turns: Map<string, TurnStates>;
   tasks: Map<string, TaskPatch>;
+  /**
+   * The tasks whose patches the burst merge (`combinePatches`) joined with loss (another `to`, a
+   * task end's list replaced; review 1 of #361, m5): their joins are owed after the write too.
+   */
+  lossy: Set<string>;
   /** The callers of `set` and `setTasks` whose states or records this write carries. */
   waiters: Waiter[];
 }
@@ -1795,6 +1904,11 @@ interface Journal {
   flushing?: Map<string, TaskJoin>;
   /** Of the writes not ended yet, by `PendingWrite.id`. */
   batches: Map<number, Map<string, TaskJoin>>;
+  /**
+   * Replayed after a reload and answered with 404 (review 1 of #361, m7): another instance may
+   * answer so. Kept for the next start (until `MAX_PENDING_AGE_MS`), not tried in this window.
+   */
+  parked?: Map<string, TaskJoin>;
 }
 
 /** What `ReviewStates` keeps across a reload, and where it logs (#352). */
@@ -1805,6 +1919,8 @@ export interface ReviewStatesOptions {
    */
   persist?: { load(): unknown; save(value: Json | undefined): void | PromiseLike<void> };
   log?: { debug(message: string): void; warn(message: string): void };
+  /** The time in ms (default `Date.now`): the age of a record kept across a reload. */
+  now?: () => number;
 }
 
 /**
@@ -1817,12 +1933,15 @@ export interface ReviewStatesOptions {
  * Retry (#352): every task record set is also kept as a join (`TaskJoin`) until the write that
  * carries it ended, in the workspace state too (`persist`), so a reload or a close while it is on
  * its way loses nothing. A write that fails moves its joins to those owed; they are tried again in
- * a write of their own, after 1, 2, 5, 10, 30 s and then every 60 s (`RETRY_DELAYS_MS`), at once
- * when the connection is back (`retryNow`), and before every later write of the session, so they
- * go ahead of newer writes; after a reload they are owed from the start. Each joins with the
- * record as it is then: never a write frozen at failure time, never a burst-merge across the wait
- * (the next writes of the session go as usual, review 2 of #350, R2-M1). A 404 drops the session's
- * joins, another refusal (4xx) the write's; turn states are not retried.
+ * a write of their own, after 1, 2, 5, 10, 30 s, then every 60 s, and after 10 failures in a row
+ * every 5 minutes (`RETRY_DELAYS_MS`, `SLOW_RETRY_MS`), at once when the connection is back
+ * (`retryNow`), and before every write of the session created after the failure; after a reload
+ * they are owed from the start. Each joins with the record as it is then: never a write frozen at
+ * failure time, never a burst-merge across the wait (the next writes of the session go as usual,
+ * review 2 of #350, R2-M1). A write of this window that cuts or drops a task moves the joins of
+ * that task with it (`retarget`, review 1 of #361, m3). A 404 drops the session's owed joins
+ * (parks them if they all came from before a reload, m7), another refusal (4xx) the write's; turn
+ * states are not retried.
  */
 export class ReviewStates {
   private readonly pending = new Map<string, PendingWrite>();
@@ -1832,6 +1951,10 @@ export class ReviewStates {
   /** Retries failed in a row per session (the wait), and of those for an `odd` error. */
   private readonly failures = new Map<string, number>();
   private readonly odd = new Map<string, number>();
+  /** Sessions whose owed joins go one task at a time (an `odd` error of several, m6). */
+  private readonly split = new Set<string>();
+  /** Sessions whose owed joins all came from before the reload (m7). */
+  private readonly reloaded = new Set<string>();
   private writes = 0;
   /** The workspace state as last saved, to save only a change. */
   private saved: string;
@@ -1846,13 +1969,16 @@ export class ReviewStates {
     // #352: what the last window had not written goes first.
     const raw = options.persist?.load();
     if (isRecord(raw)) {
+      const oldest = (options.now ?? Date.now)() - MAX_PENDING_AGE_MS;
       for (const [sessionID, joins] of Object.entries(raw)) {
         if (!isKey(sessionID)) continue;
-        const owed = joinsOf(joins);
-        if (owed.size > 0) this.journals.set(sessionID, { owed, batches: new Map() });
+        const owed = joinsOf(joins, oldest);
+        if (owed.size === 0) continue;
+        this.journals.set(sessionID, { owed, batches: new Map() });
+        this.reloaded.add(sessionID);
       }
     }
-    this.saved = JSON.stringify(this.snapshot() ?? null);
+    this.saved = JSON.stringify(this.snapshot().value ?? null);
     if (this.journals.size > 0) {
       options.log?.debug(
         `Task records of ${String(this.journals.size)} sessions wait from before the reload`,
@@ -1887,6 +2013,19 @@ export class ReviewStates {
   setTasks(sessionID: string, tasks: ReadonlyMap<string, TaskPatch>): Promise<void> {
     if (this.disposed) return Promise.reject(new Error('The review states are disposed'));
     const session = this.pendingOf(sessionID);
+    for (const [from, patch] of tasks) {
+      const earlier = session.tasks.get(from);
+      if (
+        earlier &&
+        patch !== null &&
+        (earlier.to !== patch.to ||
+          (earlier.mergeAgain === true &&
+            patch.subagents !== undefined &&
+            patch.mergeAgain !== true))
+      ) {
+        session.lossy.add(from);
+      }
+    }
     joinTasks(session.tasks, tasks);
     this.keep(sessionID, session.id, tasks);
     return this.wait(sessionID, session);
@@ -1922,7 +2061,13 @@ export class ReviewStates {
   private pendingOf(sessionID: string): PendingWrite {
     let session = this.pending.get(sessionID);
     if (!session) {
-      session = { id: ++this.writes, turns: new Map(), tasks: new Map(), waiters: [] };
+      session = {
+        id: ++this.writes,
+        turns: new Map(),
+        tasks: new Map(),
+        lossy: new Set(),
+        waiters: [],
+      };
       this.pending.set(sessionID, session);
     }
     return session;
@@ -1945,6 +2090,8 @@ export class ReviewStates {
       if (join) joins.set(from, join);
     }
     if (joins.size === 0) return;
+    // This window writes the session itself: a 404 of it is no other instance's (m7).
+    this.reloaded.delete(sessionID);
     const journal = this.journalOf(sessionID);
     const batch = journal.batches.get(id) ?? new Map<string, TaskJoin>();
     addJoins(batch, joins);
@@ -1978,7 +2125,7 @@ export class ReviewStates {
     this.queued.set(sessionID, write);
     write.then(
       () => {
-        if (taken) this.ended(sessionID, taken.id);
+        if (taken) this.ended(sessionID, taken);
         for (const waiter of taken?.waiters ?? []) waiter.resolve();
       },
       (error: unknown) => {
@@ -1988,24 +2135,26 @@ export class ReviewStates {
           taken = this.pending.get(sessionID);
           this.pending.delete(sessionID);
         }
-        if (taken) this.ended(sessionID, taken.id, { error });
+        if (taken) this.ended(sessionID, taken, { error });
         for (const waiter of taken?.waiters ?? []) waiter.reject(error);
       },
     );
   }
 
   /**
-   * The write `id` of a session ended (#352): its joins go, unless it failed in a way that is
-   * worth a retry; then they are owed.
+   * A write of a session ended (#352): its joins go, unless it failed in a way that is worth a
+   * retry; then they are owed. One that was written moves the joins of a task it cut or dropped
+   * with it (`retarget`), and owes those its burst merge joined with loss (m5).
    */
-  private ended(sessionID: string, id: number, failed?: { error: unknown }): void {
+  private ended(sessionID: string, write: PendingWrite, failed?: { error: unknown }): void {
+    if (!failed) this.retarget(sessionID, write.tasks);
     const journal = this.journals.get(sessionID);
-    const batch = journal?.batches.get(id);
+    const batch = journal?.batches.get(write.id);
     if (!journal || !batch) return;
-    journal.batches.delete(id);
+    journal.batches.delete(write.id);
     if (failed) {
       const failure = failureOf(failed.error);
-      if (failure === 'gone') this.gone(sessionID);
+      if (failure === 'gone') this.gone(sessionID, batch);
       else if (failure === 'drop') {
         this.options.log?.warn(
           `${String(batch.size)} task records of session ${sessionID} were refused and are not tried again: ${errorText(failed.error)}`,
@@ -2017,9 +2166,53 @@ export class ReviewStates {
         );
         this.retryLater(sessionID);
       }
+    } else {
+      const lost = new Map<string, TaskJoin>();
+      for (const from of write.lossy) {
+        const join = batch.get(from);
+        if (!join) continue;
+        // The sources and counts the merge dropped; not an `again` of another `to`, which the
+        // merge leaves out on purpose (#295: the later task end's turns decide it).
+        const record = { ...join.record };
+        delete record.again;
+        const owed: TaskJoin = { ...join, record };
+        if (joinAdds(owed)) lost.set(from, owed);
+      }
+      if (lost.size > 0) {
+        this.owe(sessionID, lost);
+        this.flush(sessionID);
+      }
     }
     this.tidy(sessionID);
     this.save();
+  }
+
+  /**
+   * A write of this window that cut a task (`baseTo`) or dropped it (`dropped`) was written
+   * (review 1 of #361, m3): the joins of that task still owed or on their way follow it, so a
+   * retry does not widen the cut back to the reverted turns or bring the task back as a live one.
+   * A join whose `to` is the cut's old one gets the cut's (`cutFrom`: where the record is still at
+   * the old one), and every join of a dropped task `dropped`.
+   */
+  private retarget(sessionID: string, tasks: ReadonlyMap<string, TaskPatch>): void {
+    const journal = this.journals.get(sessionID);
+    if (!journal) return;
+    for (const [from, patch] of tasks) {
+      if (patch === null || (patch.baseTo === undefined && patch.dropped !== true)) continue;
+      for (const part of [journal.owed, journal.flushing, ...journal.batches.values()]) {
+        const join = part?.get(from);
+        if (!part || !join) continue;
+        const record = { ...join.record };
+        const moved: TaskJoin = { ...join, record };
+        if (patch.baseTo !== undefined && record.to === patch.baseTo) {
+          if (patch.to === undefined) delete record.to;
+          else record.to = patch.to;
+          moved.cutFrom = patch.baseTo;
+        }
+        if (patch.dropped === true) record.dropped = true;
+        part.set(from, moved);
+      }
+    }
   }
 
   /** Adds `joins` to what the session owes, after what it owes already. */
@@ -2027,26 +2220,51 @@ export class ReviewStates {
     addJoins(this.journalOf(sessionID).owed, joins);
   }
 
-  /** A 404: the session is gone, and so are the records it owes. */
-  private gone(sessionID: string): void {
+  /**
+   * A 404: the session is gone, and so are the records it owes (`failed`: those of the write that
+   * heard it). If they all came from before a reload, another instance may have answered: they are
+   * kept for the next start instead (m7).
+   */
+  private gone(sessionID: string, failed: ReadonlyMap<string, TaskJoin>): void {
     const journal = this.journals.get(sessionID);
+    if (journal && this.reloaded.has(sessionID)) {
+      const parked = journal.parked ?? new Map<string, TaskJoin>();
+      addJoins(parked, failed);
+      addJoins(parked, journal.owed);
+      journal.parked = parked;
+      this.options.log?.debug(
+        `Session ${sessionID} was not found: its task records from before the reload wait for the next start`,
+      );
+    } else {
+      if (journal) delete journal.parked;
+      this.options.log?.debug(`Session ${sessionID} is gone: its task records are not written`);
+    }
     if (journal) journal.owed.clear();
     this.stopTimer(sessionID);
     this.failures.delete(sessionID);
     this.odd.delete(sessionID);
-    this.options.log?.debug(`Session ${sessionID} is gone: its task records are not written`);
+    this.split.delete(sessionID);
   }
 
   /**
    * Writes the records the session owes, joined with the records as they are now, in a write of
-   * its own (#352). One at a time per session; those owed meanwhile wait for the next.
+   * its own (#352). One at a time per session; those owed meanwhile wait for the next. After an
+   * error of this version with several tasks, one task at a time, so only the one that fails alone
+   * is given up (m6).
    */
   private flush(sessionID: string): void {
     const journal = this.journals.get(sessionID);
     if (this.disposed || !journal || journal.flushing || journal.owed.size === 0) return;
     this.stopTimer(sessionID);
-    const joins = journal.owed;
-    journal.owed = new Map();
+    let joins: Map<string, TaskJoin>;
+    const first = this.split.has(sessionID) ? [...journal.owed][0] : undefined;
+    if (first !== undefined && journal.owed.size > 1) {
+      joins = new Map([first]);
+      journal.owed.delete(first[0]);
+    } else {
+      joins = journal.owed;
+      journal.owed = new Map();
+    }
     journal.flushing = joins;
     this.writer
       .update(sessionID, (metadata) => {
@@ -2062,27 +2280,42 @@ export class ReviewStates {
           this.options.log?.debug(
             `${String(joins.size)} task records of session ${sessionID} were written on a retry`,
           );
-          if (journal.owed.size > 0) this.retryLater(sessionID, false);
+          if (journal.owed.size === 0) this.split.delete(sessionID);
+          else if (this.split.has(sessionID)) this.flush(sessionID);
+          else this.retryLater(sessionID, false);
           this.tidy(sessionID);
           this.save();
         },
         (error: unknown) => {
           journal.flushing = undefined;
           const failure = failureOf(error);
-          const odd = failure === 'odd' ? (this.odd.get(sessionID) ?? 0) + 1 : 0;
-          if (failure === 'gone') this.gone(sessionID);
-          else if (failure === 'drop' || odd >= MAX_ODD_TRIES) {
-            this.odd.delete(sessionID);
-            this.options.log?.warn(
-              `${String(joins.size)} task records of session ${sessionID} are not tried again: ${errorText(error)}`,
-            );
-          } else {
-            if (failure === 'odd') this.odd.set(sessionID, odd);
-            else this.odd.delete(sessionID);
+          const owe = () => {
             // Owed before what failed meanwhile (the journal stays while a retry is on its way).
             const owed = new Map(joins);
             addJoins(owed, journal.owed);
             journal.owed = owed;
+          };
+          if (failure === 'gone') this.gone(sessionID, joins);
+          else if (failure === 'drop') {
+            this.options.log?.warn(
+              `${String(joins.size)} task records of session ${sessionID} were refused and are not tried again: ${errorText(error)}`,
+            );
+            if (journal.owed.size > 0) this.retryLater(sessionID);
+          } else if (failure === 'odd' && joins.size > 1) {
+            // Which task fails? One at a time from now on.
+            this.split.add(sessionID);
+            owe();
+            this.retryLater(sessionID);
+          } else if (failure === 'odd' && (this.odd.get(sessionID) ?? 0) + 1 >= MAX_ODD_TRIES) {
+            this.odd.delete(sessionID);
+            this.options.log?.warn(
+              `A task record of session ${sessionID} is not tried again: ${errorText(error)}`,
+            );
+            if (journal.owed.size > 0) this.retryLater(sessionID);
+          } else {
+            if (failure === 'odd') this.odd.set(sessionID, (this.odd.get(sessionID) ?? 0) + 1);
+            else this.odd.delete(sessionID);
+            owe();
             this.retryLater(sessionID);
           }
           this.tidy(sessionID);
@@ -2091,13 +2324,23 @@ export class ReviewStates {
       );
   }
 
-  /** The next retry of the session's owed records, after a wait that grows with each failure. */
+  /**
+   * The next retry of the session's owed records, after a wait that grows with each failure, and
+   * every `SLOW_RETRY_MS` after `SLOW_AFTER` (told once, at warn).
+   */
   private retryLater(sessionID: string, failed = true): void {
     const tries = (this.failures.get(sessionID) ?? 0) + (failed ? 1 : 0);
     if (failed) this.failures.set(sessionID, tries);
+    if (failed && tries === SLOW_AFTER) {
+      this.options.log?.warn(
+        `Task records of session ${sessionID} failed ${String(SLOW_AFTER)} times: tried every ${String(SLOW_RETRY_MS / 60_000)} minutes from now on`,
+      );
+    }
     if (this.disposed || this.timers.has(sessionID)) return;
     const delay =
-      RETRY_DELAYS_MS[Math.min(Math.max(tries, 1), RETRY_DELAYS_MS.length) - 1] ?? 60_000;
+      tries >= SLOW_AFTER
+        ? SLOW_RETRY_MS
+        : (RETRY_DELAYS_MS[Math.min(Math.max(tries, 1), RETRY_DELAYS_MS.length) - 1] ?? 60_000);
     this.timers.set(
       sessionID,
       setTimeout(() => {
@@ -2113,25 +2356,39 @@ export class ReviewStates {
     this.timers.delete(sessionID);
   }
 
-  /** Forgets a session that has nothing left to write. */
+  /** Forgets a session that has nothing left to write (or keep). */
   private tidy(sessionID: string): void {
     const journal = this.journals.get(sessionID);
-    if (!journal || journal.owed.size > 0 || journal.flushing || journal.batches.size > 0) return;
+    if (
+      !journal ||
+      journal.owed.size > 0 ||
+      journal.flushing ||
+      journal.batches.size > 0 ||
+      (journal.parked?.size ?? 0) > 0
+    ) {
+      return;
+    }
     this.journals.delete(sessionID);
     this.stopTimer(sessionID);
     this.failures.delete(sessionID);
     this.odd.delete(sessionID);
+    this.split.delete(sessionID);
+    this.reloaded.delete(sessionID);
   }
 
   /** Saves what is not known to be written into the workspace state, if it changed. */
   private save(): void {
     const persist = this.options.persist;
     if (!persist) return;
-    const value = this.snapshot();
+    const { value, notes } = this.snapshot();
     const text = JSON.stringify(value ?? null);
     if (text === this.saved) return;
     this.saved = text;
+    // The bound's warnings, once per change of what is saved (review 1 of #361, n10).
+    for (const note of notes) this.options.log?.warn(note);
     const failed = (error: unknown) => {
+      // Tried again with the next save, also of the same records (n11).
+      if (this.saved === text) this.saved = '';
       this.options.log?.warn(`The task records to retry could not be saved: ${errorText(error)}`);
     };
     try {
@@ -2145,33 +2402,40 @@ export class ReviewStates {
   /**
    * The joins not known to be written, by session and task, as the workspace state keeps them:
    * per session at most `MAX_REVIEW_TASKS` (the newest, as the record keeps), in all at most
-   * `MAX_PENDING_CHARS` (`boundJoins`). Undefined if none.
+   * `MAX_PENDING_CHARS` (`boundJoins`), with the parked ones. Undefined if none.
    */
-  private snapshot(): Json | undefined {
+  private snapshot(): { value: Json | undefined; notes: string[] } {
     const sessions = new Map<string, Map<string, TaskJoin>>();
     for (const [sessionID, journal] of this.journals) {
       const all = new Map<string, TaskJoin>();
-      for (const part of [journal.flushing, journal.owed, ...journal.batches.values()]) {
+      for (const part of [
+        journal.parked,
+        journal.flushing,
+        journal.owed,
+        ...journal.batches.values(),
+      ]) {
         if (part) addJoins(all, part);
       }
       if (all.size > 0) sessions.set(sessionID, all);
     }
-    return boundJoins(sessions, this.options.log);
+    return boundJoins(sessions);
   }
 }
 
 /**
  * The joins of every session as the workspace state keeps them (#352), within its bounds: per
  * session the newest `MAX_REVIEW_TASKS` (by `at`; the record keeps no more, the oldest go first
- * there too); then, past `MAX_PENDING_CHARS`, the largest sessions fold (`foldTasks`: over-mark,
- * nothing goes); only if that is not enough, the sessions whose newest record is oldest go whole
- * (a warning).
+ * there too); then, past `MAX_PENDING_CHARS`, the largest sessions fold (`foldTasks`; the counts
+ * of folded sources go to `TaskJoin.extra`, so they are added to the record's: review 1 of #361,
+ * M1); only if that is not enough, the sessions whose newest record is oldest go whole. `notes`:
+ * the warnings for those.
  */
-function boundJoins(
-  sessions: Map<string, Map<string, TaskJoin>>,
-  log: ReviewStatesOptions['log'],
-): Json | undefined {
-  if (sessions.size === 0) return undefined;
+function boundJoins(sessions: Map<string, Map<string, TaskJoin>>): {
+  value: Json | undefined;
+  notes: string[];
+} {
+  const notes: string[] = [];
+  if (sessions.size === 0) return { value: undefined, notes };
   const out: Json = {};
   const sizes = new Map<string, number>();
   const sessionJson = (joins: Map<string, TaskJoin>) =>
@@ -2183,9 +2447,6 @@ function boundJoins(
         .sort(([a, x], [b, y]) => y.record.at - x.record.at || (a < b ? 1 : -1))
         .slice(0, MAX_REVIEW_TASKS);
       kept = new Map(newest);
-      log?.debug(
-        `Session ${sessionID} has ${String(joins.size)} task records to retry: the newest ${String(MAX_REVIEW_TASKS)} are kept for a reload`,
-      );
     }
     sessions.set(sessionID, kept);
     out[sessionID] = sessionJson(kept);
@@ -2194,23 +2455,51 @@ function boundJoins(
   const totalOf = () =>
     2 + Math.max(0, sizes.size - 1) + [...sizes.values()].reduce((n, size) => n + size, 0);
   let total = totalOf();
-  if (total <= MAX_PENDING_CHARS) return out;
-  // Fold the largest sessions first, each by what is too much, as far as it goes.
-  for (const [sessionID] of [...sizes].sort(([, a], [, b]) => b - a)) {
-    if (total <= MAX_PENDING_CHARS) break;
-    const joins = sessions.get(sessionID);
-    const size = sizes.get(sessionID);
-    if (!joins || size === undefined) continue;
-    const copies = new Map<string, TaskJoin>(
-      [...joins].map(([from, join]) => [from, { ...join, record: { ...join.record } }]),
-    );
-    const records = new Map([...copies].map(([from, join]) => [from, join.record]));
-    foldTasks(records, undefined, Math.max(0, size - (total - MAX_PENDING_CHARS)));
-    out[sessionID] = sessionJson(copies);
-    sizes.set(sessionID, entryChars(sessionID, out[sessionID]));
-    total = totalOf();
+  if (total <= MAX_PENDING_CHARS) return { value: out, notes };
+  // Fold the largest sessions first, each by what is too much, as far as it goes; then all the way
+  // (the fold does not count the keys of a join, `extra` and `taskEnd`).
+  for (const whole of [false, true]) {
+    for (const [sessionID] of [...sizes].sort(([, a], [, b]) => b - a)) {
+      if (total <= MAX_PENDING_CHARS) break;
+      const joins = sessions.get(sessionID);
+      const size = sizes.get(sessionID);
+      if (!joins || size === undefined) continue;
+      // The fold counts each source it folds in `moreSubagents` and `moreFiles`: without the
+      // join's own counts there, what it adds is what goes to `extra`.
+      const records = new Map<string, StoredTask>();
+      for (const [from, join] of joins) {
+        const record = { ...join.record };
+        delete record.moreSubagents;
+        delete record.moreFiles;
+        records.set(from, record);
+      }
+      foldTasks(records, undefined, whole ? 0 : Math.max(0, size - (total - MAX_PENDING_CHARS)));
+      const folded = new Map<string, TaskJoin>();
+      for (const [from, join] of joins) {
+        const record = records.get(from) ?? { ...join.record };
+        const subagents = record.moreSubagents ?? 0;
+        const files = record.moreFiles ?? 0;
+        delete record.moreSubagents;
+        delete record.moreFiles;
+        if (join.record.moreSubagents !== undefined)
+          record.moreSubagents = join.record.moreSubagents;
+        if (join.record.moreFiles !== undefined) record.moreFiles = join.record.moreFiles;
+        const one: TaskJoin = { ...join, record };
+        if (subagents > 0 || files > 0) {
+          one.extra = {
+            subagents: plusCount(join.extra?.subagents, subagents),
+            files: plusCount(join.extra?.files, files),
+          };
+        }
+        folded.set(from, one);
+      }
+      sessions.set(sessionID, folded);
+      out[sessionID] = sessionJson(folded);
+      sizes.set(sessionID, entryChars(sessionID, out[sessionID]));
+      total = totalOf();
+    }
   }
-  if (total <= MAX_PENDING_CHARS) return out;
+  if (total <= MAX_PENDING_CHARS) return { value: out, notes };
   const newestAt = (sessionID: string) =>
     Math.max(...[...(sessions.get(sessionID)?.values() ?? [])].map((join) => join.record.at));
   for (const sessionID of [...sizes.keys()].sort((a, b) => newestAt(a) - newestAt(b))) {
@@ -2218,20 +2507,25 @@ function boundJoins(
     delete out[sessionID];
     sizes.delete(sessionID);
     total = totalOf();
-    log?.warn(
+    notes.push(
       `The task records to retry of session ${sessionID} are past the size kept for a reload; they are tried in this window only`,
     );
   }
-  return out;
+  return { value: out, notes };
 }
 
-/** An error for the log: its type and status of OpenCode, else its message. */
+/**
+ * An error for the log: OpenCode's type and status, else only the error's name (review 1 of #361,
+ * n13: a storage error's message can name a path).
+ */
 const errorText = (error: unknown): string =>
   error instanceof OpenCodeError
     ? `${error.type} (${String(error.status)})`
-    : error instanceof Error
+    : error instanceof NotConnectedError
       ? error.message
-      : String(error);
+      : error instanceof Error
+        ? error.name
+        : typeof error;
 
 /** Adds `later` to the patches `into`: two patches of one task join (#295, M1), as one after the other. */
 function joinTasks(into: Map<string, TaskPatch>, later: ReadonlyMap<string, TaskPatch>): void {

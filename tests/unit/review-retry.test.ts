@@ -10,11 +10,14 @@ import type { Json } from '../../src/api/json';
 import { MetadataWriter, NotConnectedError } from '../../src/permissions/modes';
 import {
   MAX_ODD_TRIES,
+  MAX_PENDING_AGE_MS,
   MAX_PENDING_CHARS,
   MAX_REVIEW_TASKS,
   MAX_TASK_SUBAGENTS,
   MAX_TASKS_CHARS,
   RETRY_DELAYS_MS,
+  SLOW_AFTER,
+  SLOW_RETRY_MS,
   REVIEW_KEY,
   ReviewStates,
   type StoredSource,
@@ -118,8 +121,18 @@ describe('#352: what a failed write still adds (taskJoin)', () => {
         base: [source(1)],
       }),
     ).toBeUndefined();
-    expect(join({ at: 1, to: 'u2', done: true, moreSubagents: 2, moreFiles: 3 })).toEqual({
-      record: { at: 1, to: 'u2', moreSubagents: 2, moreFiles: 3 },
+    // Review 1 of #361, m3 (c): a `done` this window judged adds nothing, also with `again` and
+    // counts (copies of an older record).
+    expect(
+      taskJoin({ at: 1, to: 'u2', done: true, again: ['x.ts'], moreSubagents: 2, moreFiles: 3 }),
+    ).toBeUndefined();
+    // A cut keeps its counts, without its `done`; a task end is marked as one.
+    expect(
+      join({ at: 1, to: 'u2', baseTo: 'u3', done: true, moreSubagents: 2, moreFiles: 3 }),
+    ).toEqual({ record: { at: 1, to: 'u2', moreSubagents: 2, moreFiles: 3 }, cutFrom: 'u3' });
+    expect(join(end('u3', [], 2))).toEqual({
+      record: { at: 10, to: 'u3', moreSubagents: 2, moreFiles: 2 },
+      taskEnd: true,
     });
   });
 
@@ -142,7 +155,7 @@ describe('#352: what a failed write still adds (taskJoin)', () => {
     });
   });
 
-  it('the lists of a burst (`priors`) and the list that replaces the record’s join; past the cap they count, as a lower bound', () => {
+  it('the lists of a burst (`priors`) and the list that replaces the record’s join, with no cap (review 1 of #361, M1); the write caps them and adds those past the cap to the counts, as a lower bound', () => {
     const many = Array.from({ length: MAX_TASK_SUBAGENTS + 3 }, (_, i) => source(i));
     const out = join({
       at: 1,
@@ -150,8 +163,17 @@ describe('#352: what a failed write still adds (taskJoin)', () => {
       base: [],
       priors: [{ list: many.slice(0, 10) }],
     });
-    expect(out.record.subagents).toHaveLength(MAX_TASK_SUBAGENTS);
-    expect(out.record).toMatchObject({ moreSubagents: 3, moreFiles: 3, folded: true });
+    expect(out.record.subagents).toHaveLength(MAX_TASK_SUBAGENTS + 3);
+    expect(out.record.moreSubagents).toBeUndefined();
+    const written = reviewOf(joined({}, { u1: out })).tasks.u1;
+    expect(written?.subagents).toHaveLength(MAX_TASK_SUBAGENTS);
+    expect(written).toMatchObject({ moreSubagents: 3, moreFiles: 3, folded: true });
+    // Over a record that counts other descendants: added, not the larger of the two.
+    const theirs = recorded({ u1: { at: 1, moreSubagents: 40, moreFiles: 40 } });
+    expect(reviewOf(joined(theirs, { u1: out })).tasks.u1).toMatchObject({
+      moreSubagents: 43,
+      moreFiles: 43,
+    });
   });
 });
 
@@ -251,6 +273,99 @@ describe('#352: a join meets the record as it is now (withStates `joins`)', () =
     expect(out).toMatchObject({ moreSubagents: 2, moreFiles: 2 });
   });
 
+  it('review 1 of #361, m2: a retried task end that counts as much as a provisional record drops the mark, so the settle that found nothing cannot take the count away', () => {
+    const provisional = recorded({
+      u1: {
+        at: 10,
+        to: 'u3',
+        mergeAgain: true,
+        taskEnd: true,
+        moreSubagents: 1,
+        moreFiles: 1,
+        provisional: { subagents: 1, files: 1 },
+      },
+    });
+    expect(reviewOf(provisional).tasks.u1?.checking).toBe(10);
+    // Another window's task end counts one descendant D of its own: equal counts.
+    const retried = joined(provisional, { u1: join({ ...end('u3', [], 1), at: 20 }) }) ?? {};
+    expect(reviewOf(retried).tasks.u1?.checking).toBeUndefined();
+    const settled = withStates(
+      retried,
+      new Map(),
+      1,
+      new Map([
+        [
+          'u1',
+          {
+            at: 10,
+            to: 'u3',
+            mergeAgain: true as const,
+            taskEnd: true as const,
+            settles: 10,
+            moreSubagents: 0,
+            moreFiles: 0,
+          },
+        ],
+      ]),
+    );
+    expect(reviewOf(settled ?? retried).tasks.u1?.moreSubagents ?? 0).toBeGreaterThanOrEqual(1);
+    expect(reviewOf(settled ?? retried).tasks.u1?.done).toBeUndefined();
+  });
+
+  it('review 1 of #361, m2: a retried task end that counts anything ends a `done`, as the task end itself does (B1 of #342)', () => {
+    const done = recorded({ u1: { at: 10, to: 'u3', moreSubagents: 2, moreFiles: 2, done: true } });
+    const out = reviewOf(joined(done, { u1: join(end('u3', [], 1)) })).tasks.u1;
+    expect(out?.done).toBeUndefined();
+    expect(out).toMatchObject({ moreSubagents: 2, moreFiles: 2 });
+    // Not so a join that is no task end (a cut's counts): no change, `done` stays.
+    expect(
+      joined(done, { u1: join({ at: 10, to: 'u3', baseTo: 'u4', moreSubagents: 1 }) }),
+    ).toBeUndefined();
+  });
+
+  it('review 1 of #361, M1: the counts of sources the workspace state folded (`extra`) are added to the record’s counts, which stand for other descendants', async () => {
+    const opencode = fakeOpenCode(
+      recorded({
+        u1: { at: 10, to: 'u3', subagents: [source(1)], moreSubagents: 40, moreFiles: 40 },
+      }),
+    );
+    const { persist } = memory({
+      ses_a: {
+        u1: { at: 10, to: 'u3', taskEnd: true, extraSubagents: 50, extraFiles: 50, folded: true },
+      },
+    });
+    const states = new ReviewStates(new MetadataWriter(() => opencode.client), {
+      persist,
+      now: () => 0,
+    });
+    states.retryNow();
+    await new Promise((resolve) => setTimeout(resolve, 0));
+    expect(opencode.tasks().u1).toMatchObject({
+      subagents: [source(1)],
+      moreSubagents: 90,
+      moreFiles: 90,
+      folded: true,
+    });
+    states.dispose();
+  });
+
+  it('review 1 of #361, m4: a join of a task older than every record of a full session does not push out a newer record; a newer one does push out the oldest', () => {
+    const full: Record<string, Exclude<TaskPatch, null>> = {};
+    for (let t = 0; t < MAX_REVIEW_TASKS; t++) {
+      full[`r${String(t)}`] = { at: 100 + t, moreSubagents: 1, moreFiles: 1 };
+    }
+    const start = recorded(full);
+    const old = joined(start, { old: join({ at: 5, moreSubagents: 1 }) });
+    const kept = reviewOf(old ?? start).tasks;
+    expect(Object.keys(kept)).toHaveLength(MAX_REVIEW_TASKS);
+    expect(kept.old).toBeUndefined();
+    expect(kept.r0).toBeDefined();
+    const newer = reviewOf(joined(start, { newer: join({ at: 500, moreSubagents: 1 }) })).tasks;
+    expect(Object.keys(newer)).toHaveLength(MAX_REVIEW_TASKS);
+    expect(newer.newer).toBeDefined();
+    expect(newer.r0).toBeUndefined();
+  });
+
   it('100 records with 50 sources each, joined with records of 50 other sources: every record and every source is there, those past the cap counted; the cap of 100 records spares them', () => {
     const theirs: Record<string, Exclude<TaskPatch, null>> = {};
     const joins: Record<string, TaskJoin> = {};
@@ -301,7 +416,8 @@ describe('#352: a join meets the record as it is now (withStates `joins`)', () =
 
 describe('#352: ReviewStates tries failed task records again', () => {
   beforeEach(() => {
-    vi.useFakeTimers();
+    // Records kept across a reload are replayed only for MAX_PENDING_AGE_MS: the clock starts at 0.
+    vi.useFakeTimers({ now: 0 });
   });
   afterEach(() => {
     vi.useRealTimers();
@@ -316,10 +432,13 @@ describe('#352: ReviewStates tries failed task records again', () => {
       await expect(
         states.setTasks('ses_a', new Map([['u1', end('u3', [source(1)], 1)]])),
       ).rejects.toThrow('down');
-      // The waits: 1, 2, 5, 10, 30 s, then 60 s each.
+      // The waits: 1, 2, 5, 10, 30 s, then 60 s each, and SLOW_RETRY_MS from the SLOW_AFTER-th failure.
       let waited = 0;
       for (let i = 0; i < failures; i++) {
-        const wait = RETRY_DELAYS_MS[Math.min(i, RETRY_DELAYS_MS.length - 1)] ?? 0;
+        const wait =
+          i + 1 >= SLOW_AFTER
+            ? SLOW_RETRY_MS
+            : (RETRY_DELAYS_MS[Math.min(i, RETRY_DELAYS_MS.length - 1)] ?? 0);
         await vi.advanceTimersByTimeAsync(wait - 1);
         expect(opencode.calls()).toBe(i + 1);
         await vi.advanceTimersByTimeAsync(1);
@@ -445,7 +564,7 @@ describe('#352: ReviewStates tries failed task records again', () => {
     states.dispose();
   });
 
-  it('review 2 of #350, R2-M1 (a) while the retry also fails: the cut is written, the retry later joins S2 into it', async () => {
+  it('review 2 of #350, R2-M1 (a) while the retry also fails: the cut is written, and the retry (moved with the cut, review 1 of #361, m3) joins S2 into it without widening it back', async () => {
     const opencode = fakeOpenCode(recorded({ u1: { at: 10, to: 'u3', subagents: [source(1)] } }));
     // The task end and its first retry fail; the cut is written.
     opencode.failWith((call) => (call <= 1 ? down() : undefined));
@@ -462,8 +581,8 @@ describe('#352: ReviewStates tries failed task records again', () => {
     expect(opencode.tasks().u1?.to).toBe('u2');
     await vi.advanceTimersByTimeAsync(RETRY_DELAYS_MS[1] ?? 0);
     const task = opencode.tasks().u1;
-    // The record no longer has the `to` the task end saw: the wider one (over-mark), both lists.
-    expect(task?.to).toBe('u3');
+    // The owed task end follows the cut of this window (`retarget`): its `to` stays the cut's.
+    expect(task?.to).toBe('u2');
     expect(sessionsOf(task?.subagents)).toEqual(['ses_s1', 'ses_s2']);
     states.dispose();
   });
@@ -486,7 +605,7 @@ describe('#352: ReviewStates tries failed task records again', () => {
     states.dispose();
   });
 
-  it('review 2 of #350, R2-M2: a retried task end (`to` u3) after another window’s record of `to` u4, and a stripped `done` after another window’s cut: their records stay', async () => {
+  it('review 2 of #350, R2-M2: a retried task end (`to` u3) after another window’s record of `to` u4, and a judged `done` (with `again`, which adds nothing: review 1 of #361, m3) after another window’s cut: their records stay', async () => {
     const opencode = fakeOpenCode();
     opencode.failWith((call) => (call === 0 ? down() : undefined));
     const states = new ReviewStates(new MetadataWriter(() => opencode.client));
@@ -514,7 +633,12 @@ describe('#352: ReviewStates tries failed task records again', () => {
     await expect(
       states.setTasks(
         'ses_a',
-        new Map([['u7', { at: 70, to: 'u9', mergeAgain: true as const, done: true as const }]]),
+        new Map([
+          [
+            'u7',
+            { at: 70, to: 'u9', mergeAgain: true as const, again: ['x.ts'], done: true as const },
+          ],
+        ]),
       ),
     ).rejects.toThrow('down');
     const cut = recorded({
@@ -523,6 +647,296 @@ describe('#352: ReviewStates tries failed task records again', () => {
     opencode.set(cut);
     await vi.advanceTimersByTimeAsync(10 * 60_000);
     expect(opencode.tasks().u7).toEqual(reviewOf(cut).tasks.u7);
+    states.dispose();
+  });
+
+  /** A cut of task `u1` (`TaskResults.committed`): from `baseTo` to `to`. */
+  const cutOf = (
+    baseTo: string,
+    to: string | undefined,
+    sources: StoredSource[],
+  ): Exclude<TaskPatch, null> => ({
+    at: 10,
+    ...(to === undefined ? {} : { to }),
+    baseTo,
+    subagents: sources,
+    base: [],
+  });
+
+  it('review 1 of #361, m3 (a): a cut queued while the failing task end is on its way is written first; the retry follows the cut instead of widening it back', async () => {
+    const opencode = fakeOpenCode();
+    let release = () => undefined as void;
+    const gate = new Promise<void>((resolve) => {
+      release = resolve;
+    });
+    let calls = 0;
+    const client = {
+      session: opencode.client.session,
+      updateSession: (sessionID: string, body: UpdateSessionBody) =>
+        calls++ === 0
+          ? gate.then(() => Promise.reject(down()))
+          : opencode.client.updateSession(sessionID, body),
+    };
+    const states = new ReviewStates(new MetadataWriter(() => client));
+    const first = states
+      .setTasks('ses_a', new Map([['u1', end('u3', [source(1), source(2)])]]))
+      .catch((error: unknown) => error);
+    await vi.advanceTimersByTimeAsync(0);
+    const cut = states.setTasks('ses_a', new Map([['u1', cutOf('u3', 'u2', [source(1)])]]));
+    release();
+    expect(await first).toBeInstanceOf(OpenCodeError);
+    await cut;
+    expect(opencode.tasks().u1?.to).toBe('u2');
+    await vi.advanceTimersByTimeAsync(RETRY_DELAYS_MS[0] ?? 0);
+    expect(opencode.tasks().u1?.to).toBe('u2');
+    expect(sessionsOf(opencode.tasks().u1?.subagents)).toEqual(['ses_s1', 'ses_s2']);
+    states.dispose();
+  });
+
+  it('review 1 of #361, m3 (b): an owed task end, then this window’s commit takes the task back and its record goes: the retry brings it back only as `dropped`', async () => {
+    const opencode = fakeOpenCode(recorded({ u1: { at: 10, to: 'u3', subagents: [source(1)] } }));
+    opencode.failWith((call) => (call <= 1 ? down() : undefined));
+    const states = new ReviewStates(new MetadataWriter(() => opencode.client));
+    await expect(
+      states.setTasks('ses_a', new Map([['u1', end('u3', [source(1), source(2)])]])),
+    ).rejects.toThrow('down');
+    await states.setTasks(
+      'ses_a',
+      new Map([
+        [
+          'u1',
+          {
+            at: 10,
+            to: 'u3',
+            dropped: true,
+            again: [],
+            subagents: [],
+            base: [source(1)],
+            moreSubagents: 0,
+            moreFiles: 0,
+            orGone: true,
+          },
+        ],
+      ]),
+    );
+    expect(opencode.tasks().u1).toBeUndefined();
+    await vi.advanceTimersByTimeAsync(10 * 60_000);
+    expect(opencode.tasks().u1).toMatchObject({ dropped: true });
+    states.dispose();
+  });
+
+  it('review 1 of #361, m5: a task end and a cut of the same task in one burst (the burst merge keeps the cut): the task end’s source still reaches the record', async () => {
+    const opencode = fakeOpenCode(recorded({ u1: { at: 10, to: 'u3', subagents: [source(1)] } }));
+    const states = new ReviewStates(new MetadataWriter(() => opencode.client));
+    await Promise.all([
+      states.setTasks('ses_a', new Map([['u1', end('u3', [source(1), source(2)])]])),
+      states.setTasks('ses_a', new Map([['u1', cutOf('u3', 'u2', [source(1)])]])),
+    ]);
+    await vi.advanceTimersByTimeAsync(0);
+    const task = opencode.tasks().u1;
+    expect(task?.to).toBe('u2');
+    expect(sessionsOf(task?.subagents)).toEqual(['ses_s1', 'ses_s2']);
+    states.dispose();
+  });
+
+  it('review 1 of #361, m6: an error of this version with several tasks owed: they go one at a time, and only the one that fails alone is given up', async () => {
+    const opencode = fakeOpenCode();
+    const warn = vi.fn();
+    const states = new ReviewStates(new MetadataWriter(() => opencode.client), {
+      log: { debug: () => undefined, warn },
+    });
+    states.finish = (_sessionID, metadata) => {
+      if (reviewOf(metadata).tasks.bad) throw new TypeError('a bug');
+      return undefined;
+    };
+    await expect(
+      states.setTasks(
+        'ses_a',
+        new Map([
+          ['bad', end(undefined, [source(1)])],
+          ['good', end(undefined, [source(2)])],
+        ]),
+      ),
+    ).rejects.toThrow('a bug');
+    await vi.advanceTimersByTimeAsync(10 * 60_000);
+    expect(Object.keys(opencode.tasks())).toEqual(['good']);
+    expect(warn).toHaveBeenCalledWith(expect.stringContaining('A task record of session ses_a'));
+    states.dispose();
+  });
+
+  it('review 1 of #361, M1: two owed joins of one task with 30 and 30 other sources, replayed over a record that counts 20 of its own: 50 listed, 20 + 10 counted', async () => {
+    const opencode = fakeOpenCode(recorded({ u1: { at: 1, moreSubagents: 20, moreFiles: 20 } }));
+    let connected = false;
+    const states = new ReviewStates(
+      new MetadataWriter(() => (connected ? opencode.client : undefined)),
+    );
+    const of = (offset: number) => Array.from({ length: 30 }, (_, i) => source(offset + i));
+    await expect(
+      states.setTasks('ses_a', new Map([['u1', end(undefined, of(0))]])),
+    ).rejects.toBeInstanceOf(NotConnectedError);
+    await expect(
+      states.setTasks('ses_a', new Map([['u1', end(undefined, of(100))]])),
+    ).rejects.toBeInstanceOf(NotConnectedError);
+    connected = true;
+    states.retryNow();
+    await vi.advanceTimersByTimeAsync(0);
+    const task = opencode.tasks().u1;
+    expect(task?.subagents).toHaveLength(MAX_TASK_SUBAGENTS);
+    expect(task).toMatchObject({ moreSubagents: 30, moreFiles: 30, folded: true });
+    states.dispose();
+  });
+
+  it.each([
+    [
+      'a cut, then a task end of the cut',
+      [cutOf('m3', 'm2', [source(1)]), end('m2', [source(2)])],
+      { m3: 'm2', m4: 'm4', m2: 'm2' },
+    ],
+    [
+      'two cuts',
+      [cutOf('m3', 'm2', [source(1)]), cutOf('m2', undefined, [source(2)])],
+      { m3: undefined, m4: 'm4', m2: 'm2' },
+    ],
+    [
+      'a cut, then a task end that goes on',
+      [cutOf('m3', 'm2', [source(1)]), end('m5', [source(2)])],
+      { m3: 'm5', m4: 'm5', m2: 'm5' },
+    ],
+  ] as const)(
+    'review 1 of #361, m8: two owed joins of one task (%s), replayed over records of `to` m3, m4 and m2',
+    async (_name, patches, expected) => {
+      for (const [stored, to] of Object.entries(expected)) {
+        const opencode = fakeOpenCode(
+          recorded({ m0: { at: 1, to: stored, subagents: [source(9)] } }),
+        );
+        let connected = false;
+        const states = new ReviewStates(
+          new MetadataWriter(() => (connected ? opencode.client : undefined)),
+        );
+        for (const patch of patches) {
+          await expect(states.setTasks('ses_a', new Map([['m0', patch]]))).rejects.toBeInstanceOf(
+            NotConnectedError,
+          );
+        }
+        connected = true;
+        states.retryNow();
+        await vi.advanceTimersByTimeAsync(0);
+        const task = opencode.tasks().m0;
+        expect(task?.to).toBe(to);
+        expect(sessionsOf(task?.subagents)).toEqual(['ses_s1', 'ses_s2', 'ses_s9']);
+        states.dispose();
+      }
+    },
+  );
+
+  it.each([400, 404])(
+    'a %i on a retry with several tasks owed: all of them given up, not kept',
+    async (status) => {
+      const opencode = fakeOpenCode();
+      const { box, persist } = memory();
+      opencode.failWith((call) =>
+        call === 0 ? down() : new OpenCodeError(status, 'Refused', 'no', undefined),
+      );
+      const states = new ReviewStates(new MetadataWriter(() => opencode.client), { persist });
+      await expect(
+        states.setTasks(
+          'ses_a',
+          new Map([
+            ['u1', end(undefined, [source(1)])],
+            ['u2', end(undefined, [source(2)])],
+          ]),
+        ),
+      ).rejects.toThrow('down');
+      await vi.advanceTimersByTimeAsync(10 * 60_000);
+      expect(opencode.calls()).toBe(2);
+      expect(box.value).toBeUndefined();
+      states.dispose();
+    },
+  );
+
+  it('retryNow while a retry is on its way, and a timer meanwhile: one retry, written once', async () => {
+    const opencode = fakeOpenCode();
+    let release = () => undefined as void;
+    const gate = new Promise<void>((resolve) => {
+      release = resolve;
+    });
+    let calls = 0;
+    const client = {
+      session: opencode.client.session,
+      updateSession: (sessionID: string, body: UpdateSessionBody) => {
+        const call = calls++;
+        if (call === 0) return Promise.reject(down());
+        return (call === 1 ? gate : Promise.resolve()).then(() =>
+          opencode.client.updateSession(sessionID, body),
+        );
+      },
+    };
+    const states = new ReviewStates(new MetadataWriter(() => client));
+    await expect(
+      states.setTasks('ses_a', new Map([['u1', end('u3', [source(1)])]])),
+    ).rejects.toThrow('down');
+    await vi.advanceTimersByTimeAsync(RETRY_DELAYS_MS[0] ?? 0);
+    expect(calls).toBe(2);
+    states.retryNow();
+    states.retryNow();
+    await vi.advanceTimersByTimeAsync(5 * 60_000);
+    expect(calls).toBe(2);
+    release();
+    await vi.advanceTimersByTimeAsync(10 * 60_000);
+    expect(calls).toBe(2);
+    expect(opencode.writes).toHaveLength(1);
+    states.dispose();
+  });
+
+  it('more than MAX_REVIEW_TASKS owed records of one session in one retry: the record keeps the newest 100, as for any write', async () => {
+    const opencode = fakeOpenCode();
+    let connected = false;
+    const states = new ReviewStates(
+      new MetadataWriter(() => (connected ? opencode.client : undefined)),
+    );
+    const patches = new Map(
+      Array.from(
+        { length: MAX_REVIEW_TASKS + 20 },
+        (_, i) => [`u${String(i)}`, { ...end(undefined, [source(i)]), at: i }] as const,
+      ),
+    );
+    await expect(states.setTasks('ses_a', patches)).rejects.toBeInstanceOf(NotConnectedError);
+    connected = true;
+    states.retryNow();
+    await vi.advanceTimersByTimeAsync(0);
+    const tasks = opencode.tasks();
+    expect(Object.keys(tasks)).toHaveLength(MAX_REVIEW_TASKS);
+    expect(tasks.u0).toBeUndefined();
+    expect(tasks[`u${String(MAX_REVIEW_TASKS + 19)}`]).toBeDefined();
+    states.dispose();
+  });
+
+  it('review 1 of #361, m7: after SLOW_AFTER failures in a row, every SLOW_RETRY_MS, told once', async () => {
+    const opencode = fakeOpenCode();
+    opencode.failWith(() => down());
+    const warn = vi.fn();
+    const states = new ReviewStates(new MetadataWriter(() => opencode.client), {
+      log: { debug: () => undefined, warn },
+    });
+    await expect(
+      states.setTasks('ses_a', new Map([['u1', end('u3', [source(1)])]])),
+    ).rejects.toThrow('down');
+    // The waits after failures 1 to 9: 1, 2, 5, 10, 30, then 60 s each.
+    const waits = Array.from(
+      { length: SLOW_AFTER - 1 },
+      (_, i) => RETRY_DELAYS_MS[Math.min(i, RETRY_DELAYS_MS.length - 1)] ?? 0,
+    );
+    await vi.advanceTimersByTimeAsync(waits.reduce((n, wait) => n + wait, 0));
+    expect(opencode.calls()).toBe(SLOW_AFTER);
+    await vi.advanceTimersByTimeAsync(SLOW_RETRY_MS - 1);
+    expect(opencode.calls()).toBe(SLOW_AFTER);
+    await vi.advanceTimersByTimeAsync(1);
+    expect(opencode.calls()).toBe(SLOW_AFTER + 1);
+    await vi.advanceTimersByTimeAsync(SLOW_RETRY_MS);
+    expect(opencode.calls()).toBe(SLOW_AFTER + 2);
+    expect(warn.mock.calls.filter(([message]) => String(message).includes('minutes'))).toHaveLength(
+      1,
+    );
     states.dispose();
   });
 
@@ -558,7 +972,8 @@ describe('#352: ReviewStates tries failed task records again', () => {
 
 describe('#352: kept across a reload (the workspace state)', () => {
   beforeEach(() => {
-    vi.useFakeTimers();
+    // Records kept across a reload are replayed only for MAX_PENDING_AGE_MS: the clock starts at 0.
+    vi.useFakeTimers({ now: 0 });
   });
   afterEach(() => {
     vi.useRealTimers();
@@ -686,9 +1101,106 @@ describe('#352: kept across a reload (the workspace state)', () => {
       const tasks = reviewOf({ [REVIEW_KEY]: { tasks: raw } }).tasks;
       expect(Object.keys(tasks)).toHaveLength(MAX_REVIEW_TASKS);
       for (const task of Object.values(tasks)) {
-        expect((task.subagents?.length ?? 0) + (task.moreSubagents ?? 0)).toBe(MAX_TASK_SUBAGENTS);
+        // Review 1 of #361, M1: folded sources are counted apart (`extraSubagents`), never in
+        // the counts that join with the record's by the larger value.
+        expect(task.moreSubagents).toBeUndefined();
+        const extra = task.rest?.extraSubagents;
+        expect((task.subagents?.length ?? 0) + (typeof extra === 'number' ? extra : 0)).toBe(
+          MAX_TASK_SUBAGENTS,
+        );
       }
     }
+    const folded = (saved.ses_0 as Record<string, Json>).u0;
+    expect(folded?.extraSubagents).toBe(MAX_TASK_SUBAGENTS);
+    states.dispose();
+    // The replay over a record that counts 40 descendants of another window's: the 50 are added.
+    const opencode = fakeOpenCode(
+      recorded({
+        u0: { at: 0, to: 'v0', subagents: [source(99_999)], moreSubagents: 40, moreFiles: 40 },
+      }),
+    );
+    const next = new ReviewStates(new MetadataWriter(() => opencode.client), {
+      persist: memory({ ses_0: saved.ses_0 }).persist,
+    });
+    next.retryNow();
+    await vi.advanceTimersByTimeAsync(0);
+    const u0 = opencode.tasks().u0;
+    expect((u0?.subagents?.length ?? 0) + (u0?.moreSubagents ?? 0)).toBeGreaterThanOrEqual(
+      1 + 40 + 50,
+    );
+    next.dispose();
+  });
+
+  it('review 1 of #361, m7: a record kept longer than MAX_PENDING_AGE_MS after its task end is not replayed', async () => {
+    const now = 1_000_000_000_000;
+    const opencode = fakeOpenCode();
+    const { persist } = memory({
+      ses_a: {
+        old: { at: now - MAX_PENDING_AGE_MS - 1, moreSubagents: 1, moreFiles: 1 },
+        young: { at: now - MAX_PENDING_AGE_MS + 1, moreSubagents: 1, moreFiles: 1 },
+      },
+    });
+    const states = new ReviewStates(new MetadataWriter(() => opencode.client), {
+      persist,
+      now: () => now,
+    });
+    states.retryNow();
+    await vi.advanceTimersByTimeAsync(0);
+    expect(Object.keys(opencode.tasks())).toEqual(['young']);
+    states.dispose();
+  });
+
+  it('review 1 of #361, m7: a 404 for records from before the reload parks them for the next start (another instance may answer so); a 404 of a session this window wrote drops them', async () => {
+    const opencode = fakeOpenCode();
+    const { box, persist } = memory({ ses_a: { u1: { at: 1, moreSubagents: 1, moreFiles: 1 } } });
+    opencode.failWith(() => new OpenCodeError(404, 'NotFound', 'no session', undefined));
+    const states = new ReviewStates(new MetadataWriter(() => opencode.client), { persist });
+    states.retryNow();
+    await vi.advanceTimersByTimeAsync(10 * 60_000);
+    expect(opencode.calls()).toBe(1);
+    expect(Object.keys((box.value as Record<string, Json>).ses_a ?? {})).toEqual(['u1']);
+    states.dispose();
+    // The next start, with the instance that has the session: written.
+    opencode.failWith(() => undefined);
+    const next = new ReviewStates(new MetadataWriter(() => opencode.client), { persist });
+    next.retryNow();
+    await vi.advanceTimersByTimeAsync(0);
+    expect(opencode.tasks().u1).toMatchObject({ moreSubagents: 1 });
+    expect(box.value).toBeUndefined();
+    // A session this window writes itself: a 404 drops what it owes.
+    opencode.failWith(() => new OpenCodeError(404, 'NotFound', 'no session', undefined));
+    await expect(
+      next.setTasks('ses_a', new Map([['u2', end(undefined, [source(2)])]])),
+    ).rejects.toThrow('no session');
+    expect(box.value).toBeUndefined();
+    next.dispose();
+  });
+
+  it('review 1 of #361, n11, n13: a save that fails is made again with the next save of the same records, and its log names no path', async () => {
+    const warn = vi.fn();
+    const box = { value: undefined as unknown, calls: 0 };
+    const states = new ReviewStates(new MetadataWriter(() => undefined), {
+      persist: {
+        load: () => undefined,
+        save: (value) => {
+          box.calls++;
+          if (box.calls === 1)
+            return Promise.reject(new Error('/home/someone/state.vscdb is locked'));
+          box.value = value;
+          return Promise.resolve();
+        },
+      },
+      log: { debug: () => undefined, warn },
+    });
+    await expect(
+      states.setTasks('ses_a', new Map([['u1', end('u3', [source(1)])]])),
+    ).rejects.toBeInstanceOf(NotConnectedError);
+    // Saved again at the latest when the first retry (no connection) ends.
+    await vi.advanceTimersByTimeAsync(RETRY_DELAYS_MS[0] ?? 0);
+    expect(box.calls).toBeGreaterThanOrEqual(2);
+    expect(Object.keys((box.value as Record<string, Json>).ses_a ?? {})).toEqual(['u1']);
+    expect(warn).toHaveBeenCalledWith(expect.stringContaining('could not be saved'));
+    expect(JSON.stringify(warn.mock.calls)).not.toContain('state.vscdb');
     states.dispose();
   });
 
