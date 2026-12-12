@@ -99,8 +99,22 @@ export function activate(context: vscode.ExtensionContext): void {
   const metadataWriter = new MetadataWriter(connectedClient);
   // What the agent changed per session and turn (SPEC-CHG-01, -02; F5), from OpenCode's turn
   // diffs, with the review states in each session's metadata (decision 5 of #16); logs name
-  // session IDs and counts, never a path or a patch.
-  const reviewStates = new ReviewStates(metadataWriter);
+  // session IDs and counts, never a path or a patch. #352: task records not known to be written
+  // are kept in the workspace state, tried again, and replayed after a reload.
+  const reviewStates = new ReviewStates(metadataWriter, {
+    persist: {
+      load: () => context.workspaceState.get(WORKSPACE_STATE.reviewRecords),
+      save: (value) => context.workspaceState.update(WORKSPACE_STATE.reviewRecords, value),
+    },
+    log: instance.logger,
+  });
+  // #352: once connected (again), the owed records go at once.
+  if (instance.connection.status.state === 'connected') reviewStates.retryNow();
+  context.subscriptions.push(
+    instance.connection.onDidChangeState((status) => {
+      if (status.state === 'connected') reviewStates.retryNow();
+    }),
+  );
   const review = new ReviewManager({
     store: instance.store,
     client: connectedClient,
