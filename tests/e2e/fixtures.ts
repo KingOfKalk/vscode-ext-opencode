@@ -1957,6 +1957,67 @@ const approval: Fixture = {
         messages: unattendedTurn,
       }),
     },
+    // "Per change" (#360): the strictest mode, first in the list, its open eye on the picker.
+    {
+      label: 'the review mode Per change, the list of review modes open',
+      message: patch({
+        session: session({ ...WORKING, approval: 'unattended', review: 'perChange' }),
+        messages: unattendedTurn,
+      }),
+    },
+  ],
+};
+
+const SAVED_EDITS_TITLE = 'A long session title that wraps in a narrow editor, '.repeat(5);
+const savedEditsSession = (extra: Partial<ViewSession>) =>
+  session({ approval: 'unattended', review: 'perChange', ...extra });
+const savedEditsShown = async (page: Page) => {
+  await expect(page.locator('[data-oc-id="chat.saved-edit-warning"]')).toBeVisible();
+};
+
+/**
+ * The warning of saved edit approvals in the header (SPEC-PERM-06, #360): 1, 30 and 10,000 "among
+ * the first", a failed read, beside the unattended badge and a long title.
+ */
+const savedEdits: Fixture = {
+  name: 'saved-edits',
+  steps: [
+    {
+      label: 'per change, one saved edit approval',
+      message: init({
+        session: savedEditsSession({
+          approval: 'asConfigured',
+          savedEdits: { state: 'found', count: 1 },
+        }),
+        messages: [user('msg_1', 'Refactor the parser')],
+      }),
+      act: savedEditsShown,
+    },
+    {
+      label: 'unattended, a long title, 30 saved edit approvals',
+      message: patch({
+        session: savedEditsSession({
+          title: SAVED_EDITS_TITLE,
+          savedEdits: { state: 'found', count: 30 },
+        }),
+      }),
+      act: savedEditsShown,
+    },
+    {
+      label: '10,000 among the first 10,000 saved approvals',
+      message: patch({
+        session: savedEditsSession({
+          title: SAVED_EDITS_TITLE,
+          savedEdits: { state: 'found', count: 10_000, first: 10_000 },
+        }),
+      }),
+      act: savedEditsShown,
+    },
+    {
+      label: 'the saved approvals could not be read',
+      message: patch({ session: savedEditsSession({ savedEdits: { state: 'failed' } }) }),
+      act: savedEditsShown,
+    },
   ],
 };
 
@@ -5361,6 +5422,7 @@ export const FIXTURES: Fixture[] = [
   colours,
   stepSpacing,
   approval,
+  savedEdits,
   completion,
   queue,
   pickers,

@@ -37,6 +37,11 @@ export interface SessionCommandDeps {
   openGuide(section: string): Promise<void>;
   /** The review mode a new session starts with (`opencode.reviewMode.default`, SPEC-CHG-11). */
   reviewDefault?(): ReviewMode;
+  /**
+   * Switches a new session to review mode "per change" (`ReviewModes.set`: its rules and the mode
+   * in one `PATCH`, #375), before its chat editor opens; tells the user if that failed (#360).
+   */
+  enterPerChange?(sessionID: string): Promise<void>;
 }
 
 /** Two clicks on one row within this time are a double click (the usual double-click time). */
@@ -86,16 +91,19 @@ export function registerSessionCommands(
  * SPEC-SES-02 "New session": `POST /api/session` in the session root folder, then the chat editor
  * opens (through the `SessionOpeners` seam). An error from OpenCode is shown as a Notification
  * with its type and message (overview §6), never only logged. `sessionCreator` joins a second
- * call to the first.
+ * call to the first. A default of "per change" is not written at creation: the mode holds edits
+ * only with its session rules, so the session is created without a mode and then switched (the
+ * rules with the mode), before its chat editor opens (#360).
  */
 async function newSession(deps: SessionCommandDeps): Promise<string | undefined> {
   const instance = await deps.ensureInstance();
   const client = deps.connection.client;
   if (!instance || !client) return undefined;
+  const review = deps.reviewDefault?.();
   const created: CreateOutcome = await createSession(
     client,
     deps.rootFolder(),
-    deps.reviewDefault?.(),
+    review === 'perChange' ? undefined : review,
   );
   if (!created.ok) {
     const type = safeType(created.type);
@@ -107,6 +115,7 @@ async function newSession(deps: SessionCommandDeps): Promise<string | undefined>
     return undefined;
   }
   deps.logger.info('Created a session');
+  if (review === 'perChange') await deps.enterPerChange?.(created.id);
   return (await deps.openers.open(created.id)) ? created.id : undefined;
 }
 

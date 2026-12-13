@@ -41,6 +41,8 @@ afterEach(async () => {
   await cleanUp();
 });
 
+/** The rules of "per change": not used here, no session goes to it. */
+const NO_RULES = { enter: () => Promise.resolve(false), leave: () => Promise.resolve() };
 const shell = (command: string): ToolCall => ({ name: 'shell', args: { command } });
 const rule = (action: string, effect: 'allow' | 'ask' | 'deny') => ({
   action,
@@ -401,6 +403,7 @@ describe.each(TARGETS)('OpenCode $version: unattended mode', ({ binary, version 
         writer: window.writer,
         log: window.log,
         defaultMode: () => 'perTask',
+        rules: NO_RULES,
       });
       expect(await window.modes.set(root, 'unattended')).toEqual({ ok: true });
       expect(await review.set(root, 'none')).toEqual({ ok: true });
@@ -443,6 +446,7 @@ describe.each(TARGETS)('OpenCode $version: unattended mode', ({ binary, version 
         writer: window.writer,
         log: window.log,
         defaultMode: () => 'perTask',
+        rules: NO_RULES,
       });
       const release = gate();
       script(mock, release.promise);

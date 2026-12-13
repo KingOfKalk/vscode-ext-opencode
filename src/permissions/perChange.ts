@@ -1,10 +1,8 @@
 // Review mode "per change", the broker side (SPEC-PERM-06, SPEC-CHG-11; FR-CHG-21, FR-PERM-09,
 // FR-CHG-17.2; #357): the session rules that make OpenCode ask for every edit, and the edit requests
-// held for review. Behind the gate `PER_CHANGE` (modes.ts): with it off nothing counts as "per
-// change" here, so nothing is written or rejected; a switch away still removes rules a window with
-// the gate on wrote (the mode is leaving too), and requests of a session whose metadata names "per
-// change" or carries the marker are still held (never answered by themselves: over-hold). The
-// review cards that answer held requests are #358's; until then a held request stays pending.
+// held for review. The review cards (#358) answer held requests; until the user does, a held
+// request stays pending (never answered by itself: over-hold). The mode is offered in the picker
+// since #360, which removed the gate `PER_CHANGE` of #357.
 //
 // The rules (editRules.ts): a session in "per change" gets, after its own rules, `edit * ask` and a
 // copy of every edit rule of its agent and of every deny of its own rules (N1: its list may hold an
@@ -29,7 +27,7 @@
 //   moves: on first sight it may be the switch of a writer that puts the rules before the mode (R2);
 // - our rules left without the marker and without the mode (another client, a lost update: R8):
 //   a window that wrote them cuts them out (a later pass after a change of the session or a
-//   resync); a window that did not (gate on) holds the session while its list holds `edit … ask`
+//   resync); a window that did not holds the session while its list holds `edit … ask`
 //   and leaves a marker without rules there, so every window holds it;
 // - a session that has the mode (set by another window or client, a child OpenCode copied it into,
 //   a resync) gets its rules written here: on `session.created` (a child's own agent),
@@ -48,8 +46,8 @@
 // over-restricts, never under), until `agent.updated` makes it read again.
 //
 // Held requests (F16, SPEC-CHG-11): an `edit` request of a session whose edits are held (it has
-// the mode, a switch of this window to it is on its way, it still carries our marker: B2, or with
-// the gate on its list holds `edit … ask` without the marker: R8) is
+// the mode, a switch of this window to it is on its way, it still carries our marker: B2, or
+// its list holds `edit … ask` without the marker: R8) is
 // held from the moment it is seen, and stays held until it is no longer pending. Grants, unattended
 // mode and the broker's automatic replies never answer a held request (grants.ts, unattended.ts,
 // broker.ts).
@@ -100,14 +98,7 @@ import {
   withMarker,
   withoutLastBlock,
 } from './editRules';
-import {
-  isPerChange,
-  type MetadataWriter,
-  namesPerChange,
-  PER_CHANGE,
-  type StoredReviewMode,
-  withReview,
-} from './modes';
+import { isPerChange, type MetadataWriter, type ReviewMode, withReview } from './modes';
 
 /** The reject message of a held edit its agent's rules deny (the race, F5); the agent reads it. */
 export const AGENT_DENIED = 'Edits are not allowed for this agent.';
@@ -234,7 +225,7 @@ export interface PerChangeDeps {
    * if one does: the rules are written only while "per change" is wanted, else only while the
    * record names it (M2).
    */
-  wanted?(sessionID: string): StoredReviewMode | undefined;
+  wanted?(sessionID: string): ReviewMode | undefined;
   /** The workspace folder: the location of a session that names none. */
   rootFolder(): string;
   log: { debug(message: string): void; info(message: string): void; warn(message: string): void };
@@ -492,7 +483,7 @@ export class PerChangeRules {
     // The sessions the store has already (one filled before this was made), once the modes that
     // `holds` asks are made too.
     queueMicrotask(() => {
-      if (this.disposed || !PER_CHANGE.enabled) return;
+      if (this.disposed) return;
       for (const session of deps.store.sessions()) this.sync(session.id);
       this.leaveLeftovers();
       this.scanRequests();
@@ -518,11 +509,11 @@ export class PerChangeRules {
 
   /**
    * Whether a session may hold rules of ours it does not want: it does not want them, and it
-   * carries our marker, or this window wrote rules for it (or is writing them), or (R8, gate on)
+   * carries our marker, or this window wrote rules for it (or is writing them), or (R8)
    * its list holds a rule that may be a copy of ours that asks.
    */
   private leftover(session: SessionRecord): boolean {
-    if (!PER_CHANGE.enabled || this.wantsRules(session.id, session.metadata)) return false;
+    if (this.wantsRules(session.id, session.metadata)) return false;
     if (markerOf(session.metadata) !== undefined) return true;
     return this.wrote.has(session.id) || this.chains.has(session.id) || this.mayHoldOurs(session);
   }
@@ -590,15 +581,13 @@ export class PerChangeRules {
 
   /**
    * Whether a request is held for review (F16, SPEC-CHG-11): an `edit` request of a session whose
-   * edits are held when it is first seen, and from then on until it is no longer pending. Also with
-   * the gate off for a session whose metadata names "per change" or carries the marker (m6).
+   * edits are held when it is first seen, and from then on until it is no longer pending.
    */
   held(request: PermissionRequest): boolean {
     if (request.action !== EDIT_ACTION) return false;
     if (this.heldIDs.has(request.id)) return true;
     if (!this.holdsSession(request.sessionID)) return false;
-    // With the gate off nothing prunes the set: the answer is worked out each time.
-    if (PER_CHANGE.enabled) this.heldIDs.add(request.id);
+    this.heldIDs.add(request.id);
     return true;
   }
 
@@ -607,7 +596,7 @@ export class PerChangeRules {
    * agent's rules has passed (M3). Until then only a reject answers a held request.
    */
   allowable(request: PermissionRequest): boolean {
-    if (!PER_CHANGE.enabled || !this.held(request)) return true;
+    if (!this.held(request)) return true;
     return this.checks.get(request.id)?.state === 'passed';
   }
 
@@ -616,7 +605,7 @@ export class PerChangeRules {
    * things are (its agent is not listed, the rules cannot be read): only Reject goes (N8).
    */
   checkFailing(request: PermissionRequest): boolean {
-    if (!PER_CHANGE.enabled || !this.held(request)) return false;
+    if (!this.held(request)) return false;
     const check = this.checks.get(request.id);
     return check?.state === 'failed' && (check.stuck === true || check.attempts >= MAX_CHECK_TRIES);
   }
@@ -658,7 +647,6 @@ export class PerChangeRules {
    * M6, and so it does when such a write fails, #382). Resolves whether a `PATCH` went.
    */
   async enter(sessionID: string, only?: (metadata: unknown) => boolean): Promise<boolean> {
-    if (!PER_CHANGE.enabled) throw new RulesError('unset', 'Review mode "per change" is off');
     const reset = () => {
       this.contested.delete(sessionID);
       this.attempts.delete(sessionID);
@@ -691,12 +679,12 @@ export class PerChangeRules {
   private async remove(sessionID: string, expected?: string): Promise<void> {
     const session = this.deps.store.session(sessionID);
     // Nothing of ours can be there (N3): no write on its way, none of this window, no marker, and
-    // (gate on) no rule that may be a copy of ours that asks (R8).
+    // no rule that may be a copy of ours that asks (R8).
     if (
       !this.chains.has(sessionID) &&
       !this.wrote.has(sessionID) &&
       markerOf(session?.metadata) === undefined &&
-      !(PER_CHANGE.enabled && this.mayHoldOurs(session))
+      !this.mayHoldOurs(session)
     ) {
       return;
     }
@@ -731,10 +719,10 @@ export class PerChangeRules {
               removed = true;
               // A second copy of ours may stay (R1), or ours were changed once (R9): then a marker
               // without rules stays behind. Without the marker, any ask that matches `edit` in
-              // either case may be a copy of ours that another client changed (R8; gate on).
+              // either case may be a copy of ours that another client changed (R8).
               // The metadata as read goes with the cut (#375): a switch to "per change" that lands
               // between this read and this write loses its mode and marker with its rules.
-              if (!keepsResidue(cut, mine.changed || PER_CHANGE.enabled)) {
+              if (!keepsResidue(cut, true)) {
                 return {
                   permissions: cut,
                   // `{}` for none: a body without the key would keep a crossing switch's metadata.
@@ -759,8 +747,8 @@ export class PerChangeRules {
             // since). A marker without rules makes every window hold the session; it follows the
             // release rule of any residue. Any ask that matches `edit` in either case counts: ours
             // may have been changed by another client before the marker was lost. Over-holds a
-            // session's own such asks. Gate on only.
-            if (!PER_CHANGE.enabled || !keepsResidue(current, true)) return undefined;
+            // session's own such asks.
+            if (!keepsResidue(current, true)) return undefined;
             kept = true;
             return {
               metadata: withMarker(record.metadata, {
@@ -875,23 +863,21 @@ export class PerChangeRules {
 
   /**
    * Whether the rules of a session should be there: a switch of this window wants "per change", or
-   * none is on its way and the record names it (with the gate on).
+   * none is on its way and the record names it.
    */
   private wantsRules(sessionID: string, metadata: unknown): boolean {
-    if (!PER_CHANGE.enabled) return false;
     const wanted = this.deps.wanted?.(sessionID);
     return wanted === undefined ? isPerChange(metadata) : wanted === 'perChange';
   }
 
   /**
    * Whether the session's edits are held: its mode or a switch (`holds`), our marker (B2, m6), or
-   * with the gate on a rule in its list that may be a copy of ours that asks (R8).
+   * a rule in its list that may be a copy of ours that asks (R8).
    */
   private holdsSession(sessionID: string): boolean {
     const session = this.deps.store.session(sessionID);
     const metadata = session?.metadata;
-    if (namesPerChange(metadata) || markerOf(metadata) !== undefined) return true;
-    if (!PER_CHANGE.enabled) return false;
+    if (isPerChange(metadata) || markerOf(metadata) !== undefined) return true;
     return this.deps.holds(sessionID) || this.mayHoldOurs(session);
   }
 
@@ -1114,7 +1100,7 @@ export class PerChangeRules {
    * one sync per session at a time, and one more after it if asked for meanwhile.
    */
   private sync(sessionID: string, force = false): void {
-    if (this.disposed || !PER_CHANGE.enabled) return;
+    if (this.disposed) return;
     const session = this.deps.store.session(sessionID);
     if (!session || !this.wantsRules(sessionID, session.metadata)) return;
     // Not in the record yet: a switch of this window writes the rules with the mode (#375); its
@@ -1216,7 +1202,7 @@ export class PerChangeRules {
   }
 
   private storeChanged(change: StoreChange): void {
-    if (this.disposed || !PER_CHANGE.enabled) return;
+    if (this.disposed) return;
     const { store } = this.deps;
     // `once` answers first: a call's success comes after its request's reply (P2).
     for (const settled of change.settled) {

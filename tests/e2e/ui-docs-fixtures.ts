@@ -1568,6 +1568,25 @@ export const REVIEW: Step[] = [
 ];
 
 /**
+ * The warning of saved edit approvals (SPEC-PERM-06, #360): a session in the review mode "Per
+ * change", run unattended, whose project has 30 saved approvals that allow edits.
+ */
+export const SAVED_EDITS: Step[] = [
+  send(
+    'a session in the review mode Per change, run unattended, with 30 saved edit approvals',
+    init({
+      session: session({
+        approval: 'unattended',
+        review: 'perChange',
+        folder: 'api-server',
+        savedEdits: { state: 'found', count: 30 },
+      }),
+      messages: [user('msg_1', 'Refactor the parser'), assistant('msg_2', [text('On it.')])],
+    }),
+  ),
+];
+
+/**
  * The model and agent pickers (SPEC-CFG-07, #165): the header's two buttons, the toolbar's agent and
  * model pickers, and the agent list open on the other agent, with a description each and the note
  * that more agents are not listed.

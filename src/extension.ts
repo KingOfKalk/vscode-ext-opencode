@@ -26,6 +26,7 @@ import { ApprovalModes, MetadataWriter, reviewDefault } from './permissions/mode
 import { PerChangeRules, type RulesFailure } from './permissions/perChange';
 import { PerChangeReview } from './review/perChangeReview';
 import { ReviewModes } from './permissions/reviewModes';
+import { SavedEdits } from './permissions/savedEdits';
 import { UnattendedResponder } from './permissions/unattended';
 import { Notifier } from './notify/notifier';
 import { signalLabel } from './notify/signals';
@@ -53,6 +54,7 @@ import {
 } from './sessions/commands';
 import { SessionManager } from './sessions/manage';
 import { registerManageCommands } from './sessions/manageCommands';
+import { perChangeDefault } from './sessions/perChangeDefault';
 import { pickEntries, WaitClock } from './ui/sessionOverview';
 import { SessionsView } from './ui/sessionsView';
 import { Throttle } from './ui/throttle';
@@ -218,8 +220,8 @@ export function activate(context: vscode.ExtensionContext): void {
     t,
   });
   const { workspaceState } = context;
-  // The edit requests held for review in "per change" (SPEC-PERM-06, #357; gate `PER_CHANGE`, off
-  // until #360): grants, unattended mode and the broker's automatic replies never answer them.
+  // The edit requests held for review in "per change" (SPEC-PERM-06, #357): grants, unattended mode
+  // and the broker's automatic replies never answer them.
   const perChange: { rules?: PerChangeRules; modes?: ReviewModes; review?: PerChangeReview } = {};
   const held = (request: PermissionRequest) => perChange.rules?.held(request) === true;
   // #359: a held edit makes its session wait for review, not for permission (SPEC-CHG-06, F10).
@@ -267,7 +269,7 @@ export function activate(context: vscode.ExtensionContext): void {
   // Read again on a save, an unsaved state that changes, or a file that changes on disk: only the
   // tracked files an event names, gathered for `HELD_REFRESH_MS` after the first, one refresh at a
   // time (`HeldFiles.refresh`). The file watcher and the rule-check poll run only while a held
-  // edit is pending (never with the gate `PER_CHANGE` off).
+  // edit is pending.
   let heldTimer: ReturnType<typeof setTimeout> | undefined;
   const heldTouched = new Set<string>();
   const heldChanged = (uri: vscode.Uri) => {
@@ -490,6 +492,15 @@ export function activate(context: vscode.ExtensionContext): void {
     rules,
   });
   perChange.modes = reviewModes;
+  // The saved approvals that let edits past "per change" (SPEC-PERM-06, #360): read per project of
+  // the sessions in the mode, for the warning of their chat editors; logs name IDs and counts.
+  const savedEdits = new SavedEdits({
+    store: instance.store,
+    client: connectedClient,
+    rootFolder: () => instance.rootFolder(),
+    perChange: (sessionID) => reviewModes.mode(sessionID) === 'perChange',
+    log: instance.logger,
+  });
   // Sessions in "per change" whose rules this window could not write, and rules left after a
   // switch away (F6): one warning per session tree, Retry for the first; more trees, one warning.
   const tellRules = (sessionIDs: readonly string[], reason: RulesFailure) => {
@@ -662,6 +673,7 @@ export function activate(context: vscode.ExtensionContext): void {
     },
     approval,
     reviewMode: reviewModes,
+    savedEdits,
     pickers: instance.pickers,
     grants,
     tap: protocolLog,
@@ -752,6 +764,15 @@ export function activate(context: vscode.ExtensionContext): void {
     },
     openGuide: (section) => host?.openGuide(section) ?? Promise.resolve(),
     reviewDefault: readReviewDefault,
+    // #360: a new session of a default "per change" gets the mode with its rules once the store
+    // knows it (the switch needs its record); it is told if that failed (then "Per task" shows).
+    enterPerChange: perChangeDefault({
+      store: instance.store,
+      set: (sessionID) => reviewModes.set(sessionID, 'perChange'),
+      warn: (message) => void vscode.window.showWarningMessage(message),
+      log: instance.logger,
+      t,
+    }),
   };
   // One session at a time: a second New Session or Send to OpenCode joins the first (SPEC-SES-02).
   const newSession = sessionCreator(sessionDeps);
@@ -786,6 +807,7 @@ export function activate(context: vscode.ExtensionContext): void {
     { dispose: () => unattended.dispose() },
     { dispose: () => approval.dispose() },
     { dispose: () => reviewModes.dispose() },
+    { dispose: () => savedEdits.dispose() },
     { dispose: () => rules.dispose() },
     rules.onDidFail(tellRules),
     { dispose: () => taskResults.dispose() },
@@ -822,6 +844,8 @@ export function activate(context: vscode.ExtensionContext): void {
       rootFolder: () => instance.rootFolder(),
       log: instance.logger,
       language: () => vscode.env.language,
+      // #360: a removal of saved approvals reads the project's saved edit approvals again.
+      savedChanged: (projectID) => savedEdits.reload(projectID),
     }),
     vscode.commands.registerCommand(COMMANDS.showVersion, () => {
       const message = versionMessage(

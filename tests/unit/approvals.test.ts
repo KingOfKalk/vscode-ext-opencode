@@ -4,6 +4,7 @@
 import { describe, expect, it } from 'vitest';
 import { OpenCodeError } from '../../src/api/errors';
 import {
+  allowsEdits,
   DISPLAY_LENGTH,
   entryText,
   grantEntries,
@@ -91,6 +92,113 @@ describe('parseSaved', () => {
     expect(approvals.map((approval) => approval.created)).toEqual([undefined, undefined]);
     const [entry] = savedEntries(approvals);
     expect(entryText(entry as Listed, format, () => 'T').detail).toBeUndefined();
+  });
+});
+
+describe('allowsEdits and parseSaved with `edits` (SPEC-PERM-06, #360)', () => {
+  it('counts an action that matches `edit` as a wildcard, under either case reading (over-mark)', () => {
+    for (const action of [
+      'edit',
+      '*',
+      'e*',
+      'ed?t',
+      '*t',
+      'Edit',
+      'EDIT',
+      'E*',
+      '**',
+      // A trailing ` *` is optional (`ruleMatches`), and an action of any length counts: review 1.
+      'edit *',
+      '* *',
+      'e* *',
+      'E* *',
+      '*'.repeat(65),
+      `e${'*'.repeat(64)}`,
+      `${'*'.repeat(10_000)}edit`,
+    ]) {
+      expect(allowsEdits(action), JSON.stringify(action.slice(0, 20))).toBe(true);
+    }
+    // `ed it` does not match `edit` (no wildcard, no trailing ` *`), so it allows no edit call.
+    for (const action of [
+      'write',
+      'patch',
+      'shell',
+      'read',
+      'edits',
+      'x*',
+      '',
+      'ed it',
+      'edit\n',
+      'edit x',
+      `${'x'.repeat(64)}*`,
+      'e'.repeat(10_000),
+    ]) {
+      expect(allowsEdits(action), JSON.stringify(action.slice(0, 20))).toBe(false);
+    }
+  });
+
+  it('lists every saved approval that allows edits, whatever its action looks like (review 1)', () => {
+    const long = `e${'*'.repeat(64)}`;
+    const { approvals, ignored } = parseSaved(
+      [
+        raw(1, { action: 'edit *' }),
+        raw(2, { action: '* *' }),
+        raw(3, { action: 'e* *' }),
+        raw(4, { action: long }),
+        raw(5, { action: 'ed it' }),
+      ],
+      PROJECT,
+      { edits: true },
+    );
+    expect(approvals.map((approval) => approval.action).sort()).toEqual(
+      ['* *', 'e* *', 'edit *', long].sort(),
+    );
+    expect(ignored).toBe(1);
+  });
+
+  it.each([0, 1, 30, 2000])(
+    'among 2,000 saved approvals of other tools, lists %i that allow edits, the others ignored',
+    (n) => {
+      const list = [
+        ...many(2000),
+        ...Array.from({ length: n }, (_, i) =>
+          raw(10_000 + i, { action: i % 3 === 0 ? 'edit' : i % 3 === 1 ? '*' : 'E*' }),
+        ),
+      ];
+      const { approvals, ignored, unread } = parseSaved(list, PROJECT, { edits: true });
+      expect({ count: approvals.length, ignored, unread }).toEqual({
+        count: n,
+        ignored: 2000,
+        unread: 0,
+      });
+    },
+  );
+
+  it('reads only the first 10,000 (MAX_SAVED): edit approvals after them are counted as not read', () => {
+    const list = [
+      ...Array.from({ length: MAX_SAVED }, (_, i) => raw(i, { action: 'edit' })),
+      ...Array.from({ length: 7 }, (_, i) => raw(MAX_SAVED + i, { action: 'edit' })),
+    ];
+    const { approvals, unread } = parseSaved(list, PROJECT, { edits: true });
+    expect(approvals).toHaveLength(MAX_SAVED);
+    expect(unread).toBe(7);
+  });
+
+  it('ignores an edit approval of another project, without a plain ID, a string action or a resource', () => {
+    const { approvals, ignored } = parseSaved(
+      [
+        raw(1, { action: 'edit' }),
+        raw(2, { action: 'edit', projectID: 'prj_b' }),
+        raw(3, { action: 'edit', id: 'psv/../x' }),
+        raw(4, { action: ['edit'] }),
+        raw(5, { action: 'edit', resource: '' }),
+        raw(1, { action: 'edit', resource: 'duplicate' }),
+      ],
+      PROJECT,
+      { edits: true },
+    );
+    expect(approvals.map((approval) => approval.id)).toEqual([raw(1).id]);
+    expect(ignored).toBe(5);
   });
 });
 
@@ -184,6 +292,15 @@ describe('entryText', () => {
   it('never draws an icon or a hidden character of a pattern', () => {
     const { label } = entryText(saved('$(check) ‮txt.exe'), format, time);
     expect(label).toBe('\\$(check) \\u{202E}txt.exe');
+  });
+
+  it('shows at most 64 characters of an action, no icon or hidden character (review 1)', () => {
+    const entry = (action: string): Listed => ({ ...saved('*'), action });
+    const long = entryText(entry(`e${'*'.repeat(99)}`), format, time);
+    expect(long.description).toBe(`e${'*'.repeat(63)}…`);
+    expect(long.detail).toBe(`Saved T5 · Allows every e${'*'.repeat(63)}… request`);
+    const hidden = entryText(entry('$(check) ‮*'), format, time);
+    expect(hidden.description).toBe('\\$(check) \\u{202E}*');
   });
 });
 

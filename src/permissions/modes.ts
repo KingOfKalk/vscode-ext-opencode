@@ -88,90 +88,60 @@ export function withApproval(metadata: unknown, mode: ApprovalMode): Json {
 }
 
 /**
- * The review mode of a session (SPEC-CHG-11; FR-CHG-12) as the picker, the Quick Pick, the setting
- * and the task results know it: "per task" (the changes of a task are reviewed after it) or
- * "none". "Per change" (`StoredReviewMode`) is built behind the gate `PER_CHANGE` (v0.7.0, #357):
- * until #360 offers it, a stored "perChange" is an unknown value with the gate off, and shows as
- * "per task" (the strictest mode these places know) with the gate on.
+ * The review mode of a session (SPEC-CHG-11; FR-CHG-12): "per change" (every edit waits for its
+ * review card, SPEC-PERM-06; v0.7.0), "per task" (the changes of a task are reviewed after it) or
+ * "none".
  */
-export type ReviewMode = 'perTask' | 'none';
+export type ReviewMode = 'perChange' | 'perTask' | 'none';
 
-/** A review mode the metadata can hold: one of `ReviewMode`, or "per change" (behind `PER_CHANGE`). */
-export type StoredReviewMode = ReviewMode | 'perChange';
-
-/**
- * The gate of review mode "per change" (F13 of the v0.7.0 plan, #357): off in a release, so a
- * stored "perChange" stays an unknown value (another client, a later version) and nothing holds
- * edits or writes session rules. The unit and contract tests switch it on; #360 removes it.
- */
-export const PER_CHANGE: { enabled: boolean } = { enabled: false };
-
-/** The review modes in the order the picker lists them. */
-export const REVIEW_MODES: readonly ReviewMode[] = ['perTask', 'none'];
+/** The review modes in the order the picker lists them: the strictest first. */
+export const REVIEW_MODES: readonly ReviewMode[] = ['perChange', 'perTask', 'none'];
 
 /** The review mode a new session starts with when the setting names none (FR-CHG-17.1). */
 export const DEFAULT_REVIEW_MODE: ReviewMode = 'perTask';
 
 function isReviewMode(value: unknown): value is ReviewMode {
-  return value === 'perTask' || value === 'none';
-}
-
-/** A mode the metadata may name: "per change" only with the gate on. */
-function isStoredReviewMode(value: unknown): value is StoredReviewMode {
-  return isReviewMode(value) || (value === 'perChange' && PER_CHANGE.enabled);
+  return value === 'perChange' || value === 'perTask' || value === 'none';
 }
 
 /**
- * The value of `opencode.reviewMode.default`: "perTask" or "none"; anything else (a value typed
- * into settings.json, a later version's value) is "perTask".
+ * The value of `opencode.reviewMode.default`: "perChange", "perTask" or "none"; anything else (a
+ * value typed into settings.json, a later version's value) is "perTask".
  */
 export function reviewDefault(setting: unknown): ReviewMode {
   return isReviewMode(setting) ? setting : DEFAULT_REVIEW_MODE;
 }
 
-/**
- * The review mode the metadata names, or undefined for none or an unknown value ("perChange" with
- * the gate off).
- */
-export function explicitReview(metadata: unknown): StoredReviewMode | undefined {
+/** The review mode the metadata names, or undefined for none or an unknown value. */
+export function explicitReview(metadata: unknown): ReviewMode | undefined {
   const modes = isRecord(metadata) ? metadata[MODES_KEY] : undefined;
-  return isRecord(modes) && isStoredReviewMode(modes.review) ? modes.review : undefined;
-}
-
-/** How a stored mode shows where only `ReviewMode` is known: "per change" as "per task". */
-export function shownReview(mode: StoredReviewMode): ReviewMode {
-  return mode === 'perChange' ? 'perTask' : mode;
+  return isRecord(modes) && isReviewMode(modes.review) ? modes.review : undefined;
 }
 
 /**
  * The review mode that counts, as the picker and the task results know it: the one the metadata
- * names ("per change" shows as "per task"), else the default (`fallback`).
+ * names, else the default (`fallback`). A default of "per change" counts as "per task" for a
+ * session without a mode of its own (one another client created, or one whose switch after its
+ * creation failed; #360): "per change" holds edits only with its session rules, which only a
+ * switch writes (with the mode, in one `PATCH`, #375), so such a session never shows a mode that
+ * does not hold its edits (over-mark, never under-mark).
  */
 export function reviewOf(metadata: unknown, fallback: ReviewMode): ReviewMode {
   const named = explicitReview(metadata);
-  return named === undefined ? fallback : shownReview(named);
+  if (named !== undefined) return named;
+  return fallback === 'perChange' ? 'perTask' : fallback;
 }
 
-/** Whether the metadata puts the session in review mode "per change" (only with the gate on). */
+/** Whether the metadata puts the session in review mode "per change". */
 export function isPerChange(metadata: unknown): boolean {
   return explicitReview(metadata) === 'perChange';
-}
-
-/**
- * Whether the metadata names "per change", whatever the gate: a window with the gate on (or a
- * later version) holds the session's edits, so a window with it off must not answer them by itself
- * either (over-hold, never under; SPEC-PERM-06).
- */
-export function namesPerChange(metadata: unknown): boolean {
-  const modes = isRecord(metadata) ? metadata[MODES_KEY] : undefined;
-  return isRecord(modes) && modes.review === 'perChange';
 }
 
 /**
  * The metadata with the review mode set, written whole (SPEC-CHG-11): every other key kept, also
  * the other keys of `vscodeExt.modes` (the approval mode, `withApproval`).
  */
-export function withReview(metadata: unknown, mode: StoredReviewMode): Json {
+export function withReview(metadata: unknown, mode: ReviewMode): Json {
   const base = isRecord(metadata) ? metadata : {};
   const modes = isRecord(base[MODES_KEY]) ? base[MODES_KEY] : {};
   return { ...base, [MODES_KEY]: { ...modes, review: mode } };

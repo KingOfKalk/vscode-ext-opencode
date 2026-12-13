@@ -1053,10 +1053,10 @@ describe('untrusted sender (overview §3.4)', () => {
     ).toEqual({ ok: false, reason: 'unknown-session' });
   });
 
-  it('review mode (SPEC-CHG-11): `perTask` or `none`, with the review picker only, for its own known session', () => {
+  it('review mode (SPEC-CHG-11): `perChange`, `perTask` or `none`, with the review picker only, for its own known session', () => {
     const reviewMode = (value: unknown, command: string = COMMANDS.sessionSetReviewMode) =>
       check({ type: 'command', sessionID: 'ses_a', command, reviewMode: value, extra: 1 });
-    for (const value of ['perTask', 'none'] as const) {
+    for (const value of ['perChange', 'perTask', 'none'] as const) {
       expect(reviewMode(value)).toEqual({
         ok: true,
         message: {
@@ -1071,10 +1071,10 @@ describe('untrusted sender (overview §3.4)', () => {
     expect(
       check({ type: 'command', sessionID: 'ses_a', command: COMMANDS.sessionSetReviewMode }),
     ).toMatchObject({ ok: true });
-    // Any other value, of any type or size, is no review mode: also "perChange", which joins in
-    // v0.7.0, and the approval modes.
+    // Any other value, of any type or size, is no review mode: also another case, and the
+    // approval modes.
     for (const value of [
-      'perChange',
+      'PerChange',
       'PerTask',
       'None',
       'unattended',

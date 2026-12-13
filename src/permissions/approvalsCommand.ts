@@ -14,6 +14,15 @@
 // (OpenCode has no events for saved approvals) and when the grants change. Only one removal runs at
 // a time, from its modal on. Logs name IDs and counts, never a pattern; a text of the server in a
 // notification goes through `notifyText` (no link, no icon, at most 200 characters).
+//
+// Review mode "per change" (SPEC-PERM-06, #360): saved approvals that allow edits let edits past
+// the review cards, so the header of a chat editor in that mode warns of them. Its Show runs
+// `opencode.session.showSavedEditApprovals`: the same list with only those saved approvals (an
+// action that matches `edit` as a wildcard too, `allowsEdits`) and no session grants. Its Remove
+// runs `opencode.session.removeSavedEditApprovals`: the list is read again, a modal names its
+// count, and they go as a removal of the list does. The project is the session's, from the store;
+// the IDs are OpenCode's, never the caller's. After a removal of saved approvals the warning reads
+// its project again (`savedChanged`).
 import * as vscode from 'vscode';
 import { COMMANDS } from '../ids';
 import { plural } from '../plural';
@@ -70,6 +79,11 @@ export interface ApprovalsDeps {
   log: { debug(message: string): void; info(message: string): void; warn(message: string): void };
   /** The VS Code display language, for the times. */
   language(): string;
+  /**
+   * Saved approvals of the project were removed (or a removal of them ended): the warning of saved
+   * edit approvals reads it again (#360).
+   */
+  savedChanged?(projectID: string): void;
 }
 
 /** A saved approval list reloads at most this often while open, after `always` replies. */
@@ -119,25 +133,71 @@ export class ApprovalsList implements vscode.Disposable {
 
   /**
    * The command: the list for a session (a chat editor's link passes its ID), else for the active
-   * chat editor's, else for the workspace. Anything but a known session ID is ignored.
+   * chat editor's, else for the workspace. Anything but a known session ID is ignored. `edits`: the
+   * saved approvals that allow edits only, without session grants (#360).
    */
-  async show(sessionID?: unknown, options: { quietIfEmpty?: boolean } = {}): Promise<void> {
+  async show(
+    sessionID?: unknown,
+    options: { quietIfEmpty?: boolean; edits?: boolean } = {},
+  ): Promise<void> {
     if (this.busy()) return;
+    const edits = options.edits === true;
     const target = this.target(sessionID);
-    const saved = await this.loadSaved(target);
+    const saved = await this.loadSaved(target, edits);
     // A removal may have started while the list loaded.
     if (this.busy()) return;
-    const groups = this.grantGroups(target);
+    const groups = edits ? [] : this.grantGroups(target);
     if (saved.problem !== undefined) void vscode.window.showWarningMessage(saved.problem);
     if (saved.entries.length === 0 && groups.length === 0) {
       if (saved.problem === undefined && options.quietIfEmpty !== true) {
         void vscode.window.showInformationMessage(
-          t('There are no saved approvals for this project and no session grants.'),
+          edits
+            ? t('There are no saved approvals for this project that allow edits.')
+            : t('There are no saved approvals for this project and no session grants.'),
         );
       }
       return;
     }
-    this.present(target, saved, groups);
+    this.present(target, saved, groups, edits);
+  }
+
+  /**
+   * `opencode.session.removeSavedEditApprovals` (#360): the saved approvals of the session's
+   * project that allow edits, read again from OpenCode (never IDs of the caller), removed after a
+   * modal that names their count, as a removal of the list removes them.
+   */
+  async removeEdits(sessionID?: unknown): Promise<void> {
+    if (this.busy()) return;
+    const target = this.target(sessionID);
+    if (target === undefined) {
+      void vscode.window.showInformationMessage(
+        t('Open the chat editor of a session to remove its saved edit approvals.'),
+      );
+      return;
+    }
+    // From the read on: no second removal, and no list opens meanwhile.
+    this.removing = true;
+    let projectID: string | undefined;
+    try {
+      this.shown?.dispose();
+      const saved = await this.loadSaved(target, true);
+      projectID = saved.projectID;
+      if (saved.problem !== undefined) {
+        void vscode.window.showWarningMessage(saved.problem);
+        return;
+      }
+      if (saved.entries.length === 0) {
+        void vscode.window.showInformationMessage(
+          t('There are no saved approvals for this project that allow edits.'),
+        );
+        return;
+      }
+      // More than `MAX_SAVED`: the modal says that more may remain after the removal.
+      await this.removeConfirmed(saved.projectID, saved.entries, false, true, saved.unread > 0);
+    } finally {
+      this.removing = false;
+      if (projectID !== undefined) this.deps.savedChanged?.(projectID);
+    }
   }
 
   /** Whether a removal runs; if so, the user is told. */
@@ -157,7 +217,7 @@ export class ApprovalsList implements vscode.Disposable {
     return active !== undefined && this.deps.store.session(active) ? active : undefined;
   }
 
-  private async loadSaved(target: string | undefined): Promise<Saved> {
+  private async loadSaved(target: string | undefined, edits = false): Promise<Saved> {
     const { log } = this.deps;
     const client = this.deps.client();
     if (!client) {
@@ -185,9 +245,10 @@ export class ApprovalsList implements vscode.Disposable {
       const { approvals, ignored, unread } = parseSaved(
         await client.savedApprovals(projectID),
         projectID,
+        { edits },
       );
       log.debug(
-        `Listed ${String(approvals.length)} saved approvals of project ${projectID} (${String(ignored)} ignored, ${String(unread)} not read)`,
+        `Listed ${String(approvals.length)} saved${edits ? ' edit' : ''} approvals of project ${projectID} (${String(ignored)} ignored, ${String(unread)} not read)`,
       );
       return { projectID, entries: savedEntries(approvals), unread };
     } catch (error) {
@@ -293,11 +354,18 @@ export class ApprovalsList implements vscode.Disposable {
     return items;
   }
 
-  private present(target: string | undefined, first: Saved, firstGroups: GrantGroup[]): void {
+  private present(
+    target: string | undefined,
+    first: Saved,
+    firstGroups: GrantGroup[],
+    edits: boolean,
+  ): void {
     this.shown?.dispose();
     const pick = vscode.window.createQuickPick<Item>();
     const removeAll = { iconPath: new vscode.ThemeIcon('clear-all'), tooltip: t('Remove all') };
-    pick.title = t('Saved approvals and session grants');
+    pick.title = edits
+      ? t('Saved approvals that allow edits')
+      : t('Saved approvals and session grants');
     pick.placeholder = t('Select what to remove and press Enter, or filter');
     pick.canSelectMany = true;
     pick.matchOnDescription = true;
@@ -321,7 +389,7 @@ export class ApprovalsList implements vscode.Disposable {
       timer = setTimeout(() => {
         timer = undefined;
         const mine = ++generation;
-        void this.loadSaved(target).then((next) => {
+        void this.loadSaved(target, edits).then((next) => {
           // A later reload, a closed list or a removal that started meanwhile: this one is stale.
           if (mine !== generation || this.shown?.pick !== pick || this.removing) return;
           // A failed reload keeps what is listed: nothing listed is removed unseen.
@@ -335,7 +403,7 @@ export class ApprovalsList implements vscode.Disposable {
     const run = (listed: readonly Listed[], all = false) => {
       if (listed.length === 0) return;
       pick.hide();
-      void this.remove(target, saved.projectID, listed, all);
+      void this.remove(target, saved.projectID, listed, all, edits, edits && saved.unread > 0);
     };
     const subscriptions = [
       pick.onDidTriggerItemButton((event) => {
@@ -348,6 +416,7 @@ export class ApprovalsList implements vscode.Disposable {
         run(pick.selectedItems.flatMap((item) => item.entries ?? []));
       }),
       this.deps.grants.onDidChange(() => {
+        if (edits) return;
         groups = this.grantGroups(target);
         render();
       }),
@@ -375,43 +444,73 @@ export class ApprovalsList implements vscode.Disposable {
   /**
    * Removes the entries after a modal naming the count: the grants at once, the saved approvals
    * with progress and Cancel. Then the outcome, and the list again. `all`: the title button, which
-   * takes the entries the filter hides too.
+   * takes the entries the filter hides too; `edits`: the list of saved edit approvals (#360).
    */
   private async remove(
     target: string | undefined,
     projectID: string | undefined,
     listed: readonly Listed[],
     all: boolean,
+    edits: boolean,
+    /** OpenCode has more saved approvals than were read (`MAX_SAVED`). */
+    more = false,
   ): Promise<void> {
     if (this.busy()) return;
     this.removing = true;
     try {
-      await this.removeConfirmed(projectID, listed, all);
+      await this.removeConfirmed(projectID, listed, all, edits, more);
     } finally {
       this.removing = false;
     }
-    await this.show(target, { quietIfEmpty: true });
+    if (projectID !== undefined) this.deps.savedChanged?.(projectID);
+    await this.show(target, { quietIfEmpty: true, edits });
   }
 
   private async removeConfirmed(
     projectID: string | undefined,
     listed: readonly Listed[],
     all: boolean,
+    edits: boolean,
+    /** OpenCode has more saved approvals than were read (`MAX_SAVED`): more may remain. */
+    more = false,
   ): Promise<void> {
     const { log, grants } = this.deps;
     const removal = removalOf(listed);
     const total = removal.saved.length + removal.grantCount;
     const confirm = t('Remove');
-    const phrase = removalPhrase(removal, t, this.deps.language());
+    const language = this.deps.language();
+    const phrase = removalPhrase(removal, t, language);
+    const count = removal.saved.length;
+    // #360: the list of saved edit approvals, and Remove of the header's warning, name them so.
+    const question =
+      edits && !all && removal.grantCount === 0
+        ? plural(
+            count,
+            {
+              one: t('Remove {0} saved edit approval?', count),
+              other: t('Remove {0} saved edit approvals?', count),
+            },
+            language,
+          )
+        : all
+          ? t('Remove all listed entries, also those the filter hides: {0}?', phrase)
+          : t('Remove {0}?', phrase);
     const answer = await vscode.window.showWarningMessage(
-      all
-        ? t('Remove all listed entries, also those the filter hides: {0}?', phrase)
-        : t('Remove {0}?', phrase),
+      question,
       {
         modal: true,
-        detail: t(
-          'The requests they allow ask again. Saved approvals are removed in OpenCode, for every session of the project.',
-        ),
+        detail: [
+          t(
+            'The requests they allow ask again. Saved approvals are removed in OpenCode, for every session of the project.',
+          ),
+          ...(more
+            ? [
+                t(
+                  'OpenCode has more saved approvals than were read: more that allow edits may remain. Remove them again afterwards.',
+                ),
+              ]
+            : []),
+        ].join(' '),
       },
       confirm,
     );
@@ -465,13 +564,24 @@ export class ApprovalsList implements vscode.Disposable {
   }
 }
 
-/** Registers `opencode.approvals.show`. */
+/**
+ * Registers `opencode.approvals.show`, and the Show and Remove of the warning of saved edit
+ * approvals (`opencode.session.showSavedEditApprovals`, `opencode.session.removeSavedEditApprovals`,
+ * #360).
+ */
 export function registerApprovalsCommand(deps: ApprovalsDeps): vscode.Disposable[] {
   const list = new ApprovalsList(deps);
   return [
     list,
     vscode.commands.registerCommand(COMMANDS.approvalsShow, (sessionID?: unknown) =>
       list.show(sessionID),
+    ),
+    vscode.commands.registerCommand(COMMANDS.sessionShowSavedEditApprovals, (sessionID?: unknown) =>
+      list.show(sessionID, { edits: true }),
+    ),
+    vscode.commands.registerCommand(
+      COMMANDS.sessionRemoveSavedEditApprovals,
+      (sessionID?: unknown) => list.removeEdits(sessionID),
     ),
   ];
 }

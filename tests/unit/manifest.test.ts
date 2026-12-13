@@ -233,6 +233,8 @@ describe('commands', () => {
       ['opencode.session.revert', 'Revert Session to Before a Message...', 'OpenCode'],
       ['opencode.session.undoRevert', 'Undo Revert', 'OpenCode'],
       ['opencode.approvals.show', 'Show Saved Approvals and Session Grants', 'OpenCode'],
+      ['opencode.session.showSavedEditApprovals', 'Show Saved Edit Approvals', 'OpenCode'],
+      ['opencode.session.removeSavedEditApprovals', 'Remove Saved Edit Approvals', 'OpenCode'],
       ['opencode.queue.edit', 'Edit Queued Message', 'OpenCode'],
       ['opencode.queue.remove', 'Remove Queued Message', 'OpenCode'],
       ['opencode.queue.removeAll', 'Remove All Queued Messages', 'OpenCode'],
@@ -294,6 +296,8 @@ describe('commands', () => {
       { command: COMMANDS.pendingDismissForm, when: inChat },
       { command: COMMANDS.sessionSetApprovalMode, when: inChat },
       { command: COMMANDS.sessionSetReviewMode, when: inChat },
+      { command: COMMANDS.sessionShowSavedEditApprovals, when: inChat },
+      { command: COMMANDS.sessionRemoveSavedEditApprovals, when: inChat },
       { command: COMMANDS.sessionSelectModel, when: inChat },
       { command: COMMANDS.sessionSelectAgent, when: inChat },
       { command: COMMANDS.sessionCycleAgent, when: inChat },
@@ -580,23 +584,27 @@ describe('settings', () => {
     );
   });
 
-  it('opencode.reviewMode.default: "perTask" (the default) or "none", with a text in English and German each (SPEC-CHG-11, FR-CHG-17.1)', () => {
+  it('opencode.reviewMode.default: "perChange", "perTask" (the default) or "none", the strictest first, with a text in English and German each (SPEC-CHG-11, FR-CHG-17.1)', () => {
     const setting = configuration.properties['opencode.reviewMode.default'];
-    // "perChange" joins in v0.7.0.
     expect(setting).toMatchObject({
       type: 'string',
       default: 'perTask',
-      enum: ['perTask', 'none'],
+      enum: ['perChange', 'perTask', 'none'],
     });
     expect(setting?.scope).toBeUndefined();
-    expect(setting?.enumDescriptions).toHaveLength(2);
-    expect(setting?.enumItemLabels).toHaveLength(2);
+    expect(setting?.enumDescriptions).toHaveLength(3);
+    expect(setting?.enumItemLabels).toHaveLength(3);
     expect(english(setting?.markdownDescription)).toContain('review mode of new sessions');
-    expect(english(setting?.enumItemLabels?.[0])).toBe('Per task');
-    expect(english(setting?.enumItemLabels?.[1])).toBe('No review');
+    expect(english(setting?.enumItemLabels?.[0])).toBe('Per change');
+    expect(english(setting?.enumItemLabels?.[1])).toBe('Per task');
+    expect(english(setting?.enumItemLabels?.[2])).toBe('No review');
+    expect(english(setting?.enumDescriptions?.[0])).toBe(
+      'Every change waits for your review before it is written.',
+    );
     const german = JSON.parse(
       readFileSync(new URL('../../package.nls.de.json', import.meta.url), 'utf8'),
     ) as Record<string, string>;
+    expect(german['config.reviewMode.default.perChange.label']).toBe('Pro Änderung');
     expect(german['config.reviewMode.default.perTask.label']).toBe('Pro Aufgabe');
     expect(german['config.reviewMode.default.none.label']).toBe('Keine');
     expect(german['config.reviewMode.default.markdownDescription']).toContain('Sitzungen');

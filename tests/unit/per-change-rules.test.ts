@@ -26,8 +26,6 @@ import {
   isPerChange,
   MetadataWriter,
   MODES_KEY,
-  namesPerChange,
-  PER_CHANGE,
   reviewOf,
   withReview,
 } from '../../src/permissions/modes';
@@ -166,7 +164,7 @@ const kinds = (opencode: FakeOpenCode) =>
         : `rules ${sessionID}`,
   );
 
-describe('review mode "per change" (gate on)', () => {
+describe('review mode "per change"', () => {
   let store: SessionStore;
   let opencode: FakeOpenCode;
   let writer: MetadataWriter;
@@ -280,7 +278,6 @@ describe('review mode "per change" (gate on)', () => {
   };
 
   beforeEach(() => {
-    PER_CHANGE.enabled = true;
     store = new SessionStore({ debug: () => undefined, warn: () => undefined });
     opencode = new FakeOpenCode(() => store);
     lines = [];
@@ -293,7 +290,6 @@ describe('review mode "per change" (gate on)', () => {
   afterEach(() => {
     rules.dispose();
     modes.dispose();
-    PER_CHANGE.enabled = false;
   });
 
   describe('enter and leave (AC-2, AC-3)', () => {
@@ -317,8 +313,8 @@ describe('review mode "per change" (gate on)', () => {
         [MODES_KEY]: { review: 'perChange' },
       });
       expect(modes.perChange('ses_a')).toBe(true);
-      // The picker shows "per task" until #360 offers "per change".
-      expect(modes.mode('ses_a')).toBe('perTask');
+      // The picker shows it (#360).
+      expect(modes.mode('ses_a')).toBe('perChange');
 
       opencode.patches.length = 0;
       expect(await modes.set('ses_a', 'perTask')).toEqual({ ok: true });
@@ -2155,8 +2151,7 @@ describe('review mode "per change" (gate on)', () => {
               each.resource === EDIT_ASK.resource &&
               each.effect === EDIT_ASK.effect,
           );
-          if (namesPerChange(record.metadata) && !asks)
-            broken.push(`${id} after PATCH ${sessionID}`);
+          if (isPerChange(record.metadata) && !asks) broken.push(`${id} after PATCH ${sessionID}`);
         }
       };
       return broken;
@@ -2349,33 +2344,6 @@ describe('review mode "per change" (gate on)', () => {
         expect(opencode.sessions.get('ses_c')?.permissions).toEqual([]);
         expect(kinds(opencode).filter((each) => each.startsWith('rules'))).toEqual([]);
       }
-    });
-
-    it('gate off: a child that copied a stored "perChange" (an unknown value) gets no mode of its own back, metadata only, as before', async () => {
-      PER_CHANGE.enabled = false;
-      add('ses_p', { agent: 'build', metadata: PER_CHANGE_MODE });
-      snapshot();
-      start();
-      let open = () => undefined as void;
-      opencode.gates.set(
-        'ses_p',
-        new Promise<void>((resolve) => {
-          open = resolve;
-        }),
-      );
-      opencode.failing.add('ses_p');
-      const away = modes.set('ses_p', 'perTask');
-      await flush();
-      spawn('ses_c', 'ses_p', 'reviewer');
-      await waitUntil(
-        () => reviewOf(opencode.sessions.get('ses_c')?.metadata, 'none') === 'perTask',
-      );
-      open();
-      expect((await away).ok).toBe(false);
-      await flush(10);
-      expect(kinds(opencode)).toEqual(['mode ses_c', 'mode ses_c']);
-      expect(opencode.sessions.get('ses_c')?.metadata).toEqual({});
-      expect(opencode.sessions.get('ses_c')?.permissions).toBeUndefined();
     });
 
     /** A fresh store, fake OpenCode and window state, for a loop over cases. */
@@ -3187,7 +3155,7 @@ describe('review mode "per change" (gate on)', () => {
   });
 });
 
-describe('held edits are never answered automatically (gate on)', () => {
+describe('held edits are never answered automatically', () => {
   let store: SessionStore;
   let sent: { requestID: string; body: PermissionReplyBody }[];
   const isHeld = (request: { action: string; sessionID: string }) =>
@@ -3208,7 +3176,6 @@ describe('held edits are never answered automatically (gate on)', () => {
   });
 
   beforeEach(() => {
-    PER_CHANGE.enabled = true;
     sent = [];
     store = new SessionStore({ debug: () => undefined, warn: () => undefined });
     store.applySnapshot({
@@ -3234,9 +3201,6 @@ describe('held edits are never answered automatically (gate on)', () => {
       messages: new Map(),
       inbox: new Map(),
     });
-  });
-  afterEach(() => {
-    PER_CHANGE.enabled = false;
   });
 
   const broker = () =>
@@ -3311,11 +3275,9 @@ describe('held edits are never answered automatically (gate on)', () => {
   });
 });
 
-describe('the gate off (F13)', () => {
-  it('a stored "perChange" is an unknown value: nothing is written or rejected, but its edit requests are held (m6)', async () => {
-    PER_CHANGE.enabled = false;
+describe('the gate is gone (F13, #360)', () => {
+  it('a stored "perChange" is review mode "per change": the picker shows it, and its edit requests are held (m6)', async () => {
     const store = new SessionStore({ debug: () => undefined, warn: () => undefined });
-    const patches: string[] = [];
     store.applySnapshot({
       sessions: [
         {
@@ -3333,33 +3295,29 @@ describe('the gate off (F13)', () => {
       messages: new Map(),
       inbox: new Map(),
     });
-    let rejectedAny = false;
-    const modes = new ReviewModes({
+    const modes: ReviewModes = new ReviewModes({
       store,
       writer: { update: () => Promise.resolve() },
       log: { debug: () => undefined, info: () => undefined, warn: () => undefined },
       defaultMode: () => 'none',
+      // `rules` is made below, with `modes`: read when called.
+      rules: { enter: (id, only) => rules.enter(id, only), leave: (id) => rules.leave(id) },
     });
-    const rules = new PerChangeRules({
+    const rules: PerChangeRules = new PerChangeRules({
       store,
       client: () => ({ agents: () => Promise.resolve([]), config: () => Promise.resolve([]) }),
-      writer: { write: (id) => (patches.push(id), Promise.resolve()) },
-      broker: { rejectByRule: () => ((rejectedAny = true), Promise.resolve('approved')) },
+      writer: { write: () => Promise.resolve() },
+      broker: { rejectByRule: () => Promise.resolve('approved') },
       holds: (id) => modes.perChange(id),
       rootFolder: () => '/work',
       log: { debug: () => undefined, info: () => undefined, warn: () => undefined },
     });
-    store.applyEvent(ev('session.agent.selected', { sessionID: 'ses_a', agent: 'build' }));
     await flush();
-    expect(reviewOf(PER_CHANGE_MODE, 'none')).toBe('none');
-    expect(modes.perChange('ses_a')).toBe(false);
-    // m6: still held (never answered by itself), as a window with the gate on holds it; the user
-    // may answer it (no deny check runs here).
+    expect(reviewOf(PER_CHANGE_MODE, 'none')).toBe('perChange');
+    expect(modes.mode('ses_a')).toBe('perChange');
+    expect(modes.perChange('ses_a')).toBe(true);
+    // m6: held (never answered by itself).
     expect(rules.held(store.permission('r1')!)).toBe(true);
-    expect(rules.allowable(store.permission('r1')!)).toBe(true);
-    await expect(rules.enter('ses_a')).rejects.toThrow();
-    expect(patches).toEqual([]);
-    expect(rejectedAny).toBe(false);
     rules.dispose();
     modes.dispose();
   });

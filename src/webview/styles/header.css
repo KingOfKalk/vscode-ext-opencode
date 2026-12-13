@@ -157,3 +157,32 @@
 .oc-parent-link {
   text-align: left;
 }
+
+/*
+ * The warning of saved edit approvals in review mode "per change" (SPEC-PERM-06, #360): a line
+ * under the header line in the warning colour, as the connection state: the icon and the text
+ * first, Show and Remove after them. The text wraps; where it would get narrower than a note does,
+ * the buttons wrap below it, one unit apart.
+ */
+.oc-saved-edits {
+  display: flex;
+  flex-wrap: wrap;
+  gap: var(--oc-grid);
+  align-items: center;
+  margin-top: var(--oc-inner-gap);
+  color: var(--vscode-list-warningForeground, var(--vscode-editorWarning-foreground));
+
+  & > .oc-button {
+    flex: none;
+  }
+}
+
+/* The icon on the first line of the text, as on a card's warning. */
+.oc-saved-edits-text {
+  display: flex;
+  flex: 1 1 var(--oc-note-min-width);
+  gap: var(--oc-control-gap);
+  align-items: baseline;
+  min-width: 0;
+  overflow-wrap: anywhere;
+}

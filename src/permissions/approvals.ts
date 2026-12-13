@@ -21,6 +21,7 @@ import type { Translate } from '../instance/messages';
 import { plural } from '../plural';
 import { pickText as safePickText, safeType } from '../ui/safeText';
 import { isGrantAction, type SessionGrant } from './grants';
+import { EDIT_ACTION, ruleMatches } from './editRules';
 import { isBroad } from './wildcard';
 
 /** Only the first this many saved approvals of a project are read and listed. */
@@ -50,14 +51,31 @@ export interface SavedApproval {
  */
 export const PLAIN_ID = /^[A-Za-z0-9_-]{1,128}$/;
 
+/** How much of an action a list shows (an action of a saved edit approval may be any text). */
+const ACTION_DISPLAY_LENGTH = 64;
+
+/**
+ * Whether a saved approval of `action` allows edit calls (SPEC-PERM-06, #360): its action matches
+ * `edit` as OpenCode's wildcard does (`ruleMatches`: `edit`, `*`, `e*`, a trailing ` *` optional,
+ * so `edit *` and `* *` too, at any length), under either case reading, since the server's case
+ * rule is not known (over-mark, never under-mark). Only the display is cut
+ * (`ACTION_DISPLAY_LENGTH`).
+ */
+export function allowsEdits(action: string): boolean {
+  return ruleMatches(action, EDIT_ACTION) || ruleMatches(action, EDIT_ACTION, { ignoreCase: true });
+}
+
 /**
  * The saved approvals of `projectID` in the response, newest first. An entry of another project, a
  * second entry of an ID, and an entry without a plain ID, a plain action (`isGrantAction`) or a
- * resource are ignored (`ignored`); `unread` counts the entries after the first `MAX_SAVED`.
+ * resource are ignored (`ignored`); `unread` counts the entries after the first `MAX_SAVED`. With
+ * `edits` only those that allow edits count (`allowsEdits`, any action matching `edit`); the
+ * others are ignored (#360).
  */
 export function parseSaved(
   raw: readonly Json[],
   projectID: string,
+  options: { edits?: boolean } = {},
 ): { approvals: SavedApproval[]; ignored: number; unread: number } {
   const approvals: SavedApproval[] = [];
   const seen = new Set<string>();
@@ -65,12 +83,14 @@ export function parseSaved(
   for (const entry of raw.slice(0, MAX_SAVED)) {
     const id = str(entry.id);
     const resource = str(entry.resource);
+    const action = entry.action;
     if (
       id === undefined ||
       !PLAIN_ID.test(id) ||
       seen.has(id) ||
       str(entry.projectID) !== projectID ||
-      !isGrantAction(entry.action) ||
+      typeof action !== 'string' ||
+      (options.edits === true ? !allowsEdits(action) : !isGrantAction(action)) ||
       resource === undefined ||
       resource === ''
     ) {
@@ -81,7 +101,7 @@ export function parseSaved(
     const created = validTime(isRecord(entry.time) ? num(entry.time.created) : undefined);
     approvals.push({
       id,
-      action: entry.action,
+      action,
       resource,
       ...(created === undefined ? {} : { created }),
     });
@@ -162,11 +182,13 @@ export function entryText(
 ): EntryText {
   const pattern = pickText(entry.pattern);
   const broad = isBroad(entry.pattern);
+  // A saved edit approval's action may be any text (`allowsEdits`): escaped and cut to its length.
+  const action = pickText(entry.action, ACTION_DISPLAY_LENGTH).text;
   const notes = [
     entry.kind === 'saved' && entry.created !== undefined
       ? t('Saved {0}', time(entry.created))
       : '',
-    broad ? t('Allows every {0} request', entry.action) : '',
+    broad ? t('Allows every {0} request', action) : '',
     pattern.cut > 0
       ? plural(
           pattern.cut,
@@ -180,7 +202,7 @@ export function entryText(
   ].filter((note) => note !== '');
   return {
     label: broad ? `$(warning) ${pattern.text}` : pattern.text,
-    description: entry.action,
+    description: action,
     ...(notes.length > 0 ? { detail: notes.join(' · ') } : {}),
   };
 }

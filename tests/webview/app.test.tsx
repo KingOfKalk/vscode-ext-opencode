@@ -960,6 +960,17 @@ describe('chat editor webview', () => {
       init({ session: { ...init().session, parent: { agent: 'explore', chain: ['Main'] } } }),
     );
     check();
+    // The warning of saved edit approvals in "per change" (SPEC-PERM-06, issue 360): Show, Remove.
+    await host(
+      init({
+        session: {
+          ...init().session,
+          review: 'perChange',
+          savedEdits: { state: 'found', count: 2 },
+        },
+      }),
+    );
+    check();
     await host(init({ session: { ...init().session, presence: 'deleted' } }));
     check();
     expect([...seen].sort()).toEqual(actions.map((action) => action.command).sort());

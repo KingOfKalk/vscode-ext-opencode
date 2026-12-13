@@ -8,6 +8,7 @@ import { OpenCodeError } from '../../src/api/errors';
 import type { Json } from '../../src/api/json';
 import { COMMANDS } from '../../src/ids';
 import type { Logger } from '../../src/log/logger';
+import { MAX_SAVED } from '../../src/permissions/approvals';
 import { registerApprovalsCommand } from '../../src/permissions/approvalsCommand';
 import { SessionGrants } from '../../src/permissions/grants';
 import type { SessionManager } from '../../src/sessions/manage';
@@ -495,6 +496,194 @@ describe('opencode.approvals.show (SPEC-PERM-09)', () => {
     // The list shows the two that are left.
     await flush();
     expect(labels(lastPick())[0]).toBe('-- Saved for this project (2)');
+  });
+
+  describe('saved edit approvals: Show and Remove of the header warning (SPEC-PERM-06, #360)', () => {
+    const edit = (i: number, action = 'edit', project = 'prj_a'): Json => ({
+      ...(saved(i, project, `src/f${String(i)}.ts`) as Record<string, Json>),
+      action,
+    });
+    let changedProjects: string[];
+    const show = (...args: unknown[]) =>
+      mock.commands.get(COMMANDS.sessionShowSavedEditApprovals)?.(...args) as Promise<void>;
+    const remove = (...args: unknown[]) =>
+      mock.commands.get(COMMANDS.sessionRemoveSavedEditApprovals)?.(...args) as Promise<void>;
+
+    beforeEach(() => {
+      for (const disposable of disposables) disposable.dispose();
+      changedProjects = [];
+      disposables = registerApprovalsCommand({
+        store,
+        grants,
+        client: () => client,
+        activeSessionID: () => active,
+        rootFolder: () => '/work',
+        log,
+        language: () => 'en',
+        savedChanged: (projectID) => changedProjects.push(projectID),
+      });
+    });
+
+    it('Show lists only the saved approvals of the project that allow edits (a wildcard too), no session grants', async () => {
+      list = [saved(1), edit(2), edit(3, '*'), edit(4, 'E*'), edit(5, 'edit', 'prj_b'), saved(6)];
+      await show('ses_a');
+      const pick = lastPick();
+      expect(pick.title).toBe('Saved approvals that allow edits');
+      expect(labels(pick)[0]).toBe('-- Saved for this project (3)');
+      expect(entries(pick).map((item) => item.entry?.key)).toHaveLength(3);
+      expect(labels(pick).join('\n')).not.toMatch(/Allowed for/);
+    });
+
+    it('Show with 0 edit approvals says so and opens nothing', async () => {
+      list = [saved(1), saved(2)];
+      await show('ses_a');
+      expect(picks()).toEqual([]);
+      expect(mock.notifications.at(-1)).toMatchObject({
+        kind: 'info',
+        message: 'There are no saved approvals for this project that allow edits.',
+      });
+    });
+
+    it.each([1, 30])(
+      'Remove reads the list again and removes all %i after a modal that names the count; the others stay',
+      async (n) => {
+        list = [saved(1), ...Array.from({ length: n }, (_, i) => edit(100 + i))];
+        modal('Remove');
+        await remove('ses_a');
+        await vi.waitFor(
+          () => {
+            expect(mock.notifications.at(-1)?.message).toMatch(/ removed\./);
+          },
+          { timeout: 5000 },
+        );
+        expect(mock.notifications[0]?.message).toBe(
+          n === 1 ? 'Remove 1 saved edit approval?' : `Remove ${String(n)} saved edit approvals?`,
+        );
+        expect(mock.notifications[0]?.items?.[0]).toMatchObject({ modal: true });
+        expect(client?.removed).toHaveLength(n);
+        expect(client?.most).toBeLessThanOrEqual(4);
+        expect(list.map((entry) => entry.id)).toEqual([saved(1).id]);
+        expect(mock.notifications.at(-1)?.message).toBe(`${String(n)} removed.`);
+        expect(changedProjects).toEqual(['prj_a']);
+        expect(picks()).toEqual([]);
+        expect(lines.join('\n')).not.toMatch(/src\/f|cmd\d/);
+      },
+    );
+
+    it('Remove of 2,000: one DELETE each, at most 4 at a time, with progress', async () => {
+      list = Array.from({ length: 2000 }, (_, i) => edit(i));
+      modal('Remove');
+      await remove('ses_a');
+      await vi.waitFor(
+        () => {
+          expect(mock.notifications.at(-1)?.message).toMatch(/ removed\./);
+        },
+        { timeout: 10_000 },
+      );
+      expect(mock.notifications[0]?.message).toBe('Remove 2000 saved edit approvals?');
+      expect(client?.removed).toHaveLength(2000);
+      expect(client?.most).toBe(4);
+      expect(mock.progress[0]?.reports[0]).toEqual({ message: '1 of 2000', increment: 100 / 2000 });
+    });
+
+    it('a removal that partly fails: "N removed, M failed", the log names the IDs', async () => {
+      list = Array.from({ length: 30 }, (_, i) => edit(i));
+      fail = (id) =>
+        id === 'psv_00007' ? new OpenCodeError(500, 'UnknownError', 'boom', undefined) : undefined;
+      modal('Remove');
+      await remove('ses_a');
+      await vi.waitFor(
+        () => {
+          expect(mock.notifications.at(-1)?.message).toMatch(/ removed, /);
+        },
+        { timeout: 5000 },
+      );
+      expect(mock.notifications.at(-1)).toMatchObject({
+        kind: 'warning',
+        message: '29 removed, 1 failed.',
+      });
+      expect(lines).toContainEqual(
+        'info Removed 29 of 30 saved approvals of project prj_a; 1 failed, 0 cancelled (psv_00007 UnknownError)',
+      );
+      expect(changedProjects).toEqual(['prj_a']);
+    });
+
+    it('Show and Remove count the same saved approvals: any action that matches `edit` (`edit *`, `* *`, 65 characters), shown cut (review 1)', async () => {
+      const long = `e${'*'.repeat(64)}`;
+      list = [
+        saved(1),
+        edit(2, 'edit *'),
+        edit(3, '* *'),
+        edit(4, long),
+        edit(5, 'ed it'),
+        edit(6, 'write *'),
+      ];
+      await show('ses_a');
+      const pick = lastPick();
+      expect(labels(pick)[0]).toBe('-- Saved for this project (3)');
+      expect(entries(pick).map((item) => item.description)).toContain(`e${'*'.repeat(63)}…`);
+      lastPick().hide();
+      modal(undefined);
+      await remove('ses_a');
+      expect(mock.notifications.at(-1)?.message).toBe('Remove 3 saved edit approvals?');
+    });
+
+    it.each([
+      [MAX_SAVED, false],
+      [MAX_SAVED + 5, true],
+    ])(
+      'Remove with %i saved edit approvals: the modal says that more may remain only past the first 10,000 (review 1)',
+      async (n, more) => {
+        list = Array.from({ length: n }, (_, i) => edit(i));
+        modal(undefined);
+        await remove('ses_a');
+        const last = mock.notifications.at(-1);
+        expect(last?.message).toBe(`Remove ${String(MAX_SAVED)} saved edit approvals?`);
+        const detail = (last?.items[0] as unknown as { detail?: string } | undefined)?.detail ?? '';
+        expect(detail.startsWith('The requests they allow ask again.')).toBe(true);
+        expect(detail.includes('more that allow edits may remain')).toBe(more);
+        expect(client?.removed).toEqual([]);
+      },
+    );
+
+    it('Cancel in the modal removes nothing; 0 edit approvals asks nothing; no session says where', async () => {
+      list = [edit(1)];
+      modal(undefined);
+      await remove('ses_a');
+      expect(mock.notifications[0]?.message).toBe('Remove 1 saved edit approval?');
+      expect(client?.removed).toEqual([]);
+      mock.notifications.length = 0;
+      list = [saved(2)];
+      await remove('ses_a');
+      expect(mock.notifications.map((each) => each.message)).toEqual([
+        'There are no saved approvals for this project that allow edits.',
+      ]);
+      mock.notifications.length = 0;
+      await remove('ses_unknown');
+      expect(mock.notifications.map((each) => each.message)).toEqual([
+        'Open the chat editor of a session to remove its saved edit approvals.',
+      ]);
+      expect(client?.removed).toEqual([]);
+    });
+
+    it('a failed read removes nothing and says so; not connected says that', async () => {
+      list = [edit(1)];
+      savedApprovals.mockRejectedValueOnce(
+        new OpenCodeError(500, 'UnknownError', 'boom', undefined),
+      );
+      await remove('ses_a');
+      expect(mock.notifications.at(-1)).toMatchObject({
+        kind: 'warning',
+        message: 'The saved approvals of the project could not be loaded: boom (UnknownError)',
+      });
+      client = undefined;
+      await remove('ses_a');
+      expect(mock.notifications.at(-1)).toMatchObject({
+        kind: 'warning',
+        message: 'OpenCode is not connected: the saved approvals of the project are not listed.',
+      });
+      expect(list).toHaveLength(1);
+    });
   });
 
   it('another client removed an entry meanwhile: it counts as removed', async () => {

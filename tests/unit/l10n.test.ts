@@ -73,6 +73,8 @@ const ALWAYS_PLURAL: Record<string, string> = {
     'limit MAX_STEP',
   'OpenCode changed {0} files with unsaved changes.':
     'the branch for two or more; one has its own text',
+  'Saved edit approvals bypass review ({0} among the first {1} saved approvals)':
+    'limit MAX_SAVED (10,000)',
   'Show all {0} files': 'the block lists 50 first',
   'Show the previous {0} files': 'a page of the changes panel holds 1,000 files',
   'Use OpenCode’s version of {0} files? Your unsaved changes to them will be discarded.':

@@ -36,6 +36,8 @@ const NONE = { [MODES_KEY]: { review: 'none' } };
 
 /** Lets queued microtasks and promise chains run. */
 const flush = () => new Promise((resolve) => setTimeout(resolve, 0));
+/** The rules of "per change" (perChange.ts): none are written here; their tests are per-change-rules'. */
+const NO_RULES = { enter: () => Promise.resolve(false), leave: () => Promise.resolve() };
 
 /** A promise and the function that ends it. */
 function gate(): { promise: Promise<void>; open: () => void } {
@@ -47,19 +49,20 @@ function gate(): { promise: Promise<void>; open: () => void } {
 }
 
 describe('the review mode in the metadata (SPEC-CHG-11)', () => {
-  it('offers "per task" and "none" in this order; "per change" joins in v0.7.0; the default is "per task"', () => {
-    expect(REVIEW_MODES).toEqual(['perTask', 'none']);
+  it('offers "per change", "per task" and "none", the strictest first (v0.7.0); the default is "per task"', () => {
+    expect(REVIEW_MODES).toEqual(['perChange', 'perTask', 'none']);
     expect(DEFAULT_REVIEW_MODE).toBe('perTask');
   });
 
-  it('reads the setting: both modes, and anything else is "per task" (an invalid value in settings.json)', () => {
+  it('reads the setting: the three modes, and anything else is "per task" (an invalid value in settings.json)', () => {
+    expect(reviewDefault('perChange')).toBe('perChange');
     expect(reviewDefault('perTask')).toBe('perTask');
     expect(reviewDefault('none')).toBe('none');
     for (const setting of [
       undefined,
       null,
       '',
-      'perChange',
+      'PerChange',
       'PerTask',
       'None',
       ' none',
@@ -77,7 +80,8 @@ describe('the review mode in the metadata (SPEC-CHG-11)', () => {
     }
   });
 
-  it('names a mode only for exactly "perTask" or "none"; no metadata, no key, a value another client or a later version wrote is none', () => {
+  it('names a mode only for exactly "perChange", "perTask" or "none"; no metadata, no key, a value another client or a later version wrote is none', () => {
+    expect(explicitReview({ [MODES_KEY]: { review: 'perChange' } })).toBe('perChange');
     expect(explicitReview(PER_TASK)).toBe('perTask');
     expect(explicitReview(NONE)).toBe('none');
     expect(explicitReview({ ...NONE, other: 1, 'vscodeExt.grants': [] })).toBe('none');
@@ -91,7 +95,7 @@ describe('the review mode in the metadata (SPEC-CHG-11)', () => {
       { [MODES_KEY]: [] },
       { [MODES_KEY]: {} },
       { [MODES_KEY]: { approval: 'unattended' } },
-      { [MODES_KEY]: { review: 'perChange' } },
+      { [MODES_KEY]: { review: 'perFile' } },
       { [MODES_KEY]: { review: 'None' } },
       { [MODES_KEY]: { review: '' } },
       { [MODES_KEY]: { review: true } },
@@ -106,9 +110,25 @@ describe('the review mode in the metadata (SPEC-CHG-11)', () => {
   it('what counts is the named mode, else the default, whichever the default is', () => {
     expect(reviewOf(undefined, 'perTask')).toBe('perTask');
     expect(reviewOf(undefined, 'none')).toBe('none');
-    expect(reviewOf({ [MODES_KEY]: { review: 'perChange' } }, 'none')).toBe('none');
+    expect(reviewOf({ [MODES_KEY]: { review: 'perChange' } }, 'none')).toBe('perChange');
+    expect(reviewOf({ [MODES_KEY]: { review: 'perFile' } }, 'none')).toBe('none');
     expect(reviewOf(NONE, 'perTask')).toBe('none');
     expect(reviewOf(PER_TASK, 'none')).toBe('perTask');
+    expect(reviewOf(NONE, 'perChange')).toBe('none');
+  });
+
+  it('a default of "per change" counts as "per task" for a session without a mode of its own: only a switch writes the rules that hold its edits (over-mark, never under-mark; #360)', () => {
+    for (const metadata of [
+      undefined,
+      {},
+      { [MODES_KEY]: {} },
+      { [MODES_KEY]: { review: 'perFile' } },
+      { [MODES_KEY]: { approval: 'unattended' } },
+    ]) {
+      expect(reviewOf(metadata, 'perChange'), JSON.stringify(metadata)).toBe('perTask');
+    }
+    expect(reviewOf({ [MODES_KEY]: { review: 'perChange' } }, 'perChange')).toBe('perChange');
+    expect(reviewOf(PER_TASK, 'perChange')).toBe('perTask');
   });
 
   it('writes the mode whole and keeps every other key: grants, the approval mode, other clients, 1,000 of them', () => {
@@ -215,6 +235,7 @@ describe('ReviewModes', () => {
       store,
       writer: new MetadataWriter(() => (opencode.connected ? opencode : undefined)),
       defaultMode: () => defaultMode,
+      rules: NO_RULES,
       log: {
         debug: (message) => lines.push(`debug ${message}`),
         info: (message) => lines.push(`info ${message}`),
@@ -297,8 +318,27 @@ describe('ReviewModes', () => {
     expect(told).toEqual(['changed', 'changed']);
   });
 
-  it('a value another client wrote or a later version knows ("perChange", junk) is the default, and is replaced by a switch', async () => {
-    const odd = { [MODES_KEY]: { review: 'perChange', approval: 'unattended' }, 'other.client': 1 };
+  it('a default of "per change" shows "per task" for 0, 1 and 50 sessions without a mode of their own, and for one the store does not have; a session that says "per change" shows it (#360)', () => {
+    defaultMode = 'perChange';
+    for (const count of [0, 1, 50]) {
+      store = new SessionStore({ debug: () => undefined, warn: () => undefined });
+      const ids = Array.from({ length: count }, (_, i) => `ses_${String(i)}`);
+      snapshot([
+        ...ids.map((id) => session(id)),
+        session('ses_named', { metadata: { [MODES_KEY]: { review: 'perChange' } } }),
+      ]);
+      start();
+      for (const id of ids) expect(modes.mode(id), id).toBe('perTask');
+      expect(modes.mode('ses_unknown')).toBe('perTask');
+      expect(modes.mode('ses_named')).toBe('perChange');
+      modes.dispose();
+    }
+    start();
+    expect(opencode.calls).toEqual([]);
+  });
+
+  it('a value another client wrote or a later version knows ("perFile", junk) is the default, and is replaced by a switch', async () => {
+    const odd = { [MODES_KEY]: { review: 'perFile', approval: 'unattended' }, 'other.client': 1 };
     snapshot([session('ses_a', { metadata: odd })]);
     opencode.metadata.set('ses_a', odd);
     start();
@@ -632,7 +672,7 @@ describe('ReviewModes', () => {
       expect(opencode.metadata.get('ses_new')).toEqual(NONE);
     });
 
-    it('#379 (gate off): below a child of a failed switch, a chain to depth 10 and 0, 1, 5 and 50 grandchildren created while it lasts are given back too (SPEC-CHG-11)', async () => {
+    it('#379: below a child of a failed switch, a chain to depth 10 and 0, 1, 5 and 50 grandchildren created while it lasts are given back too (SPEC-CHG-11)', async () => {
       for (const shape of ['chain', 0, 1, 5, 50] as const) {
         modes?.dispose();
         store = new SessionStore({ debug: () => undefined, warn: () => undefined });
@@ -748,7 +788,7 @@ describe('ReviewModes', () => {
       return { open, reached: () => waiting };
     };
 
-    it('#382 (gate off) M1-r, review m-C: a retry of the failed switch while the give-back of the first or the last of 1, 5 and 50 children waits at its read or its write keeps every child in "none", also that one', async () => {
+    it('#382 M1-r, review m-C: a retry of the failed switch while the give-back of the first or the last of 1, 5 and 50 children waits at its read or its write keeps every child in "none", also that one', async () => {
       for (const kind of ['GET', 'PATCH'] as const) {
         for (const which of ['first', 'last'] as const) {
           for (const n of [1, 5, 50]) {
@@ -784,7 +824,7 @@ describe('ReviewModes', () => {
       }
     });
 
-    it('#382 (gate off) review n-1: the mode a child already has, picked while the switch that gave it is on its way, is a write and holds: kept when that switch fails for the parent, the others given back; 1, 5 and 50 children, the first and the last picked', async () => {
+    it('#382 review n-1: the mode a child already has, picked while the switch that gave it is on its way, is a write and holds: kept when that switch fails for the parent, the others given back; 1, 5 and 50 children, the first and the last picked', async () => {
       for (const fails of [false, true]) {
         for (const n of [1, 5, 50]) {
           fresh();
@@ -818,7 +858,7 @@ describe('ReviewModes', () => {
       }
     });
 
-    it('#382 (gate off) n8: a newer switch that fails for the parent too, while the failed one still writes it, lets go of the 1, 5 and 50 children it took over: they get "per task" back', async () => {
+    it('#382 n8: a newer switch that fails for the parent too, while the failed one still writes it, lets go of the 1, 5 and 50 children it took over: they get "per task" back', async () => {
       for (const newer of ['none', 'perTask'] as const) {
         for (const n of [1, 5, 50]) {
           fresh();
@@ -846,7 +886,7 @@ describe('ReviewModes', () => {
       }
     });
 
-    it('#382 (gate off) m4.1: below a child whose give-back fails, a chain to depth 10 and 1, 5 and 50 grandchildren keep the failed mode with it', async () => {
+    it('#382 m4.1: below a child whose give-back fails, a chain to depth 10 and 1, 5 and 50 grandchildren keep the failed mode with it', async () => {
       for (const shape of ['chain', 1, 5, 50] as const) {
         fresh();
         tree(0, PER_TASK);
@@ -885,7 +925,7 @@ describe('ReviewModes', () => {
       }
     });
 
-    it('#382 (gate off) m4.1, review n-4: below a child whose record another window changed to no mode before its give-back, a chain to depth 10 and 1, 5 and 50 grandchildren keep the failed mode', async () => {
+    it('#382 m4.1, review n-4: below a child whose record another window changed to no mode before its give-back, a chain to depth 10 and 1, 5 and 50 grandchildren keep the failed mode', async () => {
       for (const shape of ['chain', 1, 5, 50] as const) {
         fresh();
         tree(0, PER_TASK);
@@ -929,7 +969,7 @@ describe('ReviewModes', () => {
       }
     });
 
-    it("#379 (gate off): a child created under the parent while the give-back runs takes the parent's mode, not the failed one: it is not written", async () => {
+    it("#379: a child created under the parent while the give-back runs takes the parent's mode, not the failed one: it is not written", async () => {
       tree(0, PER_TASK);
       start();
       opencode.hold = true;
@@ -1028,7 +1068,13 @@ describe('ReviewModes', () => {
       const writer = new MetadataWriter(() => (opencode.connected ? opencode : undefined));
       const log = { debug: () => undefined, info: () => undefined, warn: () => undefined };
       const approval = new ApprovalModes({ store, writer, log });
-      modes = new ReviewModes({ store, writer, defaultMode: () => defaultMode, log });
+      modes = new ReviewModes({
+        store,
+        writer,
+        defaultMode: () => defaultMode,
+        log,
+        rules: NO_RULES,
+      });
       approvals.push(approval);
       return approval;
     };

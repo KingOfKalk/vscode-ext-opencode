@@ -891,6 +891,8 @@ const CASES: Case[] = [
     'chat.revert in chat.user-message',
   ]),
   fixture('connection', ['chat.header (stack)']),
+  // The warning of saved edit approvals (#360): beside the unattended badge and a long title.
+  fixture('saved-edits', ['chat.header (stack)']),
   fixture('forms', ['chat.form-card', 'chat.form-fields (stack)', 'chat.question-list']),
   fixture('many-pending', ['chat.permission-card', 'chat.pending-count', 'chat.permission-target']),
   fixture('shell-pending', ['chat.permission-command-text']),
@@ -1018,6 +1020,8 @@ const WIDE = [
   'the task-result fixture',
   // A review card: Accept and Reject reachable in a window of 320 px (issue 358).
   'the review-cards fixture',
+  // The warning of saved edit approvals: its buttons wrap below the text at 320 px (#360).
+  'the saved-edits fixture',
 ];
 const WIDTHS = [320, 1600];
 

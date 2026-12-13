@@ -1056,6 +1056,20 @@ const FIXTURES: (HostMessage | (() => void))[] = [
   () => document.querySelector<HTMLElement>('[data-oc-id="chat.approval-picker"]')?.click(),
   // The review mode (SPEC-CHG-11): its list open on a mode.
   () => document.querySelector<HTMLElement>('[data-oc-id="chat.review-picker"]')?.click(),
+  // Review mode "per change" with saved edit approvals (SPEC-PERM-06, #360): the header's warning
+  // with Show and Remove, then a failed read.
+  init({
+    messages: [],
+    session: session({
+      approval: 'unattended',
+      review: 'perChange',
+      savedEdits: { state: 'found', count: 3 },
+    }),
+  }),
+  init({
+    messages: [],
+    session: session({ review: 'perChange', savedEdits: { state: 'failed' } }),
+  }),
   // The "N agents" pill and its list (SPEC-SUB-04, issue 301): a bell while one waits; the list open
   // on three running subagents at three levels (one without an agent, a task or a time) and "and 3
   // more", the last entry active, then none left (the note), then closed.

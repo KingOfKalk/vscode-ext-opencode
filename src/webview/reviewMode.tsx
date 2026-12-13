@@ -23,11 +23,15 @@ import { type ListMove, moved } from './input/keys';
 import { Listbox } from './listbox';
 import { format, type WebviewApi } from './state';
 
-/** The modes in the order the list shows them ("Per change" joins in v0.7.0). */
-const MODES: readonly ViewReviewMode[] = ['perTask', 'none'];
+/** The modes in the order the list shows them: the strictest first ("Per change" since v0.7.0). */
+const MODES: readonly ViewReviewMode[] = ['perChange', 'perTask', 'none'];
 
-/** The codicon of each mode: the diff of what is to review, a circle with a slash for none. */
+/**
+ * The codicon of each mode: an open eye on every change (the closed eye is the unattended badge's),
+ * the diff of what is to review after a task, a circle with a slash for none.
+ */
 const ICONS: Record<ViewReviewMode, string> = {
+  perChange: 'eye',
   perTask: 'diff',
   none: 'circle-slash',
 };

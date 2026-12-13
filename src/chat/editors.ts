@@ -82,6 +82,7 @@ import {
   type ViewApprovalMode,
   type ViewMessage,
   type ViewReviewMode,
+  type ViewSavedEdits,
   type ViewSlashCommand,
   type ViewTaskResult,
   type ViewTurnChanges,
@@ -277,6 +278,16 @@ export interface ReviewControl {
   onDidChange?(listener: () => void): { dispose(): void };
 }
 
+/** The warnings of saved edit approvals (permissions/savedEdits.ts, `SavedEdits`; #360). */
+export interface SavedEditWarnings {
+  /** What the header of a session's chat editor shows; none: no warning. */
+  view(sessionID: string): ViewSavedEdits | undefined;
+  /** What a warning shows may have changed (a read or a lookup of a project ended). */
+  onDidChange(listener: () => void): { dispose(): void };
+  /** A session's chat editor became visible: its project is read again, within the limits. */
+  shown?(sessionID: string): void;
+}
+
 /** What the chat editors need of the session grants (permissions/grants.ts, `SessionGrants`). */
 export interface SessionGrantCounts {
   /** How many patterns the session has grants for. */
@@ -372,6 +383,11 @@ export interface ChatEditorDeps {
   approval?: ApprovalControl;
   /** The review modes (SPEC-CHG-11): the picker shows only with them. */
   reviewMode?: ReviewControl;
+  /**
+   * The saved approvals that let edits past review mode "per change" (SPEC-PERM-06, #360,
+   * savedEdits.ts): the header's warning shows only with them.
+   */
+  savedEdits?: SavedEditWarnings;
   /**
    * The models and agents the pickers offer (SPEC-CFG-07): without it, no pickers. The model list
    * of the page reads it again when it opens (`refresh`, #204).
@@ -1124,6 +1140,8 @@ export class ChatEditors implements vscode.Disposable {
       ...(deps.held?.onDidChange ? [deps.held.onDidChange(() => this.refreshAll())] : []),
       // A grant added or revoked: the button of the chat and of its parents counts it (#177).
       ...(deps.grants ? [deps.grants.onDidChange(() => this.refreshAll())] : []),
+      // A project's saved edit approvals read again: the warnings of its chats (#360).
+      ...(deps.savedEdits ? [deps.savedEdits.onDidChange(() => this.refreshAll())] : []),
       // The default review mode changed: sessions without a mode of their own follow it.
       ...(deps.reviewMode?.onDidChange
         ? [deps.reviewMode.onDidChange(() => this.refreshAll())]
@@ -1474,6 +1492,9 @@ export class ChatEditors implements vscode.Disposable {
           // Its queries that wait are the page's that was hidden: not read (#249).
           chat.diffsWaiting.clear();
           chat.unfocused();
+        } else {
+          // Saved edit approvals another client made show at the next read (#360).
+          this.deps.savedEdits?.shown?.(sessionID);
         }
         this.activeChanged();
       }),
@@ -1501,6 +1522,7 @@ export class ChatEditors implements vscode.Disposable {
     );
     this.updateTab(chat);
     this.activeChanged();
+    if (panel.visible) this.deps.savedEdits?.shown?.(sessionID);
     this.loadHistory(chat);
     return chat;
   }
@@ -3190,9 +3212,11 @@ export class ChatEditors implements vscode.Disposable {
   /**
    * SPEC-CHG-11, FR-CHG-12: sets the review mode of the session of a chat editor, from the picker
    * (`{reviewMode}`) or the Command Palette (a Quick Pick of the modes, for the active chat editor).
-   * The mode goes to the session and its subagent sessions (`ReviewModes.set`). It widens nothing,
-   * so nothing is asked first; a failed write is reported and the picker keeps showing the mode
-   * OpenCode has.
+   * The mode goes to the session and its subagent sessions (`ReviewModes.set`). A switch away
+   * from "Per change" does widen (its `edit * ask` rule goes, issue 360): edits then run as the
+   * rules of the agent and the config allow, without a review card. That is the user's choice in
+   * the picker and widens nothing past their own rules, so nothing is asked first.
+   * A failed write is reported and the picker keeps showing the mode OpenCode has.
    */
   private async setReviewMode(sessionID: unknown, args: unknown): Promise<void> {
     const chat = this.target(sessionID);
@@ -3207,7 +3231,7 @@ export class ChatEditors implements vscode.Disposable {
     }
     const given = isRecord(args) ? args.reviewMode : undefined;
     // A caller that names something that is no review mode of this version sets nothing.
-    if (given !== undefined && given !== 'perTask' && given !== 'none') {
+    if (given !== undefined && given !== 'perChange' && given !== 'perTask' && given !== 'none') {
       this.deps.logger.debug('Ignored a review mode that is none');
       return;
     }
@@ -3230,9 +3254,14 @@ export class ChatEditors implements vscode.Disposable {
     });
   }
 
-  /** The Quick Pick of the review modes, the current one marked. */
+  /** The Quick Pick of the review modes, the strictest first (#360), the current one marked. */
   private async pickReviewMode(current: ViewReviewMode): Promise<ViewReviewMode | undefined> {
     const items: (vscode.QuickPickItem & { mode: ViewReviewMode })[] = [
+      {
+        mode: 'perChange',
+        label: t('Per change'),
+        detail: t('Every change waits for your review before it is written.'),
+      },
       {
         mode: 'perTask',
         label: t('Per task'),
@@ -3458,6 +3487,9 @@ export class ChatEditors implements vscode.Disposable {
         : {}),
       ...(this.deps.grants
         ? { grants: (id: string) => this.deps.grants?.count(id).patterns ?? 0 }
+        : {}),
+      ...(this.deps.savedEdits
+        ? { savedEdits: (id: string) => this.deps.savedEdits?.view(id) }
         : {}),
     });
     // SPEC-CHG-02 per session (#254): "Changes (n)" in the header; 0 or no panel: no button.

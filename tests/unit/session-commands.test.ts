@@ -151,6 +151,35 @@ describe('session commands', () => {
       ]);
     });
 
+    it('a default of "per change" creates the session without a mode, then switches it (rules and mode in one write) before its chat editor opens (#360)', async () => {
+      const openers = new SessionOpeners();
+      openers.register((id) => {
+        order.push(`open ${id}`);
+      });
+      registerSessionCommands({
+        connection: { client } as unknown as Connection,
+        openers,
+        logger: logger as unknown as Logger,
+        rootFolder: () => '/work/api',
+        ensureInstance,
+        rows: () => rows,
+        pickEntries: () => entries,
+        reveal: () => undefined,
+        selectedSessionID: () => undefined,
+        openGuide,
+        reviewDefault: () => 'perChange',
+        enterPerChange: (sessionID) => {
+          order.push(`enter ${sessionID}`);
+          return Promise.resolve();
+        },
+      });
+      await run('opencode.session.new');
+      expect(createSession.mock.calls.map(([body]) => body)).toEqual([
+        { location: { directory: '/work/api' } },
+      ]);
+      expect(order).toEqual(['enter ses_new', 'open ses_new']);
+    });
+
     it('a second New Session while one is on its way joins it: one session (SPEC-CHAT-09, #168)', async () => {
       const results = await Promise.all([run('opencode.session.new'), run('opencode.session.new')]);
       expect(results).toEqual(['ses_new', 'ses_new']);

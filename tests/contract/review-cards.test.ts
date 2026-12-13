@@ -1,18 +1,18 @@
 // Review cards of review mode "per change" (SPEC-CHG-09 AC-1 to AC-3, FR-CHG-15.1; #358), against
 // the released OpenCode binaries and the mock LLM, on the extension's own stack (stack.ts), with
-// nothing faked but the model and the gate `PER_CHANGE` on (off in production until #360): a held
-// edit is one review card, the file stays as it is until Accept, a `patch` of 3 files is one card
-// and one decision, Reject's feedback (or "The user rejected this change.") is in the next model
-// request and the agent goes on, and the data-loss guard refuses Accept of a file the user changed
-// while it was held unless the card's confirmation says so.
+// nothing faked but the model: a held edit is one review card, the file stays as it is until
+// Accept, a `patch` of 3 files is one card and one decision, Reject's feedback (or "The user
+// rejected this change.") is in the next model request and the agent goes on, and the data-loss
+// guard refuses Accept of a file the user changed while it was held unless the card's confirmation
+// says so.
 import { existsSync, mkdirSync, readFileSync, writeFileSync } from 'node:fs';
 import { dirname, join } from 'node:path';
-import { afterEach, beforeEach, describe, expect, it } from 'vitest';
+import { afterEach, describe, expect, it } from 'vitest';
 import { ChatActionRunner } from '../../src/chat/actions';
 import { viewPending } from '../../src/chat/view';
 import { PermissionBroker } from '../../src/permissions/broker';
 import { REJECTED_DEFAULT, reviewListingOf } from '../../src/permissions/held';
-import { MetadataWriter, PER_CHANGE } from '../../src/permissions/modes';
+import { MetadataWriter } from '../../src/permissions/modes';
 import { PerChangeRules } from '../../src/permissions/perChange';
 import { ReviewModes } from '../../src/permissions/reviewModes';
 import type { FileNow } from '../../src/review/files';
@@ -31,12 +31,7 @@ import {
 import { closeStacks, connect, idle, type Setup, until } from './stack';
 import { TARGETS } from './versions';
 
-beforeEach(() => {
-  PER_CHANGE.enabled = true;
-});
-
 afterEach(async () => {
-  PER_CHANGE.enabled = false;
   await closeStacks();
   await cleanUp();
 });

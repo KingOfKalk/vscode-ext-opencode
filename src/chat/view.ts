@@ -38,6 +38,7 @@ import type {
   ViewPending,
   ViewQueued,
   ViewReviewMode,
+  ViewSavedEdits,
   ViewReview,
   ViewReviewFile,
   ViewSession,
@@ -690,6 +691,11 @@ export interface SessionInput {
   /** The review mode of a session (`ReviewModes.mode`); none: no picker (SPEC-CHG-11). */
   review?: (sessionID: string) => ViewReviewMode;
   /**
+   * The warning of saved edit approvals of a session in review mode "per change" (`SavedEdits.view`,
+   * SPEC-PERM-06, #360); none, or undefined for a session: no warning.
+   */
+  savedEdits?: (sessionID: string) => ViewSavedEdits | undefined;
+  /**
    * The model lists of the pickers (`PickerCatalog.state`); none: no pickers (SPEC-CFG-07). The
    * agents are no part of the session view: `viewAgents`, sent beside it (#188).
    */
@@ -894,6 +900,9 @@ export function viewSession(source: ViewSource, input: SessionInput): ViewSessio
     if (input.approval) view.approval = input.approval(sessionID);
     // SPEC-CHG-11: the review mode picker.
     if (input.review) view.review = input.review(sessionID);
+    // SPEC-PERM-06 (#360): saved approvals that let edits past the review cards.
+    const savedEdits = input.savedEdits?.(sessionID);
+    if (savedEdits) view.savedEdits = savedEdits;
     // SPEC-CHAT-14: the usage indicator of the input toolbar.
     const usage = viewUsage(source, sessionID);
     if (usage) view.usage = usage;

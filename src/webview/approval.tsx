@@ -44,7 +44,10 @@ const LIST_MOVES: Record<string, ListMove> = {
 };
 const optionId = (mode: ViewApprovalMode) => `oc-approval-option-${mode}`;
 
-/** The "Unattended" badge of the header, in the warning colour; nothing in the other mode. */
+/**
+ * The "Unattended" badge of the header, in the warning colour; nothing in the other mode. In review
+ * mode "per change" its tooltip says that edits still wait for review (SPEC-PERM-04 AC-3, issue 360).
+ */
 export function UnattendedBadge({
   session,
   strings,
@@ -57,7 +60,11 @@ export function UnattendedBadge({
     <span
       {...elementProps('chat.unattended-badge')}
       class="oc-badge oc-mode-badge"
-      title={strings.approval.badgeHint}
+      title={
+        session.review === 'perChange'
+          ? (strings.approval.badgeHintPerChange ?? strings.approval.badgeHint)
+          : strings.approval.badgeHint
+      }
     >
       <Codicon id="chat.unattended-icon" name={ICONS.unattended} />
       {strings.approval.badge}

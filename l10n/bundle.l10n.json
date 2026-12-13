@@ -935,5 +935,22 @@
   "Checking the files of this change...": "Checking the files of this change...",
   "A file of this change cannot be checked for changes of yours. Accept on the card and confirm there.": "A file of this change cannot be checked for changes of yours. Accept on the card and confirm there.",
   "The files of this change could not be checked. Accept it again.": "The files of this change could not be checked. Accept it again.",
-  "A file of this change is not UTF-8: accepting replaces bytes the card cannot show. Accept on the card and confirm there.": "A file of this change is not UTF-8: accepting replaces bytes the card cannot show. Accept on the card and confirm there."
+  "A file of this change is not UTF-8: accepting replaces bytes the card cannot show. Accept on the card and confirm there.": "A file of this change is not UTF-8: accepting replaces bytes the card cannot show. Accept on the card and confirm there.",
+  "This session runs unattended: every permission request is approved once, automatically. Edits still wait for your review (review mode \"Per change\").": "This session runs unattended: every permission request is approved once, automatically. Edits still wait for your review (review mode \"Per change\").",
+  "Per change": "Per change",
+  "Every change waits for your review before it is written.": "Every change waits for your review before it is written.",
+  "Saved edit approvals bypass review ({0})": "Saved edit approvals bypass review ({0})",
+  "Saved edit approvals bypass review ({0} among the first {1} saved approvals)": "Saved edit approvals bypass review ({0} among the first {1} saved approvals)",
+  "Saved approvals could not be read; edits they allow are not held.": "Saved approvals could not be read; edits they allow are not held.",
+  "Show": "Show",
+  "Show the saved approvals of this project that allow edits": "Show the saved approvals of this project that allow edits",
+  "Remove the saved approvals of this project that allow edits, for every session of the project": "Remove the saved approvals of this project that allow edits, for every session of the project",
+  "There are no saved approvals for this project that allow edits.": "There are no saved approvals for this project that allow edits.",
+  "Open the chat editor of a session to remove its saved edit approvals.": "Open the chat editor of a session to remove its saved edit approvals.",
+  "Saved approvals that allow edits": "Saved approvals that allow edits",
+  "Remove {0} saved edit approval?": "Remove {0} saved edit approval?",
+  "Remove {0} saved edit approvals?": "Remove {0} saved edit approvals?",
+  "OpenCode has more saved approvals than were read: more that allow edits may remain. Remove them again afterwards.": "OpenCode has more saved approvals than were read: more that allow edits may remain. Remove them again afterwards.",
+  "The session did not arrive from OpenCode in time.": "The session did not arrive from OpenCode in time.",
+  "The new session is not in review mode \"Per change\": {0}": "The new session is not in review mode \"Per change\": {0}"
 }

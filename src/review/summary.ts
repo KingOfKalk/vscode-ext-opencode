@@ -967,7 +967,7 @@ export class TaskResults implements TaskLookup {
         subagents.sources.length > 0 ||
         subagents.others !== undefined ||
         carried) &&
-      this.deps.mode(rootID) === 'perTask' &&
+      this.deps.mode(rootID) !== 'none' &&
       // #322: a revert of the root does not take back its subagents' changes.
       (!this.reverted(rootID, turns[0]?.id ?? '') ||
         subagents.sources.length > 0 ||
@@ -992,7 +992,7 @@ export class TaskResults implements TaskLookup {
       // names (and the check is done); the flag stays meanwhile (review 2, R2-1).
       // #348 (review 1 of #346, N1): a task end whose check runs waits too, so that no "finished"
       // comes before a flag the check sets without news; the record clears it if nothing turns up.
-      const holds = waits || (check && this.deps.mode(rootID) === 'perTask');
+      const holds = waits || (check && this.deps.mode(rootID) !== 'none');
       const task: PendingTask = { ...window, waits: holds, at };
       this.wait(rootID, task);
       if (holds) this.announce(rootID, () => this.deps.store.setFlag(rootID, 'review', true));
@@ -4412,7 +4412,7 @@ export class TaskResults implements TaskLookup {
     const { store } = this.deps;
     const root = store.session(rootID);
     if (!root || root.parentID !== undefined) return;
-    const want = this.deps.mode(rootID) === 'perTask' && this.open(rootID);
+    const want = this.deps.mode(rootID) !== 'none' && this.open(rootID);
     if (store.hasFlag(rootID, 'review') !== want) {
       store.setFlag(rootID, 'review', want);
       this.emit(rootID);
