@@ -2580,6 +2580,126 @@ describe('review mode "per change" (gate on)', () => {
       expect(modes.wantedMode('ses_c')).toBeUndefined();
       expect(modes.perChange('ses_c')).toBe(false);
     });
+
+    it('M1: a retry of the failed switch ("per task", "none") while a give-back is on its way takes the child over: the parent and 0, 1, 5 and 50 children end in the retried mode without rules', async () => {
+      for (const retry of ['perTask', 'none'] as const) {
+        const other = retry === 'perTask' ? 'none' : 'perTask';
+        for (const n of [0, 1, 5, 50]) {
+          fresh();
+          const { under, open, away } = await failingSwitchAway(1);
+          const broken = watchInvariant();
+          const ids = Array.from({ length: n }, (_, i) => `ses_c${String(i)}`);
+          for (const [i, id] of ids.entries()) spawn(id, under, agentOf(i));
+          await waitUntil(() => ids.every(leftByTheSwitch));
+          // The last child's give-back waits at its read (the others are given back before it).
+          const last = ids.at(-1);
+          const openGet = last === undefined ? () => undefined : holdGet(last);
+          open();
+          if (last !== undefined) {
+            await waitUntil(() => modes.wantedMode(last) === 'perChange');
+            await flush(10);
+            expect(modes.needsWrite(last, retry)).toBe(true);
+            expect(modes.targets('ses_p', retry)).toContain(last);
+          } else await flush(10);
+          opencode.failing.delete('ses_p');
+          const again = modes.set('ses_p', retry);
+          await flush(10);
+          openGet();
+          expect(await again).toEqual({ ok: true });
+          expect((await away).ok).toBe(false);
+          await flush(10);
+          expect(broken).toEqual([]);
+          for (const id of ['ses_p', ...ids]) {
+            const record = opencode.sessions.get(id);
+            expect(reviewOf(record?.metadata, other)).toBe(retry);
+            expect(markerOf(record?.metadata)).toBeUndefined();
+            expect(record?.permissions).toEqual([]);
+            expect(modes.perChange(id)).toBe(false);
+          }
+        }
+      }
+    });
+
+    it('M1: the child itself switched to the failed mode while its give-back is on its way keeps that mode', async () => {
+      const { under, open, away } = await failingSwitchAway(1);
+      const broken = watchInvariant();
+      spawn('ses_c', under, 'reviewer');
+      await waitUntil(() => leftByTheSwitch('ses_c'));
+      opencode.patches.length = 0;
+      const openGet = holdGet('ses_c');
+      open();
+      await waitUntil(() => modes.wantedMode('ses_c') === 'perChange');
+      expect(modes.needsWrite('ses_c', 'perTask')).toBe(true);
+      const own = modes.set('ses_c', 'perTask');
+      await flush(10);
+      openGet();
+      expect(await own).toEqual({ ok: true });
+      expect((await away).ok).toBe(false);
+      await flush(10);
+      expect(broken).toEqual([]);
+      expect(leftByTheSwitch('ses_c')).toBe(true);
+      expect(endsWith('ses_c').filter((each) => each.startsWith('rules'))).toEqual([]);
+    });
+
+    it('m4.2: children created under a child whose give-back has started (0, 1, 5 and 50) follow its record as it is then, not the give-back, whether the give-back lands or fails', async () => {
+      for (const lands of [true, false]) {
+        for (const k of [0, 1, 5, 50]) {
+          fresh();
+          const { under, open, away } = await failingSwitchAway(1);
+          const broken = watchInvariant();
+          spawn('ses_c', under, 'reviewer');
+          await waitUntil(() => leftByTheSwitch('ses_c'));
+          const openGet = holdGet('ses_c');
+          if (!lands) failNext('ses_c');
+          open();
+          await waitUntil(() => modes.wantedMode('ses_c') === 'perChange');
+          opencode.patches.length = 0;
+          const below = Array.from({ length: k }, (_, i) => `ses_g${String(i)}`);
+          for (const [i, id] of below.entries()) spawn(id, 'ses_c', agentOf(i));
+          await flush(10);
+          for (const id of below) expect(modes.wantedMode(id)).toBeUndefined();
+          openGet();
+          expect((await away).ok).toBe(false);
+          await flush(10);
+          expect(broken).toEqual([]);
+          expect(isPerChange(opencode.sessions.get('ses_c')?.metadata)).toBe(lands);
+          expect(endsWith('ses_c')).toEqual(lands ? ['rules+mode ses_c'] : []);
+          for (const id of below) {
+            expect(leftByTheSwitch(id)).toBe(true);
+            expect(endsWith(id)).toEqual([]);
+          }
+        }
+      }
+    });
+
+    it('m2: below a child of the failed switch, a chain to depth 10 and 0, 1, 5 and 50 grandchildren follow it back, each with the rules of its own agent', async () => {
+      for (const shape of ['chain', 0, 1, 5, 50] as const) {
+        fresh();
+        const { under, open, away } = await failingSwitchAway(1);
+        const broken = watchInvariant();
+        spawn('ses_c', under, 'reviewer');
+        await waitUntil(() => leftByTheSwitch('ses_c'));
+        const below = Array.from(
+          { length: shape === 'chain' ? 9 : shape },
+          (_, i) => `ses_g${String(i)}`,
+        );
+        for (const [i, id] of below.entries()) {
+          spawn(id, shape === 'chain' && i > 0 ? `ses_g${String(i - 1)}` : 'ses_c', agentOf(i));
+        }
+        await waitUntil(() => below.every(leftByTheSwitch));
+        opencode.patches.length = 0;
+        open();
+        expect((await away).ok).toBe(false);
+        await flush(10);
+        expect(broken).toEqual([]);
+        // Parents before their children, one PATCH each.
+        expect(kinds(opencode)).toEqual(['ses_c', ...below].map((id) => `rules+mode ${id}`));
+        for (const [i, id] of below.entries()) {
+          expect(opencode.sessions.get(id)?.permissions).toEqual(rulesOf(i));
+          expect(markerOf(opencode.sessions.get(id)?.metadata)?.agent).toBe(agentOf(i));
+        }
+      }
+    });
   });
 
   describe('held requests (F16, SPEC-PERM-04 AC-3, SPEC-CHG-11)', () => {

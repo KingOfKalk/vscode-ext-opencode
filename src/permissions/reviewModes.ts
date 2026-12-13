@@ -184,12 +184,16 @@ export class ReviewModes {
 
   /**
    * The mode a session has for a switch: that of a switch in progress, which the switch takes over,
-   * else the one its metadata names. A give-back's wish counts as none (m1, #379): it may fail or
-   * be refused and is not tried again, so a newer switch to "per change" writes the session itself.
+   * else the one its metadata names. A session whose give-back is on its way has no mode here at
+   * all (#379, reviews m1, M1): every newer switch targets and claims it, whatever its mode. A
+   * switch to "per change" writes it itself after the give-back (which may fail or be refused, and
+   * is not tried again); a switch to another mode takes the wish over, so the give-back writes
+   * nothing, or its write is followed by the newer one's.
    */
   private named(sessionID: string, metadata: unknown): StoredReviewMode | undefined {
     const wanted = this.wanted.get(sessionID);
-    return wanted === undefined || wanted.giveBack ? explicitReview(metadata) : wanted.mode;
+    if (wanted?.giveBack) return undefined;
+    return wanted === undefined ? explicitReview(metadata) : wanted.mode;
   }
 
   /** Call after `opencode.reviewMode.default` changed: sessions without a mode of their own follow it. */
@@ -446,18 +450,20 @@ export class ReviewModes {
    */
   private inherit(childID: string, parentID: string): void {
     const { store } = this.deps;
-    const parent =
-      this.wanted.get(parentID)?.mode ?? explicitReview(store.session(parentID)?.metadata);
+    // A give-back of the parent on its way is no wish for its children: they follow its record as
+    // it is now (#379, review m4.2), as they would if the give-back had not started.
+    const parentWish = this.wanted.get(parentID);
+    const wish = parentWish?.giveBack ? undefined : parentWish;
+    const parent = wish?.mode ?? explicitReview(store.session(parentID)?.metadata);
     if (parent === undefined) return;
     // A switch of this window away from "per change" on its way: the child may have copied the
     // parent's rules and marker (before their removal), which the switch does not visit (R5). Gate
     // on only: with it off nothing changes here.
-    const away =
-      PER_CHANGE.enabled && this.wanted.get(parentID) !== undefined && parent !== 'perChange';
+    const away = PER_CHANGE.enabled && wish !== undefined && parent !== 'perChange';
     // The parent's switch in progress: if it fails for the parent, the child gives the mode back. A
     // child of a follower (not taken over by a newer switch, not given back yet) joins the list of
     // the switch its parent follows, after its parent, and gets back what its parent had (m2).
-    const parentSwitch = this.wanted.get(parentID)?.switchNo;
+    const parentSwitch = wish?.switchNo;
     const followed = this.following.get(parentID);
     const via =
       followed !== undefined && !followed.follower.claimed && !followed.follower.done
