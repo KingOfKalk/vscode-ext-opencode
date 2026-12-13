@@ -7,7 +7,7 @@
 // unsaved changes, both; refreshes one at a time; Windows paths and a linked folder.
 import { describe, expect, it } from 'vitest';
 import type { FileNow } from '../../src/review/files';
-import { HeldFiles, heldKey, MAX_TRACKED_FILES } from '../../src/review/heldFiles';
+import { HeldFiles, heldKey, MAX_TRACKED_FILES, placeHeld } from '../../src/review/heldFiles';
 import type { PermissionRequest } from '../../src/store/model';
 
 const flush = async (times = 10) => {
@@ -125,6 +125,7 @@ describe('the files of held edits (HeldFiles)', () => {
     expect(await held.check(request('per_1', ['out.ts']))).toEqual({
       risky: [0],
       changed: [],
+      lossy: [],
       untracked: 0,
     });
   });
@@ -147,6 +148,7 @@ describe('the files of held edits (HeldFiles)', () => {
     expect(await held.check(request('per_1', paths))).toEqual({
       risky: [0, 1],
       changed: [0, 1],
+      lossy: [],
       untracked: 0,
     });
     expect(held.state('per_1')).toEqual({ ...none, changed: [0, 1] });
@@ -168,6 +170,7 @@ describe('the files of held edits (HeldFiles)', () => {
     expect(await held.check(request('per_9', ['a.ts', 'b.ts']))).toEqual({
       risky: [0, 1],
       changed: [1],
+      lossy: [],
       untracked: 0,
     });
     expect(held.state('per_9')).toEqual({ ...none, changed: [1], unknown: [0] });
@@ -284,7 +287,12 @@ describe('the files of held edits (HeldFiles)', () => {
       changed();
       await flush();
       expect(held.state('per_1')).toEqual(none);
-      expect(await held.check(moved)).toEqual({ risky: [], changed: [], untracked: 0 });
+      expect(await held.check(moved)).toEqual({
+        risky: [],
+        changed: [],
+        lossy: [],
+        untracked: 0,
+      });
       expect(held.watches('/ws/mv.ts')).toBe(true);
       expect(held.watches('/ws/moved.ts')).toBe(true);
     });
@@ -352,6 +360,7 @@ describe('the files of held edits (HeldFiles)', () => {
     expect(await held.check(request('per_1', [lossy, 'a.ts']))).toEqual({
       risky: [0],
       changed: [],
+      lossy: [0],
       untracked: 0,
     });
     expect(await held.vouch('per_1', 0, text('old\ncaf\uFFFD\n'))).toBe(false);
@@ -381,5 +390,29 @@ describe('the files of held edits (HeldFiles)', () => {
     expect(linked.held.state('per_1')).toEqual(none);
     expect(linked.held.watches('/ws/a.ts')).toBe(true);
     expect(linked.held.watches('/real/ws/a.ts')).toBe(true);
+  });
+
+  it("names a file under a linked folder's real path under the folder (placeHeld)", () => {
+    const folders = [
+      { named: '/ws', real: '/real/ws' },
+      { named: '/home/me/nested', real: '/data/nested' },
+    ];
+    // No folder, a file under none, the folder itself.
+    expect(placeHeld([], '/real/ws/a.ts', 'linux')).toBe('/real/ws/a.ts');
+    expect(placeHeld(folders, '/elsewhere/a.ts', 'linux')).toBe('/elsewhere/a.ts');
+    expect(placeHeld(folders, '/real/ws', 'linux')).toBe('/real/ws');
+    // Under the real path, deep, and in a folder whose name starts with `..`.
+    expect(placeHeld(folders, '/real/ws/a.ts', 'linux')).toBe('/ws/a.ts');
+    expect(placeHeld(folders, '/data/nested/src/deep/b.ts', 'linux')).toBe(
+      '/home/me/nested/src/deep/b.ts',
+    );
+    expect(placeHeld(folders, '/real/ws/..cfg/x', 'linux')).toBe('/ws/..cfg/x');
+    // Already under the named path; out of the real path through `..`.
+    expect(placeHeld(folders, '/ws/a.ts', 'linux')).toBe('/ws/a.ts');
+    expect(placeHeld(folders, '/real/ws/../other/a.ts', 'linux')).toBe('/real/ws/../other/a.ts');
+    // Windows: without case, and another drive is outside.
+    const windows = [{ named: 'C:\\ws', real: 'D:\\real\\ws' }];
+    expect(placeHeld(windows, 'd:\\REAL\\ws\\a.ts', 'win32')).toBe('C:\\ws\\a.ts');
+    expect(placeHeld(windows, 'E:\\real\\ws\\a.ts', 'win32')).toBe('E:\\real\\ws\\a.ts');
   });
 });

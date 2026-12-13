@@ -931,5 +931,6 @@
   "Open diff not available: the file changed since the agent proposed this edit, or cannot be checked.": "Open diff not available: the file changed since the agent proposed this edit, or cannot be checked.",
   "Checking the files of this change...": "Checking the files of this change...",
   "A file of this change cannot be checked for changes of yours. Accept on the card and confirm there.": "A file of this change cannot be checked for changes of yours. Accept on the card and confirm there.",
-  "The files of this change could not be checked. Accept it again.": "The files of this change could not be checked. Accept it again."
+  "The files of this change could not be checked. Accept it again.": "The files of this change could not be checked. Accept it again.",
+  "A file of this change is not UTF-8: accepting replaces bytes the card cannot show. Accept on the card and confirm there.": "A file of this change is not UTF-8: accepting replaces bytes the card cannot show. Accept on the card and confirm there."
 }

@@ -26,14 +26,16 @@
 // - Each request's files are read when it is first seen, then again on `refresh` (the host calls it
 //   with the files a save, an edit or a file event touched), one refresh at a time,
 //   `READS_AT_ONCE` files at a time. A request that is no longer pending is forgotten. Files are
-//   matched by `heldKey` (normalised; on Windows without case), in the workspace's spelling
-//   (`place`: a path under the real path of a linked workspace folder is named under the folder).
+//   matched by `heldKey` (normalised; on Windows and macOS without case), in the workspace's
+//   spelling (`place`: a path under the real path of a linked workspace folder is named under the
+//   folder).
 // - Open diff serves the proposed side only for a file this guard vouches for on the text it is
 //   built from (`vouch`).
 // Logs name request IDs and counts, never a path. No VS Code API here (the host passes `read`).
 import { createHash } from 'node:crypto';
 import * as nodePath from 'node:path';
 import type { PermissionRequest } from '../store/model';
+import { isInside } from '../chat/files';
 import type { FileNow } from './files';
 import { forwardApply, parsePatch, type FilePatch } from './patch';
 import { heldFilesOf } from '../permissions/held';
@@ -63,6 +65,8 @@ export interface GuardResult {
   risky: readonly number[];
   /** Of those, the files that changed. */
   changed: readonly number[];
+  /** Of those, the files whose text is not UTF-8. */
+  lossy: readonly number[];
   /** Files after the first `MAX_TRACKED_FILES`, not read. */
   untracked: number;
 }
@@ -88,10 +92,14 @@ export interface HeldFilesDeps {
 const pathsOf = (platform: NodeJS.Platform) =>
   platform === 'win32' ? nodePath.win32 : nodePath.posix;
 
-/** How a tracked file is matched with a file event: normalised, on Windows without case. */
+/**
+ * How a tracked file is matched with a file event: normalised, on Windows and macOS (volumes
+ * without case by default) without case; on a macOS volume with case it matches more files than
+ * it should, which only reads one more file again.
+ */
 export function heldKey(file: string, platform: NodeJS.Platform = process.platform): string {
   const normal = pathsOf(platform).normalize(file);
-  return platform === 'win32' ? normal.toLowerCase() : normal;
+  return platform === 'win32' || platform === 'darwin' ? normal.toLowerCase() : normal;
 }
 
 /** The absolute path of a held file's path (relative to the session's folder); undefined: none. */
@@ -104,6 +112,29 @@ export function heldPathOf(
   if (path === '') return undefined;
   if (paths.isAbsolute(path)) return paths.normalize(path);
   return directory === undefined ? undefined : paths.resolve(directory, path);
+}
+
+/** A workspace folder: its path as opened, and its real path (they differ for a linked folder). */
+export interface HeldFolder {
+  named: string;
+  real: string;
+}
+
+/**
+ * A held file in the workspace's spelling (`HeldFilesDeps.place`): a file under a folder's real
+ * path (not under its named path) is named under the folder; any other file stays as it is.
+ */
+export function placeHeld(
+  folders: readonly HeldFolder[],
+  file: string,
+  platform: NodeJS.Platform = process.platform,
+): string {
+  const paths = pathsOf(platform);
+  for (const { named, real } of folders) {
+    if (paths.relative(named, file) === '' || isInside(paths, named, file)) return file;
+    if (isInside(paths, real, file)) return paths.join(named, paths.relative(real, file));
+  }
+  return file;
 }
 
 /** One path of a tracked file. */
@@ -250,18 +281,19 @@ export class HeldFiles {
     const readings = await this.readAll(files, false);
     const risky: number[] = [];
     const changed: number[] = [];
+    const lossy: number[] = [];
     files.forEach((file, index) => {
       const reading = readings[index];
       if (reading !== undefined) this.merge(file, reading);
       const found = reading ?? [UNKNOWN];
       const isChanged = file.changed || any(found, 'changed');
+      const isLossy = file.lossy || any(found, 'lossy');
       if (isChanged) changed.push(index);
-      if (isChanged || file.lossy || any(found, 'lossy') || any(found, 'unknown')) {
-        risky.push(index);
-      }
+      if (isLossy) lossy.push(index);
+      if (isChanged || isLossy || any(found, 'unknown')) risky.push(index);
     });
     if (keyOf(this.state(request.id)) !== before) this.fire([request.id]);
-    return { risky, changed, untracked: this.untracked.get(request.id) ?? 0 };
+    return { risky, changed, lossy, untracked: this.untracked.get(request.id) ?? 0 };
   }
 
   /**
@@ -342,7 +374,9 @@ export class HeldFiles {
       if (this.tracked.has(request.id) || this.reading.has(request.id)) continue;
       this.reading.add(request.id);
       const files = this.filesOf(request);
-      void this.readAll(files, true).then((readings) => {
+      // A first read that fails leaves its files without a first text: they cannot be checked.
+      const first = this.readAll(files, true).catch((): Reading[] => files.map(() => [UNKNOWN]));
+      void first.then((readings) => {
         this.reading.delete(request.id);
         if (this.disposed || !this.deps.store.permissions().some((one) => one.id === request.id)) {
           return;

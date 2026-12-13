@@ -242,6 +242,15 @@ describe('the review cards of a session tree (viewPending)', () => {
     ]);
     // The file that is not UTF-8 is not shown in full.
     expect(card?.review?.unshown).toBe(1);
+    // The guard reads it as not UTF-8 too (review 3 of #358): Accept confirms it (`overwrite`), and
+    // it is still one file not shown in full, not two.
+    const [read] = viewPending(store, 's0', () => false, {
+      ...heldEdits,
+      directory: () => '/w',
+      files: () => ({ unsaved: [], changed: [], unknown: [], lossy: [1], untracked: 0 }),
+    });
+    expect(read?.review?.files.map((file) => file.lossy)).toEqual([undefined, true]);
+    expect(read?.review).toMatchObject({ unshown: 1, overwrite: [1] });
   });
 
   it('drops the card of a request answered elsewhere or withdrawn', () => {

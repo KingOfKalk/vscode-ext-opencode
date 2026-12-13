@@ -931,5 +931,6 @@
   "Open diff not available: the file changed since the agent proposed this edit, or cannot be checked.": "„Diff öffnen“ nicht verfügbar: Die Datei hat sich geändert, seit der Agent diese Bearbeitung vorgeschlagen hat, oder kann nicht geprüft werden.",
   "Checking the files of this change...": "Die Dateien dieser Änderung werden geprüft...",
   "A file of this change cannot be checked for changes of yours. Accept on the card and confirm there.": "Eine Datei dieser Änderung kann nicht auf Ihre Änderungen geprüft werden. Nehmen Sie sie auf der Karte an und bestätigen Sie dort.",
-  "The files of this change could not be checked. Accept it again.": "Die Dateien dieser Änderung konnten nicht geprüft werden. Nehmen Sie sie erneut an."
+  "The files of this change could not be checked. Accept it again.": "Die Dateien dieser Änderung konnten nicht geprüft werden. Nehmen Sie sie erneut an.",
+  "A file of this change is not UTF-8: accepting replaces bytes the card cannot show. Accept on the card and confirm there.": "Eine Datei dieser Änderung ist nicht UTF-8: Annehmen ersetzt Bytes, die die Karte nicht zeigen kann. Nehmen Sie sie auf der Karte an und bestätigen Sie dort."
 }

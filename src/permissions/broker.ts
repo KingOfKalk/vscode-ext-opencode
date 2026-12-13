@@ -423,8 +423,8 @@ export class PermissionBroker {
     // The files that changed or cannot be checked must all be among those the user confirmed
     // overwriting on the card (not only as many): a file that changed since is refused, and the
     // card shows it.
-    // The refusal says why: a file changed, one cannot be checked (or is past the first files the
-    // guard reads), or the guard itself failed.
+    // The refusal says why: a file changed, one is not UTF-8, one cannot be checked (or is past the
+    // first files the guard reads), or the guard itself failed.
     let refused: string | undefined;
     if (this.deps.guard) {
       this.checking.add(request.id);
@@ -436,6 +436,14 @@ export class PermissionBroker {
         if (missing.some((index) => found.changed.includes(index))) {
           refused = t(
             'A file of this change changed since the agent proposed it. Accept on the card and confirm there.',
+          );
+        } else if (
+          missing.length > 0 &&
+          missing.every((index) => found.lossy.includes(index)) &&
+          (found.untracked === 0 || options.unlisted === true)
+        ) {
+          refused = t(
+            'A file of this change is not UTF-8: accepting replaces bytes the card cannot show. Accept on the card and confirm there.',
           );
         } else if (missing.length > 0 || (found.untracked > 0 && options.unlisted !== true)) {
           refused = t(

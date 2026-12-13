@@ -244,6 +244,7 @@ describe('Accept and Reject of a held edit (PermissionBroker)', () => {
   let held: Set<string>;
   let risky: number[];
   let changedFiles: number[];
+  let lossyFiles: number[];
   let allowable: boolean;
   const log = {
     debug: (m: string) => lines.push(m),
@@ -257,6 +258,7 @@ describe('Accept and Reject of a held edit (PermissionBroker)', () => {
     held = new Set(['per_1', 'per_cut', 'per_none', 'per_child']);
     risky = [];
     changedFiles = [];
+    lossyFiles = [];
     allowable = true;
     store = new SessionStore({ debug: () => undefined, warn: () => undefined });
     store.applySnapshot({
@@ -292,7 +294,8 @@ describe('Accept and Reject of a held edit (PermissionBroker)', () => {
       log,
       t: format,
       held: (request) => held.has(request.id),
-      guard: () => Promise.resolve({ risky, changed: changedFiles, untracked: 0 }),
+      guard: () =>
+        Promise.resolve({ risky, changed: changedFiles, lossy: lossyFiles, untracked: 0 }),
       allowable: () => allowable,
     });
 
@@ -363,7 +366,7 @@ describe('Accept and Reject of a held edit (PermissionBroker)', () => {
       held: (request) => held.has(request.id),
       guard: () =>
         new Promise((resolve) => {
-          release = () => resolve({ risky: [], changed: [], untracked: 0 });
+          release = () => resolve({ risky: [], changed: [], lossy: [], untracked: 0 });
         }),
       allowable: () => allowable,
     });
@@ -380,6 +383,31 @@ describe('Accept and Reject of a held edit (PermissionBroker)', () => {
     const permissions = broker();
     expect(await permissions.rejectByRule('per_1', 'Denied by the rules.')).toBe('approved');
     expect(store.permissionNote('msg_per_1', 'call_per_1')).toBe('rejected-by-rules');
+    permissions.dispose();
+  });
+
+  it('notes a held edit of the same step that only went down with it as rejected, not by the rules', async () => {
+    store.applySnapshot({
+      sessions: [{ id: 'ses_a', time: { created: 1, updated: 1 } }],
+      active: {},
+      permissions: [
+        rawRequest('per_1', 'ses_a', [fileDiff('a.ts')]),
+        rawRequest('per_sib', 'ses_a', [fileDiff('g.ts')], {
+          source: { type: 'tool', messageID: 'msg_per_1', id: 'call_per_sib' },
+        }),
+      ],
+      forms: [],
+      messages: new Map(),
+      inbox: new Map(),
+    });
+    held.add('per_sib');
+    const permissions = broker();
+    expect(await permissions.rejectByRule('per_1', 'Denied by the rules.')).toBe('approved');
+    expect(sent).toEqual([
+      { requestID: 'per_1', body: { decision: 'reject', message: 'Denied by the rules.' } },
+    ]);
+    expect(store.permissionNote('msg_per_1', 'call_per_1')).toBe('rejected-by-rules');
+    expect(store.permissionNote('msg_per_1', 'call_per_sib')).toBe('rejected');
     permissions.dispose();
   });
 
@@ -420,6 +448,21 @@ describe('Accept and Reject of a held edit (PermissionBroker)', () => {
       error:
         'A file of this change cannot be checked for changes of yours. Accept on the card and confirm there.',
     });
+    // File 2 is not UTF-8 (lossy) and nothing else is missing: the refusal says so.
+    lossyFiles = [2];
+    expect(await permissions.accept('ses_a', 'per_1', { overwrite: [0] })).toEqual({
+      ok: false,
+      error:
+        'A file of this change is not UTF-8: accepting replaces bytes the card cannot show. Accept on the card and confirm there.',
+    });
+    // A lossy file and one that cannot be checked: the general refusal.
+    risky = [2, 3];
+    expect(await permissions.accept('ses_a', 'per_1', { overwrite: [0] })).toEqual({
+      ok: false,
+      error:
+        'A file of this change cannot be checked for changes of yours. Accept on the card and confirm there.',
+    });
+    risky = [2];
     expect(sent).toEqual([]);
     expect(await permissions.accept('ses_a', 'per_1', { overwrite: [0, 2] })).toEqual({ ok: true });
     expect(sent).toEqual([{ requestID: 'per_1', body: { decision: 'once' } }]);
@@ -475,7 +518,7 @@ describe('Accept and Reject of a held edit (PermissionBroker)', () => {
       log,
       t: format,
       held: (request) => held.has(request.id),
-      guard: () => Promise.resolve({ risky: [], changed: [], untracked: 0 }),
+      guard: () => Promise.resolve({ risky: [], changed: [], lossy: [], untracked: 0 }),
       allowable: () => false,
       checkFailing: () => true,
     });

@@ -123,7 +123,9 @@ export class HeldDiffs implements vscode.TextDocumentContentProvider {
   /** The diff box of file `index` of a held request (#358); `gone` for anything else. */
   diff(rootID: string, requestID: string, index: number): DiffAnswer {
     const request = this.heldIn(rootID, requestID);
-    const file = request ? heldFilesOf(request)?.[index] : undefined;
+    // The files as the card lists them (with the session's folder, like `after`).
+    const directory = request && this.deps.store.session(request.sessionID)?.directory;
+    const file = request ? heldFilesOf(request, directory)?.[index] : undefined;
     if (!file || file.patch === '') return { view: 'compact', reason: 'gone' };
     return { view: 'compact', ...cutPatch(file.patch) };
   }

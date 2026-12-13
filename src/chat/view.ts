@@ -391,8 +391,12 @@ function viewReview(source: ViewSource, request: PermissionRequest, held: HeldVi
   const unsaved = new Set(state?.unsaved ?? []);
   const changed = new Set(state?.changed ?? []);
   const unknown = new Set(state?.unknown ?? []);
-  // Files whose text is not UTF-8 as read (the guard), beyond those the patch shows so.
-  const lossy = new Set((state?.lossy ?? []).filter((index) => !listing.lossy.has(index)));
+  // Files whose text is not UTF-8 as read (the guard): every one is confirmed (`overwrite`); a
+  // listed one the card shows in full so far is one more not shown in full (not counted twice).
+  const lossy = new Set(state?.lossy ?? []);
+  const lossyShown = [...lossy].filter(
+    (index) => index < listing.listed && !listing.cut.has(index) && !listing.lossy.has(index),
+  ).length;
   const files: ViewReviewFile[] = (listing.files ?? [])
     .slice(0, listing.listed)
     .map((file, index) => {
@@ -414,7 +418,7 @@ function viewReview(source: ViewSource, request: PermissionRequest, held: HeldVi
   const review: ViewReview = { tool: heldToolOf(request, call), files };
   const more = (listing.files?.length ?? 0) - files.length;
   if (more > 0) review.moreFiles = more;
-  if (listing.unshown + lossy.size > 0) review.unshown = listing.unshown + lossy.size;
+  if (listing.unshown + lossyShown > 0) review.unshown = listing.unshown + lossyShown;
   if (changed.size > 0) review.changed = changed.size;
   const cannot = unknown.size + (state?.untracked ?? 0);
   if (cannot > 0) review.unknown = cannot;

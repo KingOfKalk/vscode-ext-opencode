@@ -327,6 +327,59 @@ describe.each(TARGETS)('OpenCode $version: review cards', ({ binary, version }) 
     window.dispose();
   }, 120_000);
 
+  it('SPEC-CHG-09: a write over a file that is not UTF-8 needs the confirmation, and with it Accept writes (review 3)', async () => {
+    const setup = await connect(binary, version);
+    const { mock } = setup;
+    // latin1 "café": OpenCode's "before" and the guard's read both hold U+FFFD for the byte.
+    writeFileSync(join(setup.sandbox.work, 'l.txt'), Buffer.from([0x63, 0x61, 0x66, 0xe9, 0x0a]));
+    const id = await session(setup);
+    const window = windowOf(setup);
+    expect(await window.review.set(id, 'perChange')).toEqual({ ok: true });
+    mock.script(
+      {
+        kind: 'tools',
+        when: both(fromUser('CARDLOSSY'), notAfterTool),
+        calls: [{ name: 'write', args: { path: 'l.txt', content: 'utf8\n' } }],
+      },
+      { kind: 'text', when: both(fromUser('CARDLOSSY'), afterTool), text: 'Done.' },
+    );
+    await window.actions.send(id, 'CARDLOSSY');
+    await until('the write waits', () => window.cards(id).length === 1);
+    const [first] = window.cards(id);
+    await until('the guard read the file', () => window.heldFiles.state(first!.id) !== undefined);
+    expect(window.heldFiles.state(first!.id)).toMatchObject({
+      changed: [],
+      unknown: [],
+      lossy: [0],
+    });
+    // The patch and the guard both say lossy: one file not shown in full, and confirmed.
+    const [card] = window.cards(id);
+    expect(card?.review?.files.map((file) => file.lossy)).toEqual([true]);
+    expect(card?.review).toMatchObject({ unshown: 1, overwrite: [0] });
+    await until('the deny check passed', () =>
+      window.rules.allowable(setup.store.permission(card!.id)!),
+    );
+    // Without the file among the confirmed ones: refused, nothing written.
+    expect(await window.broker.accept(id, card!.id, { unlisted: true })).toEqual({
+      ok: false,
+      error:
+        'A file of this change is not UTF-8: accepting replaces bytes the card cannot show. Accept on the card and confirm there.',
+    });
+    expect(readFileSync(join(setup.sandbox.work, 'l.txt'))).toEqual(
+      Buffer.from([0x63, 0x61, 0x66, 0xe9, 0x0a]),
+    );
+    // The card's confirmation: Accept writes.
+    expect(
+      await window.broker.accept(id, card!.id, {
+        unlisted: true,
+        overwrite: [...(card!.review!.overwrite ?? [])],
+      }),
+    ).toEqual({ ok: true });
+    await until('the turn ended', idle(setup, id));
+    expect(text(setup, 'l.txt')).toBe('utf8\n');
+    window.dispose();
+  }, 120_000);
+
   it('SPEC-CHG-09 AC-3, FR-CHG-15.1: Reject with "use a map instead" leaves the file and the next model request has it; without feedback it has "The user rejected this change." and the agent goes on', async () => {
     const setup = await connect(binary, version);
     const { mock } = setup;
