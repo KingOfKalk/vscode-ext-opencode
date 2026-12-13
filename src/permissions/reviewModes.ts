@@ -72,8 +72,8 @@ export interface ReviewModesDeps {
   defaultMode: () => ReviewMode;
   /**
    * The session rules of "per change" (perChange.ts, SPEC-PERM-06): a switch to it writes the rules
-   * of a session first and its mode only once they are there (a failure leaves the mode as it
-   * was); a switch away writes the mode first, then restores the rules (so edits ask until then).
+   * of a session with its mode in one PATCH (`enter`, #375; a failure leaves the mode as it was); a
+   * switch away writes the mode first, then restores the rules (so edits ask until then).
    */
   rules?: {
     enter(sessionID: string): Promise<void>;
@@ -225,21 +225,28 @@ export class ReviewModes {
     this.followers.set(switchNo, []);
     try {
       const { rules } = this.deps;
-      // "Per change": the rules of every target first, parents before their children (F5, M1),
-      // so a child created meanwhile copies its parent's; then the modes. A target whose rules
-      // failed gets no mode.
-      const entered = new Set<string>();
+      // "Per change": each target's rules and its mode in one PATCH, parents before their children
+      // (F5, M1, #375), so a child created meanwhile copies its parent's rules, never a mode without
+      // them, and no record carries the rules' marker without the mode however long the switch
+      // takes (another window would take it for a leftover, R2). A target whose rules failed gets
+      // no mode.
+      const withRules = mode === 'perChange' && rules !== undefined;
       const moded = new Set<string>();
-      if (mode === 'perChange' && rules) {
+      if (withRules) {
         for (const [index, id] of targets.entries()) {
           // A newer switch wants another mode for it: its own writes do it.
           if (this.wanted.get(id)?.switchNo !== switchNo) continue;
           try {
             await rules.enter(id);
-            entered.add(id);
           } catch (error) {
             failed++;
             first ??= error instanceof Error ? error.message : String(error);
+            // IDs and the error type only; with the gate off it always fails, as before, unsaid.
+            if (PER_CHANGE.enabled) {
+              this.deps.log.warn(
+                `Writing the review rules and mode of session ${id} failed: ${typeOf(error)}`,
+              );
+            }
             // The session did not get the rules: neither it nor its children get the mode.
             if (index === 0) {
               sessionFailed = true;
@@ -249,9 +256,8 @@ export class ReviewModes {
         }
       }
       for (const [index, id] of targets.entries()) {
-        if (sessionFailed) break;
+        if (sessionFailed || withRules) break;
         if (this.wanted.get(id)?.switchNo !== switchNo) continue;
-        if (mode === 'perChange' && rules && !entered.has(id)) continue;
         try {
           await this.write(id, mode);
           moded.add(id);
@@ -384,15 +390,17 @@ export class ReviewModes {
     this.wanted.set(childID, { mode: parent, switchNo });
     this.deps.log.debug(`Subagent session ${childID} gets the review mode ${parent}`);
     const { rules } = this.deps;
-    // "Per change": the child's rules (its own agent's) before its mode (M1), never the mode without
-    // them (N5). Until they are there the switch's wish holds its requests (over-hold), and they
-    // are tried again with a growing delay for as long as it is this switch's and the child is.
+    // "Per change": the child's rules (its own agent's) with its mode in one PATCH (M1, #375), never
+    // the mode without them (N5). Until they are there the switch's wish holds its requests
+    // (over-hold), and they are tried again with a growing delay for as long as it is this switch's
+    // and the child is.
+    const withRules = parent === 'perChange' && rules !== undefined;
     const current = () =>
       !this.disposed &&
       this.wanted.get(childID)?.switchNo === switchNo &&
       store.session(childID) !== undefined;
     const enterRules = async (): Promise<boolean> => {
-      if (parent !== 'perChange' || !rules) return true;
+      if (!withRules) return true;
       for (let attempt = 0; current(); attempt++) {
         try {
           await rules.enter(childID);
@@ -413,7 +421,8 @@ export class ReviewModes {
     };
     enterRules()
       .then(async (entered) => {
-        if (!entered || !current()) return;
+        // "Per change": the mode came with the rules.
+        if (!entered || !current() || withRules) return;
         await this.write(childID, parent);
         // Away from "per change": the copied rules go after the mode, as for the switch's targets.
         if (away) await this.deps.rules?.leave(childID);

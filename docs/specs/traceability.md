@@ -134,7 +134,7 @@ Status: "specified" = covered by spec items with acceptance criteria; "extension
 | FR-PERM-06 | Must | SPEC-CHAT-02, SPEC-CFG-07, SPEC-PERM-01 | specified |
 | FR-PERM-07 | Must | SPEC-PERM-04 | specified |
 | FR-PERM-08 | Must | SPEC-PERM-07, SPEC-SUB-04 | specified |
-| FR-PERM-09 | Must | SPEC-CHG-09, SPEC-PERM-04, SPEC-PERM-06 | specified; held edits are never answered by grants or unattended mode, built behind the gate `PER_CHANGE` (#357; `tests/unit/per-change-rules.test.ts`, `tests/contract/per-change.test.ts`) |
+| FR-PERM-09 | Must | SPEC-CHG-09, SPEC-PERM-04, SPEC-PERM-06 | specified; held edits are never answered by grants or unattended mode, built behind the gate `PER_CHANGE` (#357; `tests/unit/per-change-rules.test.ts`, `tests/contract/per-change.test.ts`); a switch writes each session's rules with its mode in one `PATCH`, so no other window removes them as a leftover (#375; `tests/unit/per-change-rules.test.ts`, `tests/contract/probes-session-rules.test.ts`) |
 | FR-PERM-10 | Must | SPEC-PERM-08 | specified |
 | FR-PERM-11 | Must | SPEC-PERM-08 | specified |
 | FR-PERM-12 | Should | - | extension point (permissions-modes) |
