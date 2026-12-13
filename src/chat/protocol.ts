@@ -1009,6 +1009,11 @@ export interface ChangesStrings {
   kinds: Record<ViewChangeKind, string>;
   /** The review state in words: "Not reviewed", "Accepted", "Discarded". */
   states: Record<ViewReviewState, string>;
+  /**
+   * The marks of a row in words (#359): "Written without review", "Changed by formatter",
+   * "Changed after you accepted it".
+   */
+  marks: Record<ViewChangeMark, string>;
   /** "+{0}" and "−{0}": the lines added and removed, as the row shows them. */
   added: string;
   removed: string;
@@ -2687,7 +2692,17 @@ export interface ViewChange {
    * has subagents, the main session first. Its kind, counts and Open diff are the first source's.
    */
   sources?: ViewChangeSource[];
+  /**
+   * Why a change of review mode "per change" waits for review (SPEC-CHG-09, #359), in this order:
+   * written without a card answered `once` (`withoutReview`), an accepted edit whose result differs
+   * from its card (`formatter`), another writer of a file accepted on its card (`afterAccept`). The
+   * row shows them while it is not reviewed. A webview of protocol 6 without this field shows none.
+   */
+  marks?: ViewChangeMark[];
 }
+
+/** A mark of a change row (`ViewChange.marks`, #359). */
+export type ViewChangeMark = 'withoutReview' | 'formatter' | 'afterAccept';
 
 /**
  * How far the host knows a turn's changes: `loading` before the first diff came, `ready`,

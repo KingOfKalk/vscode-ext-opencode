@@ -24,6 +24,7 @@ import { FormBroker } from './permissions/forms';
 import { SessionGrants } from './permissions/grants';
 import { ApprovalModes, MetadataWriter, reviewDefault } from './permissions/modes';
 import { PerChangeRules, type RulesFailure } from './permissions/perChange';
+import { PerChangeReview } from './review/perChangeReview';
 import { ReviewModes } from './permissions/reviewModes';
 import { UnattendedResponder } from './permissions/unattended';
 import { Notifier } from './notify/notifier';
@@ -219,8 +220,10 @@ export function activate(context: vscode.ExtensionContext): void {
   const { workspaceState } = context;
   // The edit requests held for review in "per change" (SPEC-PERM-06, #357; gate `PER_CHANGE`, off
   // until #360): grants, unattended mode and the broker's automatic replies never answer them.
-  const perChange: { rules?: PerChangeRules; modes?: ReviewModes } = {};
+  const perChange: { rules?: PerChangeRules; modes?: ReviewModes; review?: PerChangeReview } = {};
   const held = (request: PermissionRequest) => perChange.rules?.held(request) === true;
+  // #359: a held edit makes its session wait for review, not for permission (SPEC-CHG-06, F10).
+  instance.store.held = held;
   /** Held files are read again this long after the last save, edit or file event (#358). */
   const HELD_REFRESH_MS = 300;
   // The files of held edits (review mode "per change", #358): the hold note and the data-loss guard
@@ -366,6 +369,11 @@ export function activate(context: vscode.ExtensionContext): void {
     guard: (request) => heldFiles.check(request),
     allowable: (request) => perChange.rules?.allowable(request) !== false,
     checkFailing: (request) => perChange.rules?.checkFailing(request) === true,
+    // #359: the held edits accepted on their cards, for the review states of the task result.
+    acceptedEdits: {
+      accepted: (request) => perChange.review?.accepted(request),
+      forget: (request) => perChange.review?.forget(request),
+    },
   });
   // The diffs of held edits (#358): the diff box from the pending request, and Open diff against the
   // proposed content (`opencode-after:`), built from the stored request and the workspace file.
@@ -578,6 +586,25 @@ export function activate(context: vscode.ExtensionContext): void {
   });
   review.tasks = taskResults;
   reviewStates.finish = (sessionID, metadata) => taskResults.finish(sessionID, metadata);
+  // Review mode "per change" in the review states (SPEC-CHG-06, -09, -10; #359): a held edit
+  // accepted on its card counts as reviewed once its turn ended, if nothing else wrote the file
+  // (decision 1 of #18); the marks of the rows. Kept in the workspace state until written; logs
+  // name session, request and call IDs and counts, never a path.
+  const perChangeReview = new PerChangeReview({
+    store: instance.store,
+    client: connectedClient,
+    states: review,
+    perChange: (sessionID) =>
+      instance.store.ancestry(sessionID).some((id) => reviewModes.perChange(id)),
+    persist: {
+      load: () => workspaceState.get(WORKSPACE_STATE.perChangeReview),
+      save: (value) => workspaceState.update(WORKSPACE_STATE.perChangeReview, value),
+    },
+    log: instance.logger,
+  });
+  perChange.review = perChangeReview;
+  review.perChange = perChangeReview;
+  taskResults.perChange = perChangeReview;
   // #332: a saved file of a staged revert's task result is checked again (`filesystem.changed`
   // comes through the store).
   const onResultSave = (uri: vscode.Uri) => {
@@ -762,6 +789,9 @@ export function activate(context: vscode.ExtensionContext): void {
     { dispose: () => rules.dispose() },
     rules.onDidFail(tellRules),
     { dispose: () => taskResults.dispose() },
+    { dispose: () => perChangeReview.dispose() },
+    // #359: an overlay that went (a failed write) or new marks: the wait and the rows again.
+    perChangeReview.onDidChange(() => taskResults.refreshAll()),
     // A switch of the review mode sets or clears the wait for review (SPEC-CHG-06, #235).
     reviewModes.onDidChange(() => taskResults.refreshAll()),
     // Sessions without a review mode of their own follow the setting (SPEC-CHG-11).

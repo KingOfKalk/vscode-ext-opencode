@@ -261,6 +261,11 @@ function rowPieces(change: ViewChange, strings: ChangesStrings, language: string
       change.changedAgain === true && change.state === 'unreviewed'
         ? strings.task?.changedAgain
         : undefined,
+    // Why a change of review mode "per change" waits (issue 359), while it is open.
+    marks:
+      change.state === 'unreviewed'
+        ? (change.marks ?? []).map((mark) => ({ mark, text: strings.marks[mark] }))
+        : [],
     state: strings.states[change.state],
   };
 }
@@ -361,6 +366,7 @@ export function ChangeRow({
     pieces.size,
     counts,
     pieces.again,
+    ...pieces.marks.map((one) => one.text),
     pieces.state,
     by,
   ]
@@ -418,6 +424,15 @@ export function ChangeRow({
             {pieces.again}
           </span>
         )}
+        {pieces.marks.map((one) => (
+          <span
+            key={one.mark}
+            {...elementProps('chat.change-mark', one.mark)}
+            class="oc-change-note"
+          >
+            {one.text}
+          </span>
+        ))}
         <span {...elementProps('chat.change-state', change.state)} class="oc-change-state">
           {pieces.state}
         </span>

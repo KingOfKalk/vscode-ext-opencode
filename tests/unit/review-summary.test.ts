@@ -775,6 +775,36 @@ describe('waiting for review (SPEC-CHG-06)', () => {
     expect(flagged(store)).toBe(false);
   });
 
+  it('M3 (review 1 of #373): no `done` on the strength of an overlay; a judged write that fails leaves the task open', async () => {
+    const { store, summary, states } = await finished(2);
+    const [first = '', second = ''] = paths(2);
+    let pending = true;
+    summary.perChange = {
+      settle() {},
+      // "per change" judged both files accepted; their write is on its way.
+      overlay: (sessionID, review) =>
+        pending && sessionID === 'ses_a' && review.turns.msg_u1?.files[second] === undefined
+          ? new Map([['msg_u1', { at: 100, paths: new Set([first, second]) }]])
+          : undefined,
+      overlaid: () => pending,
+    };
+    // A click on the first row: the task reads resolved only through the overlay.
+    await states.set('ses_a', 'msg_u1', 1, new Map([[first, 'accepted']]));
+    await settle();
+    expect(tasks(store).msg_u1?.done).toBeUndefined();
+    // The judged write failed: the overlay goes, the second row waits.
+    pending = false;
+    await states.set('ses_a', 'msg_u1', 1, new Map([[first, 'discarded']]));
+    await settle();
+    expect(tasks(store).msg_u1?.done).toBeUndefined();
+    expect(flagged(store)).toBe(true);
+    // Its state in the record: done.
+    await states.set('ses_a', 'msg_u1', 1, new Map([[second, 'accepted']]));
+    await settle();
+    expect(tasks(store).msg_u1?.done).toBe(true);
+    expect(flagged(store)).toBe(false);
+  });
+
   it('another window resolves the task: its write clears the flag here', async () => {
     const { store } = await finished(2);
     expect(flagged(store)).toBe(true);

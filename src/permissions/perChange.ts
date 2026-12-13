@@ -66,8 +66,9 @@
 //
 // Observed writes without review (a partial source, M5): an edit tool's success in a session whose
 // edits are held, with no request of that call answered `once`, as far as the store keeps the
-// session's messages (an open chat editor) and this window saw it live. In memory only. #359
-// detects them for every session; logs name IDs and counts, never a path or a rule.
+// session's messages (an open chat editor) and this window saw it live. In memory only. The record
+// of every session of the tree, persisted, is `PerChangeReview` (review/perChangeReview.ts, #359);
+// logs name IDs and counts, never a path or a rule.
 //
 // No VS Code API here: the unit tests drive it with a real store and fakes.
 import { isRecord, type Json, records, str } from '../api/json';
@@ -185,7 +186,7 @@ export class RulesError extends Error {
 /**
  * An edit tool's success observed in a "per change" session without a held request answered
  * `once`. A partial source (M5): only what this window saw live in sessions whose messages the
- * store keeps; #359 detects them for every session.
+ * store keeps; `PerChangeReview` (#359) keeps the record of every session.
  */
 export interface ObservedWriteWithoutReview {
   sessionID: string;

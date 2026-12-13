@@ -260,6 +260,15 @@ export interface BrokerDeps {
    * N8): the refusal then says only Reject goes, not "in a moment".
    */
   checkFailing?(request: PermissionRequest): boolean;
+  /**
+   * The record of held edits accepted on their cards in this window (`PerChangeReview`, #359): told
+   * right before Accept sends `once` (so a reload in between keeps it), and taken back when the
+   * reply did not go. Only these calls can count as reviewed in the task result (decision 1).
+   */
+  acceptedEdits?: {
+    accepted(request: PermissionRequest): void;
+    forget(request: PermissionRequest): void;
+  };
 }
 
 /** What the user confirmed on a review card before Accept (#358); only the webview passes it. */
@@ -459,7 +468,10 @@ export class PermissionBroker {
       }
     }
     if (refused !== undefined) return { ok: false, error: refused };
+    // #359: recorded before the reply goes, taken back if it did not.
+    this.deps.acceptedEdits?.accepted(request);
     const outcome = await this.answer(rootID, request.id, 'once', {}, false, true);
+    if (!outcome.ok || outcome.sent !== true) this.deps.acceptedEdits?.forget(request);
     if (!outcome.ok) return outcome;
     if (outcome.sent === true) {
       log.info(`Accepted held edit request ${request.id}`);
