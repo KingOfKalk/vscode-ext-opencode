@@ -476,6 +476,75 @@ describe('the task result (SPEC-CHG-10, #235)', () => {
     });
   });
 
+  describe('the marks of review mode "per change" (#359)', () => {
+    const marks = () => byID('chat.change-mark').map((mark) => mark.dataset.ocState);
+
+    it('none: no mark', async () => {
+      await show(task({ files: [row('src/a.ts', { marks: [] }), row('src/b.ts')] }));
+      expect(marks()).toEqual([]);
+    });
+
+    it('1 and many: each mark on its row, read with the row, in English and German', async () => {
+      await show(
+        task({
+          files: [
+            row('src/a.ts', { marks: ['withoutReview'] }),
+            row('src/b.ts', { marks: ['withoutReview', 'formatter', 'afterAccept'] }),
+          ],
+          unresolved: 2,
+        }),
+      );
+      expect(marks()).toEqual(['withoutReview', 'withoutReview', 'formatter', 'afterAccept']);
+      expect(byID('chat.change-mark').map((mark) => mark.textContent)).toEqual([
+        'Written without review',
+        'Written without review',
+        'Changed by formatter',
+        'Changed after you accepted it',
+      ]);
+      const item = byID('chat.change')[1];
+      if (!item) throw new Error('no row');
+      expect(
+        within(item).getByRole('button', { name: /^src\/b\.ts, modified/ }).textContent,
+      ).toContain('Changed after you accepted it');
+      stop?.();
+      root.replaceChildren();
+      await show(
+        task({
+          files: [row('src/a.ts', { marks: ['withoutReview', 'formatter', 'afterAccept'] })],
+        }),
+        'de',
+      );
+      expect(byID('chat.change-mark').map((mark) => mark.textContent)).toEqual([
+        'Ohne Prüfung geschrieben',
+        'Vom Formatierer geändert',
+        'Nach Ihrer Annahme geändert',
+      ]);
+    });
+
+    it('a resolved row shows no mark', async () => {
+      await show(
+        task({
+          files: [
+            row('src/a.ts', { state: 'accepted', marks: ['withoutReview'] }),
+            row('src/b.ts', { state: 'discarded', marks: ['formatter'] }),
+          ],
+          unresolved: 0,
+        }),
+      );
+      expect(marks()).toEqual([]);
+    });
+
+    it('very large: 1,000 marked rows, the first 50 rows show their mark (Show all)', async () => {
+      await show(
+        task({
+          files: paths(1000).map((path) => row(path, { marks: ['withoutReview'] })),
+          unresolved: 1000,
+        }),
+      );
+      expect(marks()).toHaveLength(50);
+    });
+  });
+
   describe("the subagents' changes (#303)", () => {
     const sources = (count: number) => [
       {},

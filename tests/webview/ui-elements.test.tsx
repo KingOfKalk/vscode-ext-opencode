@@ -484,7 +484,11 @@ const taskTurn = (n: number, task: Partial<ViewTaskResult>): ViewMessage[] => [
 const TASK_RESULTS: ViewMessage[][] = [
   // Rows, rows no diff lists, files past the rows: every note of a full result.
   taskTurn(1, {
-    files: [change('src/a.ts'), change('src/b.ts', { state: 'accepted' })],
+    files: [
+      // The marks of review mode "per change" (#359).
+      change('src/a.ts', { marks: ['withoutReview', 'formatter', 'afterAccept'] }),
+      change('src/b.ts', { state: 'accepted' }),
+    ],
     unlisted: [
       { path: 'gen/out.ts', state: 'unreviewed' },
       { path: 'gen/done.ts', state: 'accepted' },

@@ -1153,6 +1153,25 @@ describe('the session status (SPEC-API-06)', () => {
     expect(store.displayStatus('ses_1')).toBe('working');
   });
 
+  it('a held edit request waits for review, any other request of the session for permission (F10, #359)', () => {
+    working();
+    store.held = (request) => request.action === 'edit';
+    apply(
+      ev('permission.asked', { id: 'per_e', sessionID: 'ses_1', action: 'edit', resources: [] }),
+    );
+    expect(store.displayStatus('ses_1')).toBe('waiting-review');
+    expect(store.waitingSessions()).toEqual(['ses_1']);
+    apply(
+      ev('permission.asked', { id: 'per_b', sessionID: 'ses_1', action: 'bash', resources: [] }),
+    );
+    expect(store.displayStatus('ses_1')).toBe('waiting-permission');
+    apply(ev('permission.replied', { sessionID: 'ses_1', requestID: 'per_b', reply: 'once' }));
+    expect(store.displayStatus('ses_1')).toBe('waiting-review');
+    apply(ev('permission.replied', { sessionID: 'ses_1', requestID: 'per_e', reply: 'once' }));
+    expect(store.displayStatus('ses_1')).toBe('working');
+    store.held = undefined;
+  });
+
   it('derives error, cancelled, interrupted, done and idle from the last outcome and the client flags', () => {
     apply(create('ses_1'));
     expect(store.displayStatus('ses_1')).toBe('idle');

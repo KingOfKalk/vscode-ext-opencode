@@ -68,6 +68,7 @@ import {
   type DiffView,
   splitRange,
   type ViewChange,
+  type ViewChangeMark,
   type ViewChangesState,
   type ViewTurnChanges,
 } from '../chat/protocol';
@@ -96,6 +97,7 @@ import {
   type StoredReview,
   type StoredTurn,
   stateOf,
+  withAccepted,
 } from './states';
 import { hasBefore } from './sides';
 
@@ -273,6 +275,17 @@ export interface TaskLookup {
   knows?(sessionID: string, turn: string): boolean;
 }
 
+/** What the manager needs of review mode "per change" (#359; `PerChangeReview` has both). */
+export interface PerChangeLookup {
+  /** The accepted states judged for a session that `review` does not show yet, by turn. */
+  overlay(
+    sessionID: string,
+    review: StoredReview,
+  ): ReadonlyMap<string, { at: number; paths: ReadonlySet<string> }> | undefined;
+  /** The marks of a turn's or a task range's paths (SPEC-CHG-09). */
+  marksOf(sessionID: string, key: string): (path: string) => readonly ViewChangeMark[] | undefined;
+}
+
 /** A turn of a task's range, with what says which paths it changed. */
 interface RangeTurn {
   id: string;
@@ -440,6 +453,13 @@ export class ReviewManager {
    */
   tasks: TaskLookup | undefined;
 
+  /**
+   * Review mode "per change" in the review states (#359, perChangeReview.ts): the edits accepted
+   * on their cards that are judged but not in the record yet (read as `accepted`), and the marks of
+   * the rows. Set once both exist (it writes through the manager).
+   */
+  perChange: PerChangeLookup | undefined;
+
   constructor(private readonly deps: ReviewDeps) {
     this.timers = deps.timers ?? {
       set: (run, ms) => setTimeout(run, ms),
@@ -562,6 +582,8 @@ export class ReviewManager {
   ): ViewTurnChanges {
     const max = this.deps.maxTextBytes();
     const state = this.statesOf(sessionID, turn);
+    // #359: why a change of "per change" waits (SPEC-CHG-09).
+    const marks = this.perChange?.marksOf(sessionID, turn);
     const from = Number.isSafeInteger(page) && page > 0 ? page * MAX_VIEW_CHANGES : 0;
     const files = changes.changes.slice(from, from + MAX_VIEW_CHANGES).map((change): ViewChange => {
       const view: ViewChange = {
@@ -577,6 +599,8 @@ export class ReviewManager {
         view.size = change.size;
         if (change.size > max) view.tooLarge = true;
       }
+      const marked = marks?.(change.path);
+      if (marked !== undefined && marked.length > 0) view.marks = [...marked];
       return view;
     });
     const view: ViewTurnChanges = { turn, state: changes.state, files };
@@ -835,7 +859,7 @@ export class ReviewManager {
     sessionID: string,
     turn: string,
     files: ReadonlyMap<string, ReviewState>,
-    options: { restore?: true } = {},
+    options: { restore?: true; ifAbsent?: true } = {},
   ): Promise<void> {
     const { states } = this.deps;
     if (!states || files.size === 0) return;
@@ -849,7 +873,9 @@ export class ReviewManager {
     const { turn: from, to } = splitRange(turn);
     const at = (id: string) => this.turnStart(sessionID, id) ?? this.now();
     if (to === undefined) {
-      await states.set(sessionID, from, at(from), listed);
+      // #359 (review 1 of #373, m2): `ifAbsent` keeps a state set meanwhile (a click wins).
+      if (options.ifAbsent) await states.set(sessionID, from, at(from), listed, { ifAbsent: true });
+      else await states.set(sessionID, from, at(from), listed);
       return;
     }
     const { turns: heldTurns, ranges: heldRanges } = this.review(sessionID);
@@ -1028,6 +1054,57 @@ export class ReviewManager {
     );
   }
 
+  /**
+   * Adds marks of review mode "per change" to a turn's record (#359, `StoredTurn.marks`): other
+   * windows mark the turn's unreviewed rows with them.
+   */
+  async setMarks(sessionID: string, turn: string, marks: readonly ViewChangeMark[]): Promise<void> {
+    const { states } = this.deps;
+    if (!states || marks.length === 0 || isUnnamed(turn) || turn.includes('\u0001')) return;
+    await states.set(sessionID, turn, this.turnStart(sessionID, turn) ?? this.now(), new Map(), {
+      marks,
+    });
+  }
+
+  /**
+   * The whole files of an ended turn by path, if the cache holds them (#359: the content proof of
+   * review mode "per change"); undefined while the turn runs or before its whole read.
+   */
+  cachedWhole(sessionID: string, turn: string): ReadonlyMap<string, FileDiff> | undefined {
+    if (this.disposed || isUnnamed(turn)) return undefined;
+    const entry = this.entries.get(keyOf(sessionID, turn));
+    // A turn that runs again under its ID is stale (m-a of review 3 of #373): not its end.
+    return entry?.final === true && !entry.stale && !entry.gone ? entry.whole : undefined;
+  }
+
+  /**
+   * As `cachedWhole`, read if needed. Only a final whole read counts (MJ1 of review 2 of #373): a
+   * whole read while the turn ran (a `whole` view) may lack a later write, so a turn that is not
+   * final is read again first; a read that fails gives undefined (the file stays to review).
+   */
+  async wholeFiles(
+    sessionID: string,
+    turn: string,
+  ): Promise<ReadonlyMap<string, FileDiff> | undefined> {
+    const cached = this.cachedWhole(sessionID, turn);
+    if (cached) return cached;
+    const entry = await this.loaded(sessionID, turn);
+    // A read may be on its way (the one the turn's end started, or one asked again meanwhile):
+    // wait for it; else read again. A few rounds at most.
+    for (let round = 0; round < 3 && entry && (!entry.final || entry.stale); round++) {
+      if (entry.gone || this.disposed || this.info(sessionID, turn).running) break;
+      if (entry.reading) {
+        await entry.reading;
+        continue;
+      }
+      // A full read: a final entry that is stale takes its whole files anew too.
+      entry.stale = true;
+      entry.final = false;
+      await this.ensure(entry);
+    }
+    return this.cachedWhole(sessionID, turn);
+  }
+
   // Internals
 
   /** The turn's entry with a list (`loaded`), and its whole files read if it has none yet. */
@@ -1106,7 +1183,8 @@ export class ReviewManager {
       review = reviewOf(metadata, this.now());
       this.reviews.set(metadata, review);
     }
-    return review;
+    // #359: edits accepted on their cards whose states are on their way into the record.
+    return withAccepted(review, this.perChange?.overlay(sessionID, review));
   }
 
   /**
@@ -1378,7 +1456,9 @@ export class ReviewManager {
   private readWhole(entry: Entry): Promise<void> {
     entry.readingWhole ??= (async () => {
       const whole = await this.fetch(entry, undefined);
-      if (!whole) return;
+      // A read sent while the turn ran that answers after the turn's final read: older than it,
+      // never stored over it (MJ1 of review 3 of #373: the content proof reads the final one).
+      if (!whole || entry.final) return;
       entry.whole = new Map(whole.map((diff) => [diff.file, diff]));
       entry.wholeFailed = undefined;
       entry.list = undefined;
@@ -1585,7 +1665,11 @@ export class ReviewManager {
     // A turn of a session the manager does not read by itself, asked for while it runs: the next
     // ask reads it again (P2 of verification 2).
     const asked = this.entries.get(keyOf(sessionID, running.id));
-    if (asked && !this.eager(sessionID)) asked.stale = true;
+    // Not final either (m-a of review 3 of #373): its next read takes its whole files anew.
+    if (asked && !this.eager(sessionID)) {
+      asked.stale = true;
+      asked.final = false;
+    }
     if (running.paths.size === 0 && running.more === 0) return;
     // An unnamed turn is named for every session (the index keeps it right); its diff is read
     // eagerly only for roots and open sessions.

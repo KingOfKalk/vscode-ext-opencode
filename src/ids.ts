@@ -481,6 +481,13 @@ export const WORKSPACE_STATE = {
    * the paths of `again` lists, at most `MAX_PENDING_CHARS`.
    */
   reviewRecords: 'opencode.review.pendingRecords',
+  /**
+   * Review mode "per change" in the review states (SPEC-CHG-09, #359, review/perChangeReview.ts):
+   * the held edits accepted on their cards in this window until their turn's states are written
+   * (session, request, message and call IDs, per file its path and a hash of its patch), the calls
+   * answered `once`, and the marks of the rows (paths). Capped.
+   */
+  perChangeReview: 'opencode.review.perChange',
 } as const;
 
 /** The user guide in the .vsix (SPEC-DIST-03). */
