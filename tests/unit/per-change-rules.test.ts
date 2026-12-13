@@ -1965,9 +1965,10 @@ describe('review mode "per change" (gate on)', () => {
         const metadata = opencode.sessions.get(sessionID)?.metadata;
         if (body.permissions === undefined && !isPerChange(metadata)) {
           await original(sessionID, {
-            metadata: { ...(metadata as object), [MODES_KEY]: { review: 'perChange' } } as NonNullable<
-              UpdateSessionBody['metadata']
-            >,
+            metadata: {
+              ...(metadata as object),
+              [MODES_KEY]: { review: 'perChange' },
+            } as unknown as NonNullable<UpdateSessionBody['metadata']>,
           });
         }
       };
