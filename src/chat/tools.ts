@@ -11,7 +11,12 @@ import type { Translate } from '../instance/messages';
 import { type PermissionNote, subagentChild, type ToolPart } from '../store/model';
 import { viewQuestions } from './forms';
 import { isPathLike } from './paths';
-import { MAX_VIEW_CHANGES, type ViewTool, type ViewToolFile } from './protocol';
+import {
+  MAX_FEEDBACK_LENGTH,
+  MAX_VIEW_CHANGES,
+  type ViewTool,
+  type ViewToolFile,
+} from './protocol';
 import { type SubagentBlockSource, viewSubagent, viewSubagentBlock } from './subagents';
 import { shownPath, toolFiles } from './toolDiffs';
 
@@ -24,6 +29,8 @@ export { viewSubagent };
 export interface SubagentSource extends SubagentBlockSource {
   /** The note of a call whose permission request went without an answer from here (SPEC-PERM-08). */
   permissionNote?(messageID: string, toolID: string): PermissionNote | undefined;
+  /** The feedback of a held edit the user rejected with it (#358). */
+  permissionFeedback?(messageID: string, toolID: string): string | undefined;
   /** The latest such note of a child session: its `subagent` row shows it (SPEC-SUB-03). */
   subagentNote?(childID: string): PermissionNote | undefined;
   /** Whether a permission request of this call is pending: the row says "Waiting for you" (#94). */
@@ -275,6 +282,12 @@ export function viewTool(
   // SPEC-PERM-08: "Answered in another client", "Withdrawn", "Allowed by your saved approval".
   const note = messageID === undefined ? undefined : children?.permissionNote?.(messageID, part.id);
   if (note) view.permissionNote = note;
+  // #358: a held edit rejected with feedback shows it, cut; in the webview only.
+  const feedback =
+    note === 'rejected' && messageID !== undefined
+      ? children?.permissionFeedback?.(messageID, part.id)
+      : undefined;
+  if (feedback !== undefined) view.permissionFeedback = feedback.slice(0, MAX_FEEDBACK_LENGTH);
   // SPEC-SUB-02: the call returns at once (SPEC-SUB-04); the row says how its child is doing.
   const child = interrupted ? undefined : subagentChild(part);
   const subagent = children && child !== undefined ? viewSubagent(children, child) : undefined;

@@ -141,6 +141,17 @@ export const INCOMPLETE_DECISIONS: IncompleteDecision[] = (
       'the changed files (fixture changes): hidden from screen readers, in the colour of the ' +
       'line number next to it on the same background, which axe measures and passes',
   },
+  {
+    theme,
+    fixture: 'review-cards',
+    reason: 'nonBmp',
+    id: 'chat.diff-glyph',
+    decision:
+      'the "−" (U+2212) of a removed line of the diff of a held edit on its review card (issue ' +
+      '358), the same diff box as in the changed files (fixture changes): hidden from screen ' +
+      'readers, in the colour of the line number next to it on the same background, which axe ' +
+      'measures and passes',
+  },
 ]);
 
 /** The `data-oc-id` of the element, from its opening tag only. */
@@ -270,6 +281,25 @@ export const KNOWN_ICONS: KnownIcon[] = [];
  * icon the check stops finding (an icon element that gets a child, a renamed icon font) fails.
  */
 export const EXPECTED_ICONS: Record<string, string[]> = {
+  // Review cards (SPEC-CHG-09, issue 358): the card, Open diff, the warnings of a changed file, a
+  // change that cannot be shown, a file not to be checked, a file that is not UTF-8 and the
+  // overwrite; the calls with their review notes.
+  'review-cards': [
+    'chat.disclosure-icon',
+    'chat.review-card-icon',
+    'chat.review-changed-icon',
+    'chat.review-lossy-icon',
+    'chat.review-missing-icon',
+    'chat.review-open-diff-icon',
+    'chat.review-overwrite-icon',
+    'chat.review-unknown-file-icon',
+    'chat.review-unknown-icon',
+    'chat.session-actions-icon',
+    'chat.status-icon',
+    'chat.stop-icon',
+    'chat.tool-icon',
+    'chat.tool-status-icon',
+  ],
   // The context chips (SPEC-CHAT-09, #168): the `+`, the icon of each kind and the remove buttons.
   'context-chips': [
     'chat.context-add-icon',

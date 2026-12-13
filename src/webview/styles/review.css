@@ -1,0 +1,39 @@
+/*
+ * A review card of the pending area (SPEC-CHG-09, issue 358): a card like a permission card
+ * (permission.css), whose files are rows like the changes of a turn (diff.css): the path, the kind
+ * and the counts, Open diff at the end, and the diff box under the row. The notes of a file (unsaved
+ * changes, changed since the agent proposed the edit) sit under its row, half a line apart.
+ */
+.oc-review-files {
+  margin: 0 0 var(--oc-inner-gap);
+  padding: 0;
+  list-style: none;
+}
+
+.oc-review-file > .oc-note,
+.oc-review-file > .oc-card-warning {
+  margin: var(--oc-inner-gap) 0 0;
+  padding-inline-start: calc(var(--oc-icon-size) + var(--oc-control-gap));
+}
+
+.oc-review-file + .oc-review-file {
+  margin-top: var(--oc-inner-gap);
+}
+
+.oc-review-tail {
+  margin: var(--oc-inner-gap) 0 0;
+  color: var(--vscode-descriptionForeground);
+}
+
+/*
+ * The diff box of an open file row: on the text column, as in a turn's changes. While the reject
+ * step greys the card, the diff keeps its text colour: grey text on the backgrounds of added and
+ * removed lines falls below 4.5:1.
+ */
+.oc-review-diff {
+  min-width: 0;
+}
+
+.oc-card-content[data-oc-state='greyed'] .oc-review-diff {
+  color: var(--vscode-foreground);
+}

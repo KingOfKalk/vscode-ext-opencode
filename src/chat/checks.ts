@@ -69,6 +69,7 @@ import {
   type ChangesGroupQuery,
   type CommandMessage,
   type DiffQueryMessage,
+  type HeldFileRef,
   type ToolDiffCall,
   type FormValue,
   MAX_ANSWER_LENGTH,
@@ -146,6 +147,45 @@ function toolDiffCallOf(value: unknown): ToolDiffCall | undefined {
     index >= 0
     ? { messageID, callID, index }
     : undefined;
+}
+
+/**
+ * A file of a held edit (#358): a request ID and a file index, nothing else of it is passed on.
+ * The index is below `MAX_HELD_INDEX`: a call has no more files the host would list or watch.
+ */
+export function heldFileRefOf(value: unknown): HeldFileRef | undefined {
+  if (!isRecord(value)) return undefined;
+  const { request, index } = value;
+  return isId(request) &&
+    typeof index === 'number' &&
+    Number.isSafeInteger(index) &&
+    index >= 0 &&
+    index < MAX_HELD_INDEX
+    ? { request, index }
+    : undefined;
+}
+
+/** A file index of a held edit is below this (the files a host lists or watches, and more). */
+export const MAX_HELD_INDEX = 100_000;
+
+/** The files an overwrite confirmation names at most: those the guard reads (`MAX_TRACKED_FILES`). */
+export const MAX_OVERWRITE_FILES = 1000;
+
+/**
+ * The files an Accept's overwrite confirmation names (#358): ascending, distinct file indexes below
+ * `MAX_OVERWRITE_FILES`, at least one; undefined for anything else.
+ */
+export function overwriteOf(value: unknown): number[] | undefined {
+  if (!Array.isArray(value) || value.length === 0 || value.length > MAX_OVERWRITE_FILES) {
+    return undefined;
+  }
+  const indexes: number[] = [];
+  for (const index of value as unknown[]) {
+    if (typeof index !== 'number' || !Number.isSafeInteger(index)) return undefined;
+    if (index <= (indexes.at(-1) ?? -1) || index >= MAX_OVERWRITE_FILES) return undefined;
+    indexes.push(index);
+  }
+  return indexes;
 }
 
 /** What the checks need to know about the chat editor that sent the message. */
@@ -386,6 +426,16 @@ export function parseWebviewMessage(raw: unknown): WebviewMessage | undefined {
       if (raw.requests !== undefined) {
         if (!isIdList(raw.requests)) return undefined;
         command.requests = [...raw.requests];
+      }
+      if (raw.overwrite !== undefined) {
+        const overwrite = overwriteOf(raw.overwrite);
+        if (!overwrite) return undefined;
+        command.overwrite = overwrite;
+      }
+      if (raw.held !== undefined) {
+        const held = heldFileRefOf(raw.held);
+        if (!held) return undefined;
+        command.held = held;
       }
       if (raw.unlisted !== undefined) {
         if (raw.unlisted !== true) return undefined;
@@ -643,6 +693,14 @@ export function parseWebviewMessage(raw: unknown): WebviewMessage | undefined {
         if (!isQueryField(raw.source) || raw.call !== undefined) return undefined;
         query.source = raw.source;
       }
+      // A file of a held edit (#358): its request and index, alone (no `to`, `source` or `call`).
+      if (raw.held !== undefined) {
+        const held = heldFileRefOf(raw.held);
+        if (!held || raw.call !== undefined || raw.to !== undefined || raw.source !== undefined) {
+          return undefined;
+        }
+        return { ...query, held };
+      }
       if (raw.call === undefined) return query;
       const call = toolDiffCallOf(raw.call);
       return call ? { ...query, call } : undefined;
@@ -716,11 +774,18 @@ export function checkWebviewMessage(raw: unknown, sender: SenderContext): Checke
         const call = message.call !== undefined;
         // The subagent of a row of the running subagents' list goes with its Open only (issue 301).
         const child = message.child !== undefined;
+        // A held file goes with Open diff of a review card only, the overwrite confirmation with its
+        // Accept of one request only (#358).
+        const held = message.held !== undefined;
+        const overwrite = message.overwrite !== undefined;
         if (
           // These two actions are of one call or one card: without it there is nothing to do.
           (action.arg === 'call' && !call) ||
           (action.arg === 'card' && !card) ||
           (action.arg === 'child' && !child) ||
+          (action.arg === 'held' && !held) ||
+          (held && action.arg !== 'held') ||
+          (overwrite && (action !== WEBVIEW_ACTIONS.acceptChange || !request)) ||
           (child && action.arg !== 'child') ||
           (call && action.arg !== 'call') ||
           (change && action.arg !== 'change' && action !== WEBVIEW_ACTIONS.openFile) ||
@@ -733,10 +798,13 @@ export function checkWebviewMessage(raw: unknown, sender: SenderContext): Checke
           (block && action.arg !== 'block') ||
           (retried && action.arg !== 'message') ||
           (request && action.arg !== 'request' && action.arg !== 'denial') ||
-          (requests && (action.arg !== 'request' || request)) ||
+          (requests &&
+            (action.arg !== 'request' || request || action === WEBVIEW_ACTIONS.acceptChange)) ||
           (unlisted &&
-            ((action !== WEBVIEW_ACTIONS.allowOnce && action !== WEBVIEW_ACTIONS.allowAndSave) ||
-              !requests)) ||
+            (action === WEBVIEW_ACTIONS.acceptChange
+              ? !request || requests
+              : (action !== WEBVIEW_ACTIONS.allowOnce && action !== WEBVIEW_ACTIONS.allowAndSave) ||
+                !requests)) ||
           (denial && (action.arg !== 'denial' || !request)) ||
           (mode && action.arg !== 'mode') ||
           (reviewMode && action.arg !== 'reviewMode') ||
@@ -772,6 +840,15 @@ export function checkWebviewMessage(raw: unknown, sender: SenderContext): Checke
         message.type === 'command' &&
         message.form !== undefined &&
         !(sender.hasForm?.(message.sessionID, message.form) ?? false)
+      ) {
+        return { ok: false, reason: 'unknown-request' };
+      }
+      // #358: a held file of a request pending in the session tree; the host then reads the file
+      // from its own request, never a path from the message.
+      if (
+        message.type === 'command' &&
+        message.held !== undefined &&
+        !(sender.hasRequest?.(message.sessionID, message.held.request) ?? false)
       ) {
         return { ok: false, reason: 'unknown-request' };
       }
@@ -881,6 +958,8 @@ export function checkWebviewMessage(raw: unknown, sender: SenderContext): Checke
       // The diff of a tool call (#234): the host looks the call up in its store and answers `gone`
       // for one it has not (editors.ts); `turn` and `path` name only the answer, and are not read.
       if (message.call !== undefined) return { ok: true, message };
+      // A file of a held edit (#358): the same, from the pending request (`gone` if not held).
+      if (message.held !== undefined) return { ok: true, message };
       return isId(message.turn) &&
         isPath(message.path) &&
         sender.hasChange?.(

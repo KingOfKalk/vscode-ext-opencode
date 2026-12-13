@@ -10,7 +10,12 @@ import type { SessionRecord } from '../store/model';
 import type { Flag } from '../store/state';
 import { childIndex, TaskEndDetector, type TreeSource, taskTree } from './taskEnd';
 
-export type SignalKind = 'finished' | 'failed' | 'approval' | 'question' | 'review';
+/**
+ * What a Notification tells: a task finished or failed, a request needs approval, a question, a task
+ * result to review, or a held edit to review (`held-edit`, review mode "per change", #358: its own
+ * kind, so its suppression follows the held edits and not the task result).
+ */
+export type SignalKind = 'finished' | 'failed' | 'approval' | 'question' | 'review' | 'held-edit';
 
 export interface Signal {
   kind: SignalKind;
@@ -32,7 +37,7 @@ export interface SignalSource extends TreeSource {
 
 /** The kinds that need the user's answer; "Open" focuses what waits (SPEC-PERM-07). */
 export function needsInput(kind: SignalKind): boolean {
-  return kind === 'approval' || kind === 'question' || kind === 'review';
+  return kind === 'approval' || kind === 'question' || kind === 'review' || kind === 'held-edit';
 }
 
 const rootOf = (source: SignalSource, id: string): string => source.ancestry(id).at(-1) ?? id;
@@ -74,6 +79,8 @@ export class SignalDetector {
       granted?: (requestID: string) => boolean;
       ended?: (rootID: string, taskStart: number, seenStart: number | null) => boolean;
       reviewNews?: (sessionID: string) => boolean;
+      /** A held edit (review mode "per change", #358): it waits for review, not for approval. */
+      held?: (requestID: string) => boolean;
     } = {},
   ) {}
 
@@ -105,17 +112,21 @@ export class SignalDetector {
       // approval" for each of a burst. Its questions, failures and the end of its task still tell.
       // Such a request is not seen yet: it tells once it waits for the user after all (OpenCode
       // refused the automatic reply, or the session went back to "as configured"). The same for a
-      // request a session grant answers by itself (#86).
+      // request a session grant answers by itself (#86). A held edit (#358) is never answered by
+      // itself: it tells, unattended or not.
       if (
         (source.hasFlag(request.sessionID, 'unattended') ||
           this.options.granted?.(request.id) === true) &&
+        this.options.held?.(request.id) !== true &&
         this.options.refused?.(request.id) !== true &&
         !this.permissions.has(request.id)
       ) {
         continue;
       }
       permissions.add(request.id);
-      if (!this.permissions.has(request.id)) add('approval', request.sessionID);
+      if (!this.permissions.has(request.id)) {
+        add(this.options.held?.(request.id) === true ? 'held-edit' : 'approval', request.sessionID);
+      }
     }
     this.permissions = permissions;
 
@@ -300,6 +311,7 @@ export function signalText(kind: SignalKind, label: string, t: Translate): strin
     case 'question':
       return t('{0}: asks a question', label);
     case 'review':
+    case 'held-edit':
       return t('{0}: waits for review', label);
   }
 }

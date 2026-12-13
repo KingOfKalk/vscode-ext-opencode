@@ -65,6 +65,7 @@ import {
   revealFocus,
 } from './permission';
 import { QueueCard, queueCount } from './queue';
+import { ReviewCard, reviewName } from './review';
 import { pillShows } from './agents';
 import { endedText, hasEnded, ParentLine } from './subagent';
 import { counted } from './format';
@@ -87,6 +88,8 @@ interface Props {
   sources: readonly CompletionSource[];
   /** Fills the slots of the input box (input/slots.tsx). */
   slots: SlotsFactory;
+  /** What the parts need of the app: the diff boxes of the review cards (issue 358). */
+  context?: PartsContext;
 }
 
 /**
@@ -367,7 +370,15 @@ function Announcer({ state }: { state: ChatState }) {
         // An automatic approval (unattended, or a session grant, #86) is no news: the user chose
         // it, and a burst would flood the region.
         if (part.kind !== 'tool' || part.permissionNote === undefined) continue;
-        if (part.permissionNote === 'unattended' || part.permissionNote === 'session-grant') {
+        // The notes of a review card (issue 358) follow the user's own Accept or Reject, or a card that
+        // said itself: no news either.
+        if (
+          part.permissionNote === 'unattended' ||
+          part.permissionNote === 'session-grant' ||
+          part.permissionNote === 'review-waiting' ||
+          part.permissionNote === 'accepted' ||
+          part.permissionNote === 'rejected'
+        ) {
           continue;
         }
         const key = `${message.id}/${part.id}/${part.permissionNote}`;
@@ -451,7 +462,7 @@ function requestCount(pending: readonly ViewPending[]): number {
  * no card or button is ever under the input box; a card that gets the focus is scrolled into view
  * (SPEC-PERM-08, #98).
  */
-function PendingArea({ state, api, changed }: Props) {
+function PendingArea({ state, api, changed, context }: Props) {
   const session = state.session.value;
   const strings = state.strings.value;
   // A card that had the focus went (answered here or elsewhere): the card after it takes it, the
@@ -518,7 +529,25 @@ function PendingArea({ state, api, changed }: Props) {
           onFocusIn={revealFocus}
         >
           {pending.map((item) =>
-            item.kind === 'permission' ? (
+            item.kind === 'review' ? (
+              strings.reviewCard && (
+                <ReviewCard
+                  key={item.id}
+                  item={item}
+                  strings={strings}
+                  texts={strings.reviewCard}
+                  language={state.language.value}
+                  sessionID={session.id}
+                  connected={connected}
+                  api={api}
+                  context={context}
+                  draft={state.feedbackDrafts.peek().get(cardKey(item))}
+                  onDraft={onFeedback}
+                  focusLost={focusLost}
+                  showError={showError}
+                />
+              )
+            ) : item.kind === 'permission' ? (
               <PermissionCard
                 key={item.key ?? item.id}
                 item={item}
@@ -607,9 +636,11 @@ function PendingAnnouncer({ state }: { state: ChatState }) {
           ? format(strings.pendingCount, String(requestCount(all)))
           : items
               .map((item) =>
-                item.kind === 'permission'
-                  ? permissionName(item, strings)
-                  : formName(item, strings),
+                item.kind === 'review'
+                  ? reviewName(item, strings)
+                  : item.kind === 'permission'
+                    ? permissionName(item, strings)
+                    : formName(item, strings),
               )
               .join('. ');
       setSaid((previous) => ({ text, count: previous.count + 1 }));
@@ -954,8 +985,8 @@ export function App(props: Props) {
             // SPEC-CHG-03 (issue 228): the diffs of the change rows that are open.
             diffs,
             whole,
-            askDiff: (turn, path, view, print, call) => {
-              const query = state.diffQuery(turn, path, view, print, call);
+            askDiff: (turn, path, view, print, call, held) => {
+              const query = state.diffQuery(turn, path, view, print, call, held);
               if (query) api.postMessage(query);
             },
             showDiff: (turn, path, view) => state.showDiff(turn, path, view),
@@ -1008,7 +1039,7 @@ export function App(props: Props) {
           <p {...elementProps('chat.loading')} class="oc-loading" role="status">
             {strings.loading}
           </p>
-          <InputArea {...props} />
+          <InputArea {...props} context={context} />
         </>
       ) : (
         <>
@@ -1019,7 +1050,7 @@ export function App(props: Props) {
             controls={props.controls}
             context={context}
           />
-          <InputArea {...props} />
+          <InputArea {...props} context={context} />
         </>
       )}
       <Announcer state={state} />
@@ -1228,13 +1259,16 @@ function run(
         else state.focusRequest.value++;
       } else focusNextCard(root);
       return;
-    // SPEC-PERM-02, -05: an answer of the focused card, as if its button was clicked.
+    // SPEC-PERM-02, -05: an answer of the focused card, as if its button was clicked. Accept and
+    // Reject of a review card too (SPEC-CHG-09, issue 358).
     case 'allowOnce':
     case 'allowForSession':
     case 'allowAndSave':
     case 'deny':
     case 'submitForm':
-    case 'dismissForm': {
+    case 'dismissForm':
+    case 'acceptChange':
+    case 'rejectChange': {
       // A held keybinding (its key not released since the last run or a step opened, or a run
       // soon after the last) may open a step, but never answers (issue 135). Without the focus in
       // the webview (the Command Palette) no key events come: the time window applies alone.

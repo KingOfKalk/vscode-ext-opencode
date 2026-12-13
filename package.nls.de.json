@@ -45,6 +45,8 @@
   "command.pending.allowForSession.title": "Für diese Sitzung erlauben",
   "command.pending.allowAndSave.title": "Erlauben und für dieses Projekt speichern",
   "command.pending.deny.title": "Berechtigungsanfrage ablehnen",
+  "command.pending.accept.title": "Zurückgehaltene Änderung annehmen",
+  "command.pending.reject.title": "Zurückgehaltene Änderung ablehnen",
   "command.pending.submitForm.title": "Antworten senden",
   "command.pending.dismissForm.title": "Frage verwerfen",
   "command.session.quickPick.title": "Sitzungen anzeigen",
@@ -85,6 +87,7 @@
   "command.session.openParent.title": "Hauptsitzung des Subagenten öffnen",
   "command.pending.openRequester.title": "Chat des anfragenden Subagenten öffnen",
   "command.review.openSubagent.title": "Chat eines Subagenten der Aufgabe öffnen",
+  "command.review.openHeldDiff.title": "Zurückgehaltene Änderung im Diff-Editor öffnen",
   "command.subagent.openCall.title": "Chat des Subagenten eines Aufrufs öffnen",
   "command.subagent.openChild.title": "Chat eines laufenden Subagenten öffnen",
   "command.subagents.show.title": "Laufende Subagenten anzeigen"

@@ -215,6 +215,8 @@ describe('commands', () => {
       ['opencode.pending.allowOnce', 'Allow Once', 'OpenCode'],
       ['opencode.pending.allowForSession', 'Allow for This Session', 'OpenCode'],
       ['opencode.pending.allowAndSave', 'Allow and Save for This Project', 'OpenCode'],
+      ['opencode.pending.accept', 'Accept Held Change', 'OpenCode'],
+      ['opencode.pending.reject', 'Reject Held Change', 'OpenCode'],
       ['opencode.pending.deny', 'Deny Permission Request', 'OpenCode'],
       ['opencode.pending.submitForm', 'Submit Answers', 'OpenCode'],
       ['opencode.pending.dismissForm', 'Dismiss Question', 'OpenCode'],
@@ -247,6 +249,7 @@ describe('commands', () => {
       ['opencode.subagent.open', 'Open Subagent Chat', 'OpenCode'],
       ['opencode.session.openParent', 'Open Main Session of Subagent', 'OpenCode'],
       ['opencode.pending.openRequester', 'Open Chat of the Subagent that Asks', 'OpenCode'],
+      ['opencode.review.openHeldDiff', 'Open Held Change in Diff Editor', 'OpenCode'],
       ['opencode.review.openSubagent', 'Open Chat of a Subagent of the Task', 'OpenCode'],
       ['opencode.subagent.openCall', 'Open Chat of the Subagent of a Call', 'OpenCode'],
       ['opencode.subagent.openChild', 'Open Chat of a Running Subagent', 'OpenCode'],
@@ -285,6 +288,8 @@ describe('commands', () => {
       { command: COMMANDS.pendingAllowForSession, when: inChat },
       { command: COMMANDS.pendingAllowAndSave, when: inChat },
       { command: COMMANDS.pendingDeny, when: inChat },
+      { command: COMMANDS.pendingAccept, when: inChat },
+      { command: COMMANDS.pendingReject, when: inChat },
       { command: COMMANDS.pendingSubmitForm, when: inChat },
       { command: COMMANDS.pendingDismissForm, when: inChat },
       { command: COMMANDS.sessionSetApprovalMode, when: inChat },
@@ -316,6 +321,8 @@ describe('commands', () => {
       { command: COMMANDS.pendingOpenRequester, when: 'false' },
       // A subagent's line of a task result (#303): it takes a task and a child ID, so no Palette entry.
       { command: COMMANDS.reviewOpenSubagent, when: 'false' },
+      // Open diff of a held file (issue 358) names its request and file, so no Palette entry.
+      { command: COMMANDS.reviewOpenHeldDiff, when: 'false' },
       { command: COMMANDS.subagentOpenCall, when: 'false' },
       // A row of the running subagents' list (issue 301) names its child; the Quick Pick of them is for a chat editor.
       { command: COMMANDS.subagentOpenChild, when: 'false' },

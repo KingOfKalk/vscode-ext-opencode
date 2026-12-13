@@ -38,6 +38,8 @@ import type {
   ViewPending,
   ViewQueued,
   ViewReviewMode,
+  ViewReview,
+  ViewReviewFile,
   ViewSession,
   ViewSlashCommand,
   ViewStep,
@@ -62,9 +64,14 @@ import {
   SHELL_ACTION,
   type ShellInput,
   shellInputOfCall,
+  toolCallOf,
 } from '../permissions/command';
 import { canSave, type CardListing, groupKeyOf, groupsOf, listingOf } from '../permissions/broker';
 import { cardGrantPatterns } from '../permissions/grants';
+import { heldToolOf, REVIEW_PATH_LENGTH, reviewListingOf } from '../permissions/held';
+import type { HeldFilesState } from '../review/heldFiles';
+import { isRecord } from '../api/json';
+import { shownPath } from './toolDiffs';
 import { isBroad } from '../permissions/wildcard';
 import { ABORTED, viewError } from './errors';
 import { formText, isQuestion, viewFormFields } from './forms';
@@ -350,6 +357,96 @@ function addCommands(
   return also === 0 && missing === 0;
 }
 
+/** What the view knows of held edits (#358, `PerChangeRules.held`, `HeldFiles.state`). */
+export interface HeldView {
+  held(request: PermissionRequest): boolean;
+  /** What the guard read of the request's files; undefined until it read them. */
+  files?(requestID: string): HeldFilesState | undefined;
+  /**
+   * Whether a held request may be accepted yet: its agent's rules were checked (the race, F5).
+   * Until then the card waits and Accept is refused; Reject stays possible. Without it, always.
+   */
+  allowable?(request: PermissionRequest): boolean;
+  /** Whether that check keeps failing (`PerChangeRules.checkFailing`): the card says only Reject goes. */
+  checkFailing?(request: PermissionRequest): boolean;
+  /** The folder of a session, for the paths a card shows (`SessionStore.session().directory`). */
+  directory?(sessionID: string): string | undefined;
+}
+
+/** The call's input of a held edit that cannot be shown: at most this many keys, each cut here. */
+export const REVIEW_INPUT_KEYS = 10;
+export const REVIEW_INPUT_LENGTH = 4000;
+
+/**
+ * A review card of a held edit (SPEC-CHG-09, #358), as `reviewListingOf` decides what it shows:
+ * the tool, the first `REVIEW_LIST_LENGTH` files with their counts, what the guard knows of them,
+ * how many files follow and how many are not shown in full; for a request without a change, the
+ * call's input. Never grouped: one card per call (decision 2 of #18).
+ */
+function viewReview(source: ViewSource, request: PermissionRequest, held: HeldView): ViewReview {
+  const call = toolCallOf(source, request);
+  const directory = held.directory?.(request.sessionID);
+  const listing = reviewListingOf(request, directory);
+  const state = held.files?.(request.id);
+  const unsaved = new Set(state?.unsaved ?? []);
+  const changed = new Set(state?.changed ?? []);
+  const unknown = new Set(state?.unknown ?? []);
+  // Files whose text is not UTF-8 as read (the guard): every one is confirmed (`overwrite`); a
+  // listed one the card shows in full so far is one more not shown in full (not counted twice).
+  const lossy = new Set(state?.lossy ?? []);
+  const lossyShown = [...lossy].filter(
+    (index) => index < listing.listed && !listing.cut.has(index) && !listing.lossy.has(index),
+  ).length;
+  const files: ViewReviewFile[] = (listing.files ?? [])
+    .slice(0, listing.listed)
+    .map((file, index) => {
+      const view: ViewReviewFile = {
+        path: cutTo(file.path === '' ? '' : shownPath(directory, file.path), REVIEW_PATH_LENGTH),
+        kind: file.kind,
+        added: file.added,
+        removed: file.removed,
+      };
+      if (file.from !== undefined)
+        view.from = cutTo(shownPath(directory, file.from), REVIEW_PATH_LENGTH);
+      if (listing.cut.has(index)) view.cut = true;
+      if (listing.lossy.has(index) || lossy.has(index)) view.lossy = true;
+      if (unsaved.has(index)) view.unsaved = true;
+      if (changed.has(index)) view.changed = true;
+      else if (unknown.has(index)) view.unknown = true;
+      return view;
+    });
+  const review: ViewReview = { tool: heldToolOf(request, call), files };
+  const more = (listing.files?.length ?? 0) - files.length;
+  if (more > 0) review.moreFiles = more;
+  if (listing.unshown + lossyShown > 0) review.unshown = listing.unshown + lossyShown;
+  if (changed.size > 0) review.changed = changed.size;
+  const cannot = unknown.size + (state?.untracked ?? 0);
+  if (cannot > 0) review.unknown = cannot;
+  // What the confirmation of Accept names: exactly these files (the broker refuses any other).
+  const overwrite = [...new Set([...changed, ...unknown, ...lossy])].sort((a, b) => a - b);
+  if (overwrite.length > 0) review.overwrite = overwrite;
+  if (held.allowable?.(request) === false) {
+    review.checking = true;
+    if (held.checkFailing?.(request) === true) review.checkFailed = true;
+  } else if (held.files !== undefined && state === undefined && (listing.files?.length ?? 0) > 0) {
+    // The guard's first read of its files is on its way: Accept waits, as for the rule check.
+    review.checking = true;
+    review.reading = true;
+  }
+  if (listing.missing) {
+    review.missing = true;
+    const input = call?.input;
+    if (isRecord(input)) {
+      review.input = Object.entries(input)
+        .slice(0, REVIEW_INPUT_KEYS)
+        .map(([key, value]) => ({
+          key: cutTo(key, PENDING_TEXT_LENGTH),
+          value: cutTo(typeof value === 'string' ? value : displayJson(value), REVIEW_INPUT_LENGTH),
+        }));
+    }
+  }
+  return review;
+}
 /** The key of a step: the requests of one session and one assistant message (`stepOf`). */
 const stepKey = (request: PermissionRequest) =>
   request.source?.messageID ? JSON.stringify([request.sessionID, request.source.messageID]) : '';
@@ -372,6 +469,7 @@ export function viewPending(
   source: ViewSource,
   sessionID: string,
   replying: (requestID: string) => boolean = () => false,
+  held?: HeldView,
 ): ViewPending[] {
   const tree = new Set([sessionID, ...source.descendants(sessionID).map((d) => d.id)]);
   const pending: ViewPending[] = [];
@@ -403,9 +501,38 @@ export function viewPending(
   };
   /** How many cards a group key has had, for the key of the next (a group over `MAX_STEP`). */
   const parts = new Map<string, number>();
-  for (const group of groupsOf(requests)) {
+  // Held edits (#358) are review cards, one per request, never on a permission card; the cards
+  // stay in the order of their first requests.
+  const isHeld = (request: PermissionRequest) => held?.held(request) === true;
+  const order = new Map(requests.map((request, index) => [request.id, index]));
+  const units: PermissionRequest[][] = [
+    ...groupsOf(requests.filter((request) => !isHeld(request))),
+    ...requests.filter(isHeld).map((request) => [request]),
+  ].sort((a, b) => (order.get(a[0]?.id ?? '') ?? 0) - (order.get(b[0]?.id ?? '') ?? 0));
+  for (const group of units) {
     const [request] = group;
     if (!request) continue;
+    if (held && isHeld(request)) {
+      const card: ViewPending = {
+        id: request.id,
+        kind: 'review',
+        text: requestText([request], described),
+        action: request.action,
+        review: viewReview(source, request, held),
+      };
+      if (request.sessionID !== sessionID) Object.assign(card, requesterIn(request.sessionID));
+      const others = (steps.get(stepKey(request)) ?? []).filter((other) => other.id !== request.id);
+      if (others.length > 0) {
+        card.step = others.map((other) => ({
+          id: other.id,
+          action: other.action,
+          text: requestText([other], described),
+        }));
+      }
+      if (replying(request.id)) card.sending = true;
+      pending.push(card);
+      continue;
+    }
     const targets = listOf(resourcesOf(group));
     const card: ViewPending = {
       id: request.id,
@@ -553,6 +680,11 @@ export interface SessionInput {
    * (`PermissionBroker.replying`, `FormBroker.replying`).
    */
   replying?: (requestID: string) => boolean;
+  /**
+   * The held edits of review mode "per change" (#358): which pending requests are held, and what
+   * the data-loss guard and the hold note know of their files. Without it no request is held.
+   */
+  held?: HeldView;
   /** The approval mode that counts for a session (`ApprovalModes.mode`); none: no picker. */
   approval?: (sessionID: string) => ViewApprovalMode;
   /** The review mode of a session (`ReviewModes.mode`); none: no picker (SPEC-CHG-11). */
@@ -752,7 +884,7 @@ export function viewSession(source: ViewSource, input: SessionInput): ViewSessio
       const now = input.now ?? Date.now();
       view.retry = { attempt: retry.attempt, remainingMs: Math.max(0, retry.at - now) };
     }
-    const pending = viewPending(source, sessionID, input.replying);
+    const pending = viewPending(source, sessionID, input.replying, input.held);
     if (pending.length > 0) view.pending = pending;
     // SPEC-CHAT-05, -07: the queued and held messages.
     Object.assign(view, viewQueue(source, sessionID, input.stopping === true));

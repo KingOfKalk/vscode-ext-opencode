@@ -278,6 +278,11 @@ export class SessionStore {
     return this.state.notes.get(noteKey(messageID, toolID));
   }
 
+  /** The feedback of a held edit the user rejected with it (#358): the call's row shows it. */
+  permissionFeedback(messageID: string, toolID: string): string | undefined {
+    return this.state.noteFeedback.get(noteKey(messageID, toolID));
+  }
+
   /** Whether a pending permission request was asked by this tool call (#94). */
   permissionPending(messageID: string, toolID: string): boolean {
     for (const request of this.state.permissions.values()) {
@@ -544,8 +549,8 @@ export class SessionStore {
    * The permission and form brokers note how a request or form went that this window did not
    * answer (SPEC-PERM-08): the tool call that asked shows it in the history. Kept by a resync.
    */
-  setPermissionNote(request: Asker, note: PermissionNote): void {
-    this.state.setNote(request, note);
+  setPermissionNote(request: Asker, note: PermissionNote, feedback?: string): void {
+    this.state.setNote(request, note, feedback);
     this.flush();
   }
 

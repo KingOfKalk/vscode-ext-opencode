@@ -5088,6 +5088,236 @@ const agentsPillFixture: Fixture = {
   ],
 };
 
+/**
+ * A review card of a held edit (SPEC-CHG-09, issue 358) as the host posts it (`viewPending`):
+ * `per_h<n>`, an `apply_patch` of two files by default.
+ */
+export const heldCard = (n: number, extra: Partial<ViewPending> = {}): ViewPending => ({
+  id: `per_h${String(n)}`,
+  kind: 'review',
+  text: 'apply_patch src/build/config.ts, src/build/targets.ts',
+  action: 'apply_patch',
+  review: {
+    tool: 'apply_patch',
+    files: [
+      { path: 'src/build/config.ts', kind: 'modified', added: 1, removed: 1 },
+      { path: 'src/build/targets.ts', kind: 'added', added: 12, removed: 0 },
+    ],
+  },
+  ...extra,
+});
+
+/** The host's answer to the diff query `seq` of file `index` of the held request `request`. */
+export const heldDiff = (
+  seq: number,
+  request: string,
+  index: number,
+  patch = CONFIG_DIFF,
+): HostMessage => ({
+  type: 'diff',
+  protocol: PROTOCOL,
+  seq,
+  turn: `held:${request}`,
+  path: String(index),
+  view: 'compact',
+  patch,
+});
+
+const WAITING_REVIEW = {
+  status: 'waiting-permission',
+  statusText: 'Waiting for permission',
+  icon: 'shield',
+  busy: true,
+} as const;
+
+/**
+ * Review cards (SPEC-CHG-09, issue 358): a subagent's held `apply_patch` of five files (one changed
+ * since it was proposed, one with unsaved changes, one whose diff is cut, two more), an edit that
+ * cannot be shown while its rule check runs, the history's review notes; then the reject step, the
+ * confirmation of Accept, and an Accept on its way.
+ */
+const reviewCards: Fixture = {
+  name: 'review-cards',
+  steps: [
+    {
+      label: 'held edits wait for review',
+      message: init({
+        session: session({
+          ...WAITING_REVIEW,
+          pending: [
+            heldCard(1, {
+              subagent: 'Bundle the build',
+              step: [stepRequest('per_9', 'shell npm run build')],
+              review: {
+                tool: 'apply_patch',
+                files: [
+                  {
+                    path: 'src/build/config.ts',
+                    kind: 'modified',
+                    added: 1,
+                    removed: 1,
+                    changed: true,
+                  },
+                  {
+                    path: 'src/build/targets.ts',
+                    kind: 'added',
+                    added: 3,
+                    removed: 0,
+                    unsaved: true,
+                    changed: true,
+                  },
+                  {
+                    path: 'src/generated/schema.ts',
+                    kind: 'deleted',
+                    added: 0,
+                    removed: 9000,
+                    cut: true,
+                  },
+                ],
+                moreFiles: 2,
+                unshown: 3,
+                changed: 2,
+                overwrite: [0, 1],
+              },
+            }),
+            // A move, and a file that is not UTF-8 and cannot be checked (review 1 of issue 358).
+            heldCard(3, {
+              text: 'apply_patch src/build/rollup.ts, docs/legacy-notes.txt',
+              review: {
+                tool: 'apply_patch',
+                files: [
+                  {
+                    path: 'src/build/rollup.ts',
+                    from: 'src/build/bundle.ts',
+                    kind: 'modified',
+                    added: 2,
+                    removed: 2,
+                  },
+                  {
+                    path: 'docs/legacy-notes.txt',
+                    kind: 'modified',
+                    added: 1,
+                    removed: 1,
+                    lossy: true,
+                    unknown: true,
+                  },
+                ],
+                unshown: 1,
+                unknown: 1,
+                overwrite: [1],
+              },
+            }),
+            // Very large: 50 rows of 1000 files, a path and a moved-from path of 4096 characters.
+            heldCard(4, {
+              text: 'apply_patch 1000 files',
+              review: {
+                tool: 'apply_patch',
+                files: Array.from({ length: 50 }, (_, index) =>
+                  index === 0
+                    ? {
+                        path: `src/${'deep/'.repeat(817)}a.ts`,
+                        from: `old/${'deep/'.repeat(817)}a.ts`,
+                        kind: 'modified' as const,
+                        added: 1,
+                        removed: 1,
+                      }
+                    : {
+                        path: `src/generated/file-${String(index)}.ts`,
+                        kind: 'added' as const,
+                        added: 10,
+                        removed: 0,
+                      },
+                ),
+                moreFiles: 950,
+                unshown: 950,
+              },
+            }),
+            heldCard(2, {
+              text: 'edit src/app.ts',
+              action: 'edit',
+              review: {
+                tool: 'edit',
+                files: [],
+                missing: true,
+                input: [{ key: 'filePath', value: 'src/app.ts' }],
+                checking: true,
+              },
+            }),
+          ],
+        }),
+        messages: [
+          user('msg_1', 'Bundle the build'),
+          {
+            id: 'msg_2',
+            role: 'assistant',
+            streaming: true,
+            parts: [
+              tool({
+                id: 'call_a',
+                name: 'edit',
+                status: 'completed',
+                icon: 'edit',
+                target: 'src/build/old.ts',
+                permissionNote: 'accepted',
+              }),
+              tool({
+                id: 'call_r',
+                name: 'write',
+                status: 'error',
+                icon: 'new-file',
+                target: 'src/build/legacy.ts',
+                permissionNote: 'rejected',
+                permissionFeedback: 'Keep the legacy build out of this change.',
+              }),
+              tool({
+                id: 'call_d',
+                name: 'edit',
+                status: 'error',
+                icon: 'edit',
+                target: 'src/build/secrets.ts',
+                permissionNote: 'rejected-by-rules',
+              }),
+              tool({
+                id: 'call_h',
+                name: 'apply_patch',
+                status: 'running',
+                icon: 'diff',
+                target: 'src/build/config.ts',
+                permissionNote: 'review-waiting',
+              }),
+            ],
+          },
+        ],
+      }),
+    },
+    { label: 'the diff of the first file came', message: heldDiff(0, 'per_h1', 0) },
+    {
+      label: 'the reject step of the first card, feedback typed',
+      act: async (page) => {
+        const card = page.locator('[data-request="per_h1"]');
+        await card.getByRole('button', { name: 'Reject...' }).click();
+        await expect(card.locator('[data-oc-id="chat.review-step"]')).toBeVisible();
+        await card.getByRole('textbox').fill('Keep bundle off for tests.');
+      },
+    },
+    {
+      label: 'the confirmation of Accept',
+      act: async (page) => {
+        const card = page.locator('[data-request="per_h1"]');
+        await card.getByRole('button', { name: 'Cancel' }).click();
+        await card.getByRole('button', { name: 'Accept', exact: true }).click();
+        await expect(card.locator('[data-oc-id="chat.review-confirm"]')).toBeVisible();
+      },
+    },
+    {
+      label: 'an Accept is on its way',
+      message: patch({
+        session: session({ ...WAITING_REVIEW, pending: [heldCard(1, { sending: true })] }),
+      }),
+    },
+  ],
+};
+
 export const FIXTURES: Fixture[] = [
   turn,
   filePaths,
@@ -5123,4 +5353,5 @@ export const FIXTURES: Fixture[] = [
   childRequests,
   subagentBlockFixture,
   agentsPillFixture,
+  reviewCards,
 ];

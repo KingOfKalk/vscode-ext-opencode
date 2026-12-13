@@ -2777,6 +2777,34 @@ describe('ChatEditors', () => {
       ]);
     });
 
+    it('confirms an Accept of a review card only from the webview message, never from command arguments (#358)', async () => {
+      await openers.open('ses_a');
+      panel().receive({ type: 'ready' });
+      const confirmed: unknown[] = [];
+      broker.accept = (_rootID, _requestID, options) => {
+        confirmed.push(options);
+        return Promise.resolve({ ok: true });
+      };
+      // Crafted arguments of the command: the confirmations are dropped.
+      await mock.commands.get(COMMANDS.pendingAccept)?.('ses_a', {
+        request: 'per_1',
+        unlisted: true,
+        overwrite: [0, 1],
+      });
+      expect(confirmed).toEqual([{}]);
+      // The card's own message passes them on.
+      panel().receive({
+        type: 'command',
+        sessionID: 'ses_a',
+        command: COMMANDS.pendingAccept,
+        request: 'per_1',
+        unlisted: true,
+        overwrite: [0, 1],
+      });
+      await vi.waitFor(() => expect(confirmed).toHaveLength(2));
+      expect(confirmed[1]).toEqual({ unlisted: true, overwrite: [0, 1] });
+    });
+
     it('never answers a request outside the tree of the chat editor, whoever runs the command', async () => {
       await openers.open('ses_a');
       panel().receive({ type: 'ready' });

@@ -503,6 +503,49 @@ export const IMAGES: Shot[] = [
     scope: 'chat.pending-area',
   },
   {
+    name: 'review-card',
+    state: 'a held edit of two files waits for review, asked by a subagent',
+    steps: states.REVIEW_CARD,
+    scope: 'chat.pending-area',
+  },
+  {
+    name: 'review-confirm',
+    state: 'Accept of a change the card does not show in full, a file changed since: it asks first',
+    steps: states.REVIEW_CONFIRM,
+    scope: 'chat.pending-area',
+  },
+  {
+    name: 'review-unknown',
+    state:
+      'a moved file and a file that is not UTF-8 and cannot be checked, before their diffs came',
+    steps: states.REVIEW_UNKNOWN,
+    scope: 'chat.pending-area',
+  },
+  {
+    name: 'review-reject-step',
+    state: 'the reject step, with feedback: another request of the step goes too',
+    steps: states.REVIEW_REJECT_STEP,
+    scope: 'chat.pending-area',
+  },
+  {
+    name: 'review-missing',
+    state: 'two held edits that cannot be shown, one waiting for its rule check',
+    steps: states.REVIEW_MISSING,
+    scope: 'chat.pending-area',
+  },
+  {
+    name: 'review-sending',
+    state: 'an Accept is on its way',
+    steps: states.REVIEW_SENDING,
+    scope: 'chat.pending-area',
+  },
+  {
+    name: 'review-notes',
+    state: 'held edits in the history: waiting, accepted, rejected with feedback',
+    steps: states.REVIEW_NOTES,
+    scope: 'chat.assistant-message',
+  },
+  {
     name: 'form-questions',
     state: 'questions wait while OpenCode retries',
     steps: states.FORM_QUESTIONS,

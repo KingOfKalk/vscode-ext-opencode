@@ -13,6 +13,7 @@ import {
   type DiffReason,
   type DiffView,
   type HeldChoice,
+  type HeldFileRef,
   type HostMessage,
   MAX_CONTEXT_ITEMS,
   MAX_DIFF_CHARS,
@@ -585,6 +586,7 @@ export class ChatState {
     view: DiffView,
     print: string,
     call?: ToolDiffCall,
+    held?: HeldFileRef,
   ): DiffQueryMessage | undefined {
     const sessionID = this.sessionID.peek();
     if (sessionID === undefined) return undefined;
@@ -604,6 +606,8 @@ export class ChatState {
       diffs.delete(old);
     }
     this.diffs.value = diffs;
+    // A file of a held edit (issue 358): the host answers from its own pending request, by its index.
+    if (held !== undefined) return { type: 'diffQuery', sessionID, turn, path, view, seq, held };
     if (call !== undefined) return { type: 'diffQuery', sessionID, turn, path, view, seq, call };
     // A task result's row (issue 235) names its task: the first user turn and the last; the diff of
     // a subagent's change to it (issue 303), the subagent as `source`.

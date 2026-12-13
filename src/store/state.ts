@@ -433,6 +433,11 @@ export class StoreState {
   /** The permission notes of tool calls, by message and call (`noteKey`), oldest first. */
   readonly notes = new Map<string, PermissionNote>();
   /**
+   * The feedback of a held edit the user rejected with feedback (`rejected`, #358), by `noteKey`:
+   * the call's row shows it, in the webview only. Never logged.
+   */
+  readonly noteFeedback = new Map<string, string>();
+  /**
    * The latest permission note of each child session, oldest first: its parent's `subagent` row
    * shows it, as the child's own history is not in the parent's chat editor (SPEC-SUB-03).
    */
@@ -572,7 +577,7 @@ export class StoreState {
    * The note of the tool call that asked `request` (SPEC-PERM-08), client-only: a resync keeps it.
    * Its message is built again, so the history shows it.
    */
-  setNote(request: Asker, note: PermissionNote): void {
+  setNote(request: Asker, note: PermissionNote, feedback?: string): void {
     // A subagent's request: the `subagent` row of its parent shows the latest note.
     if (this.sessions.get(request.sessionID)?.parentID !== undefined) {
       remember(this.childNotes, request.sessionID, note);
@@ -581,7 +586,10 @@ export class StoreState {
     const { source } = request;
     if (!source) return;
     const key = noteKey(source.messageID, source.toolID);
-    if (this.notes.get(key) === note) return;
+    const sameFeedback = this.noteFeedback.get(key) === feedback;
+    if (feedback === undefined) this.noteFeedback.delete(key);
+    else remember(this.noteFeedback, key, feedback);
+    if (this.notes.get(key) === note && sameFeedback) return;
     remember(this.notes, key, note);
     this.messages.get(request.sessionID)?.touch(source.messageID);
     this.touch('messages', request.sessionID);
@@ -1365,7 +1373,7 @@ function mergeTool(durable: ToolPart, local: ToolPart, lost: boolean): ToolPart 
 }
 
 /** Sets a note as the newest, and forgets the oldest past `MAX_NOTES`. */
-function remember(notes: Map<string, PermissionNote>, key: string, note: PermissionNote): void {
+function remember<V>(notes: Map<string, V>, key: string, note: V): void {
   notes.delete(key);
   notes.set(key, note);
   if (notes.size > MAX_NOTES) {

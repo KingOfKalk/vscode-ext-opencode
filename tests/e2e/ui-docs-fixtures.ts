@@ -34,6 +34,8 @@ import {
   configDiff,
   CONTEXT_CHIPS,
   expandTools,
+  heldCard,
+  heldDiff,
   hostCommand,
   LONG_TAIL_COMMAND,
   OPENCODE_SLASH_COMMANDS,
@@ -2298,6 +2300,238 @@ export const SUBAGENT_ORPHAN: Step[] = [
         agent: 'explore',
         parent: { agent: 'explore', chain: [], deleted: true },
       }),
+    }),
+  ),
+];
+
+/** The diff of a new file of a held edit (issue 358). */
+const TARGETS_DIFF = [
+  '@@ -0,0 +1,3 @@',
+  "+export const targets = ['node22'];",
+  '+',
+  '+export default targets;',
+  '',
+].join('\n');
+
+/** The edit a review card holds (issue 358): the call says it waits for the review. */
+const heldEdit = tool({
+  id: 'call_held',
+  name: 'apply_patch',
+  status: 'running',
+  icon: 'diff',
+  target: 'src/build/config.ts',
+  permissionNote: 'review-waiting',
+});
+
+const heldTurn = (pending: ViewPending[]) =>
+  init({
+    session: waiting(pending),
+    messages: [
+      user('msg_1', 'Bundle the build'),
+      assistant('msg_2', [heldEdit], { streaming: true }),
+    ],
+  });
+
+/**
+ * A review card (SPEC-CHG-09, issue 358): a subagent's `apply_patch` of two files, both rows open
+ * with their diffs.
+ */
+export const REVIEW_CARD: Step[] = [
+  send(
+    'a held edit of two files, asked by a subagent',
+    heldTurn([heldCard(1, { subagent: 'Bundle the build' })]),
+  ),
+  send('the diff of the first file came', heldDiff(0, 'per_h1', 0)),
+  send('the diff of the second file came', heldDiff(1, 'per_h1', 1, TARGETS_DIFF)),
+];
+
+/**
+ * Accept of a card that does not show its change in full (issue 358): a file changed since the
+ * agent proposed the edit, a diff too large for the card, two more files; its confirmation.
+ */
+export const REVIEW_CONFIRM: Step[] = [
+  send(
+    'a held edit of five files: changed, unsaved, cut, two more',
+    heldTurn([
+      heldCard(1, {
+        text: 'apply_patch src/build/config.ts, src/generated/schema.ts',
+        review: {
+          tool: 'apply_patch',
+          files: [
+            { path: 'src/build/config.ts', kind: 'modified', added: 1, removed: 1, changed: true },
+            {
+              path: 'src/build/targets.ts',
+              kind: 'added',
+              added: 12,
+              removed: 0,
+              unsaved: true,
+              changed: true,
+            },
+            {
+              path: 'src/generated/schema.ts',
+              kind: 'modified',
+              added: 9000,
+              removed: 8800,
+              cut: true,
+            },
+          ],
+          moreFiles: 2,
+          unshown: 3,
+          changed: 2,
+          overwrite: [0, 1],
+        },
+      }),
+    ]),
+  ),
+  send('the diff of the first file came', heldDiff(0, 'per_h1', 0)),
+  send('the diff of the second file came', heldDiff(1, 'per_h1', 1, TARGETS_DIFF)),
+  {
+    label: 'Accept was clicked',
+    act: async (page) => {
+      await page.locator('[data-oc-id="chat.review-accept"]').click();
+      await expect(page.locator('[data-oc-id="chat.review-confirm"]')).toBeVisible();
+      await page.locator('[data-oc-id="chat.review-confirm-actions"]').scrollIntoViewIfNeeded();
+      await page.mouse.move(0, 0);
+    },
+  },
+];
+
+/**
+ * A card with a moved file and a file that is not UTF-8 and cannot be checked for changes of the
+ * user (review 1 of issue 358), their diffs not yet come.
+ */
+export const REVIEW_UNKNOWN: Step[] = [
+  send(
+    'a held edit of a moved file and a file that is not UTF-8',
+    heldTurn([
+      heldCard(1, {
+        text: 'apply_patch src/build/rollup.ts, docs/legacy-notes.txt',
+        review: {
+          tool: 'apply_patch',
+          files: [
+            {
+              path: 'src/build/rollup.ts',
+              from: 'src/build/bundle.ts',
+              kind: 'modified',
+              added: 1,
+              removed: 1,
+            },
+            {
+              path: 'docs/legacy-notes.txt',
+              kind: 'modified',
+              added: 1,
+              removed: 1,
+              lossy: true,
+              unknown: true,
+            },
+          ],
+          unshown: 1,
+          unknown: 1,
+          overwrite: [1],
+        },
+      }),
+    ]),
+  ),
+];
+
+/** Reject... of a review card (issue 358): its step, with feedback, and another request of the step. */
+export const REVIEW_REJECT_STEP: Step[] = [
+  send(
+    'a held edit and another request of its step',
+    heldTurn([
+      heldCard(1, { step: [{ id: 'per_9', action: 'shell', text: 'shell npm run build' }] }),
+    ]),
+  ),
+  send('the diff of the first file came', heldDiff(0, 'per_h1', 0)),
+  {
+    label: 'Reject... was clicked and feedback typed',
+    act: async (page) => {
+      await page.locator('[data-oc-id="chat.review-reject"]').click();
+      await page.locator('[data-oc-id="chat.review-feedback"]').fill('Keep bundle off for tests.');
+      await page.locator('[data-oc-id="chat.review-reject-actions"]').scrollIntoViewIfNeeded();
+      await page.mouse.move(0, 0);
+    },
+  },
+];
+
+/**
+ * Held edits that cannot be shown (issue 358): one with its input while the rule check of its agent
+ * runs (Accept waits), one whose input is not available.
+ */
+export const REVIEW_MISSING: Step[] = [
+  send(
+    'two held edits that cannot be shown',
+    heldTurn([
+      heldCard(1, {
+        text: 'edit src/app.ts',
+        action: 'edit',
+        review: {
+          tool: 'edit',
+          files: [],
+          missing: true,
+          input: [
+            { key: 'filePath', value: 'src/app.ts' },
+            { key: 'oldString', value: 'const debug = true;' },
+            { key: 'newString', value: 'const debug = false;' },
+          ],
+          checking: true,
+        },
+      }),
+      heldCard(2, {
+        text: 'edit src/main.ts',
+        action: 'edit',
+        review: { tool: 'edit', files: [], missing: true },
+      }),
+    ]),
+  ),
+];
+
+/** Accept of a review card is on its way (issue 358). */
+export const REVIEW_SENDING: Step[] = [
+  send('an Accept is on its way', heldTurn([heldCard(1, { sending: true })])),
+];
+
+/** The notes of held edits in the history (issue 358): waiting, accepted, rejected with feedback. */
+export const REVIEW_NOTES: Step[] = [
+  send(
+    'three held edits: one waits, one accepted, one rejected with feedback',
+    init({
+      session: session(WORKING),
+      messages: [
+        user('msg_1', 'Bundle the build'),
+        assistant(
+          'msg_2',
+          [
+            tool({
+              id: 'call_a',
+              name: 'edit',
+              status: 'completed',
+              icon: 'edit',
+              target: 'src/build/config.ts',
+              permissionNote: 'accepted',
+            }),
+            tool({
+              id: 'call_r',
+              name: 'write',
+              status: 'error',
+              icon: 'new-file',
+              target: 'src/build/legacy.ts',
+              permissionNote: 'rejected',
+              permissionFeedback: 'Keep the legacy build out of this change.',
+            }),
+            tool({
+              id: 'call_d',
+              name: 'edit',
+              status: 'error',
+              icon: 'edit',
+              target: 'src/build/secrets.ts',
+              permissionNote: 'rejected-by-rules',
+            }),
+            heldEdit,
+          ],
+          { streaming: true },
+        ),
+      ],
     }),
   ),
 ];

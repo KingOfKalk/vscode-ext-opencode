@@ -45,6 +45,8 @@
   "command.pending.allowForSession.title": "Allow for This Session",
   "command.pending.allowAndSave.title": "Allow and Save for This Project",
   "command.pending.deny.title": "Deny Permission Request",
+  "command.pending.accept.title": "Accept Held Change",
+  "command.pending.reject.title": "Reject Held Change",
   "command.pending.submitForm.title": "Submit Answers",
   "command.pending.dismissForm.title": "Dismiss Question",
   "command.session.quickPick.title": "Show Sessions",
@@ -85,6 +87,7 @@
   "command.session.openParent.title": "Open Main Session of Subagent",
   "command.pending.openRequester.title": "Open Chat of the Subagent that Asks",
   "command.review.openSubagent.title": "Open Chat of a Subagent of the Task",
+  "command.review.openHeldDiff.title": "Open Held Change in Diff Editor",
   "command.subagent.openCall.title": "Open Chat of the Subagent of a Call",
   "command.subagent.openChild.title": "Open Chat of a Running Subagent",
   "command.subagents.show.title": "Show Running Subagents"

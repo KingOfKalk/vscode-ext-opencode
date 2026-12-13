@@ -302,6 +302,8 @@ describe('chat editor webview', () => {
         task,
         subagent,
         path,
+        held: heldFile,
+        overwrite,
         ...rest
       } = posted[0] as {
         text?: unknown;
@@ -324,6 +326,8 @@ describe('chat editor webview', () => {
         task?: unknown;
         subagent?: unknown;
         path?: unknown;
+        held?: unknown;
+        overwrite?: unknown;
       };
       expect(rest).toEqual({ type: 'command', command: action?.command, sessionID: 'ses_a' });
       const arg = action && 'arg' in action ? action.arg : undefined;
@@ -379,6 +383,13 @@ describe('chat editor webview', () => {
       // Only the confirmed Allow all of a card that does not list all its commands says so.
       expect(unlisted, element).toBe(
         element === 'chat.permission-allow-confirmed' ? true : undefined,
+      );
+      // Open diff of a held file names its request and index (issue 358).
+      expect(typeof heldFile, element).toBe(arg === 'held' ? 'object' : 'undefined');
+      // Only the confirmed Accept of a review card whose file changed says so: the indexes of the
+      // files the card showed as changed (issue 358).
+      expect(overwrite, element).toEqual(
+        element === 'chat.review-confirm-accept' ? [0] : undefined,
       );
       seen.add(action?.command ?? '');
       // A Retry waits for its result before the next one.
@@ -592,6 +603,45 @@ describe('chat editor webview', () => {
               text: 'Which file?',
               subagent: 'general',
               under: ['explore'],
+            },
+          ],
+        },
+        messages: [],
+      }),
+    );
+    await act(() => {
+      vi.advanceTimersByTime(GRANT_SETTLE_MS);
+    });
+    check();
+    // Review cards (SPEC-CHG-09, issue 358): a file row, its Open diff, Accept, and Reject... with
+    // its step; Accept of a card whose file changed since the agent proposed it asks first.
+    await host(
+      init({
+        session: {
+          ...init().session,
+          busy: true,
+          pending: [
+            {
+              id: 'per_r1',
+              kind: 'review',
+              text: 'edit src/a.ts',
+              action: 'edit',
+              review: {
+                tool: 'edit',
+                files: [{ path: 'src/a.ts', kind: 'modified', added: 2, removed: 1 }],
+              },
+            },
+            {
+              id: 'per_r2',
+              kind: 'review',
+              text: 'write b.ts',
+              action: 'write',
+              review: {
+                tool: 'write',
+                files: [{ path: 'b.ts', kind: 'added', added: 1, removed: 0, changed: true }],
+                changed: 1,
+                overwrite: [0],
+              },
             },
           ],
         },

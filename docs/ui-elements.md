@@ -247,7 +247,8 @@ Closed calls in each state, calls open, file links in a tool row and in text (SP
 | `chat.tool-diff-lines` | Line counts | end of the row of a file of the call | the lines added and removed in the file: `chat.tool-added` and `chat.tool-removed` | – |
 | `chat.tool-diffs-show-all` | Show all files | below the first 50 files | "Show all N files": runs `opencode.chat.showAll` | – |
 | `chat.tool-diffs-note` | More files | diffs of the call | "N more files are not listed here. …": the call changed more than 1,000 files | – |
-| `chat.permission-note` | Permission note | below a tool call whose permission request, or form (the questions of a `question` call, SPEC-PERM-05), went without this window's answer; below a `subagent` row, the latest such note of its subagent | "Answered in another client" (another client answered it, or OpenCode no longer had it), "Withdrawn" (it went without an answer, e.g. the session was stopped), "Allowed by your saved approval" (an "always" saved the patterns that settled it) (SPEC-PERM-08, SPEC-SUB-03), "Approved automatically (unattended)" (this window approved it once, as the session runs unattended, SPEC-PERM-04), "Allowed for this session: <target>" (this window approved it once, as a session grant covers it, SPEC-PERM-02, #86; on a `subagent` row, or a call without a target, "Allowed for this session"); a new note is said in the polite announcer, but for an automatic approval | `answered-elsewhere`, `withdrawn`, `saved-approval`, `unattended`, `session-grant` |
+| `chat.permission-note` | Permission note | below a tool call whose permission request, or form (the questions of a `question` call, SPEC-PERM-05), went without this window's answer; below a `subagent` row, the latest such note of its subagent | "Answered in another client" (another client answered it, or OpenCode no longer had it), "Withdrawn" (it went without an answer, e.g. the session was stopped), "Allowed by your saved approval" (an "always" saved the patterns that settled it) (SPEC-PERM-08, SPEC-SUB-03), "Approved automatically (unattended)" (this window approved it once, as the session runs unattended, SPEC-PERM-04), "Allowed for this session: <target>" (this window approved it once, as a session grant covers it, SPEC-PERM-02, #86; on a `subagent` row, or a call without a target, "Allowed for this session"), "Waiting for your review" (a held edit, SPEC-CHG-09, #358: its review card is in the pending area), "Accepted" and "Rejected" (this window answered its review card), "Rejected by the agent’s rules" (this window rejected a held edit its agent's rules deny, #357); a new note is said in the polite announcer, but for an automatic approval or a review note | `answered-elsewhere`, `withdrawn`, `saved-approval`, `unattended`, `session-grant`, `review-waiting`, `accepted`, `rejected`, `rejected-by-rules` |
+| `chat.permission-feedback-note` | Feedback note | below the note "Rejected" of a held edit rejected with feedback in this window | "Your feedback: <feedback>", cut at 10,000 characters; hidden characters as escapes (SPEC-CHG-09, #358) | – |
 | `chat.question-list` | Questions | below a `question` call | its questions at their place in the history, read-only: the form card in the pending area answers them (SPEC-PERM-05); the first 100 (then "and N more") | – |
 | `chat.question` | Question | questions | one question, and once the call completed its answer | – |
 | `chat.question-title` | Question header | question | the header of the question, if it has one | – |
@@ -619,6 +620,98 @@ One card with every part, the whole command of a shell request, a long one, one 
 | `chat.permission-save-confirm-hint` | Save hint | Save confirmation, below its actions | the save hint of the card actions, in the confirmation of Save (SPEC-PERM-09) | – |
 | `chat.permission-save-confirm-manage` | Manage saved approvals | save hint of the Save confirmation | as `chat.permission-manage-saved` | – |
 | `chat.permission-sending` | Sending | permission card, while its answer is on its way | "Sending..."; no live region, the card is `aria-busy` | – |
+
+### Review cards
+
+In review mode "per change" every edit waits for the user (SPEC-CHG-09, #358): a review card per held edit, a subagent's too, in arrival order with the permission cards. A card that does not show its change in full asks before Accept; Reject... opens a step like Deny.... The notes of held edits stay on their calls in the history.
+
+![A review card of a subagent's edit of two files: both rows open with their diffs](ui/review-card.png)
+
+![The confirmation of Accept on a card whose files changed since the agent proposed it, one with unsaved changes, with a diff too large for the card, and two more files](ui/review-confirm.png)
+
+![A review card with a moved file and a file that is not UTF-8 and cannot be checked for changes of the user](ui/review-unknown.png)
+
+![The reject step of a review card whose step has another request, feedback typed](ui/review-reject-step.png)
+
+![Two held edits that cannot be shown: one with its input while its rule check runs, one without input](ui/review-missing.png)
+
+![A review card whose Accept is on its way](ui/review-sending.png)
+
+![Held edits in the history: one waits for review, one accepted, one rejected with the user's feedback, one rejected by the agent's rules](ui/review-notes.png)
+
+| ID | Name | Where | What for | States |
+| --- | --- | --- | --- | --- |
+| `chat.review-card` | Review card | pending cards, one per held edit request of the session or a subagent, in arrival order with the other cards; never grouped (one decision per call) | a group named "Review needed: <tool> <files>" (", from subagent X" for a subagent's edit; hidden characters as escapes); `opencode.pending.focusNext` moves the focus to it; inert while not connected; only Accept and Reject answer it (Allow, Deny and the grants never do), from its buttons or from `opencode.pending.accept` and `opencode.pending.reject` on the focused card. Escape closes its step, never rejects. States: its reject step is open (`rejecting`), the confirmation of Accept is open (`confirming`), the check of the request against the agent's deny rules runs (`checking`: Accept waits, Reject stays), or an answer is on its way (`sending`) | `sending`, `rejecting`, `confirming`, `checking` |
+| `chat.review-heading` | Review heading | review card | the tool, "Review this change · N files", and "from subagent X" where a subagent asks | – |
+| `chat.review-card-icon` | Review icon | review heading | Codicon `diff` | – |
+| `chat.review-tool` | Tool | review heading | the tool that edits (`edit`, `write`, `apply_patch`); hidden characters as escapes | – |
+| `chat.review-title` | Review title | review heading | "Review this change" and, with files, "· N files" ("· 1 file"), the files after the first 50 counted too | – |
+| `chat.review-subagent` | From subagent | review heading, a subagent's edit | holds the link to the subagent | – |
+| `chat.review-subagent-link` | Subagent link | from subagent | as `chat.permission-subagent-link`: opens the chat editor of the subagent that asks (`opencode.pending.openRequester`) | – |
+| `chat.review-content` | Review content | review card | the files, or the note that the change cannot be shown; grey while a step of the card is open | `greyed` |
+| `chat.review-files-label` | Files label | review content | "Files"; names the list | – |
+| `chat.review-files` | Files | review content | the files of the edit, the first 50, as the request has them (`metadata.files`, or the diff of `apply_patch`); the host takes them from the pending request | – |
+| `chat.review-file` | File | files | a file of the edit: its row, its notes and, open, its diff box; state: its kind | `added`, `modified`, `deleted` |
+| `chat.review-file-line` | File line | file | the row and Open diff | – |
+| `chat.review-file-toggle` | File row | file line, a file whose diff the card shows | a disclosure button: the path, the kind and "+N −M"; opens and closes the diff box (`opencode.chat.toggleBlock`); open at first on a card of up to 3 files | `expanded` |
+| `chat.review-file-row` | File row without diff | file line, a file whose diff is too large for the card | the same row, read as its text, room where the chevron would be | – |
+| `chat.review-file-spoken` | File text | file row | for a screen reader: the path, the kind and the line counts ("src/a.ts, modified, 2 lines added, 1 removed") | – |
+| `chat.review-file-shown` | File row text | file row | the path and the counts, hidden from a screen reader (the file text reads them) | – |
+| `chat.review-path` | Path | file row | the path, relative to the session's folder where it is in it; the folder is cut first; tooltip: the whole path; hidden characters as escapes | – |
+| `chat.review-folder` | Folder | path | the folder of the path | – |
+| `chat.review-name` | File name | path | the name of the file | – |
+| `chat.review-counts` | Counts | file row | the kind and the line counts | – |
+| `chat.review-kind` | Kind | counts | "added", "modified" or "deleted" | `added`, `modified`, `deleted` |
+| `chat.review-lines` | Line counts | counts | "+N −M" | – |
+| `chat.review-open-diff` | Open diff | file line | opens the workspace file against the content the agent proposes in a diff editor (`opencode.review.openHeldDiff` with the request and the file's index; the host builds both sides, the proposed one as an `opencode-after:` document, SPEC-CHG-04); "This file is not in a workspace folder" or "Open diff not available" where it cannot; inert while not connected | – |
+| `chat.review-open-diff-icon` | Open diff icon | Open diff | Codicon `diff-single` | – |
+| `chat.review-cut` | Cut note | file, a file whose diff is too large for the card | "Its diff is too large to show here. Open diff shows it." | – |
+| `chat.review-unsaved` | Unsaved note | file, where an editor has unsaved changes to it | "This file has unsaved changes in the editor." (FR-CHG-07) | – |
+| `chat.review-changed` | Changed note | file, where it changed since the agent proposed the edit | "This file changed since the agent proposed this edit." (the data-loss guard: OpenCode's `once` writes over it) | – |
+| `chat.review-changed-icon` | Changed icon | changed note | Codicon `warning` | – |
+| `chat.review-changed-text` | Changed text | changed note | the text of the note, in the foreground colour | – |
+| `chat.review-unknown-file` | Not checked note | file, where the guard cannot check it (outside every workspace folder, a link, unreadable or too large, no session folder, no first read to compare with, e.g. after a reload) and it has no unsaved changes | "This file cannot be checked for changes of yours."; Accept asks first, as for a changed file | – |
+| `chat.review-unknown-file-icon` | Not checked icon | not checked note | Codicon `warning` | – |
+| `chat.review-unknown-file-text` | Not checked text | not checked note | the text of the note, in the foreground colour | – |
+| `chat.review-from` | Moved from | file, a move (`apply_patch`) | "Moved from <path>": the path Accept removes, relative to the session's folder where it is in it; hidden characters as escapes | – |
+| `chat.review-lossy` | Not UTF-8 note | file, whose removed lines hold U+FFFD, or whose text as read holds it (the data-loss guard) | "This file is not UTF-8: accepting replaces bytes this card cannot show."; the file counts as not shown in full | – |
+| `chat.review-lossy-icon` | Not UTF-8 icon | not UTF-8 note | Codicon `warning` | – |
+| `chat.review-lossy-text` | Not UTF-8 text | not UTF-8 note | the text of the note, in the foreground colour | – |
+| `chat.review-diff` | Diff box | open file | the diff box (`chat.diff`) of the file, from the pending request only (`diffQuery` with `held`), compact, no whole-file view | – |
+| `chat.review-more` | More files | files, after the first 50 | "and N more" | – |
+| `chat.review-missing` | Cannot be shown | review content, a request without the files of its edit | "This change cannot be shown." (OpenCode had no diff, e.g. an `oldString` it did not find) | – |
+| `chat.review-missing-icon` | Cannot be shown icon | cannot be shown | Codicon `warning` | – |
+| `chat.review-missing-text` | Cannot be shown text | cannot be shown | the text of the note, in the foreground colour | – |
+| `chat.review-input-label` | Input label | review content, a change that cannot be shown whose call is in the store | "Input" | – |
+| `chat.review-input` | Input | review content | the input of the call: up to 10 keys, each value cut at 4000 characters; hidden characters as escapes | – |
+| `chat.review-input-item` | Input key | input | "key: value" | – |
+| `chat.review-input-missing` | No input | review content, a change that cannot be shown whose call is not in the store | "Its input is not available." | – |
+| `chat.review-overwrite` | Overwrite warning | review content, where files changed since the agent proposed the edit | "N files changed since the agent proposed this edit. Accepting overwrites your changes." ("1 file … your change.") | – |
+| `chat.review-overwrite-icon` | Overwrite icon | overwrite warning | Codicon `warning` | – |
+| `chat.review-overwrite-text` | Overwrite text | overwrite warning | the text of the warning, in the foreground colour | – |
+| `chat.review-unknown` | Not checked warning | review content, where files cannot be checked (also those after the first 1000 of a call) | "N files cannot be checked for changes of yours. Accepting may overwrite them." | – |
+| `chat.review-unknown-icon` | Not checked warning icon | not checked warning | Codicon `warning` | – |
+| `chat.review-unknown-text` | Not checked warning text | not checked warning | the text of the warning, in the foreground colour | – |
+| `chat.review-checking` | Checking note | review content, while the check against the agent's deny rules runs, or the first read of its files by the data-loss guard | "Checking whether this agent may edit files..."; while the check keeps failing, "This edit could not be checked against the agent’s rules: only Reject is possible."; while only the first read runs, "Checking the files of this change..."; Accept waits; a status | – |
+| `chat.review-actions` | Review actions | review card | Accept and Reject... | – |
+| `chat.review-accept` | Accept | review actions | the only primary button: replies `once` (`opencode.pending.accept`); the host answers only a held request pending in this chat editor's session tree, only what the card showed, and checks the files again first. Where the card does not show the change in full or a file changed, it opens the confirmation instead. Inert while checking, and for 0.75 s after the card appeared or its files changed (#135) | `settling` |
+| `chat.review-reject` | Reject... | review actions, at the end | opens the reject step; nothing goes to the host | – |
+| `chat.review-reject-step` | Reject step | review card, in place of the review actions | a group named by its heading; the feedback field takes the focus; Cancel or Escape closes it, the focus back on Reject... | – |
+| `chat.review-reject-heading` | Reject heading | reject step | "Reject this change", or "Reject this change and N other requests of this step" where the step has other pending requests | – |
+| `chat.review-step` | Step | reject step, where the step has other pending requests | the other requests a reject settles | – |
+| `chat.review-step-item` | Step request | step | a request of the step by its text | – |
+| `chat.review-feedback-label` | Feedback label | reject step | "Feedback for the agent (optional)"; names the feedback field | – |
+| `chat.review-feedback` | Feedback | reject step | optional feedback for the agent, at most 10,000 characters (the host checks it too); Enter rejects with it, Shift+Enter is a new line; read-only while the answer is on its way | – |
+| `chat.review-reject-hint` | Reject hint | reject step | "The agent gets your feedback and goes on." (without feedback the host sends "The user rejected this change.", so the agent goes on too) | – |
+| `chat.review-reject-actions` | Reject step actions | reject step | Reject and Cancel | – |
+| `chat.review-reject-send` | Reject | reject step actions | replies `reject` with the feedback and the requests of the step the user saw (`opencode.pending.reject`). Inert for 0.75 s after the step opened or its requests changed | `settling` |
+| `chat.review-reject-cancel` | Cancel | reject step actions | closes the reject step; nothing goes to the host | – |
+| `chat.review-confirm` | Accept confirmation | review card, in place of the review actions, after Accept on a card that does not show the change in full or whose file changed | a group named by its text; Cancel takes the focus when it opens; Cancel or Escape closes it, the focus back on Accept; it closes by itself when nothing is left to confirm | – |
+| `chat.review-confirm-text` | Confirmation text | Accept confirmation | "This change cannot be shown.", "N files are not shown in full.", the overwrite warning, the not checked warning, then "Accept anyway?" | – |
+| `chat.review-confirm-actions` | Confirmation actions | Accept confirmation | Accept anyway and Cancel | – |
+| `chat.review-confirm-accept` | Accept anyway | confirmation actions | replies `once` with what the user confirmed (not shown in full; the indexes of the files it showed as changed or not to be checked, and the host refuses when its fresh read finds another); only the webview's message passes it, never the command's arguments. Inert for 0.75 s after the confirmation opened or what it confirms changed | `settling` |
+| `chat.review-confirm-cancel` | Cancel | confirmation actions | closes the confirmation; nothing goes to the host | – |
+| `chat.review-sending` | Sending | review card, while its answer is on its way | "Sending..."; the card is `aria-busy` | – |
 
 ### Form cards
 
@@ -1063,6 +1156,7 @@ Rendered by VS Code: Command Palette, menus and buttons (SPEC-SES-06).
 | `command.opencode.review.discard` | OpenCode: Discard Changed File | Command Palette in a chat editor, Discard | takes the agent's change to a file back out of it, only while the session is idle, and tells the agent; a message with Undo says how to put it back (SPEC-CHG-05, FR-CHG-03); from the Command Palette the row with the focus | – |
 | `command.opencode.review.acceptAll` | OpenCode: Accept All Changes of the Task | Command Palette in a chat editor, Accept all | accepts every file of a task result not reviewed yet, in one write; no file changes (SPEC-CHG-10, FR-CHG-11); from the Command Palette the task result with the focus | – |
 | `command.opencode.review.discardAll` | OpenCode: Discard All Changes of the Task | Command Palette in a chat editor, Discard all | takes the agent's changes of a task result back out of its files after a modal that counts the files it can try and says how many more need Revert, only while the session is idle; when none can be tried, a message points to Revert instead; files that changed since, have unsaved changes or need Revert are skipped, one message names the result with Undo (SPEC-CHG-10, FR-CHG-11); from the Command Palette the task result with the focus | – |
+| `command.opencode.review.openHeldDiff` | OpenCode: Open Held Change in Diff Editor | not in the Command Palette; Open diff of a file of a review card | opens the workspace file against the content a held edit proposes (SPEC-CHG-04, #358): the argument is the request and the file's index (`{held: {request, index}}`); the host builds both sides from its own pending request, only for a file in a workspace folder, the proposed side as an `opencode-after:` document | – |
 | `command.opencode.review.openSubagent` | OpenCode: Open Chat of a Subagent of the Task | not in the Command Palette; Open of a subagent's line in a task result | opens the chat editor of a subagent whose changes a task result took (SPEC-CHG-10, #303): the argument is the task (`{turn, to?}`) and the subagent (`child`); the host opens it only if the subagent is a source of that task in its store, through `opencode.subagent.open` | – |
 | `command.opencode.review.showChanges` | OpenCode: Show or Hide the Session's Changes | Command Palette in a chat editor, Changes, Show in Changes, the page buttons of the changes panel | opens or closes the session's changes panel (SPEC-CHG-02 per session, #254); with a turn and a page it opens at that turn's group and page | – |
 | `command.opencode.chat.loadOlder` | OpenCode: Load Earlier Messages | Command Palette in a chat editor, Load earlier messages | loads the next older page of the history (SPEC-API-10), as scrolling the history to its top does | – |
@@ -1081,6 +1175,8 @@ Rendered by VS Code: Command Palette, menus and buttons (SPEC-SES-06).
 | `command.opencode.pending.allowForSession` | OpenCode: Allow for This Session | Command Palette in a chat editor, Allow for this session of a permission card | allows the request(s) of the card once and grants the patterns the card lists to the session that asks (#86); only where the card offers it; from the Command Palette the focused card's, else it focuses the first card | – |
 | `command.opencode.pending.allowAndSave` | OpenCode: Allow and Save for This Project | Command Palette in a chat editor, Save for this project of a permission card | allows the request and saves its patterns in OpenCode for the project; only where the card offers it | – |
 | `command.opencode.pending.deny` | OpenCode: Deny Permission Request | Command Palette in a chat editor, Deny and Deny all of a permission card | denies the request; from the Command Palette the one of the focused card, as its Deny does | – |
+| `command.opencode.pending.accept` | OpenCode: Accept Held Change | Command Palette in a chat editor, Accept and Accept anyway of a review card | replies `once` to a held edit (SPEC-CHG-09, #358); only a held request pending in the chat editor's session tree, only when the card shows the change in full and no file changed since, unless the card's confirmation said so (only the webview's message passes it); from the Command Palette the focused review card's Accept, as if clicked | – |
+| `command.opencode.pending.reject` | OpenCode: Reject Held Change | Command Palette in a chat editor, Reject of a review card | replies `reject` to a held edit with the feedback typed, or "The user rejected this change." without, so the agent goes on; from the Command Palette the focused review card's Reject..., as if clicked (a second run in its step rejects) | – |
 | `command.opencode.pending.submitForm` | OpenCode: Submit Answers | Command Palette in a chat editor, Submit of a form card | sends the answers of the form, as its Submit does (checked first); from the Command Palette those of the focused card, else it focuses the first card (SPEC-PERM-05) | – |
 | `command.opencode.pending.dismissForm` | OpenCode: Dismiss Question | Command Palette in a chat editor, Dismiss of a form card | dismisses the form with the reason typed, if any, as its Dismiss does; from the Command Palette the focused card's, else it focuses the first card (SPEC-PERM-05) | – |
 | `command.opencode.pending.openRequester` | OpenCode: Open Chat of the Subagent that Asks | not in the Command Palette; the "from subagent" link of a permission or question card | opens the chat editor of the subagent that asks: the argument is `{card}`, the ID of a permission request or a form that is pending in the tree of this chat's session. The host reads the subagent from that request in its store and runs `opencode.subagent.open` for this chat's session; an unknown, answered or foreign ID, or the session's own request, opens nothing and says "No subagent of this chat has this request pending." (SPEC-SUB-03) | – |

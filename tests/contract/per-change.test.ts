@@ -1,8 +1,8 @@
 // Review mode "per change", broker side (SPEC-PERM-06, SPEC-CHG-11 AC-2, SPEC-PERM-04 AC-3; #357),
 // against the released OpenCode binaries and the mock LLM: the session rules, the held edits and
 // the children on the extension's own stack (stack.ts), with nothing faked but the model and the
-// gate `PER_CHANGE` on (it is off in production until #360). The review cards are #358: here the
-// user's `once` goes through the broker as a card's would.
+// gate `PER_CHANGE` on (it is off in production until #360). The user's `once` goes through the
+// broker's `accept`, as the review card's Accept sends it (#358).
 import { mkdirSync, readFileSync, writeFileSync } from 'node:fs';
 import { dirname, join } from 'node:path';
 import { afterEach, beforeEach, describe, expect, it } from 'vitest';
@@ -238,7 +238,7 @@ describe.each(TARGETS)('OpenCode $version: review mode "per change"', ({ binary,
 
     // `once` only once its deny check against the agent passed (M3).
     await until('the deny check passed', () => window.rules.allowable(request!));
-    expect(await window.broker.reply(id, request!.id, 'once')).toEqual({ ok: true });
+    expect(await window.broker.accept(id, request!.id)).toEqual({ ok: true });
     await until('the turn ended', idle(setup, id));
     expect(text(setup, 'free.txt')).toBe('w\n');
     expect(text(setup, 'cfg/a.txt')).toBe('v\n');
@@ -339,7 +339,7 @@ describe.each(TARGETS)('OpenCode $version: review mode "per change"', ({ binary,
     );
     expect(text(setup, 'free.txt')).toBe('v\n');
     await until('the deny check passed', () => window.rules.allowable(general));
-    expect(await window.broker.reply(id, general.id, 'once')).toEqual({ ok: true });
+    expect(await window.broker.accept(id, general.id)).toEqual({ ok: true });
     // Subagents run in the background (2.4.x): the parent's turn may end before the child's.
     await until('the child wrote', () => text(setup, 'free.txt') === 'w\n');
     await until(

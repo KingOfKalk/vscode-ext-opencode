@@ -77,6 +77,8 @@ export interface NotifierDeps {
    * another window or a mode switch (#235). Without it, every one is.
    */
   reviewNews?: (sessionID: string) => boolean;
+  /** A held edit (#358, by request ID): its Notification says it waits for review (SPEC-PERM-07). */
+  held?: (requestID: string) => boolean;
 }
 
 export class Notifier implements vscode.Disposable {
@@ -89,7 +91,7 @@ export class Notifier implements vscode.Disposable {
   private readonly pending = new Map<string, { root?: string; kind?: SignalKind; at: number }>();
 
   constructor(private readonly deps: NotifierDeps) {
-    const { refused, taskEnded, reviewNews } = deps;
+    const { refused, taskEnded, reviewNews, held } = deps;
     this.detector = new SignalDetector({
       ...(refused
         ? {
@@ -104,6 +106,7 @@ export class Notifier implements vscode.Disposable {
           }
         : {}),
       ...(reviewNews ? { reviewNews: (id: string) => reviewNews(id) } : {}),
+      ...(held ? { held: (id: string) => held(id) } : {}),
     });
     this.snapshotSeen = deps.store.sessions().length > 0;
     this.detector.update(deps.store, Date.now(), { quiet: true });
@@ -167,13 +170,20 @@ export class Notifier implements vscode.Disposable {
     const inTree = (sessionID: string) => store.ancestry(sessionID).at(-1) === rootID;
     switch (kind) {
       case 'approval':
-        return store.permissions().some((request) => inTree(request.sessionID));
+        // Held edits tell as their own kind (#358).
+        return store
+          .permissions()
+          .some((request) => inTree(request.sessionID) && this.deps.held?.(request.id) !== true);
       case 'question':
         return store.forms().some((form) => inTree(form.sessionID));
       case 'review':
         return [rootID, ...store.descendants(rootID).map((s) => s.id)].some((id) =>
           store.hasFlag(id, 'review'),
         );
+      case 'held-edit':
+        return store
+          .permissions()
+          .some((request) => inTree(request.sessionID) && this.deps.held?.(request.id) === true);
       default:
         return true;
     }

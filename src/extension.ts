@@ -1,3 +1,5 @@
+import { realpath } from 'node:fs/promises';
+import * as nodePath from 'node:path';
 import * as vscode from 'vscode';
 import { ChatActionRunner } from './chat/actions';
 import {
@@ -34,6 +36,8 @@ import { discardFiles, discardUi } from './review/discardHost';
 import { maxTextBytes, ReviewManager } from './review/manager';
 import { RevertPlanner } from './review/revert';
 import { workspaceFiles } from './review/files';
+import { AFTER_SCHEME, HeldDiffs } from './review/heldDiffs';
+import { HeldFiles, MAX_TRACKED_FILES, placeHeld, type HeldFolder } from './review/heldFiles';
 import { RevertActions } from './review/revertCommands';
 import { RevertGate } from './review/revertGate';
 import { SaveRecorder } from './review/saves';
@@ -217,6 +221,114 @@ export function activate(context: vscode.ExtensionContext): void {
   // until #360): grants, unattended mode and the broker's automatic replies never answer them.
   const perChange: { rules?: PerChangeRules; modes?: ReviewModes } = {};
   const held = (request: PermissionRequest) => perChange.rules?.held(request) === true;
+  /** Held files are read again this long after the last save, edit or file event (#358). */
+  const HELD_REFRESH_MS = 300;
+  // The files of held edits (review mode "per change", #358): the hold note and the data-loss guard
+  // of the review cards; only files in a workspace folder are read. Logs name request IDs and counts.
+  const readHeld = (file: string) =>
+    revertFiles.read(nodePath.dirname(file), nodePath.basename(file));
+  // OpenCode names files by the real path of its folder; a workspace folder opened through a link
+  // names them under the link. A held file under a linked folder's real path is named under the
+  // folder, so events match it and it is read as a workspace file (the read checks real paths).
+  let linkedFolders: HeldFolder[] = [];
+  const learnFolders = async () => {
+    const named = (vscode.workspace.workspaceFolders ?? [])
+      .filter((folder) => folder.uri.scheme === 'file')
+      .map((folder) => nodePath.resolve(folder.uri.fsPath));
+    const found = await Promise.all(
+      named.map(async (one) => {
+        try {
+          return { named: one, real: await realpath(one) };
+        } catch {
+          return undefined;
+        }
+      }),
+    );
+    linkedFolders = found.filter(
+      (one): one is HeldFolder =>
+        one !== undefined && nodePath.relative(one.real, one.named) !== '',
+    );
+  };
+  void learnFolders();
+  context.subscriptions.push(
+    vscode.workspace.onDidChangeWorkspaceFolders(() => void learnFolders()),
+  );
+  const placeFile = (file: string): string => placeHeld(linkedFolders, file);
+  const heldFiles = new HeldFiles({
+    store: instance.store,
+    held,
+    read: readHeld,
+    place: placeFile,
+    log: instance.logger,
+  });
+  // Read again on a save, an unsaved state that changes, or a file that changes on disk: only the
+  // tracked files an event names, gathered for `HELD_REFRESH_MS` after the first, one refresh at a
+  // time (`HeldFiles.refresh`). The file watcher and the rule-check poll run only while a held
+  // edit is pending (never with the gate `PER_CHANGE` off).
+  let heldTimer: ReturnType<typeof setTimeout> | undefined;
+  const heldTouched = new Set<string>();
+  const heldChanged = (uri: vscode.Uri) => {
+    if (uri.scheme !== 'file' || !heldFiles.watches(uri.fsPath)) return;
+    heldTouched.add(uri.fsPath);
+    if (heldTimer !== undefined) return;
+    heldTimer = setTimeout(() => {
+      heldTimer = undefined;
+      const files = [...heldTouched];
+      heldTouched.clear();
+      void heldFiles.refresh(files);
+    }, HELD_REFRESH_MS);
+  };
+  // The rule check of a held edit (#357, M3) passes or fails without a change of the store: while
+  // one runs, its card is looked at again each `HELD_REFRESH_MS`, and the review cards refresh once
+  // it passed or its state changed (checking, failing).
+  const checksPassed = new vscode.EventEmitter<void>();
+  let checking = new Map<string, boolean>();
+  const checkTick = () => {
+    const now = new Map<string, boolean>();
+    for (const request of instance.store.permissions()) {
+      if (held(request) && perChange.rules?.allowable(request) === false) {
+        now.set(request.id, perChange.rules.checkFailing(request));
+      }
+    }
+    const changed =
+      [...checking].some(([id, failing]) => now.get(id) !== failing) ||
+      [...now.keys()].some((id) => !checking.has(id));
+    checking = now;
+    if (changed) checksPassed.fire();
+  };
+  let heldWatch: { dispose(): void } | undefined;
+  const watchHeld = () => {
+    const pending = instance.store.permissions().some((request) => held(request));
+    if (pending && heldWatch === undefined) {
+      const watcher = vscode.workspace.createFileSystemWatcher('**/*');
+      const timer = setInterval(checkTick, HELD_REFRESH_MS);
+      const parts = [
+        watcher,
+        watcher.onDidChange(heldChanged),
+        watcher.onDidCreate(heldChanged),
+        watcher.onDidDelete(heldChanged),
+        vscode.workspace.onDidChangeTextDocument((event) => heldChanged(event.document.uri)),
+        vscode.workspace.onDidSaveTextDocument((document) => heldChanged(document.uri)),
+        vscode.workspace.onDidCloseTextDocument((document) => heldChanged(document.uri)),
+      ];
+      heldWatch = {
+        dispose: () => {
+          clearInterval(timer);
+          for (const part of parts) part.dispose();
+        },
+      };
+    } else if (!pending && heldWatch !== undefined) {
+      heldWatch.dispose();
+      heldWatch = undefined;
+      checking = new Map();
+    }
+  };
+  context.subscriptions.push(heldFiles, checksPassed, instance.store.onDidChange(watchHeld), {
+    dispose: () => {
+      clearTimeout(heldTimer);
+      heldWatch?.dispose();
+    },
+  });
   // "Allow for this session" (SPEC-PERM-02, #86): only the grants this VS Code made count, kept in
   // the workspace state; logs name IDs and counts only.
   const grants = new SessionGrants({
@@ -248,9 +360,38 @@ export function activate(context: vscode.ExtensionContext): void {
     language: vscode.env.language,
     grants,
     held,
+    // #358: the data-loss guard reads the held files again right before Accept sends `once`.
+    guard: (request) => heldFiles.check(request),
     allowable: (request) => perChange.rules?.allowable(request) !== false,
     checkFailing: (request) => perChange.rules?.checkFailing(request) === true,
   });
+  // The diffs of held edits (#358): the diff box from the pending request, and Open diff against the
+  // proposed content (`opencode-after:`), built from the stored request and the workspace file.
+  const heldDiffs = new HeldDiffs({
+    store: instance.store,
+    pendingIn: (rootID, requestID) => permissions.pendingIn(rootID, requestID),
+    held,
+    read: readHeld,
+    risky: (requestID, index) => {
+      const state = heldFiles.state(requestID);
+      return (
+        state === undefined ||
+        index >= MAX_TRACKED_FILES ||
+        state.changed.includes(index) ||
+        state.unknown.includes(index) ||
+        state.lossy.includes(index)
+      );
+    },
+    // Decided on the text Open diff just read, not only on what the guard last knew.
+    vouch: (requestID, index, now) => heldFiles.vouch(requestID, index, now),
+    place: placeFile,
+    log: instance.logger,
+  });
+  context.subscriptions.push(
+    heldDiffs,
+    vscode.workspace.registerTextDocumentContentProvider(AFTER_SCHEME, heldDiffs),
+    heldFiles.onDidChange(() => heldDiffs.refresh()),
+  );
   // Answers and dismisses forms and questions from the chat editors (SPEC-PERM-05); never logs an
   // answer or a reason.
   const forms = new FormBroker({
@@ -470,6 +611,26 @@ export function activate(context: vscode.ExtensionContext): void {
     providers: host.providers,
     permissions,
     forms,
+    // The review cards of held edits (#358): which requests are held, the guard's state, the diffs.
+    held: {
+      held,
+      files: (requestID) => heldFiles.state(requestID),
+      directory: (sessionID) => instance.store.session(sessionID)?.directory,
+      allowable: (request) => perChange.rules?.allowable(request) !== false,
+      checkFailing: (request) => perChange.rules?.checkFailing(request) === true,
+      onDidChange: (listener) => {
+        const files = heldFiles.onDidChange(listener);
+        const checks = checksPassed.event(listener);
+        return {
+          dispose: () => {
+            files.dispose();
+            checks.dispose();
+          },
+        };
+      },
+      diff: (rootID, requestID, index) => heldDiffs.diff(rootID, requestID, index),
+      openDiff: (rootID, requestID, index) => heldDiffs.openDiff(rootID, requestID, index),
+    },
     approval,
     reviewMode: reviewModes,
     pickers: instance.pickers,
@@ -536,6 +697,10 @@ export function activate(context: vscode.ExtensionContext): void {
     // #348: with when this window saw the task begin (both `Date.now()`), for the backstop.
     taskEnded: (rootID, taskStart, seenStart) => taskResults.ended(rootID, taskStart, seenStart),
     reviewNews: (sessionID) => taskResults.reviewNews(sessionID),
+    held: (requestID) => {
+      const request = instance.store.permission(requestID);
+      return request !== undefined && held(request);
+    },
   });
   const sessionDeps: SessionCommandDeps = {
     connection: host.connection,

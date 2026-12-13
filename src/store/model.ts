@@ -458,7 +458,17 @@ export interface SettledPermission {
  * "Allow for this session").
  */
 export type PermissionNote =
-  'answered-elsewhere' | 'withdrawn' | 'saved-approval' | 'unattended' | 'session-grant';
+  | 'answered-elsewhere'
+  | 'withdrawn'
+  | 'saved-approval'
+  | 'unattended'
+  | 'session-grant'
+  // A held edit (review mode "per change", #358): waiting for the user's review on its card, then
+  // accepted or rejected there; or rejected by this window as its agent's rules deny it (#357).
+  | 'review-waiting'
+  | 'accepted'
+  | 'rejected'
+  | 'rejected-by-rules';
 
 export interface FormRequest {
   id: string;

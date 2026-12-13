@@ -28,6 +28,7 @@ import {
   actionOf,
   checkWebviewMessage,
   externalUrl,
+  heldFileRefOf,
   isId,
   parseAnswer,
   parseSavedState,
@@ -98,6 +99,7 @@ import type { AcceptAnswer, TaskPlacement } from '../review/summary';
 import { chatStrings } from './strings';
 import icons from './tab-icons.json';
 import {
+  type HeldView,
   PatchTracker,
   sessionChoice,
   tabTitle,
@@ -193,6 +195,15 @@ export interface PermissionReplies {
    * grant of their patterns. Without it, it is never offered.
    */
   allowForSession?(rootID: string, requestIDs: readonly string[]): Promise<ActionOutcome>;
+  /**
+   * Accept of a review card (#358, `PermissionBroker.accept`): `once` to a held edit, with the
+   * confirmations of the card (only the webview's message passes them). Without it, never offered.
+   */
+  accept?(
+    rootID: string,
+    requestID: string,
+    options?: { unlisted?: true; overwrite?: readonly number[] },
+  ): Promise<ActionOutcome>;
   /** A reply to the request is on its way: its card waits. */
   replying(requestID: string): boolean;
   onDidChangeReplying(listener: (requestID: string) => void): { dispose(): void };
@@ -210,6 +221,23 @@ export interface FormReplies {
   /** An answer to the form is on its way: its card waits. */
   replying(formID: string): boolean;
   onDidChangeReplying(listener: (formID: string) => void): { dispose(): void };
+}
+
+/** What the chat editors need of the held edits (#358). */
+export interface HeldEdits extends HeldView {
+  /** What the guard knows of a request's files changed. */
+  onDidChange?(listener: () => void): { dispose(): void };
+  /**
+   * The diff of file `index` of a held request pending in the tree of `rootID` (`DiffMessage`
+   * without the envelope), cut like any diff; `gone` for anything else.
+   */
+  diff(
+    rootID: string,
+    requestID: string,
+    index: number,
+  ): Omit<DiffMessage, 'type' | 'protocol' | 'seq' | 'turn' | 'path'>;
+  /** Open diff of file `index` of a held request pending in the tree of `rootID` (SPEC-CHG-04). */
+  openDiff(rootID: string, requestID: string, index: number): Promise<void>;
 }
 
 /** The approval modes of the sessions (permissions/modes.ts, `ApprovalModes`). */
@@ -335,6 +363,11 @@ export interface ChatEditorDeps {
   permissions?: PermissionReplies;
   /** The form broker (SPEC-PERM-05). */
   forms?: FormReplies;
+  /**
+   * The held edits of review mode "per change" (#358): which requests are review cards, what the
+   * guard knows of their files, and the diffs of their files (from the pending request only).
+   */
+  held?: HeldEdits;
   /** The approval modes (SPEC-PERM-04): the picker and the badge show only with them. */
   approval?: ApprovalControl;
   /** The review modes (SPEC-CHG-11): the picker shows only with them. */
@@ -999,6 +1032,19 @@ export class ChatEditors implements vscode.Disposable {
       vscode.commands.registerCommand(COMMANDS.pendingDeny, (sessionID?: unknown, args?: unknown) =>
         this.answer('reject', sessionID, args),
       ),
+      // SPEC-CHG-09 (#358): Accept and Reject of a review card; Open diff of one of its files.
+      vscode.commands.registerCommand(
+        COMMANDS.pendingAccept,
+        (sessionID?: unknown, args?: unknown) => this.acceptHeld(sessionID, args),
+      ),
+      vscode.commands.registerCommand(
+        COMMANDS.pendingReject,
+        (sessionID?: unknown, args?: unknown) => this.rejectHeld(sessionID, args),
+      ),
+      vscode.commands.registerCommand(
+        COMMANDS.reviewOpenHeldDiff,
+        (sessionID?: unknown, args?: unknown) => this.openHeldDiff(sessionID, args),
+      ),
       vscode.commands.registerCommand(
         COMMANDS.pendingSubmitForm,
         (sessionID?: unknown, args?: unknown) => this.answerForm('submit', sessionID, args),
@@ -1075,6 +1121,7 @@ export class ChatEditors implements vscode.Disposable {
       // A reply on its way, or no longer: the card waits, or not.
       ...(deps.permissions ? [deps.permissions.onDidChangeReplying(() => this.refreshAll())] : []),
       ...(deps.forms ? [deps.forms.onDidChangeReplying(() => this.refreshAll())] : []),
+      ...(deps.held?.onDidChange ? [deps.held.onDidChange(() => this.refreshAll())] : []),
       // A grant added or revoked: the button of the chat and of its parents counts it (#177).
       ...(deps.grants ? [deps.grants.onDidChange(() => this.refreshAll())] : []),
       // The default review mode changed: sessions without a mode of their own follow it.
@@ -1714,7 +1761,7 @@ export class ChatEditors implements vscode.Disposable {
       const [row, query] = next;
       chat.diffsWaiting.delete(row);
       chat.diffsRunning.add(row);
-      const { turn, path, view, seq, call, to, source } = query;
+      const { turn, path, view, seq, call, to, source, held } = query;
       // A tool call's diff comes from the call's part in the store (#234), the others from the review
       // manager; only a change the manager lists is read. A task result's row (#235) reads the
       // task's combined set; its answer names the row as the query did.
@@ -1727,11 +1774,20 @@ export class ChatEditors implements vscode.Disposable {
         source === undefined
           ? { sessionID: chat.sessionID, key: rangeKey(turn, to) }
           : this.deps.tasks?.sourceOf?.(chat.sessionID, rangeKey(turn, to), source);
-      const read = call
-        ? Promise.resolve(this.toolDiff(chat.sessionID, query, call))
-        : owner
-          ? (review?.diff(owner.sessionID, owner.key, path, view) ?? Promise.resolve(undefined))
-          : Promise.resolve(undefined);
+      // A held file's diff (#358) comes from the pending request itself, only for a held request
+      // of this chat editor's tree.
+      const heldDiffs = this.deps.held;
+      const read = held
+        ? Promise.resolve(
+            heldDiffs
+              ? { turn, path, ...heldDiffs.diff(chat.sessionID, held.request, held.index) }
+              : undefined,
+          )
+        : call
+          ? Promise.resolve(this.toolDiff(chat.sessionID, query, call))
+          : owner
+            ? (review?.diff(owner.sessionID, owner.key, path, view) ?? Promise.resolve(undefined))
+            : Promise.resolve(undefined);
       void read
         .then(
           (answer) =>
@@ -2888,6 +2944,62 @@ export class ChatEditors implements vscode.Disposable {
   }
 
   /**
+   * SPEC-CHG-09 (#358): Accept of a review card of the chat editor of `sessionID`: `once` to a held
+   * edit (`PermissionBroker.accept`). The arguments come from the webview (checked, checks.ts) or
+   * from anyone who runs the command: the broker answers only a held request pending in that chat
+   * editor's session tree. `confirmed`: what the user confirmed on the card (not shown in full, a
+   * file changed); only the webview's message passes it, never the command's arguments. Without a
+   * request (the Command Palette, a keybinding), the focused review card answers as if clicked.
+   */
+  private async acceptHeld(
+    sessionID: unknown,
+    args: unknown,
+    confirmed: { unlisted?: true; overwrite?: readonly number[] } = {},
+  ): Promise<void> {
+    const chat = this.target(sessionID);
+    if (!chat) return;
+    if (!isRecord(args) || args.request === undefined) {
+      if (chat.ready) chat.post({ type: 'run', protocol: PROTOCOL, action: 'acceptChange' });
+      return;
+    }
+    if (typeof args.request !== 'string') {
+      this.deps.logger.debug('Ignored an Accept of a request that is no request ID');
+      return;
+    }
+    const accept = this.deps.permissions?.accept?.bind(this.deps.permissions);
+    if (!accept) {
+      this.postResult(chat, 'reply', { ok: false, error: t('Not connected to OpenCode.') });
+      return;
+    }
+    this.postResult(chat, 'reply', await accept(chat.sessionID, args.request, confirmed));
+  }
+
+  /**
+   * SPEC-CHG-09 (#358): Reject of a review card: `reject` with the feedback (empty: "The user
+   * rejected this change.", so the agent goes on), and the step the user confirmed, as a deny. Without
+   * a request, the focused review card opens its reject step (a second run there sends).
+   */
+  private async rejectHeld(sessionID: unknown, args: unknown): Promise<void> {
+    const chat = this.target(sessionID);
+    if (!chat) return;
+    if (!isRecord(args) || args.request === undefined) {
+      if (chat.ready) chat.post({ type: 'run', protocol: PROTOCOL, action: 'rejectChange' });
+      return;
+    }
+    await this.answer('reject', sessionID, args);
+  }
+
+  /**
+   * SPEC-CHG-04 (#358): Open diff of a file of a held edit: `{held: {request, index}}`, a request
+   * pending in the chat editor's session tree; the host builds both sides from its own request.
+   */
+  private async openHeldDiff(sessionID: unknown, args: unknown): Promise<void> {
+    const chat = this.target(sessionID);
+    const held = isRecord(args) ? heldFileRefOf(args.held) : undefined;
+    if (!chat || !held || !this.deps.held) return;
+    await this.deps.held.openDiff(chat.sessionID, held.request, held.index);
+  }
+  /**
    * SPEC-PERM-05: Submit or Dismiss of a form of the chat editor of `sessionID`. The arguments come
    * from the webview (checked, checks.ts) or from anyone who runs the command: the broker answers
    * only a form pending in that chat editor's session tree, with an answer that fits it. Without a
@@ -3330,6 +3442,7 @@ export class ChatEditors implements vscode.Disposable {
       stopping: this.deps.actions?.stopping?.(chat.sessionID) ?? false,
       replying: (id) =>
         (this.deps.permissions?.replying(id) ?? false) || (this.deps.forms?.replying(id) ?? false),
+      ...(this.deps.held ? { held: this.deps.held } : {}),
       ...(this.deps.approval
         ? { approval: (id: string) => this.deps.approval?.mode(id) ?? 'asConfigured' }
         : {}),
@@ -3645,7 +3758,21 @@ export class ChatEditors implements vscode.Disposable {
           await vscode.commands.executeCommand(command, sessionID, { item: message.item });
         else if (message.message !== undefined)
           await vscode.commands.executeCommand(command, sessionID, { message: message.message });
-        else if (request !== undefined) {
+        else if (request !== undefined && command === COMMANDS.pendingAccept) {
+          // Accept of a review card (#358) with what the user confirmed on it (checks.ts: with
+          // Accept only): not through the command, whose arguments anyone can pass.
+          await this.acceptHeld(
+            sessionID,
+            { request },
+            {
+              ...(message.unlisted === true ? { unlisted: true as const } : {}),
+              ...(message.overwrite !== undefined ? { overwrite: message.overwrite } : {}),
+            },
+          );
+        } else if (message.held !== undefined) {
+          // Open diff of a held file (#358): the request and index only (checked above).
+          await vscode.commands.executeCommand(command, sessionID, { held: message.held });
+        } else if (request !== undefined) {
           const { feedback, step } = message;
           await vscode.commands.executeCommand(command, sessionID, {
             request,
