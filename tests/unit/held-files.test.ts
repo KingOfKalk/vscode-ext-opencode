@@ -372,7 +372,7 @@ describe('the files of held edits (HeldFiles)', () => {
     );
 
     it.each(SIZES.filter((count) => count > 1))(
-      'a save after the read of its own file is compared with its baseline, with %i files',
+      'a save after the read of its own file, while the request is still read, is a change, with %i files',
       async (count) => {
         const { held, files, changed, holdFile } = started(count);
         // The first file is read, the last one is not (the first read of the request goes on).
@@ -388,7 +388,7 @@ describe('the files of held edits (HeldFiles)', () => {
       },
     );
 
-    it('a save that leaves the text as it was, after its own read, is no change', async () => {
+    it('a save that leaves the text as it was over-warns while the request is read (the watcher is late)', async () => {
       const { held, changed, holdFile } = started(3);
       const release = holdFile(path(2));
       changed();
@@ -396,7 +396,114 @@ describe('the files of held edits (HeldFiles)', () => {
       held.notice(path(0));
       release();
       await flush();
-      expect(held.state('per_1')).toEqual(none);
+      expect(held.state('per_1')).toEqual({ ...none, changed: [0] });
+    });
+
+    describe('a move, and the other paths a request can take', () => {
+      const others = Array.from({ length: 8 }, (_, index) => `o${String(index)}.ts`);
+      const seed = (live: ReturnType<typeof setup>) => {
+        for (const other of others) live.files.set(`/ws/${other}`, text('old\n'));
+        live.files.set('/ws/mv.ts', text('old\n'));
+        live.files.set('/ws/moved.ts', { state: 'missing' });
+      };
+
+      it.each(['/ws/mv.ts', '/ws/moved.ts'])(
+        'a move in a later round: an event on %s before its read starts is a change',
+        async (named) => {
+          const live = setup([request('per_1', [...others, move('/ws/mv.ts', 'moved.ts')])]);
+          seed(live);
+          // The first round hangs, so the move (file 8) is not read yet.
+          const release = live.holdFile('/ws/o0.ts');
+          live.changed();
+          await flush();
+          live.held.notice(named);
+          release();
+          await flush();
+          expect(live.held.state('per_1')).toEqual({ ...none, changed: [8] });
+        },
+      );
+
+      it('a move read in the first round: an event on its new path after its read is a change', async () => {
+        const live = setup([request('per_1', [move('/ws/mv.ts', 'moved.ts'), ...others])]);
+        seed(live);
+        // The move is read; the last file (a later round) is not: the first read goes on.
+        const release = live.holdFile('/ws/o7.ts');
+        live.changed();
+        await flush();
+        expect(live.held.state('per_1')).toBeUndefined();
+        live.files.set('/ws/moved.ts', text('new file\n'));
+        live.held.notice('/ws/moved.ts');
+        release();
+        await flush();
+        expect(live.held.state('per_1')).toEqual({ ...none, changed: [0] });
+      });
+
+      it('a request the store first listed in a resync (late): an event makes the file changed, not only unknown', async () => {
+        const live = setup([request('per_1', ['f0.ts', 'f1.ts'])], { late: ['per_1'] });
+        for (const index of [0, 1]) live.files.set(path(index), text('old\n'));
+        const release = live.holdFile(path(0));
+        live.changed();
+        await flush();
+        live.held.notice(path(0));
+        release();
+        await flush();
+        expect(live.held.state('per_1')).toEqual({ ...none, changed: [0], unknown: [1] });
+      });
+
+      it('a check during the first read, and an event: the event is kept when the first read replaces the check', async () => {
+        const live = setup([request('per_1', ['f0.ts', 'f1.ts'])]);
+        for (const index of [0, 1]) live.files.set(path(index), text('old\n'));
+        const release = live.holdNextRead();
+        live.changed();
+        await flush();
+        // The check reads both files now (no first text yet: neither can be checked).
+        const checked = await live.held.check(request('per_1', ['f0.ts', 'f1.ts']));
+        expect(checked.risky).toEqual([0, 1]);
+        live.held.notice(path(0));
+        release();
+        await flush();
+        expect(live.held.state('per_1')).toEqual({ ...none, changed: [0] });
+      });
+
+      it('a request that leaves the store during its first read: no more rounds, no state, no event', async () => {
+        const live = setup([
+          request(
+            'per_1',
+            Array.from({ length: 1000 }, (_, i) => name(i)),
+          ),
+        ]);
+        for (let index = 0; index < 1000; index++) live.files.set(path(index), text('old\n'));
+        const fired: (readonly string[])[] = [];
+        live.held.onDidChange((ids) => fired.push(ids));
+        const release = live.holdFile(path(0));
+        live.changed();
+        await flush();
+        live.setPending([]);
+        expect(live.held.watches(path(0))).toBe(false);
+        live.held.notice(path(0));
+        release();
+        await flush();
+        expect(live.reads).toHaveLength(READS_AT_ONCE);
+        expect(live.held.state('per_1')).toBeUndefined();
+        expect(fired).toEqual([]);
+        expect(live.lines).toEqual([]);
+      });
+
+      it('a request that leaves and comes back during its first read gets a first read of its own', async () => {
+        const req = request('per_1', ['f0.ts', 'f1.ts']);
+        const live = setup([req]);
+        for (const index of [0, 1]) live.files.set(path(index), text('old\n'));
+        const release = live.holdFile(path(0));
+        live.changed();
+        await flush();
+        live.setPending([]);
+        live.setPending([req]);
+        release();
+        await flush();
+        // Two reads started, one of them merged: one "Watching" line.
+        expect(live.lines.filter((line) => line.startsWith('Watching'))).toHaveLength(1);
+        expect(live.held.state('per_1')).toEqual(none);
+      });
     });
 
     it('a move: an event naming either path before its read ends is a change', async () => {

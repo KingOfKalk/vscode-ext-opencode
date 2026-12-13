@@ -36,10 +36,11 @@
 //   files after another (a `patch` of 1,000 files: 125 rounds), so the window in which a change of
 //   the user's could end up in a baseline lasts until its last round has finished, not one read.
 //   The host tells the guard of every event at once (`notice`) and the guard follows the files of
-//   a request whose first read runs: an event naming a file before its own first read has finished
-//   (not started yet, or under way) makes it changed, whatever that read found; one after it is
-//   read again once the whole first read is done and compared with the baseline, as any later
-//   one. A request that is no longer pending is forgotten. Files are
+//   a request whose first read runs: an event naming a file at any time while that first read
+//   runs (the whole of it, not only until the file's own read: the file-system watcher reports in
+//   its own time) makes it changed, whatever the read found; a save that leaves the text as it was
+//   over-warns. A request that is no longer pending is forgotten, and its first read stops after
+//   the round under way. Files are
 //   matched by `heldKey` (normalised; on Windows and macOS without case), in the workspace's
 //   spelling (`place`: a path under the real path of a linked workspace folder is named under the
 //   folder).
@@ -184,12 +185,8 @@ interface Tracked {
   unknown: boolean;
   /** Sticky. */
   lossy: boolean;
-  /** The first read of this file has finished (both paths of a move). */
-  firstDone: boolean;
-  /** An event named it before its first read finished: its baseline may hold the user's change. */
+  /** An event named it while the request's first read ran: its baseline may hold the change. */
   disturbed: boolean;
-  /** An event named it after its first read finished, while the request's first read went on. */
-  touchedLate: boolean;
 }
 
 /** What one read of one path found. */
@@ -267,6 +264,7 @@ export class HeldFiles {
     this.subscription.dispose();
     this.listeners.clear();
     this.tracked.clear();
+    this.reading.clear();
   }
 
   /** Called with the requests whose state changed. */
@@ -286,27 +284,26 @@ export class HeldFiles {
    */
   watches(file: string): boolean {
     const key = this.keyOf(file);
-    for (const files of [...this.tracked.values(), ...this.reading.values()]) {
-      if (files.some((one) => one.source.key === key || one.target?.key === key)) return true;
-    }
+    const named = (files: Tracked[]) =>
+      files.some((one) => one.source.key === key || one.target?.key === key);
+    for (const files of this.tracked.values()) if (named(files)) return true;
+    for (const files of this.reading.values()) if (named(files)) return true;
     return false;
   }
 
   /**
    * An event (a save, an editor change, a file-system change) names `file`, now. The host calls it
-   * at the moment of the event, not after the delay it gathers events for before `refresh`: what
-   * counts is whether the event came before the file's own first read finished. Such a file of a
-   * request whose first read runs is changed (its baseline may hold the change); one whose own
-   * first read has finished is read again once the request's first read is done.
+   * at the moment of the event, not after the delay it gathers events for before `refresh`: a file
+   * of a request whose first read is running (any moment of it, also after the file's own read:
+   * the file-system watcher reports late) is changed, as its baseline may hold the change. Over-warn,
+   * never under-warn: a save that leaves the text as it was counts too.
    */
   notice(file: string): void {
     if (this.reading.size === 0) return;
     const key = this.keyOf(file);
     for (const files of this.reading.values()) {
       for (const one of files) {
-        if (one.source.key !== key && one.target?.key !== key) continue;
-        if (one.firstDone) one.touchedLate = true;
-        else one.disturbed = true;
+        if (one.source.key === key || one.target?.key === key) one.disturbed = true;
       }
     }
   }
@@ -451,8 +448,15 @@ export class HeldFiles {
       const mode: ReadMode =
         firstSight && this.deps.store.permissionLive(request.id) ? 'first' : 'late';
       // A first read that fails leaves its files without a first text: they cannot be checked.
-      const first = this.readAll(files, mode).catch((): Reading[] => files.map(() => [UNKNOWN]));
+      // It stops between rounds once the request left the store (or came back as a new entry).
+      const current = () => this.reading.get(request.id) === files;
+      const first = this.readAll(files, mode, current).catch((): Reading[] =>
+        files.map(() => [UNKNOWN]),
+      );
       void first.then((readings) => {
+        // Only the read that still belongs to the entry merges: a request that left the store
+        // meanwhile (and maybe came back) is not read from this one's baseline.
+        if (!current()) return;
         this.reading.delete(request.id);
         if (this.disposed || !this.deps.store.permissions().some((one) => one.id === request.id)) {
           return;
@@ -477,15 +481,10 @@ export class HeldFiles {
             (mode === 'late' ? ' (no baseline: first seen late)' : ''),
         );
         this.fire([request.id]);
-        // Named after its own first read, while the request's went on: compared with the baseline.
-        const late = files
-          .filter((file) => file.touchedLate)
-          .flatMap((file) => [file.source.file, file.target?.file])
-          .filter((file): file is string => file !== undefined);
-        if (late.length > 0) void this.refresh(late);
       });
     }
     for (const id of [...this.seen]) if (!present.has(id)) this.seen.delete(id);
+    for (const id of [...this.reading.keys()]) if (!present.has(id)) this.reading.delete(id);
     for (const id of [...this.tracked.keys()]) {
       if (!present.has(id)) {
         this.tracked.delete(id);
@@ -516,16 +515,21 @@ export class HeldFiles {
       changed: false,
       unknown: false,
       lossy: false,
-      firstDone: false,
       disturbed: false,
-      touchedLate: false,
     }));
   }
 
-  /** Reads `files`, `READS_AT_ONCE` at a time; `mode`: which read of the request this is. */
-  private async readAll(files: readonly Tracked[], mode: ReadMode): Promise<Reading[]> {
+  /**
+   * Reads `files`, `READS_AT_ONCE` at a time; `mode`: which read of the request this is. `wanted`
+   * false stops it before the next round (the result is then dropped).
+   */
+  private async readAll(
+    files: readonly Tracked[],
+    mode: ReadMode,
+    wanted: () => boolean = () => true,
+  ): Promise<Reading[]> {
     const readings: Reading[] = [];
-    for (let at = 0; at < files.length; at += READS_AT_ONCE) {
+    for (let at = 0; at < files.length && wanted(); at += READS_AT_ONCE) {
       const some = await Promise.all(
         files.slice(at, at + READS_AT_ONCE).map((file) => this.read(file, mode)),
       );
@@ -550,8 +554,6 @@ export class HeldFiles {
       this.load(tracked.source.file),
       tracked.target ? this.load(tracked.target.file) : Promise.resolve(undefined),
     ]);
-    // From here the baseline of this file holds what was read: a later event is compared with it.
-    if (mode !== 'later') tracked.firstDone = true;
     const reading: Reading = [this.judge(tracked.source, source, mode, tracked.patch)];
     if (tracked.target) reading.push(this.judge(tracked.target, target, mode));
     return reading;
