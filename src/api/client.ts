@@ -467,6 +467,23 @@ export class ApiClient {
   }
 
   /**
+   * `GET /api/config?location[directory]=…`: the config documents of the location, lowest priority
+   * first, as `{type: "document", path, info}` (`info.permissions`, `info.agents`,
+   * `info.default_agent`), and its config directories as `{type: "directory", path}` (2.4.1–2.4.3,
+   * `probes-per-change` P3). The body is the list itself. Review mode "per change" reads it to tell
+   * a loaded agent catalog from one that is not, and for the default agent (perChange.ts). The
+   * documents are user content: the API log names the route only, never the body.
+   */
+  async config(directory: string, signal?: AbortSignal): Promise<Json[]> {
+    return records(
+      await this.request('GET', '/api/config', {
+        query: { 'location[directory]': directory },
+        signal,
+      }),
+    );
+  }
+
+  /**
    * `GET /api/fs/find?query=…&limit=…&location[directory]=…`: files and folders of the location
    * whose relative path matches `query` (fuzzy, case-insensitive), best first, as `{path, type}`;
    * a folder's path ends with `/` (SPEC-CHAT-09, probe P9 in `probes-instance`). It ignores

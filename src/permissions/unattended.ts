@@ -10,8 +10,8 @@
 //   one configured `allow` never reaches the extension (SPEC-PERM-03);
 // - never `always`, never a rule for the session or for OpenCode;
 // - questions and forms are no permission requests: they wait for the user (SPEC-PERM-07);
-// - an edit held for review in "per change" (a later version) is never answered by a grant
-//   (`SessionGrants.covers`);
+// - an edit held for review in "per change" (perChange.ts, F16) is never answered, by a grant or as
+//   unattended (`held`; SPEC-PERM-04 AC-3): it waits for the user;
 // - the mode and the grant are checked again right before each reply, so a switch back to "as
 //   configured" stops the replies at once, also in the middle of a burst; the requests after it
 //   show cards;
@@ -53,6 +53,11 @@ export interface UnattendedDeps {
   paused?(): boolean;
   /** Runs a scan after the current change (default `queueMicrotask`): one per burst of changes. */
   defer?: (run: () => void) => void;
+  /**
+   * An edit request held for review in "per change" (perChange.ts): never answered by itself, also
+   * not in an unattended session (F16, SPEC-PERM-04 AC-3).
+   */
+  held?(request: PermissionRequest): boolean;
 }
 
 /** Why a request is answered by itself, if it is. */
@@ -105,11 +110,15 @@ export class UnattendedResponder {
   }
 
   /**
-   * Whether OpenCode refused the automatic reply to a request: its card waits for the user, who
-   * gets the approval notification as for any other request (SPEC-PERM-07, the notifier).
+   * Whether OpenCode refused the automatic reply to a request, or it is an edit held for review
+   * (F16): its card waits for the user, who gets the approval notification as for any other
+   * request (SPEC-PERM-07, the notifier).
    */
   refused(requestID: string): boolean {
-    return this.failed.has(requestID);
+    if (this.failed.has(requestID)) return true;
+    // A held edit is never answered by itself: it waits for the user also in an unattended session.
+    const request = this.deps.held ? this.deps.store.permission(requestID) : undefined;
+    return request !== undefined && this.deps.held?.(request) === true;
   }
 
   /**
@@ -137,6 +146,7 @@ export class UnattendedResponder {
 
   /** Why the request is answered by itself now: its session runs unattended, or a grant covers it. */
   private why(request: PermissionRequest): Automatic | undefined {
+    if (this.deps.held?.(request) === true) return undefined;
     if (this.deps.modes.isUnattended(request.sessionID)) return 'unattended';
     if (this.deps.broker.approveByGrant && this.deps.grants?.covers(request) === true) {
       return 'session-grant';

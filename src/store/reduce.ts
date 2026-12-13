@@ -16,6 +16,7 @@ import {
   parseInboxItem,
   parsePermission,
   parseRevert,
+  type PermissionRequest,
   type SessionRecord,
   subagentChild,
   subagentResultOf,
@@ -48,12 +49,7 @@ interface Context {
 type Reducer = (context: Context) => void;
 
 /** Types in SPEC-API-03 or the catalog events of overview §4 that later sub-issues reduce. */
-const DEFERRED = new Set([
-  'server.connected',
-  'session.permissions',
-  'session.compaction.delta',
-  'mcp.status.changed',
-]);
+const DEFERRED = new Set(['server.connected', 'session.compaction.delta', 'mcp.status.changed']);
 
 function need<T>({ event }: Context, name: string, value: T | undefined): T {
   if (value === undefined) throw new DroppedEvent(event.type, name);
@@ -106,6 +102,8 @@ function createSession(context: Context): void {
   if (agent !== undefined) record.agent = agent;
   const model = modelOf(data.model);
   if (model) record.model = model;
+  // A child starts with a copy of its parent's rules (SPEC-PERM-06, `probes-per-change` P4).
+  if (Array.isArray(data.permissions)) record.permissions = [...(data.permissions as unknown[])];
   state.sessions.set(id, record);
   if (!state.status.has(id)) state.status.set(id, 'idle');
   state.touch('sessions', id);
@@ -127,9 +125,40 @@ function endExecution(outcome: TurnOutcome): Reducer {
       state.flags.set(sessionID, (state.flags.get(sessionID) ?? new Set()).add('unseen'));
       state.touch('flags', sessionID);
     }
+    // A Stop or a delete withdraws the session's pending requests without `permission.replied`
+    // (2.4.1–2.4.3, `probes-per-change` P6): none of them is pending any more.
+    if (outcome === 'interrupted') {
+      withdrawRequests(
+        state,
+        [...state.permissions.values()].filter((request) => request.sessionID === sessionID),
+      );
+    }
     touchSession(context, session);
     state.touch('status', sessionID);
   });
+}
+
+/** The failed call itself, in the sessions whose messages this window keeps. */
+const toolFailed = toolEvent((context, part) => {
+  part.status = 'error';
+  part.state = 'done';
+  part.time.completed = context.now;
+  part.error = errorOf(context.data.error) ?? { type: 'unknown', message: '' };
+  if (context.data.content !== undefined) part.content = context.data.content;
+});
+
+/** Pending permission requests that OpenCode dropped without a reply: reported as withdrawn. */
+function withdrawRequests(state: StoreState, requests: readonly PermissionRequest[]): void {
+  if (requests.length === 0) return;
+  // Before they are deleted: their records go with the change (`settled`).
+  state.withdraw(
+    requests.map((request) => request.id),
+    [],
+  );
+  for (const request of requests) {
+    state.permissions.delete(request.id);
+    state.touch('permissions', request.sessionID);
+  }
 }
 
 /**
@@ -368,6 +397,15 @@ const REDUCERS: Record<string, Reducer> = {
     session.model = need(context, 'model', modelOf(context.data.model));
     touchSession(context, session);
   }),
+  // SPEC-PERM-06: the whole rule list after a `PATCH {permissions}` (2.4.1–2.4.3,
+  // `probes-per-change` P3); review mode "per change" compares it with the rules it wrote.
+  'session.permissions': ofSession((context, session) => {
+    const rules: unknown = context.data.permissions;
+    session.permissions = [
+      ...need(context, 'permissions', Array.isArray(rules) ? (rules as unknown[]) : undefined),
+    ];
+    touchSession(context, session);
+  }),
   'session.usage.updated': ofSession((context, session) => {
     session.cost = num(context.data.cost) ?? session.cost;
     session.tokens = tokensOf(context.data.tokens) ?? session.tokens;
@@ -501,13 +539,23 @@ const REDUCERS: Record<string, Reducer> = {
     part.content = context.data.content;
     setMetadata(context, part, sessionID);
   }),
-  'session.tool.failed': toolEvent((context, part) => {
-    part.status = 'error';
-    part.state = 'done';
-    part.time.completed = context.now;
-    part.error = errorOf(context.data.error) ?? { type: 'unknown', message: '' };
-    if (context.data.content !== undefined) part.content = context.data.content;
-  }),
+  'session.tool.failed': (context) => {
+    // A call that Stop or a delete ended (`aborted`) leaves its request without `permission.replied`
+    // (2.4.1–2.4.3, `probes-per-change` P6): it is not pending any more. Also in a session whose
+    // messages this window does not keep.
+    const callID = str(context.data.id);
+    if (callID !== undefined && errorOf(context.data.error)?.type === 'aborted') {
+      const sessionID = sessionIDOf(context);
+      const { state } = context;
+      withdrawRequests(
+        state,
+        [...state.permissions.values()].filter(
+          (request) => request.sessionID === sessionID && request.source?.toolID === callID,
+        ),
+      );
+    }
+    toolFailed(context);
+  },
 
   'session.inbox.enqueued': inboxEvent((context, sessionID, inboxID) => {
     const item = need(context, 'item', isRecord(context.data.item) ? context.data.item : undefined);
@@ -590,8 +638,17 @@ const REDUCERS: Record<string, Reducer> = {
   'credential.switched': catalogChanged,
   // The model catalog (models.dev) was refreshed: a catalog that was empty may be loaded now.
   'models-dev.refreshed': catalogChanged,
-  // The agents change too (SPEC-CFG-07): the pickers read the list again.
-  'agent.updated': catalogChanged,
+  // The agents change too (SPEC-CFG-07): the pickers read the list again. Review mode "per change"
+  // reads their rules again (`agents`, SPEC-PERM-06): the catalog loaded, or the config changed.
+  'agent.updated': (context) => {
+    context.state.touch('catalog');
+    context.state.touch('agents');
+  },
+  // The user config changed (2.4.1–2.4.3, `probes-per-change` P3, `data: {}`); `agent.updated`
+  // follows with the agents' new rules.
+  'config.updated': (context) => {
+    context.state.touch('config');
+  },
   // SPEC-CHG-08: only for files watched with `fs/watch` (`probes-review` P10); `file` is absolute.
   'filesystem.changed': (context) => {
     const file = need(context, 'file', str(context.data.file));

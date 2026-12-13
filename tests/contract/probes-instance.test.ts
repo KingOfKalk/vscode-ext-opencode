@@ -209,15 +209,22 @@ describe.each(TARGETS)('OpenCode $version', ({ binary, version }) => {
     },
   );
 
-  it('SPEC-PERM: /api/agent entries carry `permissions` without the rules of the user config', async () => {
+  it('SPEC-PERM: /api/agent entries carry `permissions` with the rules of the user config once the catalog has loaded (`agent.updated`); an answer before that may lack them (#357)', async () => {
     const rule = { action: 'edit', resource: 'secret/*', effect: 'deny' };
     const { sandbox } = await prepare({ config: { permissions: [rule] } });
     const instance = await startOpencode({ binary, sandbox });
-    const agents = await eventually('agents are listed', async () => {
+    const stream = await instance.events();
+    // The catalog loads in the background once asked for, and `agent.updated` announces it.
+    await eventually('agents are listed', async () => {
       const listed = await instance.api('GET', '/api/agent');
-      return (listed.body.data as unknown[]).length > 0 ? (listed.body.data as any[]) : undefined;
+      return (listed.body.data as unknown[]).length > 0 ? true : undefined;
     });
-    const build = agents.find((agent) => agent.id === 'build');
+    await stream.waitFor('agent.updated', (event) => event.type === 'agent.updated');
+    const loaded = await instance.api(
+      'GET',
+      `/api/agent?location[directory]=${encodeURIComponent(sandbox.work)}`,
+    );
+    const build = (loaded.body.data as any[]).find((agent) => agent.id === 'build');
     // The base policy first; the only rules that ask are for .env files (2.4.3 adds one for skills
     // pinned by digest). Plugins may append more rules (browser) once they have loaded.
     expect((build.permissions as unknown[])[0]).toEqual({
@@ -235,10 +242,17 @@ describe.each(TARGETS)('OpenCode $version', ({ binary, version }) => {
         ? []
         : [{ action: 'skill', resource: '*@sha256:*', effect: 'ask' }],
     );
-    expect(build.permissions).not.toContainEqual(rule);
-    // The config rules are only in /api/config, as the config documents that were loaded.
+    // The config's top-level rules come after the built-in ones (probes-per-change P3).
+    expect(build.permissions).toContainEqual(rule);
+    expect(
+      (build.permissions as any[]).findIndex(
+        (entry) => entry.action === 'edit' && entry.resource === 'secret/*',
+      ),
+    ).toBeGreaterThan(0);
+    // /api/config has them too, as the config documents that were loaded.
     const config = await instance.api('GET', '/api/config');
     expect(JSON.stringify(config.body)).toContain('secret/*');
+    stream.close();
   });
 
   describe('OS-5: credentials', () => {

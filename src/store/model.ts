@@ -58,6 +58,13 @@ export interface SessionRecord {
    * set means none.
    */
   revert?: SessionRevert;
+  /**
+   * The session rules (`Session.Info.permissions`, `session.permissions`; SPEC-PERM-06), as OpenCode
+   * sent them, every entry kept (`{action, resource, effect}` in order), read and checked by
+   * permissions/editRules.ts. Never set means OpenCode named none (a new session has no key,
+   * 2.4.1–2.4.3, `probes-per-change` P3). They hold paths: never logged or dumped.
+   */
+  permissions?: unknown[];
 }
 
 /** One file of a turn diff or of a revert (`FileDiff.Info`, SPEC-CHG-01). */
@@ -541,6 +548,7 @@ export function parseSession(raw: Json): SessionRecord | undefined {
   if (idle !== undefined) record.time.idle = idle;
   const revert = parseRevert(raw.revert);
   if (revert) record.revert = revert;
+  if (Array.isArray(raw.permissions)) record.permissions = [...(raw.permissions as unknown[])];
   return record;
 }
 

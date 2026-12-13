@@ -44,7 +44,11 @@ export type ChangeKind =
    */
   | 'changes'
   /** OpenCode reported changed files (`filesystem.changed`, `StoreChange.filesystem`). */
-  | 'filesystem';
+  | 'filesystem'
+  /** The agents changed (`agent.updated`): their rules are read again (SPEC-PERM-06). */
+  | 'agents'
+  /** The user config changed (`config.updated`): `agent.updated` follows (SPEC-PERM-06). */
+  | 'config';
 
 /**
  * A file OpenCode saw change (`filesystem.changed`, SPEC-CHG-08): only for files watched with

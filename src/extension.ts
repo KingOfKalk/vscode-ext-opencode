@@ -21,9 +21,13 @@ import { CallLoader } from './permissions/calls';
 import { FormBroker } from './permissions/forms';
 import { SessionGrants } from './permissions/grants';
 import { ApprovalModes, MetadataWriter, reviewDefault } from './permissions/modes';
+import { PerChangeRules, type RulesFailure } from './permissions/perChange';
 import { ReviewModes } from './permissions/reviewModes';
 import { UnattendedResponder } from './permissions/unattended';
 import { Notifier } from './notify/notifier';
+import { signalLabel } from './notify/signals';
+import { plural } from './plural';
+import type { PermissionRequest } from './store/model';
 import { BEFORE_SCHEME, BeforeDocuments, DiffOpener } from './review/documents';
 import { ReviewActions } from './review/discard';
 import { discardFiles, discardUi } from './review/discardHost';
@@ -50,6 +54,9 @@ import { Throttle } from './ui/throttle';
 import { buildCommit, extensionVersionLabel, serverVersion, versionMessage } from './version';
 
 const t = vscode.l10n.t;
+
+/** More session trees than this whose review rules failed at once become one warning. */
+const MAX_RULE_NOTICES = 3;
 
 let host: InstanceHost | undefined;
 
@@ -206,11 +213,16 @@ export function activate(context: vscode.ExtensionContext): void {
     t,
   });
   const { workspaceState } = context;
+  // The edit requests held for review in "per change" (SPEC-PERM-06, #357; gate `PER_CHANGE`, off
+  // until #360): grants, unattended mode and the broker's automatic replies never answer them.
+  const perChange: { rules?: PerChangeRules; modes?: ReviewModes } = {};
+  const held = (request: PermissionRequest) => perChange.rules?.held(request) === true;
   // "Allow for this session" (SPEC-PERM-02, #86): only the grants this VS Code made count, kept in
   // the workspace state; logs name IDs and counts only.
   const grants = new SessionGrants({
     store: instance.store,
     log: instance.logger,
+    held,
     persist: {
       load: () => workspaceState.get(WORKSPACE_STATE.sessionGrants),
       save: (all) => {
@@ -235,6 +247,9 @@ export function activate(context: vscode.ExtensionContext): void {
     t: vscode.l10n.t,
     language: vscode.env.language,
     grants,
+    held,
+    allowable: (request) => perChange.rules?.allowable(request) !== false,
+    checkFailing: (request) => perChange.rules?.checkFailing(request) === true,
   });
   // Answers and dismisses forms and questions from the chat editors (SPEC-PERM-05); never logs an
   // answer or a reason.
@@ -255,6 +270,7 @@ export function activate(context: vscode.ExtensionContext): void {
     store: instance.store,
     writer: metadataWriter,
     log: instance.logger,
+    held,
     // A switch back that OpenCode does not have yet stays "as configured" after a reload too.
     persist: {
       load: () => {
@@ -291,20 +307,105 @@ export function activate(context: vscode.ExtensionContext): void {
     modes: approval,
     broker: permissions,
     grants,
+    held,
     // SPEC-INST-08: nothing is approved while the server stops.
     paused: () => instance.manager.isStopping,
   });
+  // The session rules of review mode "per change" and its held edits (SPEC-PERM-06, #357): written
+  // with a marker through the metadata writer, checked against each agent's rules; logs name IDs
+  // and counts, never a path or a rule.
+  const rules: PerChangeRules = new PerChangeRules({
+    store: instance.store,
+    client: connectedClient,
+    writer: metadataWriter,
+    broker: permissions,
+    // The review modes come below, through the box (n2): asked only once events arrive.
+    holds: (sessionID): boolean => perChange.modes?.perChange(sessionID) === true,
+    wanted: (sessionID) => perChange.modes?.wantedMode(sessionID),
+    rootFolder: () => instance.rootFolder(),
+    log: instance.logger,
+  });
+  perChange.rules = rules;
   // The review mode of each session, kept in its metadata beside the approval mode (SPEC-CHG-11,
   // FR-CHG-12); new sessions start with `opencode.reviewMode.default` (FR-CHG-17.1). Logs name
   // session IDs and modes only.
   const readReviewDefault = () =>
     reviewDefault(vscode.workspace.getConfiguration().get<unknown>(SETTINGS.reviewModeDefault));
-  const reviewModes = new ReviewModes({
+  const reviewModes: ReviewModes = new ReviewModes({
     store: instance.store,
     writer: metadataWriter,
     log: instance.logger,
     defaultMode: readReviewDefault,
+    rules,
   });
+  perChange.modes = reviewModes;
+  // Sessions in "per change" whose rules this window could not write, and rules left after a
+  // switch away (F6): one warning per session tree, Retry for the first; more trees, one warning.
+  const tellRules = (sessionIDs: readonly string[], reason: RulesFailure) => {
+    const { store } = instance;
+    const rootOf = (id: string) => store.ancestry(id).at(-1) ?? id;
+    const roots = [...new Set(sessionIDs.map(rootOf))];
+    const retry = t('Retry');
+    // Rules another client changed are left as they are: nothing to retry.
+    const offer = (message: string, ids: readonly string[]) => {
+      if (reason === 'changed') {
+        void vscode.window.showWarningMessage(message);
+        return;
+      }
+      void Promise.resolve(vscode.window.showWarningMessage(message, retry)).then((answer) => {
+        if (answer === retry) rules.retry(ids);
+      });
+    };
+    if (roots.length > MAX_RULE_NOTICES) {
+      // Not set: the edits are not held. Changed, not removed, contested: they still ask (n4).
+      const forms =
+        reason === 'unset'
+          ? {
+              one: t(
+                'Edits of {0} session are not held as they should be: its review rules could not be set or were changed elsewhere.',
+                roots.length,
+              ),
+              other: t(
+                'Edits of {0} sessions are not held as they should be: their review rules could not be set or were changed elsewhere.',
+                roots.length,
+              ),
+            }
+          : {
+              one: t(
+                'The review rules of {0} session are not as this window wrote them: its edits still ask for approval.',
+                roots.length,
+              ),
+              other: t(
+                'The review rules of {0} sessions are not as this window wrote them: their edits still ask for approval.',
+                roots.length,
+              ),
+            };
+      offer(plural(roots.length, forms, vscode.env.language), sessionIDs);
+      return;
+    }
+    for (const rootID of roots) {
+      const label = signalLabel(store, { kind: 'review', sessionID: rootID, rootID }, t);
+      const ids = sessionIDs.filter((id) => rootOf(id) === rootID);
+      const message =
+        reason === 'changed'
+          ? t(
+              'The review rules of "{0}" were changed outside this window, so they were left in place: its edits still ask for approval.',
+              label,
+            )
+          : reason === 'left'
+            ? t(
+                'The review rules of "{0}" could not be removed: its edits still ask for approval.',
+                label,
+              )
+            : reason === 'contested'
+              ? t(
+                  'Another window keeps writing other review rules for "{0}", so this window stopped writing them: its edits are still held.',
+                  label,
+                )
+              : t('Edits of "{0}" are not held: the review rules could not be set.', label);
+      offer(message, ids);
+    }
+  };
   // The task result at each task end and the wait for review (SPEC-CHG-06, -10; #235): records in
   // the session's metadata beside the review states, the flag rebuilt from them; logs name session
   // IDs and counts, never a path.
@@ -491,6 +592,8 @@ export function activate(context: vscode.ExtensionContext): void {
     { dispose: () => unattended.dispose() },
     { dispose: () => approval.dispose() },
     { dispose: () => reviewModes.dispose() },
+    { dispose: () => rules.dispose() },
+    rules.onDidFail(tellRules),
     { dispose: () => taskResults.dispose() },
     // A switch of the review mode sets or clears the wait for review (SPEC-CHG-06, #235).
     reviewModes.onDidChange(() => taskResults.refreshAll()),

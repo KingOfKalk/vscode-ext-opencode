@@ -272,8 +272,8 @@ export interface GrantsDeps {
    */
   persist?: { load(): unknown; save(grants: Json[] | undefined): void };
   /**
-   * An edit request held for review in "per change" (SPEC-CHG-09, a later version): a grant never
-   * answers it, and it offers no grant (SPEC-PERM-03 rule 1). None yet: nothing is held.
+   * An edit request held for review in "per change" (perChange.ts, SPEC-PERM-06): a grant never
+   * answers it, and it offers no grant (SPEC-PERM-03 rule 1, FR-PERM-09).
    */
   held?(request: PermissionRequest): boolean;
 }
