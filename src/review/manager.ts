@@ -1073,8 +1073,14 @@ export class ReviewManager {
   cachedWhole(sessionID: string, turn: string): ReadonlyMap<string, FileDiff> | undefined {
     if (this.disposed || isUnnamed(turn)) return undefined;
     const entry = this.entries.get(keyOf(sessionID, turn));
-    // A turn that runs again under its ID is stale (m-a of review 3 of #373): not its end.
-    return entry?.final === true && !entry.stale && !entry.gone ? entry.whole : undefined;
+    // A turn that runs again under its ID is stale (m-a of review 3 of #373): not its end. So is
+    // an eager one before its first read of the new run marks it (#381, N1 of review 4 of #373).
+    return entry?.final === true &&
+      !entry.stale &&
+      !entry.gone &&
+      !this.info(sessionID, turn).running
+      ? entry.whole
+      : undefined;
   }
 
   /**
@@ -1097,6 +1103,9 @@ export class ReviewManager {
         await entry.reading;
         continue;
       }
+      // Not connected: nothing to read, and a final entry keeps what it has (#381, N2 of review 4
+      // of #373); `cachedWhole` gives nothing while it is stale.
+      if (!this.deps.client()) break;
       // A full read: a final entry that is stale takes its whole files anew too.
       entry.stale = true;
       entry.final = false;
@@ -1112,8 +1121,15 @@ export class ReviewManager {
     const entry = await this.loaded(sessionID, turn);
     if (!entry) return undefined;
     this.use(entry);
-    // A whole read that failed is tried again only after `RETRY_AFTER_MS`.
-    if (!entry.whole && (!entry.wholeFailed || this.retry(entry))) await this.readWhole(entry);
+    // A whole read that failed is tried again only after `RETRY_AFTER_MS`; a turn no diff names
+    // (`unavailable`) has no whole files to read (#381, N3 of review 4 of #373).
+    if (
+      entry.state !== 'unavailable' &&
+      !entry.whole &&
+      (!entry.wholeFailed || this.retry(entry))
+    ) {
+      await this.readWhole(entry);
+    }
     return entry.gone || this.disposed ? undefined : entry;
   }
 
@@ -1440,13 +1456,17 @@ export class ReviewManager {
     } else {
       entry.state = 'ready';
     }
-    if (!running && !entry.again && !entry.final) {
+    // Asked now too, not only at the start: no whole read goes out while the turn runs again (#381).
+    if (!running && !entry.again && !entry.final && !this.info(sessionID, turn).running) {
       const whole = await this.fetch(entry, undefined);
       if (whole) {
         entry.whole = new Map(whole.map((diff) => [diff.file, diff]));
         entry.wholeFailed = undefined;
         entry.list = undefined;
-        entry.final = !entry.again && !this.info(sessionID, turn).running;
+        // Final only if nothing made the entry stale while it was read (#381, MJ-a of review 4 of
+        // #373): the turn ran again under its ID, a revert was committed inside it, the session
+        // went idle. The read cleared `stale` at its start; the answer may be older than that.
+        entry.final = !entry.again && !entry.stale && !this.info(sessionID, turn).running;
       }
     }
     this.done(entry);
@@ -1527,9 +1547,10 @@ export class ReviewManager {
         this.deps.log.debug(
           `No diff of a turn of session ${entry.sessionID}: ${String(error.status)} ${error.type}`,
         );
-        // An unknown or reverted message, or no user message: no diff names this turn. Not final:
-        // a resync reads it again.
+        // An unknown or reverted message, or no user message: no diff names this turn. Not final,
+        // also if it was (#381, N3 of review 4 of #373): a resync reads it again.
         entry.state = 'unavailable';
+        entry.final = false;
         entry.compact = [];
         entry.whole = undefined;
         entry.list = undefined;
