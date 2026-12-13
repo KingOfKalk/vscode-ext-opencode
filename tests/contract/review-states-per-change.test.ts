@@ -392,6 +392,47 @@ describe.each(TARGETS)(
       window.dispose();
     }, 120_000);
 
+    it('M1, m8 (reviews 1 and 2 of #373): a writer outside OpenCode changes the accepted file before the turn ends: it stays unreviewed; the next accepted file counts', async () => {
+      const setup = await connect(binary, version, { beforeStart: repo });
+      const { mock } = setup;
+      files(setup, { 'a.txt': 'v\n', 'b.txt': 'v\n' });
+      const id = await session(setup);
+      const window = windowOf(setup);
+      expect(await window.modes.set(id, 'perChange')).toEqual({ ok: true });
+      mock.script(
+        {
+          kind: 'tools',
+          when: both(fromUser('STATEFOREIGN'), afterTools(0)),
+          calls: [edit('a.txt', 'v', 'w')],
+        },
+        {
+          kind: 'tools',
+          when: both(fromUser('STATEFOREIGN'), afterTools(1)),
+          calls: [edit('b.txt', 'v', 'w')],
+        },
+        { kind: 'text', when: both(fromUser('STATEFOREIGN'), afterTools(2)), text: 'Done.' },
+      );
+      await window.actions.send(id, 'STATEFOREIGN');
+      await until('the first edit waits', () => window.cards(id).length === 1);
+      const first = window.cards(id)[0]!.id;
+      await window.acceptOnly(id);
+      await until('the second edit waits', () =>
+        window.cards(id).some((card) => card.id !== first),
+      );
+      expect(text(setup, 'a.txt')).toBe('w\n');
+      // A terminal writes the accepted file while the turn still runs.
+      writeFileSync(join(setup.sandbox.work, 'a.txt'), 'w\nforeign\n');
+      await window.acceptOnly(id);
+      await until('the turn ended', idle(setup, id));
+      await until('the turn was judged', () => window.review.acceptedCalls().length === 0);
+      const turn = lastUser(setup, id);
+      if (turn === undefined) throw new Error('no turn');
+      expect(window.statesOf(id).get('a.txt')).toBeUndefined();
+      expect(window.manager.stateOf(id, turn, 'a.txt')).toBe('unreviewed');
+      expect(window.statesOf(id).get('b.txt')).toBe('accepted');
+      window.dispose();
+    }, 120_000);
+
     it('M2, M4 (review 1 of #373): the connection drops after an Accept and another client allows the next edit once: after the resync both stay unreviewed, only the other client\'s is "Written without review"', async () => {
       const setup = await connect(binary, version, { beforeStart: repo });
       const { mock, network, connection } = setup;

@@ -1076,13 +1076,30 @@ export class ReviewManager {
     return entry?.final === true && !entry.gone ? entry.whole : undefined;
   }
 
-  /** As `cachedWhole`, read if needed (one read per turn at a time, as for `patches`). */
+  /**
+   * As `cachedWhole`, read if needed. Only a final whole read counts (MJ1 of review 2 of #373): a
+   * whole read while the turn ran (a `whole` view) may lack a later write, so a turn that is not
+   * final is read again first; a read that fails gives undefined (the file stays to review).
+   */
   async wholeFiles(
     sessionID: string,
     turn: string,
   ): Promise<ReadonlyMap<string, FileDiff> | undefined> {
-    const entry = await this.withWhole(sessionID, turn);
-    return entry?.whole;
+    const cached = this.cachedWhole(sessionID, turn);
+    if (cached) return cached;
+    const entry = await this.loaded(sessionID, turn);
+    // A read may be on its way (the one the turn's end started, or one asked again meanwhile):
+    // wait for it; else read again. A few rounds at most.
+    for (let round = 0; round < 3 && entry && !entry.final; round++) {
+      if (entry.gone || this.disposed || this.info(sessionID, turn).running) break;
+      if (entry.reading) {
+        await entry.reading;
+        continue;
+      }
+      entry.stale = true;
+      await this.ensure(entry);
+    }
+    return this.cachedWhole(sessionID, turn);
   }
 
   // Internals

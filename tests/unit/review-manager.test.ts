@@ -902,6 +902,33 @@ describe('review 1 of the review manager', () => {
     expect(review.changes('ses_a', 'msg_u1')?.final).toBe(true);
   });
 
+  it('MJ1 (review 2 of #373): a whole diff read while the turn ran never feeds the content proof; a failed read at its end gives none', async () => {
+    let fail = false;
+    let line = 'mid';
+    const { client } = fakeClient(() => {
+      if (fail) throw new OpenCodeError(500, 'http.500', 'boom', {});
+      return [diff('a.ts', { additions: line === 'mid' ? 1 : 2 })];
+    });
+    const review = managerOf(client);
+    startTurn('ses_a', 'msg_u1');
+    step('ses_a', ['a.ts']);
+    await vi.advanceTimersByTimeAsync(COALESCE_MS);
+    // The whole view of the running turn (after an Accept); a foreign write follows.
+    expect((await review.diff('ses_a', 'msg_u1', 'a.ts', 'whole'))?.view).toBe('whole');
+    expect(review.cachedWhole('ses_a', 'msg_u1')).toBeUndefined();
+    line = 'foreign';
+    // The read at the turn's end fails.
+    fail = true;
+    endTurn('ses_a');
+    await flush();
+    expect(review.cachedWhole('ses_a', 'msg_u1')).toBeUndefined();
+    expect(await review.wholeFiles('ses_a', 'msg_u1')).toBeUndefined();
+    // Once a read at the end works, the final diff (with the foreign write) is the one given.
+    fail = false;
+    expect((await review.wholeFiles('ses_a', 'msg_u1'))?.get('a.ts')?.additions).toBe(2);
+    expect(review.changes('ses_a', 'msg_u1')?.final).toBe(true);
+  });
+
   it('M6: the whole files of a running turn go when a newer compact read comes', async () => {
     let added = 1;
     const { client } = fakeClient(() => [diff('a.ts', { additions: added })]);

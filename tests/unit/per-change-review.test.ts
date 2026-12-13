@@ -26,6 +26,7 @@ import {
   MAX_HISTORY_PAGES,
   MAX_KNOWN_CALLS,
   MAX_MARKED_PATHS,
+  MAX_MARK_CHARS,
   MAX_MARKED_TURNS,
   MAX_RECORDED_CHARS,
   MAX_RECORDED_FILES,
@@ -540,6 +541,58 @@ describe('proves (M1: the content proof)', () => {
     expect(proves(whole('y', 'q'), [patchOf('a.ts')])).toBe(false);
   });
 
+  const hunk = (path: string, header: string, lines: string) =>
+    `Index: ${path}\n===================================================================\n--- ${path}\n+++ ${path}\n${header}\n${lines}`;
+
+  it('m8: a file created in the turn: proven from an empty start', () => {
+    const created: FileDiff = {
+      file: 'n.ts',
+      patch: hunk('n.ts', '@@ -0,0 +1,2 @@', '+one\n+two\n'),
+      status: 'added',
+      additions: 2,
+      deletions: 0,
+    };
+    expect(proves(created, [hunk('n.ts', '@@ -0,0 +1,2 @@', '+one\n+two\n')])).toBe(true);
+    expect(proves(created, [hunk('n.ts', '@@ -0,0 +1,1 @@', '+one\n')])).toBe(false);
+  });
+
+  it('m8: CRLF counts as part of each line: the same CRLF edit is proven, an EOL-only change is not', () => {
+    const crlf: FileDiff = {
+      file: 'a.ts',
+      patch: hunk('a.ts', '@@ -1,1 +1,1 @@', '-x\r\n+y\r\n'),
+      status: 'modified',
+      additions: 1,
+      deletions: 1,
+    };
+    expect(proves(crlf, [hunk('a.ts', '@@ -1,1 +1,1 @@', '-x\r\n+y\r\n')])).toBe(true);
+    // The card wrote `y` with LF; something turned it into CRLF.
+    const eol: FileDiff = { ...crlf, patch: hunk('a.ts', '@@ -1,1 +1,1 @@', '-x\n+y\r\n') };
+    expect(proves(eol, [patchOf('a.ts')])).toBe(false);
+  });
+
+  it('m8: a hunk at an offset is proven when the whole text matches; patches in the wrong order are not', () => {
+    const whole: FileDiff = {
+      file: 'a.ts',
+      patch: hunk('a.ts', '@@ -1,6 +1,6 @@', ' a\n b\n c\n d\n-x\n+z\n e\n'),
+      status: 'modified',
+      additions: 1,
+      deletions: 1,
+    };
+    // The calls' hunks name line 3; their lines are at 4 to 6.
+    const first = hunk('a.ts', '@@ -3,3 +3,3 @@', ' d\n-x\n+y\n e\n');
+    const second = hunk('a.ts', '@@ -3,3 +3,3 @@', ' d\n-y\n+z\n e\n');
+    expect(proves(whole, [first, second])).toBe(true);
+    expect(proves(whole, [second, first])).toBe(false);
+    expect(proves(whole, [first])).toBe(false);
+    // A hunk without context at the start of the file is pinned there (no fuzz): not proven.
+    expect(proves(whole, [hunk('a.ts', '@@ -1,1 +1,1 @@', '-x\n+z\n')])).toBe(false);
+  });
+
+  it('known limit: a foreign write undone inside the turn is not seen (the row shows what the cards showed)', () => {
+    // The file went x -> y (the card) -> w (a terminal) -> y (undone): the turn's diff is x -> y.
+    expect(proves(whole('y'), [patchOf('a.ts')])).toBe(true);
+  });
+
   it('no diff, no patch, a binary file, a deleted file: not proven', () => {
     expect(proves(undefined, [patchOf('a.ts')])).toBe(false);
     expect(proves(whole('y'), [])).toBe(false);
@@ -828,6 +881,10 @@ interface Harness {
   f: Fake;
   review: PerChangeReview;
   writes: { sessionID: string; turn: string; files: Map<string, ReviewState> }[];
+  /** Every turn whose marks went into the record (`setMarks`), in order. */
+  marked: string[];
+  /** The history pages read. */
+  reads: { count: number };
   saved: { value: Json | undefined };
   pages: Map<string, Json[]>;
   fail: { next: boolean };
@@ -855,6 +912,8 @@ function harness(
   const saved: Harness['saved'] = { value: options.persisted };
   const pages = new Map<string, Json[]>();
   const fail = { next: false };
+  const marked: string[] = [];
+  const reads = { count: 0 };
   const whole = new Map<string, Json | undefined>();
   const now = options.now ?? (() => 50);
   const write = (
@@ -883,6 +942,7 @@ function harness(
     store: f.store,
     client: () => ({
       messagePage: (sessionID: string, page?: { cursor?: string }) => {
+        reads.count++;
         const all = pages.get(sessionID) ?? [];
         const from = page?.cursor === undefined ? 0 : Number(page.cursor);
         const messages = all.slice(from, from + 50);
@@ -902,6 +962,7 @@ function harness(
         return Promise.resolve();
       },
       setMarks: (sessionID, turn, marks) => {
+        marked.push(`${sessionID}\u0000${turn}`);
         write(sessionID, turn, new Map(), { marks: new Set(marks) });
         return Promise.resolve();
       },
@@ -931,7 +992,7 @@ function harness(
     for (let i = 0; i < 20; i++) await Promise.resolve();
   };
   const idle = (id: string) => f.fire({ kinds: new Set(['status']), sessionIDs: new Set([id]) });
-  return { f, review, writes, saved, pages, fail, whole, flush, idle };
+  return { f, review, writes, saved, pages, fail, whole, flush, idle, marked, reads };
 }
 
 /** This window's own marks of a turn, as the workspace state keeps them (no turn flags). */
@@ -1026,8 +1087,8 @@ describe('PerChangeReview', () => {
       { sessionID: 'ses_a', turn: 'msg_t', files: new Map([['a.ts', 'accepted']]) },
     ]);
     expect(h.review.marksOf('ses_a', 'msg_t')('b.ts')).toEqual(['withoutReview']);
-    // This window's own marks name only the bypass (the row of a.ts is accepted: a row shows its
-    // marks only while it is unreviewed, so the turn flag below does not reach it).
+    // This window's own marks name only the bypass; it goes by them, not by the turn flag below.
+    expect(h.review.marksOf('ses_a', 'msg_t')('a.ts')).toBeUndefined();
     expect(localMarks(h, 'msg_t')).toEqual({ 'b.ts': ['withoutReview'] });
     // The marks of the turn are in the review record too, for other windows.
     expect(reviewOf(h.f.sessions.get('ses_a')?.metadata).turns.msg_t?.marks).toEqual([
@@ -1162,8 +1223,8 @@ describe('PerChangeReview', () => {
     await h.flush();
     expect(h.writes).toEqual([]);
     expect(h.review.marksOf('ses_a', 'msg_t')('b.ts')).toEqual(['withoutReview']);
-    // Accepted on its card before the reload: no mark of its own (the turn flag still reaches its
-    // unreviewed row: over-mark).
+    // Accepted on its card before the reload: no mark (this window goes by its own marks).
+    expect(h.review.marksOf('ses_a', 'msg_t')('a.ts')).toBeUndefined();
     expect(localMarks(h, 'msg_t')).toEqual({ 'b.ts': ['withoutReview'] });
     // The marks are kept for the next reload too.
     const again = harness({ persisted: h.saved.value });
@@ -1468,6 +1529,108 @@ describe('PerChangeReview', () => {
     const third = harness({ f: shared });
     third.review.dispose();
     expect(third.review.marksOf('ses_a', 'msg_t')('c.ts')).toEqual(['withoutReview']);
+    // m3 (review 2): the first window goes by its own marks of the turn, not the second's flag.
+    expect(first.review.marksOf('ses_a', 'msg_t')('a.ts')).toBeUndefined();
+    expect(first.review.marksOf('ses_a', 'msg_t')('b.ts')).toEqual(['withoutReview']);
+  });
+
+  it('MJ2 (review 2 of #373): more than 4,000 turns to judge: each is judged once, no flag twice, then nothing more is read', async () => {
+    const h = harness();
+    const sessions = 14;
+    // 900 messages a session: 18 history pages, within `MAX_HISTORY_PAGES`.
+    const perSession = 300;
+    for (let s = 0; s < sessions; s++) {
+      const id = `ses_${String(s)}`;
+      h.f.sessions.set(id, session(id));
+      const turns: IndexedTurn[] = [];
+      const pages: Json[] = [];
+      for (let i = 0; i < perSession; i++) {
+        const turn = `msg_t${String(i).padStart(4, '0')}`;
+        const at = 100 + i * 1000;
+        turns.push(indexed(turn, [`f${String(i)}.ts`], at));
+        pages.unshift(
+          ...durable(turn, [{ id: `b${String(s)}_${String(i)}`, paths: [`f${String(i)}.ts`] }], at),
+        );
+      }
+      h.f.turns.set(id, turns);
+      h.pages.set(id, pages);
+    }
+    h.f.fire({ reset: true, kinds: new Set(['sessions']) });
+    for (let i = 0; i < 20; i++) await h.flush();
+    expect(h.marked).toHaveLength(sessions * perSession);
+    expect(new Set(h.marked).size).toBe(sessions * perSession);
+    const reads = h.reads.count;
+    // More store changes: nothing is judged again, no history is read again.
+    for (let s = 0; s < sessions; s++) h.idle(`ses_${String(s)}`);
+    h.f.fire({ reset: true, kinds: new Set(['sessions']) });
+    for (let i = 0; i < 5; i++) await h.flush();
+    expect(h.marked).toHaveLength(sessions * perSession);
+    expect(h.reads.count).toBe(reads);
+  }, 120_000);
+
+  it('m2 (review 2 of #373): a save a resync moved keeps the turns judged with it unreviewed, not every later turn', async () => {
+    const h = harness();
+    rootTurn(h, [step('msg_c1', [editCall('c1', ['a.ts'])], ['a.ts'])], ['a.ts']);
+    h.f.resync.set('ses_a', { saved: new Set(['a.ts']) });
+    h.review.accepted(request('ses_a', 'c1', ['a.ts']));
+    h.idle('ses_a');
+    await h.flush();
+    expect(h.writes).toEqual([]);
+    // A later turn of the session writes a.ts through an accepted card.
+    h.f.turns.set('ses_a', [indexed('msg_t', ['a.ts']), indexed('msg_t2', ['a.ts'], 200)]);
+    h.f.messages.set('ses_a', [
+      userMessage('msg_t'),
+      step('msg_c1', [editCall('c1', ['a.ts'])], ['a.ts']),
+      userMessage('msg_t2', 200),
+      step('msg_c2', [editCall('c2', ['a.ts'])], ['a.ts'], true, 201),
+    ]);
+    h.review.accepted(request('ses_a', 'c2', ['a.ts']));
+    h.idle('ses_a');
+    await h.flush();
+    expect(h.writes).toEqual([
+      { sessionID: 'ses_a', turn: 'msg_t2', files: new Map([['a.ts', 'accepted']]) },
+    ]);
+    // A save a later resync moves counts again.
+    h.f.resync.set('ses_a', { saved: new Set(['a.ts']), savedMore: 1 });
+    h.f.turns.set('ses_a', [
+      indexed('msg_t', ['a.ts']),
+      indexed('msg_t2', ['a.ts'], 200),
+      indexed('msg_t3', ['a.ts'], 300),
+    ]);
+    h.f.messages.set('ses_a', [
+      ...h.f.messages.get('ses_a')!,
+      userMessage('msg_t3', 300),
+      step('msg_c3', [editCall('c3', ['a.ts'])], ['a.ts'], true, 301),
+    ]);
+    h.review.accepted(request('ses_a', 'c3', ['a.ts']));
+    h.idle('ses_a');
+    await h.flush();
+    expect(h.writes).toHaveLength(1);
+  });
+
+  it(`m6 (review 2 of #373): at most ${String(MAX_MARK_CHARS)} characters of marked paths are kept; the oldest turns go`, () => {
+    const long = 'p/'.repeat(500);
+    const marks = Array.from({ length: 3 }, (_, t) => ({
+      s: 'ses_a',
+      t: `msg_t${String(t)}`,
+      at: t,
+      m: Object.fromEntries(
+        paths(1000, `${long}${String(t)}/`).map((path) => [path, ['withoutReview']]),
+      ),
+    }));
+    const { review } = harness({ persisted: { calls: [], reviewed: [], withdrawn: [], marks } });
+    expect(review.marksOf('ses_a', 'msg_t0')(`${long}0/0.ts`)).toBeUndefined();
+    expect(review.marksOf('ses_a', 'msg_t2')(`${long}2/0.ts`)).toEqual(['withoutReview']);
+  });
+
+  it('m9 (review 2 of #373): with "per change" off, a withdrawn request writes nothing to the workspace state', () => {
+    const h = harness({ perChange: () => false });
+    const withdrawn = (action: string) => ({
+      request: { ...request('ses_a', 'c1', ['a.ts']), action },
+      how: 'withdrawn' as const,
+    });
+    h.f.fire({ settled: [withdrawn('edit'), withdrawn('bash')] as never });
+    expect(h.saved.value).toBeUndefined();
   });
 
   it('a range key reads the marks of every judged turn of the task', async () => {

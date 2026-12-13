@@ -109,6 +109,12 @@ export const MAX_KNOWN_CALLS = 4000;
 export const MAX_MARKED_TURNS = 500;
 export const MAX_MARKED_PATHS = 20_000;
 
+/** At most this many characters of marked paths are kept (m6 of review 2 of #373); the oldest turns go. */
+export const MAX_MARK_CHARS = 2 * 1024 * 1024;
+
+/** The judged turns are pruned to those the index still holds once there are more than this. */
+export const MIN_JUDGED_BOUND = 4000;
+
 /** At most this many marked paths of one turn; past them the turn marks every other row too. */
 export const MAX_TURN_MARK_PATHS = 1000;
 
@@ -516,7 +522,18 @@ export class PerChangeReview {
   /** Calls whose held request was withdrawn (`callKey`): they never ran. */
   private readonly withdrawnCalls = new Set<string>();
   private readonly marks = new Map<string, TurnMarks>();
+  /**
+   * The turns judged in this window (`turnKey`): never judged twice. Bounded by membership, not by
+   * count (MJ2 of review 2 of #373): past `judgedBound`, the keys of turns the index no longer
+   * holds and of sessions that are gone go; the bound then doubles with what is left.
+   */
   private readonly judged = new Set<string>();
+  private judgedBound = MIN_JUDGED_BOUND;
+  /**
+   * The saves a resync moved (`resyncSaves`) as they were at the session's last judgement (m2 of
+   * review 2 of #373): the turns judged then took them, a later turn counts only what came since.
+   */
+  private readonly resyncSeen = new Map<string, { paths: Set<string>; more: number }>();
   private readonly pending = new Map<string, Map<string, Pending>>();
   private readonly modes = new Map<string, ModeSpan[]>();
   private readonly running = new Set<string>();
@@ -645,7 +662,11 @@ export class PerChangeReview {
     }
     const flags = new Set<ReviewMark>();
     for (const [turnID, stored] of Object.entries(this.reviewOf(sessionID).turns)) {
-      if (inRange(turnID)) for (const mark of stored.marks ?? []) flags.add(mark);
+      // Another window's judgement (or this one's from before a reload): every unreviewed row of the
+      // turn (over-mark). A turn whose per-path marks this window holds goes by them (m3 of review 2
+      // of #373); one whose marks went falls back to the flags (m6).
+      if (!inRange(turnID) || this.marks.has(turnKey(sessionID, turnID))) continue;
+      for (const mark of stored.marks ?? []) flags.add(mark);
     }
     if (found.length === 0 && flags.size === 0) return () => undefined;
     return (path) => {
@@ -750,6 +771,7 @@ export class PerChangeReview {
       for (const { turn, judgement } of judged) {
         this.finalize(sessionID, turn, judgement, wholes.get(turn.id));
       }
+      this.seeResyncSaves(sessionID);
       this.saveAndEmit(sessionID);
     }
   }
@@ -760,7 +782,9 @@ export class PerChangeReview {
     if (this.disposed) return;
     let changed = false;
     for (const { request, how } of change.settled) {
+      // Only an edit of a session in "per change" can be a held one (m9 of review 2 of #373).
       if (how !== 'withdrawn' || request.source === undefined) continue;
+      if (request.action !== 'edit' || !this.deps.perChange(request.sessionID)) continue;
       this.know(
         this.withdrawnCalls,
         callKey(request.sessionID, request.source.messageID, request.source.toolID),
@@ -834,6 +858,9 @@ export class PerChangeReview {
     }
     this.pending.delete(sessionID);
     this.modes.delete(sessionID);
+    this.resyncSeen.delete(sessionID);
+    for (const key of [...this.judged])
+      if (key.startsWith(`${sessionID}\u0000`)) this.judged.delete(key);
     if (changed) this.save();
   }
 
@@ -1000,6 +1027,7 @@ export class PerChangeReview {
         this.finalize(sessionID, turn, judgement, whole);
       }
       this.unfound(sessionID, turns, wanted);
+      this.seeResyncSaves(sessionID);
       this.saveAndEmit(sessionID);
     } finally {
       this.running.delete(sessionID);
@@ -1027,7 +1055,7 @@ export class PerChangeReview {
       );
     }
     for (const want of wanted) {
-      if (want.startsWith('turn:')) this.judged.add(turnKey(sessionID, want.slice(5)));
+      if (want.startsWith('turn:')) this.addJudged(turnKey(sessionID, want.slice(5)));
     }
   }
 
@@ -1069,9 +1097,13 @@ export class PerChangeReview {
   ): ReadonlySet<string> | 'all' {
     if (indexed === undefined || turn.at < this.startedAt) return 'all';
     if (indexed.resynced || indexed.gapAfter || (indexed.savedMore ?? 0) > 0) return 'all';
+    // What a resync moved counts until a judgement of the session took it (m2 of review 2 of #373):
+    // a judgement runs only with the tree idle, so every turn that started later is newer than it.
     const resync = this.deps.store.resyncSaves?.(sessionID);
-    if ((resync?.savedMore ?? 0) > 0) return 'all';
-    return new Set([...(indexed.saved ?? []), ...(resync?.saved ?? [])]);
+    const seen = this.resyncSeen.get(sessionID);
+    if ((resync?.savedMore ?? 0) > (seen?.more ?? 0)) return 'all';
+    const moved = [...(resync?.saved ?? [])].filter((path) => seen?.paths.has(path) !== true);
+    return new Set([...(indexed.saved ?? []), ...moved]);
   }
 
   /**
@@ -1136,11 +1168,7 @@ export class PerChangeReview {
       if (proves(whole?.get(path), judgement.writes.get(path) ?? [])) proven.add(path);
     }
     this.keepMarks(sessionID, turn, judgement);
-    this.judged.add(turnKey(sessionID, turn.id));
-    if (this.judged.size > 2 * MAX_ACCEPTED_CALLS) {
-      const oldest = this.judged.values().next().value;
-      if (oldest !== undefined) this.judged.delete(oldest);
-    }
+    this.addJudged(turnKey(sessionID, turn.id));
     // The records of the turn go once its states are written (or nothing is to write).
     const steps = new Set(turn.steps.map((step) => step.id));
     const done = () => {
@@ -1196,6 +1224,36 @@ export class PerChangeReview {
     );
   }
 
+  private addJudged(key: string): void {
+    this.judged.add(key);
+    if (this.judged.size <= this.judgedBound) return;
+    const { store } = this.deps;
+    const held = new Map<string, Set<string> | undefined>();
+    for (const one of [...this.judged]) {
+      const split = one.indexOf('\u0000');
+      const sessionID = one.slice(0, split);
+      let turns = held.get(sessionID);
+      if (!held.has(sessionID)) {
+        turns = store.session(sessionID)
+          ? new Set(store.reviewTurns(sessionID).map((turn) => turn.id))
+          : undefined;
+        held.set(sessionID, turns);
+      }
+      if (turns?.has(one.slice(split + 1)) !== true) this.judged.delete(one);
+    }
+    this.judgedBound = Math.max(MIN_JUDGED_BOUND, 2 * this.judged.size);
+  }
+
+  /** Notes the saves a resync moved, as the session's judgement took them (m2 of review 2 of #373). */
+  private seeResyncSaves(sessionID: string): void {
+    const resync = this.deps.store.resyncSaves?.(sessionID);
+    if (resync === undefined) return;
+    this.resyncSeen.set(sessionID, {
+      paths: new Set(resync.saved ?? []),
+      more: resync.savedMore ?? 0,
+    });
+  }
+
   private saveAndEmit(sessionID: string): void {
     this.save();
     this.emit(sessionID);
@@ -1213,7 +1271,6 @@ export class PerChangeReview {
   private keepMarks(sessionID: string, turn: LoadedTurn, judgement: Judgement): void {
     const key = turnKey(sessionID, turn.id);
     this.marks.delete(key);
-    if (judgement.marks.size === 0) return;
     const marks = new Map<string, ReviewMark[]>();
     const more = new Set<ReviewMark>();
     for (const [path, set] of judgement.marks) {
@@ -1232,13 +1289,32 @@ export class PerChangeReview {
     this.boundMarks();
   }
 
+  /**
+   * At most `MAX_MARKED_TURNS` turns, `MAX_MARKED_PATHS` paths and `MAX_MARK_CHARS` characters of
+   * paths; the oldest turns go (their rows fall back to the record's turn flags: over-mark).
+   */
   private boundMarks(): void {
+    const chars = (one: TurnMarks) => {
+      let sum = 0;
+      for (const path of one.marks.keys()) sum += path.length;
+      return sum;
+    };
     let paths = 0;
-    for (const one of this.marks.values()) paths += one.marks.size;
-    while (this.marks.size > MAX_MARKED_TURNS || paths > MAX_MARKED_PATHS) {
+    let total = 0;
+    for (const one of this.marks.values()) {
+      paths += one.marks.size;
+      total += chars(one);
+    }
+    while (
+      this.marks.size > MAX_MARKED_TURNS ||
+      paths > MAX_MARKED_PATHS ||
+      total > MAX_MARK_CHARS
+    ) {
       const oldest = this.marks.keys().next().value;
       if (oldest === undefined) break;
-      paths -= this.marks.get(oldest)?.marks.size ?? 0;
+      const one = this.marks.get(oldest);
+      paths -= one?.marks.size ?? 0;
+      total -= one ? chars(one) : 0;
       this.marks.delete(oldest);
     }
   }
@@ -1343,13 +1419,16 @@ export class PerChangeReview {
       }),
       reviewed: [...this.reviewedCalls],
       withdrawn: [...this.withdrawnCalls],
-      marks: [...this.marks.values()].map((one) => {
-        const m: Json = {};
-        for (const [path, list] of one.marks) m[path] = [...list];
-        const entry: Json = { s: one.sessionID, t: one.turnID, at: one.at, m };
-        if (one.more) entry.x = [...one.more];
-        return entry;
-      }),
+      // A turn judged without marks is kept here only to read it by its own marks (m3).
+      marks: [...this.marks.values()]
+        .filter((one) => one.marks.size > 0 || one.more !== undefined)
+        .map((one) => {
+          const m: Json = {};
+          for (const [path, list] of one.marks) m[path] = [...list];
+          const entry: Json = { s: one.sessionID, t: one.turnID, at: one.at, m };
+          if (one.more) entry.x = [...one.more];
+          return entry;
+        }),
     };
   }
 
