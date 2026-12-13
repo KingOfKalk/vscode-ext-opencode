@@ -2581,7 +2581,7 @@ describe('review mode "per change" (gate on)', () => {
       expect(modes.perChange('ses_c')).toBe(false);
     });
 
-    it('M1: a retry of the failed switch ("per task", "none") while a give-back is on its way takes the child over: the parent and 0, 1, 5 and 50 children end in the retried mode without rules', async () => {
+    it('M1: a retry of the failed switch ("per task", "none") while the give-back of the last of 0, 1, 5 and 50 children is on its way takes that child over: the parent and the children end in the retried mode without rules', async () => {
       for (const retry of ['perTask', 'none'] as const) {
         const other = retry === 'perTask' ? 'none' : 'perTask';
         for (const n of [0, 1, 5, 50]) {
@@ -2698,6 +2698,395 @@ describe('review mode "per change" (gate on)', () => {
           expect(opencode.sessions.get(id)?.permissions).toEqual(rulesOf(i));
           expect(markerOf(opencode.sessions.get(id)?.metadata)?.agent).toBe(agentOf(i));
         }
+      }
+    });
+
+    /** Makes every read of a session fail (500) until the returned function is called. */
+    const failGet = (id: string) => {
+      let on = true;
+      const original = opencode.session.bind(opencode);
+      opencode.session = (sessionID: string) =>
+        on && sessionID === id
+          ? Promise.reject(new OpenCodeError(500, 'InvalidRequestError', 'no', {}))
+          : original(sessionID);
+      return () => {
+        on = false;
+      };
+    };
+    /**
+     * The failed switch with 0, 1, n children (or a chain of 10) whose own switch away went through, the give-back of the
+     * first or the last one waiting at its read, the walk on its way (#382).
+     */
+    const waitingWalk = async (shape: number | 'chain', held: 'first' | 'last') => {
+      const { under, open, away } = await failingSwitchAway(1);
+      const broken = watchInvariant();
+      // "chain": 10 children, each under the one before (depth 10 below the parent).
+      const ids = Array.from(
+        { length: shape === 'chain' ? 10 : shape },
+        (_, i) => `ses_c${String(i)}`,
+      );
+      for (const [i, id] of ids.entries()) {
+        spawn(id, shape === 'chain' && i > 0 ? ids[i - 1]! : under, agentOf(i));
+      }
+      await waitUntil(() => ids.every(leftByTheSwitch));
+      const waiting = held === 'first' ? ids[0] : ids.at(-1);
+      const openGet = waiting === undefined ? () => undefined : holdGet(waiting);
+      open();
+      if (waiting !== undefined) await waitUntil(() => modes.wantedMode(waiting) === 'perChange');
+      await flush(10);
+      return { ids, openGet, away, broken };
+    };
+    /** The session is in "per task" or "none", without our rules or marker, and not held. */
+    const inMode = (id: string, mode: 'perTask' | 'none') => {
+      const record = opencode.sessions.get(id);
+      expect(reviewOf(record?.metadata, mode === 'perTask' ? 'none' : 'perTask'), id).toBe(mode);
+      expect(markerOf(record?.metadata), id).toBeUndefined();
+      expect(record?.permissions, id).toEqual([]);
+      expect(modes.perChange(id), id).toBe(false);
+    };
+    /** The `i`th child (`agentOf(i)`) is in "per change" with the rules of its own agent. */
+    const withOwnRules = (id: string, i: number) => {
+      const record = opencode.sessions.get(id);
+      expect(isPerChange(record?.metadata), id).toBe(true);
+      expect(record?.permissions, id).toEqual(rulesOf(i));
+      expect(markerOf(record?.metadata)?.agent, id).toBe(agentOf(i));
+    };
+
+    for (const retry of ['perTask', 'none', 'perChange'] as const) {
+      it(`#382 M1-r, n7: a retry to "${retry}" while the give-back of the first or the last of 1, 5 and 50 children waits takes over the parent and every child, also those still waiting in the walk: all end in "${retry}"`, async () => {
+        for (const held of ['first', 'last'] as const) {
+          for (const n of [1, 5, 50]) {
+            fresh();
+            const { ids, openGet, away, broken } = await waitingWalk(n, held);
+            opencode.failing.delete('ses_p');
+            expect(modes.needsWrite('ses_p', retry)).toBe(true);
+            const again = modes.set('ses_p', retry);
+            await flush(10);
+            openGet();
+            expect(await again).toEqual({ ok: true });
+            expect((await away).ok).toBe(false);
+            await flush(10);
+            expect(broken).toEqual([]);
+            if (retry === 'perChange') {
+              expect(opencode.sessions.get('ses_p')?.permissions).toEqual(editRulesFor(BUILD));
+              for (const [i, id] of ids.entries()) withOwnRules(id, i);
+            } else for (const id of ['ses_p', ...ids]) inMode(id, retry);
+            for (const id of ['ses_p', ...ids]) expect(modes.wantedMode(id)).toBeUndefined();
+          }
+        }
+      }, 60_000);
+    }
+
+    it('#382 M1-r: a child still waiting in the give-back walk, switched itself to the mode it has ("per task"), keeps it; the others of 5 and 50 children get "per change" back', async () => {
+      for (const n of [5, 50]) {
+        fresh();
+        const { ids, openGet, away, broken } = await waitingWalk(n, 'first');
+        const own = ids[2]!;
+        // It has the mode already, but the give-back would take it away: a switch writes.
+        expect(modes.needsWrite(own, 'perTask')).toBe(true);
+        expect(await modes.set(own, 'perTask')).toEqual({ ok: true });
+        expect(modes.needsWrite(own, 'perTask')).toBe(false);
+        openGet();
+        expect((await away).ok).toBe(false);
+        await flush(10);
+        expect(broken).toEqual([]);
+        inMode(own, 'perTask');
+        for (const [i, id] of ids.entries()) if (id !== own) withOwnRules(id, i);
+      }
+    }, 60_000);
+
+    for (const retry of ['perTask', 'none', 'perChange'] as const) {
+      it(`#382 m3, m10, n8: a retry to "${retry}" that fails for the parent again, while the give-back of the first or the last of 1, 5 and 50 children waits, cancels no give-back: every child gets "per change" back with the rules of its own agent`, async () => {
+        for (const held of ['first', 'last'] as const) {
+          for (const n of [1, 5, 50]) {
+            fresh();
+            const { ids, openGet, away, broken } = await waitingWalk(n, held);
+            // Its read of the parent fails: also a switch to "per change", which needs no PATCH of
+            // a parent that has it, fails for the parent.
+            const restore = failGet('ses_p');
+            const again = modes.set('ses_p', retry);
+            await flush(10);
+            openGet();
+            expect((await again).ok).toBe(false);
+            restore();
+            expect((await away).ok).toBe(false);
+            await flush(10);
+            expect(broken).toEqual([]);
+            expect(isPerChange(opencode.sessions.get('ses_p')?.metadata)).toBe(true);
+            expect(opencode.sessions.get('ses_p')?.permissions).toEqual(editRulesFor(BUILD));
+            for (const [i, id] of ids.entries()) withOwnRules(id, i);
+            for (const id of ['ses_p', ...ids]) expect(modes.wantedMode(id)).toBeUndefined();
+          }
+        }
+      }, 60_000);
+    }
+
+    it('#382 n8: 0, 1, 5 and 50 grandchildren created under a waiting child while a retry that holds it is on its way follow that child: given back with it when the retry fails for the parent, kept in "per task" when it goes through', async () => {
+      for (const fails of [true, false]) {
+        for (const k of [0, 1, 5, 50]) {
+          fresh();
+          const { ids, openGet, away, broken } = await waitingWalk(5, 'first');
+          // The retry's write of the parent waits.
+          let openParent = () => undefined as void;
+          opencode.gates.set(
+            'ses_p',
+            new Promise<void>((resolve) => {
+              openParent = resolve;
+            }),
+          );
+          if (!fails) opencode.failing.delete('ses_p');
+          const again = modes.set('ses_p', 'perTask');
+          await flush(10);
+          const below = Array.from({ length: k }, (_, i) => `ses_g${String(i)}`);
+          for (const [i, id] of below.entries()) spawn(id, ids[2]!, agentOf(i));
+          await flush(10);
+          openGet();
+          openParent();
+          expect((await again).ok).toBe(!fails);
+          expect((await away).ok).toBe(false);
+          await flush(10);
+          expect(broken).toEqual([]);
+          if (fails) {
+            for (const [i, id] of ids.entries()) withOwnRules(id, i);
+            for (const [i, id] of below.entries()) withOwnRules(id, i);
+          } else for (const id of ['ses_p', ...ids, ...below]) inMode(id, 'perTask');
+          for (const id of below) expect(modes.wantedMode(id)).toBeUndefined();
+        }
+      }
+    }, 60_000);
+
+    it('#382 n8: a newer switch that fails for the parent too, while the failed switch still writes it, lets go of the 1, 5 and 50 children it took over: they get "per change" back', async () => {
+      for (const retry of ['perTask', 'none'] as const) {
+        for (const n of [1, 5, 50]) {
+          fresh();
+          const { under, open, away } = await failingSwitchAway(1);
+          const broken = watchInvariant();
+          const ids = Array.from({ length: n }, (_, i) => `ses_c${String(i)}`);
+          for (const [i, id] of ids.entries()) spawn(id, under, agentOf(i));
+          await waitUntil(() => ids.every(leftByTheSwitch));
+          // Its write of the parent waits behind the failed switch's.
+          const again = modes.set('ses_p', retry);
+          await flush(10);
+          open();
+          expect((await again).ok).toBe(false);
+          expect((await away).ok).toBe(false);
+          await flush(10);
+          expect(broken).toEqual([]);
+          for (const [i, id] of ids.entries()) withOwnRules(id, i);
+        }
+      }
+    }, 60_000);
+
+    it('#382 M1-r, m10: followers in a chain to depth 1, 2 and 10, the first one\'s give-back waiting: a retry to "per task" keeps them all in it; one that fails again gives them all back with their own rules', async () => {
+      for (const fails of [false, true]) {
+        for (const depth of [1, 2, 10]) {
+          fresh();
+          const { under, open, away } = await failingSwitchAway(1);
+          const broken = watchInvariant();
+          const ids = Array.from({ length: depth }, (_, i) => `ses_c${String(i)}`);
+          for (const [i, id] of ids.entries()) spawn(id, i === 0 ? under : ids[i - 1]!, agentOf(i));
+          await waitUntil(() => ids.every(leftByTheSwitch));
+          const openGet = holdGet(ids[0]!);
+          open();
+          await waitUntil(() => modes.wantedMode(ids[0]!) === 'perChange');
+          await flush(10);
+          let restore = () => undefined as void;
+          if (fails) restore = failGet('ses_p');
+          else opencode.failing.delete('ses_p');
+          const again = modes.set('ses_p', 'perTask');
+          await flush(10);
+          openGet();
+          expect((await again).ok).toBe(!fails);
+          restore();
+          expect((await away).ok).toBe(false);
+          await flush(10);
+          expect(broken).toEqual([]);
+          if (fails) for (const [i, id] of ids.entries()) withOwnRules(id, i);
+          else for (const id of ['ses_p', ...ids]) inMode(id, 'perTask');
+        }
+      }
+    }, 60_000);
+
+    it('#382 m4.1: below a child whose give-back fails or is refused, a chain to depth 10 and 0, 1, 5 and 50 grandchildren keep the failed mode with it: no rules, no "per change"', async () => {
+      for (const ends of ['fails', 'refused'] as const) {
+        for (const shape of ['chain', 0, 1, 5, 50] as const) {
+          fresh();
+          const { under, open, away } = await failingSwitchAway(1);
+          const broken = watchInvariant();
+          spawn('ses_c', under, 'reviewer');
+          await waitUntil(() => leftByTheSwitch('ses_c'));
+          const below = Array.from(
+            { length: shape === 'chain' ? 9 : shape },
+            (_, i) => `ses_g${String(i)}`,
+          );
+          for (const [i, id] of below.entries()) {
+            spawn(id, shape === 'chain' && i > 0 ? `ses_g${String(i - 1)}` : 'ses_c', agentOf(i));
+          }
+          await waitUntil(() => below.every(leftByTheSwitch));
+          if (ends === 'fails') failNext('ses_c');
+          else {
+            // Another window chose "none" for the child: its give-back is refused.
+            await opencode.updateSession('ses_c', {
+              metadata: withReview(opencode.sessions.get('ses_c')?.metadata, 'none') as NonNullable<
+                UpdateSessionBody['metadata']
+              >,
+            });
+          }
+          opencode.patches.length = 0;
+          open();
+          expect((await away).ok).toBe(false);
+          await flush(10);
+          expect(broken).toEqual([]);
+          expect(kinds(opencode)).toEqual([]);
+          if (ends === 'fails') expect(leftByTheSwitch('ses_c')).toBe(true);
+          else expect(reviewOf(opencode.sessions.get('ses_c')?.metadata, 'perTask')).toBe('none');
+          for (const id of below) {
+            expect(leftByTheSwitch(id), id).toBe(true);
+            expect(modes.wantedMode(id), id).toBeUndefined();
+            expect(modes.perChange(id), id).toBe(false);
+          }
+          if (below[0] !== undefined) {
+            expect(lines).toContain(
+              `debug The review mode of session ${below[0]} stays: session ses_c was not given back`,
+            );
+          }
+        }
+      }
+    }, 60_000);
+
+    /** Makes the next read of a session fail (500), and only that one. */
+    const failNextGet = (id: string) => {
+      let armed = true;
+      const original = opencode.session.bind(opencode);
+      opencode.session = (sessionID: string) => {
+        if (sessionID === id && armed) {
+          armed = false;
+          return Promise.reject(new OpenCodeError(500, 'InvalidRequestError', 'no', {}));
+        }
+        return original(sessionID);
+      };
+    };
+    /** The session is in "per task", not held, and no switch wants a mode for it. */
+    const leftInPerTask = (id: string) => {
+      const record = opencode.sessions.get(id);
+      expect(reviewOf(record?.metadata, 'none'), id).toBe('perTask');
+      expect(isPerChange(record?.metadata), id).toBe(false);
+      expect(modes.perChange(id), id).toBe(false);
+      expect(modes.wantedMode(id), id).toBeUndefined();
+    };
+
+    it('#382 review m-A: a still newer switch that fails for the parent while a retry that went through for it still holds the children leaves them in "per task": first or last child held, 1, 5 and 50 children, a chain to depth 10', async () => {
+      for (const held of ['first', 'last'] as const) {
+        for (const shape of [1, 5, 50, 'chain'] as const) {
+          fresh();
+          const { ids, openGet, away, broken } = await waitingWalk(shape, held);
+          opencode.failing.delete('ses_p');
+          // The retry writes the parent; its write of the waiting child waits behind the give-back.
+          const retry = modes.set('ses_p', 'perTask');
+          await waitUntil(
+            () => reviewOf(opencode.sessions.get('ses_p')?.metadata, 'none') === 'perTask',
+          );
+          await flush(10);
+          failNext('ses_p');
+          expect((await modes.set('ses_p', 'none')).ok).toBe(false);
+          openGet();
+          expect(await retry).toEqual({ ok: true });
+          expect((await away).ok).toBe(false);
+          await flush(10);
+          expect(broken).toEqual([]);
+          for (const id of ['ses_p', ...ids]) leftInPerTask(id);
+          const waiting = held === 'first' ? ids[0]! : ids.at(-1)!;
+          expect(opencode.sessions.get(waiting)?.permissions).toEqual([]);
+          // The waiting child's give-back never wrote: the retry that went through holds it.
+          expect(kinds(opencode)).not.toContain(`rules+mode ${waiting}`);
+        }
+      }
+    }, 60_000);
+
+    it('#382 review m-A: the waiting child switched itself to "per task", then the parent; the child\'s switch fails for it, the parent\'s goes through: the child stays in "per task"; first or last child held, 1, 5 and 50 children', async () => {
+      for (const held of ['first', 'last'] as const) {
+        for (const n of [1, 5, 50]) {
+          fresh();
+          const { ids, openGet, away, broken } = await waitingWalk(n, held);
+          const waiting = held === 'first' ? ids[0]! : ids.at(-1)!;
+          opencode.failing.delete('ses_p');
+          // Its read of the child comes after the give-back's, and fails.
+          failNextGet(waiting);
+          const own = modes.set(waiting, 'perTask');
+          await flush(10);
+          expect(await modes.set('ses_p', 'perTask')).toEqual({ ok: true });
+          openGet();
+          expect((await own).ok).toBe(false);
+          expect((await away).ok).toBe(false);
+          await flush(10);
+          expect(broken).toEqual([]);
+          for (const id of ['ses_p', ...ids]) leftInPerTask(id);
+          expect(opencode.sessions.get(waiting)?.permissions).toEqual([]);
+        }
+      }
+    }, 60_000);
+
+    it('#382 review m-B: a retry whose write of the parent a still newer switch takes over lets go of the children; that switch fails for the parent: every child gets "per change" back; first or last child held, 1, 5 and 50 children, a chain to depth 10', async () => {
+      for (const held of ['first', 'last'] as const) {
+        for (const shape of [1, 5, 50, 'chain'] as const) {
+          fresh();
+          const { ids, openGet, away, broken } = await waitingWalk(shape, held);
+          // The retry's read of the parent waits; the newer switch comes meanwhile.
+          const openParent = holdGet('ses_p');
+          const retry = modes.set('ses_p', 'perTask');
+          await flush(10);
+          const newer = modes.set('ses_p', 'none');
+          await flush(10);
+          openParent();
+          // Its write found the newer switch's wish: nothing written, the switch is not the user's.
+          expect(await retry).toEqual({ ok: true });
+          openGet();
+          expect((await newer).ok).toBe(false);
+          expect((await away).ok).toBe(false);
+          await flush(10);
+          expect(broken).toEqual([]);
+          expect(isPerChange(opencode.sessions.get('ses_p')?.metadata)).toBe(true);
+          expect(opencode.sessions.get('ses_p')?.permissions).toEqual(editRulesFor(BUILD));
+          for (const [i, id] of ids.entries()) withOwnRules(id, i);
+          for (const id of ['ses_p', ...ids]) expect(modes.wantedMode(id)).toBeUndefined();
+        }
+      }
+    }, 60_000);
+
+    it("#382 n2, n6: a give-back's write (`only`) that is refused or fails keeps the overwrite stop (M6): another window's rules are not overwritten again", async () => {
+      for (const ends of ['refused', 'fails'] as const) {
+        fresh();
+        failures.length = 0;
+        add('ses_a', { agent: 'build' });
+        snapshot();
+        start();
+        await modes.set('ses_a', 'perChange');
+        const theirs = [rule('edit', '*', 'ask'), rule('edit', 'x/*', 'ask')];
+        const writeTheirs = async () => {
+          const record = opencode.sessions.get('ses_a')!;
+          await opencode.updateSession('ses_a', {
+            permissions: theirs,
+            metadata: withMarker(record.metadata, { agent: 'build', rules: theirs }) as NonNullable<
+              UpdateSessionBody['metadata']
+            >,
+          });
+          await flush();
+        };
+        for (let i = 0; i < 4; i++) await writeTheirs();
+        expect(failures).toEqual([{ ids: ['ses_a'], reason: 'contested' }]);
+        if (ends === 'refused') expect(await rules.enter('ses_a', () => false)).toBe(false);
+        else {
+          failNext('ses_a');
+          await expect(rules.enter('ses_a', () => true)).rejects.toThrow();
+        }
+        opencode.patches.length = 0;
+        opencode.calls.length = 0;
+        await writeTheirs();
+        await flush(10);
+        // Their PATCH only: this window leaves their rules, and its syncs stay stopped (no read).
+        expect(opencode.patches.map(({ body }) => body.permissions)).toEqual([theirs]);
+        expect(opencode.calls).toEqual(['PATCH ses_a']);
+        expect(failures).toEqual([{ ids: ['ses_a'], reason: 'contested' }]);
       }
     });
   });
