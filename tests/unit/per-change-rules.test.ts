@@ -1642,13 +1642,19 @@ describe('review mode "per change" (gate on)', () => {
         rules?.dispose();
         modes?.dispose();
         start();
-        // Each record as it is after each PATCH: never the marker without the mode.
+        // Each record as it is after each PATCH: never the marker without the mode, never the mode
+        // without our `edit * ask`.
         const torn: string[] = [];
         const original = opencode.updateSession.bind(opencode);
         opencode.updateSession = async (sessionID: string, body: UpdateSessionBody) => {
           await original(sessionID, body);
-          const metadata = opencode.sessions.get(sessionID)?.metadata;
+          const record = opencode.sessions.get(sessionID);
+          const metadata = record?.metadata;
+          const asks = ((record?.permissions ?? []) as Rule[]).some(
+            (each) => each.action === 'edit' && each.resource === '*' && each.effect === 'ask',
+          );
           if (markerOf(metadata) !== undefined && !isPerChange(metadata)) torn.push(sessionID);
+          if (isPerChange(metadata) && !asks) torn.push(sessionID);
         };
         // A slow server: the PATCH of one target in the middle of the tree waits, far longer than
         // window B's grace.
@@ -1828,6 +1834,150 @@ describe('review mode "per change" (gate on)', () => {
           expect(isPerChange(record?.metadata)).toBe(true);
         }
       }
+    });
+
+    it('#375 (review M1): a removal of ours without the marker (R8) that crosses another window’s switch to "per change" lands whole or not at all, in both orders: after every PATCH a session that names the mode holds our `edit * ask`', async () => {
+      const ASK_ALL = rule('edit', '*', 'ask');
+      for (const removalLast of [true, false]) {
+        sessions.length = 0;
+        opencode.sessions.clear();
+        opencode.patches.length = 0;
+        opencode.calls.length = 0;
+        add('ses_a', { agent: 'build' });
+        store = new SessionStore({ debug: () => undefined, warn: () => undefined });
+        snapshot();
+        rules?.dispose();
+        modes?.dispose();
+        // Window B writes the rules (it remembers them), then another client drops both keys.
+        start(60_000, 0);
+        expect(await modes.set('ses_a', 'perChange')).toEqual({ ok: true });
+        // After every PATCH from here on: the mode means our `edit * ask` is in the list.
+        const torn: string[] = [];
+        const original = opencode.updateSession.bind(opencode);
+        opencode.updateSession = async (sessionID: string, body: UpdateSessionBody) => {
+          await original(sessionID, body);
+          const record = opencode.sessions.get(sessionID);
+          const list = (record?.permissions ?? []) as Rule[];
+          const asks = list.some(
+            (each) =>
+              each.action === ASK_ALL.action &&
+              each.resource === ASK_ALL.resource &&
+              each.effect === ASK_ALL.effect,
+          );
+          if (isPerChange(record?.metadata) && !asks) torn.push(JSON.stringify(record));
+        };
+        const patchCount = () => opencode.calls.filter((call) => call === 'PATCH ses_a').length;
+        await dropKeys('ses_a');
+        // B's removal on its pass (grace 0): its read is done, its write waits.
+        let openB = () => undefined as void;
+        opencode.gates.set('ses_a', new Promise<void>((resolve) => (openB = resolve)));
+        const dropped = patchCount();
+        await waitUntil(() => patchCount() > dropped);
+        opencode.gates.delete('ses_a');
+        // Window A, without memory, switches the session to "per change"; its write may wait too.
+        let openA = () => undefined as void;
+        const holdA = removalLast
+          ? Promise.resolve()
+          : new Promise<void>((resolve) => (openA = resolve));
+        let waitingA = false;
+        const client = {
+          session: (id: string) => opencode.session(id),
+          updateSession: async (id: string, body: UpdateSessionBody) => {
+            waitingA = true;
+            await holdA;
+            return opencode.updateSession(id, body);
+          },
+        };
+        const writerA = new MetadataWriter(() => client);
+        const boxA: { modes?: ReviewModes } = {};
+        const rulesA = new PerChangeRules({
+          store,
+          client: () => ({
+            agents: () => Promise.resolve(opencode.agentList()),
+            config: () => Promise.resolve([]),
+          }),
+          writer: writerA,
+          broker: { rejectByRule: () => Promise.resolve('settled') },
+          holds: (id) => boxA.modes?.perChange(id) === true,
+          wanted: (id) => boxA.modes?.wantedMode(id),
+          rootFolder: () => '/work',
+          log,
+          leftoverMs: 60_000,
+          catalogWaitMs: 20,
+        });
+        const modesA = new ReviewModes({
+          store,
+          writer: writerA,
+          log,
+          defaultMode: () => 'perTask',
+          rules: rulesA,
+        });
+        boxA.modes = modesA;
+        const switching = modesA.set('ses_a', 'perChange');
+        if (removalLast) {
+          // A reads, writes and lands; then B's write lands over it.
+          expect(await switching).toEqual({ ok: true });
+          const before = opencode.patches.length;
+          openB();
+          await waitUntil(() => opencode.patches.length > before);
+        } else {
+          // A has read and waits; B's write lands; then A's.
+          await waitUntil(() => waitingA);
+          const before = opencode.patches.length;
+          openB();
+          await waitUntil(() => opencode.patches.length > before);
+          openA();
+          expect(await switching).toEqual({ ok: true });
+        }
+        await flush();
+        rulesA.dispose();
+        modesA.dispose();
+        opencode.updateSession = original;
+        expect(torn).toEqual([]);
+        const record = opencode.sessions.get('ses_a');
+        if (removalLast) {
+          // Undone whole: neither the mode nor the marker nor our rules, and shown so.
+          expect(isPerChange(record?.metadata)).toBe(false);
+          expect(markerOf(record?.metadata)).toBeUndefined();
+          expect(record?.permissions).toEqual([]);
+          expect(modes.perChange('ses_a')).toBe(false);
+        } else {
+          // Written whole as A read it: "per change", its marker, and its rules after B's block
+          // (A took that block, read without its marker, for the session's own, R1).
+          const marker = markerOf(record?.metadata);
+          expect(isPerChange(record?.metadata)).toBe(true);
+          expect(marker?.rules[0]).toEqual(ASK_ALL);
+          expect(record?.permissions).toEqual([...editRulesFor(BUILD), ...(marker?.rules ?? [])]);
+        }
+      }
+    });
+
+    it('#375: a removal never takes our rules from a record that names "per change" again: another window switched it back between this window’s switch away and its removal', async () => {
+      add('ses_a', { agent: 'build' });
+      snapshot();
+      start();
+      expect(await modes.set('ses_a', 'perChange')).toEqual({ ok: true });
+      // This window's switch away: its mode lands, then another window switches the session back
+      // (its rules are right, so only the mode changes) before this window's removal reads it.
+      const original = opencode.updateSession.bind(opencode);
+      opencode.updateSession = async (sessionID: string, body: UpdateSessionBody) => {
+        await original(sessionID, body);
+        const metadata = opencode.sessions.get(sessionID)?.metadata;
+        if (body.permissions === undefined && !isPerChange(metadata)) {
+          await original(sessionID, {
+            metadata: { ...(metadata as object), [MODES_KEY]: { review: 'perChange' } } as NonNullable<
+              UpdateSessionBody['metadata']
+            >,
+          });
+        }
+      };
+      expect(await modes.set('ses_a', 'perTask')).toEqual({ ok: true });
+      opencode.updateSession = original;
+      await flush();
+      const record = opencode.sessions.get('ses_a');
+      expect(isPerChange(record?.metadata)).toBe(true);
+      expect(record?.permissions).toEqual(editRulesFor(BUILD));
+      expect(markerOf(record?.metadata)).toBeDefined();
     });
 
     it('#375: the grace of a leftover counts on a monotonic clock: the wall clock set 5 minutes ahead never makes one due early, nor 5 minutes back late', async () => {

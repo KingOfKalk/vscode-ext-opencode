@@ -6,7 +6,8 @@
 // Asked: new sessions of the primary agents (`build`, `plan`, a config agent whose own rules ask), an
 // agent switch and back, a turn of each with edits asked by an agent or a config rule and answered
 // `once`, `reject` and `always`, and the children of a turn (`general`, `explore`, a config subagent
-// whose rules ask, a grandchild).
+// whose rules ask, a grandchild), and a fork. A control reads back a list that is there; a fork
+// copies the list of the session it forks. Not asked: revert and compaction.
 import { writeFileSync } from 'node:fs';
 import { join } from 'node:path';
 import { afterEach, describe, expect, it } from 'vitest';
@@ -27,7 +28,7 @@ const edit = (path: string): ToolCall => ({
 const ASKS = [rule('edit', '*', 'ask')];
 
 describe.each(TARGETS)('OpenCode $version', ({ binary }) => {
-  it('N3 (SPEC-PERM-06, #375): OpenCode writes no rule into a session’s list by itself: new sessions of build, plan and an agent whose rules ask, an agent switch and back, turns whose edits are answered `once`, `reject` and `always`, and children of general, explore, a subagent whose rules ask and a grandchild all keep `[]`', async () => {
+  it('N3 (SPEC-PERM-06, #375): OpenCode writes no rule into a session’s list by itself: new sessions of build, plan and an agent whose rules ask, an agent switch and back, turns whose edits are answered `once`, `reject` and `always`, and children of general, explore, a subagent whose rules ask and a grandchild all keep `[]`; a fork copies the list it forks', async () => {
     const { mock, sandbox } = await prepare({
       config: {
         experimental: { subagent_depth: 2 },
@@ -151,6 +152,7 @@ describe.each(TARGETS)('OpenCode $version', ({ binary }) => {
       { kind: 'text', when: both(fromUser('PLANNED'), afterTool), text: 'Done.' },
       { kind: 'tools', when: both(fromUser('ALWAYS'), notAfterTool), calls: [edit('ask2.txt')] },
       { kind: 'text', when: both(fromUser('ALWAYS'), afterTool), text: 'Done.' },
+      { kind: 'text', when: fromUser('CONTROL'), text: 'Done.' },
     );
     // `ask1.txt` asks by the config's rule, `a.txt` by the subagent's own.
     expect(await run(build, 'PARENT', { decision: 'once' })).toBe(2);
@@ -169,5 +171,26 @@ describe.each(TARGETS)('OpenCode $version', ({ binary }) => {
     found = await lists([...roots, ...children]);
     noAsk(found);
     expect(found).toEqual(empty(found));
+
+    // The control: a list that is there reads back as written (the reads above are not empty by
+    // accident). A fork of a session without a list and of one with it.
+    const control = (await createSession(instance, sandbox.work)).id as string;
+    const own = [rule('shell', 'rm *', 'deny')];
+    expect(
+      (await instance.api('PATCH', `/api/session/${control}`, { permissions: own })).status,
+    ).toBe(204);
+    expect(await lists([control])).toEqual({ [control]: own });
+    // OpenCode refuses to fork a session without a message (400): give the control one turn.
+    expect(await run(control, 'CONTROL', { decision: 'once' })).toBe(0);
+    expect(await lists([control])).toEqual({ [control]: own });
+    const fork = async (id: string) => {
+      const forked = await instance.api('POST', `/api/session/${id}/fork`, {});
+      expect(forked.status, JSON.stringify(forked.body)).toBe(200);
+      return forked.body.data.id as string;
+    };
+    const forks = { build: await fork(build), control: await fork(control) };
+    found = await lists([forks.build, forks.control]);
+    noAsk(found);
+    expect(found).toEqual({ [forks.build]: [], [forks.control]: own });
   }, 240_000);
 });

@@ -646,9 +646,10 @@ export class PerChangeRules {
   /**
    * Writes the rules of a session switched to "per change" (`ReviewModes.set`, `inherit`): for its
    * agent, after its own rules, with the mode in the same `PATCH` (#375), also where the rules are
-   * right already (then with the list as read, so the write lands whole or not at all against a
-   * removal that crosses it). Rejects (`RulesError`) when they could not be written, and the mode
-   * is not either. Writes nothing once the switch no longer wants "per change" (M2).
+   * right already (then with the list as read; every removal sends the metadata as read too, so of
+   * a switch and a removal that cross, the one that lands last lands whole). Rejects (`RulesError`)
+   * when they could not be written, and the mode is not either. Writes nothing once the switch no
+   * longer wants "per change" (M2).
    */
   async enter(sessionID: string): Promise<void> {
     if (!PER_CHANGE.enabled) throw new RulesError('unset', 'Review mode "per change" is off');
@@ -694,6 +695,11 @@ export class PerChangeRules {
       await this.run(sessionID, () =>
         this.deps.writer.write(sessionID, (record) => {
           if (this.disposed || this.wantsRules(sessionID, record.metadata)) return undefined;
+          // The record names "per change" again (another window switched it back after this
+          // window's switch away wrote its mode): its rules stay (#375). Every removal below sends
+          // the metadata as read with the list, so one that crosses a switch to "per change" undoes
+          // it whole (no mode), never leaves the mode without the rules.
+          if (isPerChange(record.metadata)) return undefined;
           if (expected !== undefined && markerKey(record.metadata) !== expected) {
             skipped = true;
             return undefined;
@@ -712,8 +718,17 @@ export class PerChangeRules {
               // A second copy of ours may stay (R1), or ours were changed once (R9): then a marker
               // without rules stays behind. Without the marker, any ask that matches `edit` in
               // either case may be a copy of ours that another client changed (R8; gate on).
-              if (!keepsResidue(cut, mine.changed || PER_CHANGE.enabled))
-                return { permissions: cut };
+              // The metadata as read goes with the cut (#375): a switch to "per change" that lands
+              // between this read and this write loses its mode and marker with its rules.
+              if (!keepsResidue(cut, mine.changed || PER_CHANGE.enabled)) {
+                return {
+                  permissions: cut,
+                  // `{}` for none: a body without the key would keep a crossing switch's metadata.
+                  metadata: withMarker(record.metadata, undefined) as NonNullable<
+                    UpdateSessionBody['metadata']
+                  >,
+                };
+              }
               kept = true;
               return {
                 permissions: cut,
