@@ -299,6 +299,41 @@ describe('the resync (SPEC-API-05)', () => {
     expect(server.requests.filter((request) => request.endsWith('/message'))).toEqual([]);
   });
 
+  it('a permission request asked while the resync runs is not live, one asked after it is (#368)', async () => {
+    let release!: () => void;
+    server.gate = new Promise((resolve) => (release = resolve));
+    server.sessions = [session('ses_1')];
+    // The snapshot lists per_listed; per_buffered came after that list was read.
+    server.permissions = [{ id: 'per_listed', sessionID: 'ses_1', action: 'edit', resources: [] }];
+    start();
+    source.set('running', A);
+    await settle();
+    for (const id of ['per_listed', 'per_buffered']) {
+      server.stream.event('permission.asked', {
+        id,
+        sessionID: 'ses_1',
+        action: 'edit',
+        resources: [],
+      });
+    }
+    release();
+    await settle();
+    expect(store.permissions().map((request) => request.id)).toEqual([
+      'per_listed',
+      'per_buffered',
+    ]);
+    expect(store.permissionLive('per_listed')).toBe(false);
+    expect(store.permissionLive('per_buffered')).toBe(false);
+    server.stream.event('permission.asked', {
+      id: 'per_after',
+      sessionID: 'ses_1',
+      action: 'edit',
+      resources: [],
+    });
+    await settle();
+    expect(store.permissionLive('per_after')).toBe(true);
+  });
+
   it('fetches messages and inbox of the sessions with an open chat editor, and skips a deleted one', async () => {
     server.sessions = [session('ses_1'), session('ses_2')];
     server.histories.set('ses_1', [
