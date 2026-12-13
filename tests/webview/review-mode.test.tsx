@@ -1,9 +1,10 @@
 // @vitest-environment jsdom
 // SPEC-CHG-11, FR-CHG-12 (#229): the review mode picker of the input toolbar, in the app. It stands
 // next to the approval mode picker and follows it: a button with the icon and the mode ("Review:
-// Per task" is its name), a list of "Per task" and "No review" above it with the keys of a drop-down,
-// and a choice runs `opencode.session.setReviewMode` with the mode. Nothing shows for a host that
-// sends no mode or no strings; the narrow layout hides the text, not the name. EN and DE.
+// Per task" is its name), a list of "Per change", "Per task" and "No review" above it, the strictest
+// first (#360), with the keys of a drop-down, and a choice runs `opencode.session.setReviewMode`
+// with the mode. Nothing shows for a host that sends no mode or no strings; the narrow layout hides
+// the text, not the name. EN and DE.
 import { act, fireEvent, screen, within } from '@testing-library/preact';
 import { readFileSync } from 'node:fs';
 import { join } from 'node:path';
@@ -146,14 +147,28 @@ describe('the review mode picker (SPEC-CHG-11, FR-CHG-12)', () => {
     expect(picker().getAttribute('aria-label')).toBe('Review: Per task');
     await patch({ review: 'none' });
     expect(byId('chat.review-icon')[0]?.classList.contains('codicon-circle-slash')).toBe(true);
+    await patch({ review: 'perChange' });
+    expect(byId('chat.review-icon')[0]?.classList.contains('codicon-eye')).toBe(true);
+    expect(picker().getAttribute('aria-label')).toBe('Review: Per change');
+  });
+
+  it('shows "Per change" for a session in it, with the open eye and the description in the tooltip (#360)', async () => {
+    await open({ review: 'perChange' });
+    expect(picker().textContent).toBe('Per change');
+    expect(picker().getAttribute('aria-label')).toBe('Review: Per change');
+    expect(picker().title.split('\n')).toEqual([
+      'Review: Per change',
+      strings.review?.descriptions.perChange,
+    ]);
+    expect(byId('chat.review-icon')[0]?.classList.contains('codicon-eye')).toBe(true);
   });
 
   it('shows no picker for a host that sends no mode, no strings, an unknown mode or a session not known yet; the approval picker stays', async () => {
     await open({ review: undefined });
     expect(byId('chat.review')).toHaveLength(0);
     expect(controls()).toEqual(['chat.context-add', 'chat.approval']);
-    // A mode of a later version ("perChange") is no mode of this one.
-    await patch({ review: 'perChange' as unknown as ViewSession['review'] });
+    // A mode of a later version is no mode of this one.
+    await patch({ review: 'perFile' as unknown as ViewSession['review'] });
     expect(byId('chat.review')).toHaveLength(0);
     await patch({ presence: 'loading' });
     expect(byId('chat.review')).toHaveLength(0);
@@ -167,7 +182,7 @@ describe('the review mode picker (SPEC-CHG-11, FR-CHG-12)', () => {
     expect(byId('chat.approval-picker')).toHaveLength(1);
   });
 
-  it('opens a list of two options with the current one checked, by a click', async () => {
+  it('opens a list of three options, the strictest first, with the current one checked, by a click', async () => {
     await open();
     fireEvent.click(picker());
     await act(() => undefined);
@@ -176,15 +191,17 @@ describe('the review mode picker (SPEC-CHG-11, FR-CHG-12)', () => {
     const list = screen.getByRole('listbox', { name: 'Review mode' });
     expect(document.activeElement).toBe(list);
     expect(options().map((option) => option.textContent)).toEqual([
+      `Per change${String(strings.review?.descriptions.perChange)}`,
       `Per task${String(strings.review?.descriptions.perTask)}`,
       `No review${String(strings.review?.descriptions.none)}`,
     ]);
     expect(options().map((option) => option.getAttribute('aria-selected'))).toEqual([
+      'false',
       'true',
       'false',
     ]);
     expect(byId('chat.review-check-icon')).toHaveLength(1);
-    expect(options()[0]?.getAttribute('data-oc-state')).toBe('active');
+    expect(options()[1]?.getAttribute('data-oc-state')).toBe('active');
     // A second click closes it, the focus on the button.
     fireEvent.click(picker());
     await act(() => undefined);
@@ -196,7 +213,7 @@ describe('the review mode picker (SPEC-CHG-11, FR-CHG-12)', () => {
     await open();
     fireEvent.click(picker());
     await act(() => undefined);
-    fireEvent.click(options()[1] as HTMLElement);
+    fireEvent.click(options()[2] as HTMLElement);
     await act(() => undefined);
     expect(commands()).toEqual([
       {
@@ -221,22 +238,23 @@ describe('the review mode picker (SPEC-CHG-11, FR-CHG-12)', () => {
     await act(() => undefined);
     expect(options().map((option) => option.getAttribute('data-oc-state'))).toEqual([
       null,
+      null,
       'active',
     ]);
     const list = screen.getByRole('listbox');
     fireEvent.keyDown(list, { key: 'ArrowUp' });
     await act(() => undefined);
-    expect(options()[0]?.getAttribute('data-oc-state')).toBe('active');
+    expect(options()[1]?.getAttribute('data-oc-state')).toBe('active');
     fireEvent.keyDown(list, { key: 'End' });
     await act(() => undefined);
-    expect(options()[1]?.getAttribute('data-oc-state')).toBe('active');
+    expect(options()[2]?.getAttribute('data-oc-state')).toBe('active');
     fireEvent.keyDown(list, { key: 'Home' });
     await act(() => undefined);
     expect(options()[0]?.getAttribute('data-oc-state')).toBe('active');
     // Enter chooses the active one.
     fireEvent.keyDown(list, { key: 'Enter' });
     await act(() => undefined);
-    expect(commands()).toMatchObject([{ reviewMode: 'perTask' }]);
+    expect(commands()).toMatchObject([{ reviewMode: 'perChange' }]);
     expect(screen.queryByRole('listbox')).toBeNull();
     expect(document.activeElement).toBe(picker());
     // Up on the button opens it too; Space chooses.
@@ -245,7 +263,7 @@ describe('the review mode picker (SPEC-CHG-11, FR-CHG-12)', () => {
     fireEvent.keyDown(screen.getByRole('listbox'), { key: 'ArrowDown' });
     fireEvent.keyDown(screen.getByRole('listbox'), { key: ' ' });
     await act(() => undefined);
-    expect(commands()).toMatchObject([{ reviewMode: 'perTask' }, { reviewMode: 'none' }]);
+    expect(commands()).toMatchObject([{ reviewMode: 'perChange' }, { reviewMode: 'none' }]);
     // Escape and Shift+Tab close it without choosing.
     for (const key of [{ key: 'Escape' }, { key: 'Tab', shiftKey: true }]) {
       fireEvent.keyDown(picker(), { key: 'ArrowDown' });
@@ -279,15 +297,16 @@ describe('the review mode picker (SPEC-CHG-11, FR-CHG-12)', () => {
     await act(() => undefined);
     expect(byId('chat.review-list')).toHaveLength(1);
     expect(byId('chat.approval-list')).toHaveLength(0);
-    expect(byId('chat.review-option')).toHaveLength(2);
+    expect(byId('chat.review-option')).toHaveLength(3);
     expect(byId('chat.review-option-label').map((label) => label.textContent)).toEqual([
+      'Per change',
       'Per task',
       'No review',
     ]);
-    expect(byId('chat.review-option-description')).toHaveLength(2);
+    expect(byId('chat.review-option-description')).toHaveLength(3);
   });
 
-  it('in German: "Prüfung: Pro Aufgabe", "Keine", and the list named "Prüfmodus"', async () => {
+  it('in German: "Prüfung: Pro Aufgabe", "Pro Änderung", "Keine", and the list named "Prüfmodus"', async () => {
     await open({}, deStrings);
     expect(picker().textContent).toBe('Pro Aufgabe');
     expect(picker().getAttribute('aria-label')).toBe('Prüfung: Pro Aufgabe');
@@ -295,6 +314,7 @@ describe('the review mode picker (SPEC-CHG-11, FR-CHG-12)', () => {
     await act(() => undefined);
     expect(screen.getByRole('listbox', { name: 'Prüfmodus' })).toBeTruthy();
     expect(byId('chat.review-option-label').map((label) => label.textContent)).toEqual([
+      'Pro Änderung',
       'Pro Aufgabe',
       'Keine',
     ]);
@@ -302,6 +322,7 @@ describe('the review mode picker (SPEC-CHG-11, FR-CHG-12)', () => {
     const texts = byId('chat.review-option-description').map((each) => each.textContent ?? '');
     for (const text of texts) expect(text).not.toBe('');
     expect(texts).toEqual([
+      deStrings.review?.descriptions.perChange,
       deStrings.review?.descriptions.perTask,
       deStrings.review?.descriptions.none,
     ]);

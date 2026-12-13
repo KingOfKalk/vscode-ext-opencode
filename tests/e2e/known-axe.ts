@@ -382,6 +382,13 @@ export const EXPECTED_ICONS: Record<string, string[]> = {
     'chat.tool-status-icon',
   ],
   connection: ['chat.session-actions-icon', 'chat.status-icon'],
+  // The warning of saved edit approvals in the header (SPEC-PERM-06, issue 360), beside the badge.
+  'saved-edits': [
+    'chat.review-icon',
+    'chat.saved-edit-icon',
+    'chat.status-icon',
+    'chat.unattended-icon',
+  ],
   // A staged revert (SPEC-CHG-07): the reverted messages dimmed, the banner.
   revert: ['chat.session-actions-icon', 'chat.status-icon', 'chat.tool-icon'],
   history: ['chat.jump-icon', 'chat.session-actions-icon', 'chat.status-icon'],

@@ -330,6 +330,14 @@ export type ViewConnectionState = ConnectionState | 'restricted';
  * permission card, whose Allow once accepts without showing the diff: the bump makes it reload. The
  * host refuses every allow of a held request but Accept (`PermissionBroker.accept`), so an older
  * page could not accept one either. Saved state is unchanged.
+ * Still 6 (v0.7.0, #360): `ViewReviewMode` `perChange` (the picker's third mode, SPEC-CHG-11,
+ * FR-CHG-12), `ViewSession.savedEdits` (`ViewSavedEdits`) with `ChatStrings.savedEdits`
+ * (`SavedEditStrings`) and the actions `showSavedEditApprovals` and `removeSavedEditApprovals`
+ * (SPEC-PERM-06), and `ApprovalStrings.badgeHintPerChange` (SPEC-PERM-04): all optional or new. A
+ * webview of 6 before #360 shows no picker for a session in "per change" (a mode it does not list)
+ * and no warning; the host takes `reviewMode` `perChange` only with the picker's action, and the
+ * warning's actions take no argument but the chat's session: the host reads the project from its
+ * own store and the approval IDs from OpenCode. Saved state is unchanged.
  */
 export const PROTOCOL = 6;
 
@@ -490,7 +498,7 @@ export const QUEUE_TEXT_LENGTH = 200;
 export type ViewApprovalMode = 'asConfigured' | 'unattended';
 
 /** The review mode of a session (SPEC-CHG-11): `ReviewMode` of permissions/modes.ts. */
-export type ViewReviewMode = 'perTask' | 'none';
+export type ViewReviewMode = 'perChange' | 'perTask' | 'none';
 
 /** The texts of the review mode picker (SPEC-CHG-11, FR-CHG-12). */
 export interface ReviewStrings {
@@ -502,6 +510,34 @@ export interface ReviewStrings {
   modes: Record<ViewReviewMode, string>;
   /** What each mode does, under its name in the list. */
   descriptions: Record<ViewReviewMode, string>;
+}
+
+/**
+ * Saved approvals of the session's project that allow edits, while the session is in review mode
+ * "per change" (SPEC-PERM-06, #360): OpenCode allows such an edit without asking, past the session
+ * rules, so it never reaches a review card. `found`: `count` such approvals among the first
+ * `MAX_SAVED` the project has (`first`: the project has more, the rest was not read, so there may
+ * be more); `failed`: the list could not be read. Never set: none, or not in "per change".
+ */
+export type ViewSavedEdits =
+  { state: 'found'; count: number; first?: number } | { state: 'failed' };
+
+/** The texts of the header's warning of saved edit approvals (SPEC-PERM-06, #360). */
+export interface SavedEditStrings {
+  /** "Saved edit approvals bypass review ({0})", {0} the count. */
+  found: string;
+  /** The same when not all were read: {0} the count, {1} how many were read. */
+  foundFirst: string;
+  /** "Saved approvals could not be read; edits they allow are not held." */
+  failed: string;
+  /** "Show": the list of those approvals. */
+  show: string;
+  /** The tooltip of Show. */
+  showHint: string;
+  /** "Remove": all of them, after a modal of the host. */
+  remove: string;
+  /** The tooltip of Remove. */
+  removeHint: string;
 }
 
 /** The texts of the approval mode picker and the header's badge (SPEC-PERM-01, -04). */
@@ -518,6 +554,11 @@ export interface ApprovalStrings {
   badge: string;
   /** What the badge means: its tooltip and its accessible description. */
   badgeHint: string;
+  /**
+   * The tooltip in review mode "per change" (SPEC-PERM-04 AC-3, #360): unattended approves no held
+   * edit, they still wait for review. Optional: without it the badge shows `badgeHint`.
+   */
+  badgeHintPerChange?: string;
 }
 
 /** The context chips of the input box and its `+` button (SPEC-CHAT-09). */
@@ -927,6 +968,11 @@ export interface ChatStrings {
    * none shows no picker.
    */
   review?: ReviewStrings;
+  /**
+   * The header's warning of saved edit approvals in review mode "per change" (SPEC-PERM-06, #360).
+   * Optional: a webview whose host sends none shows no warning.
+   */
+  savedEdits?: SavedEditStrings;
   /**
    * The session grants button of the input toolbar (SPEC-PERM-09, #177). Optional: a webview
    * whose host sends none shows no button.
@@ -1821,6 +1867,12 @@ export interface ViewSession {
    * it. Never set (a session not known yet, or a host without review modes) means no picker.
    */
   review?: ViewReviewMode;
+  /**
+   * Saved approvals of the session's project that allow edits, while the session is in review mode
+   * "per change" (SPEC-PERM-06, #360): the header's warning line, with Show and Remove. Never set:
+   * no warning.
+   */
+  savedEdits?: ViewSavedEdits;
   /**
    * How many session grants (patterns, as the list of `opencode.approvals.show` counts them) the
    * session and its subagent sessions have (SPEC-PERM-09, #177): the toolbar's button shows it.
@@ -4016,6 +4068,26 @@ export const WEBVIEW_ACTIONS = {
     elements: ['chat.review-option'],
     needsSession: true,
     arg: 'reviewMode',
+  },
+  /**
+   * Show of the header's warning of saved edit approvals (SPEC-PERM-06, #360): the list of
+   * `opencode.approvals.show` with the saved approvals of the session's project that allow edits.
+   * The host reads the project from its own store, never from the webview.
+   */
+  showSavedEditApprovals: {
+    command: COMMANDS.sessionShowSavedEditApprovals,
+    elements: ['chat.saved-edit-show'],
+    needsSession: true,
+  },
+  /**
+   * Remove of that warning (#360): a modal that names the count, then one `DELETE` each, at most 4
+   * at a time (SPEC-PERM-09). The host reads the IDs from OpenCode's list again, never from the
+   * webview.
+   */
+  removeSavedEditApprovals: {
+    command: COMMANDS.sessionRemoveSavedEditApprovals,
+    elements: ['chat.saved-edit-remove'],
+    needsSession: true,
   },
   /**
    * The `...` button of the header (SPEC-SES-02, decision 7.1): a Quick Pick of the session

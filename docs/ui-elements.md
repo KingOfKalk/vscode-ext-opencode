@@ -35,9 +35,11 @@ The parts of the page: header, history, pending area and input box. Open permiss
 
 ### Header
 
-Session title, status, model, agent, folder (multi-root workspaces) and the connection line.
+Session title, status, model, agent, folder (multi-root workspaces), the warning of saved edit approvals (review mode "per change") and the connection line.
 
 ![The header with a folder, a working status, model and agent, and a connection line with Retry](ui/header.png)
+
+![The header of a session in review mode Per change, run unattended, with the warning of saved edit approvals and its Show and Remove](ui/saved-edits.png)
 
 | ID | Name | Where | What for | States |
 | --- | --- | --- | --- | --- |
@@ -65,6 +67,11 @@ Session title, status, model, agent, folder (multi-root workspaces) and the conn
 | `chat.connection` | Connection state | header, when not connected | the connection state (SPEC-API-04) | `connecting`, `disconnected`, `error`, `restricted` |
 | `chat.connection-text` | Connection text | connection state | the state in words | – |
 | `chat.retry` | Retry | connection state | runs `opencode.instance.retry` | – |
+| `chat.saved-edit-warning` | Saved edit approvals warning | header, under the header line, while the session is in review mode "per change" and its project has saved approvals that allow edits (or their read failed) | "Saved edit approvals bypass review (n)" in the warning colour: OpenCode allows such edits without asking, so they never reach a review card (SPEC-PERM-06, #360); past the first 10,000 saved approvals "(n among the first 10000 saved approvals)"; a failed read says "Saved approvals could not be read; edits they allow are not held." without the buttons. The text wraps, the buttons wrap below it in a narrow editor; `role="status"`. Shown in the second picture of the header | `found`, `failed` |
+| `chat.saved-edit-icon` | Warning icon | saved edit approvals warning, before its text | the warning sign (`warning`), hidden from screen readers | – |
+| `chat.saved-edit-text` | Warning text | saved edit approvals warning | the icon and the warning in words | – |
+| `chat.saved-edit-show` | Show | saved edit approvals warning, while found | runs `opencode.session.showSavedEditApprovals` for the chat's session: the list of the saved approvals that allow edits; tooltip "Show the saved approvals of this project that allow edits" | – |
+| `chat.saved-edit-remove` | Remove | saved edit approvals warning, while at least one is found | runs `opencode.session.removeSavedEditApprovals` for the chat's session: a modal "Remove n saved edit approvals?", then one `DELETE` each, at most 4 at a time, and the outcome (SPEC-PERM-09) | – |
 
 ### Subagent's chat editor
 
@@ -1015,17 +1022,17 @@ The review mode picker of the input toolbar with its list open, between the appr
 | ID | Name | Where | What for | States |
 | --- | --- | --- | --- | --- |
 | `chat.review` | Review mode | input controls, of a known session, after the approval mode | the picker and its list; nothing for a host that sends no review mode | – |
-| `chat.review-picker` | Review mode picker | review mode | an icon and the mode ("Per task" or "No review"); its accessible name and the first line of its tooltip are "Review: Per task", the second the description of the mode; in a subagent's chat editor a third line says "Set by the main session; a change here applies to this subagent and its subagents."; a button that opens the list of the modes (`aria-haspopup="listbox"`, `aria-expanded`); Enter, Space, Down or Up open it too. State: the list is open | `expanded` |
-| `chat.review-icon` | Review icon | review mode picker | the diff (`diff`) per task, the slashed circle (`circle-slash`) none; hidden from screen readers | – |
+| `chat.review-picker` | Review mode picker | review mode | an icon and the mode ("Per change", "Per task" or "No review"); its accessible name and the first line of its tooltip are "Review: Per task", the second the description of the mode; in a subagent's chat editor a third line says "Set by the main session; a change here applies to this subagent and its subagents."; a button that opens the list of the modes (`aria-haspopup="listbox"`, `aria-expanded`); Enter, Space, Down or Up open it too. State: the list is open | `expanded` |
+| `chat.review-icon` | Review icon | review mode picker | the open eye (`eye`) per change (the unattended badge has the closed one), the diff (`diff`) per task, the slashed circle (`circle-slash`) none; hidden from screen readers | – |
 | `chat.review-text` | Review text | review mode picker | the mode in words; cut with "…" before the toolbar overflows, and hidden in the narrow layout (480 px and less) | – |
 | `chat.review-chevron-icon` | Review chevron | review mode picker | the chevron (`chevron-down`) of a drop-down, hidden from screen readers | – |
-| `chat.review-list` | Review mode list | above the review mode picker, while open | a listbox of the two modes, named "Review mode", with the focus while open: Up, Down, Home and End move, Enter and Space choose, Escape and Shift+Tab close it; Tab moves the focus on and the list closes as the focus leaves it, without choosing; a click outside closes it. Choosing a mode runs `opencode.session.setReviewMode` with it; the picker shows the mode only once the host sends it, so a mode that was not saved never shows as set | – |
+| `chat.review-list` | Review mode list | above the review mode picker, while open | a listbox of the three modes, the strictest first, named "Review mode", with the focus while open: Up, Down, Home and End move, Enter and Space choose, Escape and Shift+Tab close it; Tab moves the focus on and the list closes as the focus leaves it, without choosing; a click outside closes it. Choosing a mode runs `opencode.session.setReviewMode` with it; the picker shows the mode only once the host sends it, so a mode that was not saved never shows as set | – |
 | `chat.review-option` | Review mode option | review mode list, one per mode | the mode, `aria-selected` for the current one. State: the keyboard or the mouse is on it | `active` |
 | `chat.review-option-mark` | Option mark | review mode option, first | the column of the check mark, so the texts line up | – |
 | `chat.review-check-icon` | Check mark | option mark, of the current mode | the check mark (`check`), hidden from screen readers | – |
 | `chat.review-option-text` | Option text | review mode option | the name and the description of the mode | – |
-| `chat.review-option-label` | Option name | option text | "Per task" or "No review" | – |
-| `chat.review-option-description` | Option description | option text | what the mode does: "The changes of a task are offered for review when the task ends." or "No review step: the changes are not offered for review." | – |
+| `chat.review-option-label` | Option name | option text | "Per change", "Per task" or "No review" | – |
+| `chat.review-option-description` | Option description | option text | what the mode does: "Every change waits for your review before it is written.", "The changes of a task are offered for review when the task ends." or "No review step: the changes are not offered for review." | – |
 
 ### Slash commands
 
@@ -1188,7 +1195,7 @@ Rendered by VS Code: Command Palette, menus and buttons (SPEC-SES-06).
 | `command.opencode.session.undoRevert` | OpenCode: Undo Revert | Command Palette in a chat editor, Undo revert of the revert notice | restores what the staged revert undid, after a check whether files changed since the revert (a modal "Undo anyway") (FR-CHG-05); refused while the session or a subagent works | – |
 | `command.opencode.session.actions` | OpenCode: Show Session Actions | Command Palette in a chat editor, the `...` button of the header | a Quick Pick of Rename, Compact, Saved approvals... and Delete for the session of a chat editor (SPEC-SES-02, SPEC-PERM-09) | – |
 | `command.opencode.session.setApprovalMode` | OpenCode: Set Approval Mode | Command Palette in a chat editor, the approval mode picker | sets the approval mode of the session and its subagents: "As configured" or "Unattended" (SPEC-PERM-04); from the Command Palette a Quick Pick of the modes; asks first when unattended would approve pending requests ("Approve N pending requests now?") | – |
-| `command.opencode.session.setReviewMode` | OpenCode: Set Review Mode | Command Palette in a chat editor, the review mode picker | sets the review mode of the session and its subagents: "Per task" or "No review" (SPEC-CHG-11, FR-CHG-12); from the Command Palette a Quick Pick of the modes; an argument that is no review mode of this version is refused | – |
+| `command.opencode.session.setReviewMode` | OpenCode: Set Review Mode | Command Palette in a chat editor, the review mode picker | sets the review mode of the session and its subagents: "Per change", "Per task" or "No review" (SPEC-CHG-11, FR-CHG-12); from the Command Palette a Quick Pick of the modes; an argument that is no review mode of this version is refused | – |
 | `command.opencode.queue.edit` | OpenCode: Edit Queued Message | Command Palette in a chat editor, Edit of a queued message | removes a queued or held message and puts its text back in the draft (a message with files, subagents or skills is refused); from the Command Palette the newest; an `item` argument that is no valid ID is refused (SPEC-CHAT-05) | – |
 | `command.opencode.queue.remove` | OpenCode: Remove Queued Message | Command Palette in a chat editor, Remove of a queued message | removes a queued or held message; from the Command Palette the newest; an `item` argument that is no valid ID is refused (SPEC-CHAT-05) | – |
 | `command.opencode.queue.removeAll` | OpenCode: Remove All Queued Messages | Command Palette in a chat editor, Remove all of the queue | removes every queued or held message of the session (SPEC-CHAT-05) | – |
@@ -1199,6 +1206,8 @@ Rendered by VS Code: Command Palette, menus and buttons (SPEC-SES-06).
 | `command.opencode.session.selectAgent` | OpenCode: Select Agent | Command Palette in a chat editor, an option of the agent list | a Quick Pick of the agents (the current one marked, the description as detail; #204: the Command Palette shows a Quick Pick, the page its list); with `{agent}` (an option of the agent list) switches the session to that agent of the list; applies from the next model step (SPEC-CFG-07) | – |
 | `command.opencode.session.cycleAgent` | OpenCode: Switch to Next Agent | Command Palette in a chat editor, Ctrl+. / Cmd+. | switches the session to the next agent of the picker's list, Build and Plan by default, wrapping round (SPEC-CFG-07) | – |
 | `command.opencode.approvals.show` | OpenCode: Show Saved Approvals and Session Grants | Command Palette, Manage saved approvals of a permission card, "Saved approvals..." in the `...` menu of the chat editor header | a Quick Pick of the saved approvals of the project and the session grants, in groups with their counts: each entry shows its pattern, its tool, a warning for a pattern that allows every request of its tool, and when it was saved; filter, select and press Enter, or the trash button of an entry, or Remove all in the title bar, remove them after a modal that names the count; saved approvals go with progress and Cancel, and the user is told "N removed, M failed" (SPEC-PERM-09) | – |
+| `command.opencode.session.showSavedEditApprovals` | OpenCode: Show Saved Edit Approvals | Command Palette in a chat editor, Show of the warning of saved edit approvals | the list of `opencode.approvals.show` with only the saved approvals of the session's project that allow edits (an action that matches `edit`, also as a wildcard), without session grants; removing works as there (SPEC-PERM-06, SPEC-PERM-09) | – |
+| `command.opencode.session.removeSavedEditApprovals` | OpenCode: Remove Saved Edit Approvals | Command Palette in a chat editor, Remove of the warning of saved edit approvals | reads the saved approvals of the session's project that allow edits again, asks "Remove n saved edit approvals?" in a modal, then sends one `DELETE` each, at most 4 at a time, with progress and Cancel, and reports "N removed, M failed" (SPEC-PERM-06, SPEC-PERM-09) | – |
 | `command.opencode.sendSelection` | OpenCode: Send Selection to OpenCode | Command Palette in a text editor of a file, editor context menu with a selection, Ctrl+Alt+O (Cmd+Alt+O on macOS) | adds the selections of the active editor, else its file, as chips of the most recently active chat editor; without one a new session opens (SPEC-CHAT-09) | – |
 | `command.opencode.sendToOpenCode` | OpenCode: Send to OpenCode | Command Palette in a text editor of a file, Explorer context menu, editor tab context menu, editor context menu without a selection | adds the files and folders selected in the Explorer, or the file of the tab or editor, as chips (at most 100) | – |
 | `command.opencode.fixWithOpenCode` | OpenCode: Fix with OpenCode | Command Palette in a text editor of a file, quick fix (light bulb) of a diagnostic | adds the lines of the diagnostics as a chip and puts "Fix: " and their messages into the draft; sends nothing (SPEC-CHAT-19) | – |
@@ -1217,7 +1226,7 @@ Rendered by VS Code: Command Palette, menus and buttons (SPEC-SES-06).
 | ID | Name | Where | What for | States |
 | --- | --- | --- | --- | --- |
 | `setting.opencode.binaryPath` | OpenCode: Binary Path | user or remote settings | the `opencode` program to run | – |
-| `setting.opencode.reviewMode.default` | OpenCode › Review Mode: Default | user, workspace or folder settings | the review mode new sessions start with, `perTask` (the default) or `none`; sessions without a mode of their own follow it; any other value is `perTask` (SPEC-CHG-11, FR-CHG-17.1) | – |
+| `setting.opencode.reviewMode.default` | OpenCode › Review Mode: Default | user, workspace or folder settings | the review mode new sessions start with, `perChange`, `perTask` (the default) or `none`; sessions without a mode of their own follow it, but follow `perTask` while it is `perChange` (only a switch writes the rules that hold edits); a new session is switched to `perChange` before its chat editor opens; not set by an untrusted workspace; any other value is `perTask` (SPEC-CHG-11, FR-CHG-17.1) | – |
 | `setting.opencode.diff.maxTextSizeKB` | OpenCode: Diff: Max Text Size KB | user, remote or workspace settings | the largest changed file, in KB, that the change lists show as a text diff; a larger one is listed with its kind and size only (FR-CHG-18, SPEC-CHG-01) | 1 to 10,240, default 512 |
 
 ## Context keys

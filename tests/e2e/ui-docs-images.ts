@@ -63,6 +63,23 @@ export const IMAGES: Shot[] = [
     scope: 'chat.header',
   },
   {
+    name: 'saved-edits',
+    state:
+      'a session in the review mode Per change, run unattended, whose project has 30 saved approvals that allow edits',
+    steps: states.SAVED_EDITS,
+    scope: 'chat.header',
+    // The warning and the badge only: the rest of the header is labelled in the picture above.
+    only: [
+      'chat.header',
+      'chat.unattended-badge',
+      'chat.saved-edit-warning',
+      'chat.saved-edit-icon',
+      'chat.saved-edit-text',
+      'chat.saved-edit-show',
+      'chat.saved-edit-remove',
+    ],
+  },
+  {
     name: 'subagent',
     state:
       'a subagent three levels down that works, its input locked, a permission request to answer',

@@ -181,6 +181,38 @@ describe('docs/user-guide.md: saved approvals and session grants (SPEC-PERM-09)'
     expect(guide).not.toContain('cannot list or remove them yet');
   });
 });
+
+describe('docs/user-guide.md: review mode "per change" (SPEC-CHG-09, SPEC-CHG-11, SPEC-PERM-06, #360)', () => {
+  it('names the three modes, the card, Reject with feedback, the guard, a switch and the saved edit approvals', () => {
+    expect(guide).toMatch(/^#### Review mode$/m);
+    for (const key of [
+      'command.session.showSavedEditApprovals.title',
+      'command.session.removeSavedEditApprovals.title',
+      'command.session.setReviewMode.title',
+    ]) {
+      expect(guide, key).toContain(`**OpenCode: ${nls[key] ?? ''}**`);
+    }
+    for (const phrase of [
+      '**Per change:**',
+      '**Per task**',
+      '**No review:**',
+      'Review this change',
+      '**Accept anyway**',
+      'Feedback for the agent (optional)',
+      'The user rejected this change.',
+      'This file changed since the agent proposed this edit.',
+      'This file cannot be checked for changes of yours.',
+      'already waiting when you switch becomes a review card',
+      'Saved edit approvals bypass review (n)',
+      'Remove n saved edit approvals?',
+      'Saved approvals could not be read; edits they allow are not held.',
+      '**Edits in review mode "Per change":**',
+      'Edits still wait for your review',
+    ]) {
+      expect(guide, phrase).toContain(phrase);
+    }
+  });
+});
 describe('docs/user-guide.md', () => {
   it('has the sections the fix actions open', () => {
     // "Open install guide" opens #install, or #set-up-opencode for a version that is too old.

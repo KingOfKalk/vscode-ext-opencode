@@ -935,5 +935,21 @@
   "Checking the files of this change...": "Die Dateien dieser Änderung werden geprüft...",
   "A file of this change cannot be checked for changes of yours. Accept on the card and confirm there.": "Eine Datei dieser Änderung kann nicht auf Ihre Änderungen geprüft werden. Nehmen Sie sie auf der Karte an und bestätigen Sie dort.",
   "The files of this change could not be checked. Accept it again.": "Die Dateien dieser Änderung konnten nicht geprüft werden. Nehmen Sie sie erneut an.",
-  "A file of this change is not UTF-8: accepting replaces bytes the card cannot show. Accept on the card and confirm there.": "Eine Datei dieser Änderung ist nicht UTF-8: Annehmen ersetzt Bytes, die die Karte nicht zeigen kann. Nehmen Sie sie auf der Karte an und bestätigen Sie dort."
+  "A file of this change is not UTF-8: accepting replaces bytes the card cannot show. Accept on the card and confirm there.": "Eine Datei dieser Änderung ist nicht UTF-8: Annehmen ersetzt Bytes, die die Karte nicht zeigen kann. Nehmen Sie sie auf der Karte an und bestätigen Sie dort.",
+  "This session runs unattended: every permission request is approved once, automatically. Edits still wait for your review (review mode \"Per change\").": "Diese Sitzung läuft unbeaufsichtigt: Jede Berechtigungsanfrage wird einmal automatisch genehmigt. Änderungen warten weiterhin auf Ihre Prüfung (Prüfmodus „Pro Änderung“).",
+  "Per change": "Pro Änderung",
+  "Every change waits for your review before it is written.": "Jede Änderung wartet auf Ihre Prüfung, bevor sie geschrieben wird.",
+  "Saved edit approvals bypass review ({0})": "Gespeicherte Freigaben für Änderungen umgehen die Prüfung ({0})",
+  "Saved edit approvals bypass review ({0} among the first {1} saved approvals)": "Gespeicherte Freigaben für Änderungen umgehen die Prüfung ({0} unter den ersten {1} gespeicherten Freigaben)",
+  "Saved approvals could not be read; edits they allow are not held.": "Gespeicherte Freigaben konnten nicht gelesen werden; Änderungen, die sie erlauben, werden nicht angehalten.",
+  "Show": "Anzeigen",
+  "Show the saved approvals of this project that allow edits": "Gespeicherte Freigaben dieses Projekts anzeigen, die Änderungen erlauben",
+  "Remove the saved approvals of this project that allow edits, for every session of the project": "Gespeicherte Freigaben dieses Projekts entfernen, die Änderungen erlauben, für jede Sitzung des Projekts",
+  "There are no saved approvals for this project that allow edits.": "Für dieses Projekt gibt es keine gespeicherten Freigaben, die Änderungen erlauben.",
+  "Open the chat editor of a session to remove its saved edit approvals.": "Öffnen Sie den Chat-Editor einer Sitzung, um ihre gespeicherten Freigaben für Änderungen zu entfernen.",
+  "Saved approvals that allow edits": "Gespeicherte Freigaben, die Änderungen erlauben",
+  "Remove {0} saved edit approval?": "{0} gespeicherte Freigabe für Änderungen entfernen?",
+  "Remove {0} saved edit approvals?": "{0} gespeicherte Freigaben für Änderungen entfernen?",
+  "The session did not arrive from OpenCode in time.": "Die Sitzung kam nicht rechtzeitig von OpenCode an.",
+  "The new session is not in review mode \"Per change\": {0}": "Die neue Sitzung ist nicht im Prüfmodus „Pro Änderung“: {0}"
 }

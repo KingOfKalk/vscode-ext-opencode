@@ -68,8 +68,8 @@ export const COMMANDS = {
   sessionSetApprovalMode: 'opencode.session.setApprovalMode',
   /**
    * SPEC-CHG-11, FR-CHG-12: sets the review mode of a session (arguments: the session ID of a chat
-   * editor and `{reviewMode}`, `perTask` or `none`); without them, a Quick Pick of the modes for the
-   * active chat editor. Applies to the session and its subagent sessions.
+   * editor and `{reviewMode}`, `perChange`, `perTask` or `none`); without them, a Quick Pick of
+   * the modes for the active chat editor. Applies to the session and its subagent sessions.
    */
   sessionSetReviewMode: 'opencode.session.setReviewMode',
   /**
@@ -317,6 +317,19 @@ export const COMMANDS = {
    */
   approvalsShow: 'opencode.approvals.show',
   /**
+   * SPEC-PERM-06, SPEC-PERM-09 (#360): the list of `opencode.approvals.show` with the saved
+   * approvals of the session's project that allow edits only (argument: the session ID of a chat
+   * editor, from Show of the header's warning; without it, the active chat editor's session).
+   */
+  sessionShowSavedEditApprovals: 'opencode.session.showSavedEditApprovals',
+  /**
+   * SPEC-PERM-06, SPEC-PERM-09 (#360): removes the saved approvals of the session's project that
+   * allow edits, after a modal that names the count, one `DELETE` each, at most 4 at a time
+   * (argument: the session ID of a chat editor; without it, the active chat editor's session). The
+   * IDs come from OpenCode's list, read again first, never from the caller.
+   */
+  sessionRemoveSavedEditApprovals: 'opencode.session.removeSavedEditApprovals',
+  /**
    * SPEC-CHAT-05: removes a queued or held message and puts its text back in the draft (a message
    * with attachments is refused and can be removed only); arguments: the session ID of the chat
    * editor and `{item}`, its inbox ID; without
@@ -421,7 +434,7 @@ export const GUIDE_SECTIONS = {
 export const SETTINGS = {
   /** SPEC-INST-01, SPEC-INST-11 */
   binaryPath: 'opencode.binaryPath',
-  /** SPEC-CHG-11, FR-CHG-17.1: the review mode of new sessions, `perTask` or `none`. */
+  /** SPEC-CHG-11, FR-CHG-17.1: the review mode of new sessions, `perChange`, `perTask` or `none`. */
   reviewModeDefault: 'opencode.reviewMode.default',
   /** SPEC-CHG-02, FR-CHG-18: the largest file shown as a text diff, in KB. */
   diffMaxTextSizeKB: 'opencode.diff.maxTextSizeKB',

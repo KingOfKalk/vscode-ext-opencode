@@ -41,6 +41,7 @@ import {
   type ResultMessage,
   type SessionChangesMessage,
   type ViewChange,
+  type ViewSavedEdits,
   type ViewTool,
   type ViewTaskResult,
   type ViewTurnChanges,
@@ -3628,8 +3629,8 @@ describe('ChatEditors', () => {
   });
 
   describe('review mode (SPEC-CHG-11, FR-CHG-12, #229)', () => {
-    let modes: Map<string, 'perTask' | 'none'>;
-    let intents: Map<string, 'perTask' | 'none'>;
+    let modes: Map<string, 'perChange' | 'perTask' | 'none'>;
+    let intents: Map<string, 'perChange' | 'perTask' | 'none'>;
     let outcome: { ok: true } | { ok: false; error: string; failed: number };
     let sets: [string, string][];
     let defaultListener: (() => void) | undefined;
@@ -3736,15 +3737,15 @@ describe('ChatEditors', () => {
       expect(sets).toEqual([]);
     });
 
-    it('the same mode again does nothing for a session that has it of its own; a value that is no review mode is dropped, also "perChange" and the approval modes', async () => {
+    it('the same mode again does nothing for a session that has it of its own; a value that is no review mode is dropped, also another case and the approval modes', async () => {
       modes.set('ses_a', 'perTask');
       await openers.open('ses_a');
       panel().receive({ type: 'ready' });
       await pick('perTask');
-      for (const value of ['perChange', 'unattended', 'asConfigured', '', 1, null, {}, ['none']]) {
+      for (const value of ['PerChange', 'unattended', 'asConfigured', '', 1, null, {}, ['none']]) {
         await pick(value);
       }
-      fromPicker('perChange');
+      fromPicker('PerChange');
       await settle();
       expect(sets).toEqual([]);
       expect(mock.executed).toEqual([]);
@@ -3776,7 +3777,7 @@ describe('ChatEditors', () => {
       expect(sets).toEqual([]);
     });
 
-    it('from the Command Palette: a Quick Pick of the two modes for the active chat editor, the current one marked; Escape sets nothing', async () => {
+    it('from the Command Palette: a Quick Pick of the three modes for the active chat editor, the strictest first, the current one marked; Escape sets nothing', async () => {
       await openers.open('ses_a');
       panel().receive({ type: 'ready' });
       mock.pick = () => undefined;
@@ -3789,13 +3790,35 @@ describe('ChatEditors', () => {
           item.description,
         ]),
       ).toEqual([
+        ['Per change', undefined],
         ['Per task', 'current'],
         ['No review', undefined],
       ]);
       expect(sets).toEqual([]);
-      mock.pick = (items) => items[1];
+      mock.pick = (items) => items[2];
       await mock.commands.get(COMMANDS.sessionSetReviewMode)?.();
       expect(sets).toEqual([['ses_a', 'none']]);
+      mock.pick = (items) => items[0];
+      await mock.commands.get(COMMANDS.sessionSetReviewMode)?.();
+      expect(sets).toEqual([
+        ['ses_a', 'none'],
+        ['ses_a', 'perChange'],
+      ]);
+    });
+
+    it('"per change" from the picker sets it, and the view says so (#360)', async () => {
+      await openers.open('ses_a');
+      panel().receive({ type: 'ready' });
+      fromPicker('perChange');
+      await settle();
+      expect(mock.executed).toEqual([
+        [COMMANDS.sessionSetReviewMode, 'ses_a', { reviewMode: 'perChange' }],
+      ]);
+      await pick('perChange');
+      await settle();
+      expect(sets).toEqual([['ses_a', 'perChange']]);
+      vi.advanceTimersByTime(PATCH_INTERVAL_MS);
+      expect(review()).toBe('perChange');
     });
 
     it('without a chat editor the Command Palette says where to set it', async () => {
@@ -3839,6 +3862,78 @@ describe('ChatEditors', () => {
       vi.advanceTimersByTime(PATCH_INTERVAL_MS);
       expect(posted(panel()).length).toBeGreaterThan(before);
       expect(review()).toBe('none');
+    });
+  });
+
+  describe('the warning of saved edit approvals (SPEC-PERM-06, #360)', () => {
+    let views: Map<string, ViewSavedEdits>;
+    let changed: ((projectID: string) => void) | undefined;
+    let disposed: boolean;
+    const savedOf = () => {
+      const view = [...posted(panel())]
+        .reverse()
+        .find((message) => message.type === 'init' || message.type === 'patch');
+      return view && 'session' in view ? view.session?.savedEdits : undefined;
+    };
+    const set = (id: string, view: ViewSavedEdits | undefined) => {
+      if (view) views.set(id, view);
+      else views.delete(id);
+      changed?.('prj_a');
+      vi.advanceTimersByTime(PATCH_INTERVAL_MS);
+    };
+
+    beforeEach(() => {
+      editors.dispose();
+      views = new Map();
+      changed = undefined;
+      disposed = false;
+      editors = new ChatEditors({
+        extensionUri: new Uri(EXT) as never,
+        store,
+        connection,
+        logger: { debug, info: () => undefined, warn: () => undefined },
+        openers,
+        start,
+        savedEdits: {
+          view: (id) => views.get(id),
+          onDidChange: (listener) => {
+            changed = listener;
+            return {
+              dispose: () => {
+                disposed = true;
+              },
+            };
+          },
+        },
+      });
+    });
+
+    it('sends nothing without saved edit approvals, then 1, 30, 10,000 among the first, and a failed read, as the host reads them', async () => {
+      await openers.open('ses_a');
+      panel().receive({ type: 'ready' });
+      expect(inits(panel())[0]?.session).not.toHaveProperty('savedEdits');
+      for (const count of [1, 30, 2000]) {
+        set('ses_a', { state: 'found', count });
+        expect(savedOf()).toEqual({ state: 'found', count });
+      }
+      set('ses_a', { state: 'found', count: 10_000, first: 10_000 });
+      expect(savedOf()).toEqual({ state: 'found', count: 10_000, first: 10_000 });
+      set('ses_a', { state: 'failed' });
+      expect(savedOf()).toEqual({ state: 'failed' });
+      // Another session's warning is not this chat's.
+      set('ses_b', { state: 'found', count: 3 });
+      expect(savedOf()).toEqual({ state: 'failed' });
+      // Removed: the warning goes.
+      set('ses_a', undefined);
+      expect(savedOf()).toBeUndefined();
+      expect(patches(panel()).at(-1)?.session).not.toHaveProperty('savedEdits');
+    });
+
+    it('the listener goes with the editors', async () => {
+      await openers.open('ses_a');
+      panel().receive({ type: 'ready' });
+      editors.dispose();
+      expect(disposed).toBe(true);
     });
   });
 

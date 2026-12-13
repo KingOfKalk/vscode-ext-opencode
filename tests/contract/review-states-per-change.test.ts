@@ -1,21 +1,20 @@
 // The review states of review mode "per change" (SPEC-CHG-09, SPEC-CHG-10; #359, review 1 of #373),
 // against the released OpenCode binaries and the mock LLM, on the extension's own stack (stack.ts)
 // with the real review manager (its writes go into the metadata, its whole diffs give the content
-// proof), with nothing faked but the model and the gate `PER_CHANGE` on (off in production until
-// #360): a held edit accepted on its card is `accepted` once its turn ended, read from the store while
-// a chat editor holds the session and from the history while none does; a `patch` of 3 files
-// accepted on one card gives all 3; a shell call that wrote the accepted file after it leaves it
-// unreviewed with "Changed after you accepted it"; a rejected edit gives no state; a resync after a
-// cut connection leaves an accepted edit unreviewed (M2); an edit another client allowed once while
-// this window was cut off is "Written without review" (M4).
+// proof), with nothing faked but the model: a held edit accepted on its card is `accepted` once its
+// turn ended, read from the store while a chat editor holds the session and from the history while
+// none does; a `patch` of 3 files accepted on one card gives all 3; a shell call that wrote the
+// accepted file after it leaves it unreviewed with "Changed after you accepted it"; a rejected edit
+// gives no state; a resync after a cut connection leaves an accepted edit unreviewed (M2); an edit
+// another client allowed once while this window was cut off is "Written without review" (M4).
 import { execFileSync } from 'node:child_process';
 import { existsSync, mkdirSync, readFileSync, writeFileSync } from 'node:fs';
 import { dirname, join } from 'node:path';
-import { afterEach, beforeEach, describe, expect, it } from 'vitest';
+import { afterEach, describe, expect, it } from 'vitest';
 import { ChatActionRunner } from '../../src/chat/actions';
 import { viewPending } from '../../src/chat/view';
 import { PermissionBroker } from '../../src/permissions/broker';
-import { MetadataWriter, PER_CHANGE } from '../../src/permissions/modes';
+import { MetadataWriter } from '../../src/permissions/modes';
 import { PerChangeRules } from '../../src/permissions/perChange';
 import { ReviewModes } from '../../src/permissions/reviewModes';
 import type { FileNow } from '../../src/review/files';
@@ -37,12 +36,7 @@ import {
 import { closeStacks, connect, idle, type Setup, until } from './stack';
 import { TARGETS } from './versions';
 
-beforeEach(() => {
-  PER_CHANGE.enabled = true;
-});
-
 afterEach(async () => {
-  PER_CHANGE.enabled = false;
   await closeStacks();
   await cleanUp();
 });

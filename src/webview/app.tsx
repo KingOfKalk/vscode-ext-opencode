@@ -129,6 +129,67 @@ function ChangesButton({ state, api }: Pick<Props, 'state' | 'api'>) {
   );
 }
 
+/**
+ * The warning of saved edit approvals (SPEC-PERM-06, issue 360): while the session is in review mode
+ * "per change" and its project has saved approvals that allow edits, OpenCode allows those edits
+ * without asking, so they never reach a review card. Show and Remove run the host's commands for
+ * the chat's session (Remove asks first, in a modal of the host). A failed read says so instead,
+ * without the buttons. The text wraps; the buttons wrap below it in a narrow editor.
+ */
+function SavedEditWarning({ state, api }: Pick<Props, 'state' | 'api'>) {
+  const session = state.session.value;
+  const strings = state.strings.value?.savedEdits;
+  const saved = session?.savedEdits;
+  if (!session || !strings || !saved) return null;
+  const valid = (n: number) => Number.isSafeInteger(n) && n >= 0;
+  if (saved.state === 'found' && (!valid(saved.count) || !valid(saved.first ?? 0))) return null;
+  const language = state.language.value;
+  const text =
+    saved.state === 'failed'
+      ? strings.failed
+      : saved.first === undefined
+        ? format(strings.found, saved.count.toLocaleString(language))
+        : format(
+            strings.foundFirst,
+            saved.count.toLocaleString(language),
+            saved.first.toLocaleString(language),
+          );
+  return (
+    <div
+      {...elementProps('chat.saved-edit-warning', saved.state)}
+      class="oc-saved-edits"
+      role="status"
+    >
+      <span {...elementProps('chat.saved-edit-text')} class="oc-saved-edits-text">
+        <Codicon id="chat.saved-edit-icon" name="warning" />
+        {text}
+      </span>
+      {saved.state === 'found' && (
+        <button
+          {...elementProps('chat.saved-edit-show')}
+          class="oc-button oc-secondary-button"
+          type="button"
+          title={strings.showHint}
+          onClick={() => postCommand(api, session.id, WEBVIEW_ACTIONS.showSavedEditApprovals)}
+        >
+          {strings.show}
+        </button>
+      )}
+      {saved.state === 'found' && saved.count > 0 && (
+        <button
+          {...elementProps('chat.saved-edit-remove')}
+          class="oc-button oc-secondary-button"
+          type="button"
+          title={strings.removeHint}
+          onClick={() => postCommand(api, session.id, WEBVIEW_ACTIONS.removeSavedEditApprovals)}
+        >
+          {strings.remove}
+        </button>
+      )}
+    </div>
+  );
+}
+
 function Header({ state, api }: Props) {
   const session = state.session.value;
   const connection = state.connection.value;
@@ -170,6 +231,8 @@ function Header({ state, api }: Props) {
           {format(strings.folder, session.folder)}
         </div>
       )}
+      {/* SPEC-PERM-06 (issue 360): saved approvals that let edits past the review cards. */}
+      <SavedEditWarning state={state} api={api} />
       {connection && connection.state !== 'connected' && (
         <div
           {...elementProps('chat.connection', connection.state)}

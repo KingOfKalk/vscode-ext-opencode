@@ -311,19 +311,41 @@ export function chatStrings(t: Translate): ChatStrings {
       badgeHint: t(
         'This session runs unattended: every permission request is approved once, automatically.',
       ),
+      // SPEC-PERM-04 AC-3 (#360): held edits are never approved by unattended mode.
+      badgeHintPerChange: t(
+        'This session runs unattended: every permission request is approved once, automatically. Edits still wait for your review (review mode "Per change").',
+      ),
     },
-    // SPEC-CHG-11, FR-CHG-12: the review mode picker.
+    // SPEC-CHG-11, FR-CHG-12: the review mode picker, the strictest mode first (#360).
     review: {
       current: t('Review: {0}', '{0}'),
       label: t('Review mode'),
       modes: {
+        perChange: t('Per change'),
         perTask: t('Per task'),
         none: t('No review'),
       },
       descriptions: {
+        perChange: t('Every change waits for your review before it is written.'),
         perTask: t('The changes of a task are offered for review when the task ends.'),
         none: t('No review step: the changes are not offered for review.'),
       },
+    },
+    // SPEC-PERM-06 (#360): the header's warning of saved approvals that let edits past review.
+    savedEdits: {
+      found: t('Saved edit approvals bypass review ({0})', '{0}'),
+      foundFirst: t(
+        'Saved edit approvals bypass review ({0} among the first {1} saved approvals)',
+        '{0}',
+        '{1}',
+      ),
+      failed: t('Saved approvals could not be read; edits they allow are not held.'),
+      show: t('Show'),
+      showHint: t('Show the saved approvals of this project that allow edits'),
+      remove: t('Remove'),
+      removeHint: t(
+        'Remove the saved approvals of this project that allow edits, for every session of the project',
+      ),
     },
     grants: {
       count: {

@@ -1,21 +1,15 @@
 // Review mode "per change", broker side (SPEC-PERM-06, SPEC-CHG-11 AC-2, SPEC-PERM-04 AC-3; #357),
 // against the released OpenCode binaries and the mock LLM: the session rules, the held edits and
-// the children on the extension's own stack (stack.ts), with nothing faked but the model and the
-// gate `PER_CHANGE` on (it is off in production until #360). The user's `once` goes through the
-// broker's `accept`, as the review card's Accept sends it (#358).
+// the children on the extension's own stack (stack.ts), with nothing faked but the model. The
+// user's `once` goes through the broker's `accept`, as the review card's Accept sends it (#358).
 import { mkdirSync, readFileSync, writeFileSync } from 'node:fs';
 import { dirname, join } from 'node:path';
-import { afterEach, beforeEach, describe, expect, it } from 'vitest';
+import { afterEach, describe, expect, it } from 'vitest';
 import { isRecord, type Json } from '../../src/api/json';
 import { ChatActionRunner } from '../../src/chat/actions';
 import { PermissionBroker } from '../../src/permissions/broker';
 import { editRulesFor, MARKER_KEY, parseRules, type Rule } from '../../src/permissions/editRules';
-import {
-  ApprovalModes,
-  MetadataWriter,
-  PER_CHANGE,
-  type MetadataClient,
-} from '../../src/permissions/modes';
+import { ApprovalModes, MetadataWriter, type MetadataClient } from '../../src/permissions/modes';
 import { AGENT_DENIED, PerChangeRules } from '../../src/permissions/perChange';
 import { ReviewModes } from '../../src/permissions/reviewModes';
 import { UnattendedResponder } from '../../src/permissions/unattended';
@@ -27,12 +21,7 @@ import { afterTool, both, fromUser, notAfterTool, subagentCall, type ToolCall } 
 import { closeStacks, connect, idle, newSession, type Setup, until } from './stack';
 import { TARGETS } from './versions';
 
-beforeEach(() => {
-  PER_CHANGE.enabled = true;
-});
-
 afterEach(async () => {
-  PER_CHANGE.enabled = false;
   await closeStacks();
   await cleanUp();
 });

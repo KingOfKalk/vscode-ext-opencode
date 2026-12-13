@@ -1,5 +1,5 @@
-// The review mode of a session (SPEC-CHG-11; FR-CHG-12, FR-CHG-17): "per task" or "none" (per
-// change joins in v0.7.0). It lives in OpenCode, in `Session.metadata["vscodeExt.modes"].review`,
+// The review mode of a session (SPEC-CHG-11; FR-CHG-12, FR-CHG-17): "per change", "per task" or
+// "none". It lives in OpenCode, in `Session.metadata["vscodeExt.modes"].review`,
 // beside the approval mode (modes.ts), so it survives a reload (FR-CHG-17.3) and other windows see
 // it. A missing or unknown value is the default, `opencode.reviewMode.default` (FR-CHG-17.1): a
 // value another client wrote, or one a later version knows, never breaks a session.
@@ -34,10 +34,7 @@ import {
   explicitReview,
   type MetadataWriter,
   type ModesStore,
-  PER_CHANGE,
   type ReviewMode,
-  shownReview,
-  type StoredReviewMode,
   reviewOf,
   type SwitchOutcome,
   withReview,
@@ -62,8 +59,8 @@ interface Follower {
   childID: string;
   /** The number of the child's own write: a newer switch has another one. */
   switchNo: number;
-  mode: StoredReviewMode;
-  before: StoredReviewMode | undefined;
+  mode: ReviewMode;
+  before: ReviewMode | undefined;
   /** The list it is in: that of the switch it follows back. */
   walk: Walk;
   /** The follower it follows back after (m2): it goes back only once that one did (#382, m4.1). */
@@ -110,7 +107,7 @@ interface Walk {
  * session (#382, m3, m10).
  */
 interface Wish {
-  mode: StoredReviewMode;
+  mode: ReviewMode;
   switchNo: number;
   giveBack?: Follower;
   over?: Follower;
@@ -174,8 +171,8 @@ export class ReviewModes {
   }
 
   /**
-   * The review mode that counts for a session now: what OpenCode has, else the default. "Per
-   * change" shows as "per task" here until #360 offers it (`shownReview`).
+   * The review mode that counts for a session now: what OpenCode has, else the default ("per
+   * change" as a default counts as "per task": `reviewOf`).
    */
   mode(sessionID: string): ReviewMode {
     return reviewOf(this.deps.store.session(sessionID)?.metadata, this.deps.defaultMode());
@@ -187,11 +184,11 @@ export class ReviewModes {
    */
   intent(sessionID: string): ReviewMode {
     const wanted = this.wanted.get(sessionID)?.mode;
-    return wanted === undefined ? this.mode(sessionID) : shownReview(wanted);
+    return wanted ?? this.mode(sessionID);
   }
 
   /**
-   * Whether the session's edits are held for review (SPEC-PERM-06, gate `PER_CHANGE`): OpenCode has
+   * Whether the session's edits are held for review (SPEC-PERM-06): OpenCode has
    * "per change" for it, or a switch of this window to it is on its way. A switch away holds them
    * until OpenCode has the other mode: over-hold, never under.
    */
@@ -207,7 +204,7 @@ export class ReviewModes {
    * child's inherited mode on its way): the rules of "per change" follow it, not the record, while
    * it lasts (perChange.ts, M2).
    */
-  wantedMode(sessionID: string): StoredReviewMode | undefined {
+  wantedMode(sessionID: string): ReviewMode | undefined {
     return this.wanted.get(sessionID)?.mode;
   }
 
@@ -218,7 +215,7 @@ export class ReviewModes {
    * failed switch may still reach the session or a descendant (#382, M1-r): the switch takes them
    * over, so they keep the mode chosen.
    */
-  needsWrite(sessionID: string, mode: StoredReviewMode): boolean {
+  needsWrite(sessionID: string, mode: ReviewMode): boolean {
     return (
       this.named(sessionID, this.deps.store.session(sessionID)?.metadata) !== mode ||
       this.targets(sessionID, mode).length > 1 ||
@@ -255,7 +252,7 @@ export class ReviewModes {
    * session writes the give-back again (#382, m3, m10), once no other switch holds the session
    * (m-A). So it is with a give-back of the metadata alone on its way (#382, m-C).
    */
-  private named(sessionID: string, metadata: unknown): StoredReviewMode | undefined {
+  private named(sessionID: string, metadata: unknown): ReviewMode | undefined {
     const wanted = this.wanted.get(sessionID);
     if (wanted?.giveBack || this.givingBack.has(sessionID)) return undefined;
     return wanted === undefined ? explicitReview(metadata) : wanted.mode;
@@ -277,7 +274,7 @@ export class ReviewModes {
    * those that do not have the mode named (by their metadata, or by a switch in progress that
    * this one takes over), parents before their children.
    */
-  targets(sessionID: string, mode: StoredReviewMode): string[] {
+  targets(sessionID: string, mode: ReviewMode): string[] {
     const { store } = this.deps;
     const below = store
       .descendants(sessionID)
@@ -296,7 +293,7 @@ export class ReviewModes {
    * failure for the session writes no child, one for a child does not stop the others, and those a
    * newer switch took over are left out.
    */
-  async set(sessionID: string, mode: StoredReviewMode): Promise<SwitchOutcome> {
+  async set(sessionID: string, mode: ReviewMode): Promise<SwitchOutcome> {
     const targets = this.targets(sessionID, mode);
     const switchNo = ++this.switches;
     // At once, before any write: a child created meanwhile sees what this switch is about to do. A
@@ -363,12 +360,10 @@ export class ReviewModes {
           } catch (error) {
             failed++;
             first ??= error instanceof Error ? error.message : String(error);
-            // IDs and the error type only; with the gate off it always fails, as before, unsaid.
-            if (PER_CHANGE.enabled) {
-              this.deps.log.warn(
-                `Writing the review rules and mode of session ${id} failed: ${typeOf(error)}`,
-              );
-            }
+            // IDs and the error type only.
+            this.deps.log.warn(
+              `Writing the review rules and mode of session ${id} failed: ${typeOf(error)}`,
+            );
             // The session did not get the rules: neither it nor its children get the mode.
             if (index === 0) {
               sessionFailed = true;
@@ -516,8 +511,7 @@ export class ReviewModes {
 
   /**
    * The write of a give-back: "per change" with its rules (`giveBackRules`), or the metadata alone
-   * (`giveBackMode`). Only with the gate on does `before` name "per change": with it off no metadata
-   * names it here (`explicitReview`).
+   * (`giveBackMode`).
    */
   private giveBackWrite(follower: Follower): Promise<boolean> {
     return follower.before === 'perChange'
@@ -588,7 +582,7 @@ export class ReviewModes {
     if (rules === undefined || this.wanted.has(childID)) return false;
     const switchNo = ++this.switches;
     this.wanted.set(childID, { mode: 'perChange', switchNo, giveBack: follower });
-    let found: StoredReviewMode | undefined;
+    let found: ReviewMode | undefined;
     try {
       const wrote = await rules.enter(childID, (metadata) => {
         const now = explicitReview(metadata);
@@ -615,7 +609,7 @@ export class ReviewModes {
    * whether this switch's mode holds: written, or there already; not where a newer switch's wish
    * took the write over (#382, review m-B).
    */
-  private async write(sessionID: string, mode: StoredReviewMode): Promise<boolean> {
+  private async write(sessionID: string, mode: ReviewMode): Promise<boolean> {
     let applied = true;
     try {
       await this.deps.writer.update(sessionID, (metadata) => {
@@ -670,9 +664,8 @@ export class ReviewModes {
     const parent = wish?.mode ?? explicitReview(store.session(parentID)?.metadata);
     if (parent === undefined) return;
     // A switch of this window away from "per change" on its way: the child may have copied the
-    // parent's rules and marker (before their removal), which the switch does not visit (R5). Gate
-    // on only: with it off nothing changes here.
-    const away = PER_CHANGE.enabled && wish !== undefined && parent !== 'perChange';
+    // parent's rules and marker (before their removal), which the switch does not visit (R5).
+    const away = wish !== undefined && parent !== 'perChange';
     // The parent's switch in progress: if it fails for the parent, the child gives the mode back. A
     // child of a follower whose give-back has not started, and that no switch of its own writes
     // (a target of a newer switch follows that one), joins the list of the switch its parent
@@ -729,9 +722,8 @@ export class ReviewModes {
           await rules.enter(childID);
           return true;
         } catch (error) {
-          // Said once at warning level (R5): no sync of the child warns for it. Gate on only (with
-          // it off the write always fails, as before).
-          if (attempt === 0 && PER_CHANGE.enabled) {
+          // Said once at warning level (R5): no sync of the child warns for it.
+          if (attempt === 0) {
             this.deps.log.warn(
               `Writing the review rules of subagent session ${childID} failed: ${typeOf(error)}; tried again`,
             );
