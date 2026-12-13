@@ -18,10 +18,16 @@
 // - a switch away writes the mode, then removes our rules (AC-3). Ours are cut out where they are,
 //   also with another client's rule after them (B1). If another client changed ours once (`changed`),
 //   altered copies may stay: a marker without rules stays behind with the flag, so the session stays
-//   held and checked, and the user is told (F6, N1). So it does while `edit * ask` is left in the
-//   list (a second copy of ours, R1). It goes once the list holds no rule that could let an edit
-//   through: no deny can turn into an ask any more (R3). A removal that failed is reported with Retry
-//   and tried again after a resync, and a new window removes what a removal left (m3, N4);
+//   held and checked, and the user is told (F6, N1). So it does while a rule that may be a copy of
+//   ours that asks (`edit … ask`) is left in the list (a second copy of ours, R1, R9). It goes once
+//   none is left: no deny can turn into an ask any more (R3, R11). A removal that failed is
+//   reported with Retry and tried again after a resync, and a new window removes what a removal
+//   left (m3, N4), but only on a later pass: on first sight it may be another window's switch on
+//   its way, rules written and mode not yet (R2);
+// - our rules left without the marker and without the mode (another client, a lost update: R8):
+//   a window that wrote them cuts them out (a later pass after a change of the session or a
+//   resync); a window that did not (gate on) holds the session while its list holds `edit … ask`
+//   and leaves a marker without rules there, so every window holds it;
 // - a session that has the mode (set by another window or client, a child OpenCode copied it into,
 //   a resync) gets its rules written here: on `session.created` (a child's own agent),
 //   `session.agent.selected`, a change of its rules or metadata, `agent.updated` and
@@ -39,7 +45,8 @@
 // over-restricts, never under), until `agent.updated` makes it read again.
 //
 // Held requests (F16, SPEC-CHG-11): an `edit` request of a session whose edits are held (it has
-// the mode, a switch of this window to it is on its way, or it still carries our marker: B2) is
+// the mode, a switch of this window to it is on its way, it still carries our marker: B2, or with
+// the gate on its list holds `edit … ask` without the marker: R8) is
 // held from the moment it is seen, and stays held until it is no longer pending. Grants, unattended
 // mode and the broker's automatic replies never answer a held request (grants.ts, unattended.ts,
 // broker.ts).
@@ -118,6 +125,14 @@ export const RETRY_MAX_MS = 60_000;
 
 /** A deny check that failed this often (or for good) says so to the user: only Reject goes (N8). */
 export const MAX_CHECK_TRIES = 2;
+
+/**
+ * How long a leftover this window did not just try to remove itself stays before it is removed, in
+ * ms (R2): first seen, then removed on a later pass if it is still unwanted with the same marker.
+ * Another window's switch to "per change" writes every rule list before the first mode (M1), so a
+ * session it switches carries the marker without the mode for that long. Over-hold meanwhile.
+ */
+export const LEFTOVER_GRACE_MS = 60_000;
 
 /** Overwrites of another window's rules of one session within a minute before this one stops. */
 export const MAX_OVERWRITES = 2;
@@ -222,6 +237,8 @@ export interface PerChangeDeps {
   recheckMs?: number;
   /** The first delay of a retry (default `RETRY_BASE_MS`). */
   retryMs?: number;
+  /** How long a leftover waits before it is removed (default `LEFTOVER_GRACE_MS`, R2). */
+  leftoverMs?: number;
   /** The time in ms (default `Date.now`): writes seen after this object began are recorded. */
   now?: () => number;
 }
@@ -237,11 +254,22 @@ interface Catalog {
   defaultDenies: Rule[];
 }
 
+/** The rules this window last wrote for a session. */
+interface Written {
+  agent: string;
+  rules: Rule[];
+  /** Ours were not found once (another client changed them): kept when the marker is lost (R9). */
+  changed: boolean;
+}
+
+/** The marker of a session as JSON, `null` without one: a leftover seen twice must match (R2). */
+const markerKey = (metadata: unknown) => JSON.stringify(markerOf(metadata) ?? null);
+
 /** What a rule write of a session would do. */
 type Plan =
   | { kind: 'none' }
   /** Another window's rules, at least as strict as ours, are left (M6). */
-  | { kind: 'accept' }
+  | { kind: 'accept'; agent: string }
   | {
       kind: 'write';
       agent: string;
@@ -408,12 +436,20 @@ export class PerChangeRules {
   private readonly syncing = new Set<string>();
   private readonly again = new Set<string>();
   /**
-   * The rules this window last wrote per session, and the agent they were for (also when the marker
-   * got lost: m4).
+   * The rules this window last wrote per session, the agent they were for, and whether ours were
+   * changed by another client once (also when the marker got lost: m4, R9).
    */
-  private readonly wrote = new Map<string, { agent: string; rules: Rule[] }>();
+  private readonly wrote = new Map<string, Written>();
+  /**
+   * The agent of the rules this window last wrote or left as another window's (M6 accept), per
+   * session: an overwrite counts only for the same agent (N10, R6).
+   */
+  private readonly lastAgent = new Map<string, string>();
   /** The sessions whose rules could not be removed: tried again after a resync or on Retry. */
   private readonly leaveFailed = new Set<string>();
+  /** Leftovers seen, by session: the marker they had (JSON) and since when (R2). */
+  private readonly leftovers = new Map<string, { marker: string; since: number }>();
+  private leftoverTimer: ReturnType<typeof setTimeout> | undefined;
   /** Failed syncs: their count and the timer of the next try (M4). */
   private readonly attempts = new Map<string, number>();
   private readonly retryTimers = new Map<string, ReturnType<typeof setTimeout>>();
@@ -451,21 +487,76 @@ export class PerChangeRules {
   }
 
   /**
-   * Removes our rules from the sessions that carry our marker but do not want them (a removal that
-   * failed, also before a reload; N4). A marker left on purpose (`changed`) is reported once.
+   * Notes the sessions that may hold rules of ours they do not want (`leftover`), to remove them on
+   * a later pass (R2): our marker (a removal that failed, also before a reload; N4), or no marker
+   * (R8, `withMarker` false: only those). A marker left on purpose (`changed`) is reported once.
    */
-  private leaveLeftovers(): void {
-    for (const session of this.deps.store.sessions()) {
-      if (markerOf(session.metadata) === undefined) continue;
-      if (this.wantsRules(session.id, session.metadata)) continue;
-      void this.leave(session.id).catch(() => undefined);
+  private leaveLeftovers(sessions = this.deps.store.sessions(), withMarker = true): void {
+    const now = this.now();
+    for (const session of sessions) {
+      if (!withMarker && markerOf(session.metadata) !== undefined) continue;
+      if (!this.leftover(session)) continue;
+      const marker = markerKey(session.metadata);
+      if (this.leftovers.get(session.id)?.marker === marker) continue;
+      this.leftovers.set(session.id, { marker, since: now });
     }
+    this.passLater();
+  }
+
+  /**
+   * Whether a session may hold rules of ours it does not want: it does not want them, and it
+   * carries our marker, or this window wrote rules for it (or is writing them), or (R8, gate on)
+   * its list holds a rule that may be a copy of ours that asks.
+   */
+  private leftover(session: SessionRecord): boolean {
+    if (!PER_CHANGE.enabled || this.wantsRules(session.id, session.metadata)) return false;
+    if (markerOf(session.metadata) !== undefined) return true;
+    return this.wrote.has(session.id) || this.chains.has(session.id) || this.mayHoldOurs(session);
+  }
+
+  private passLater(): void {
+    if (this.leftoverTimer !== undefined || this.leftovers.size === 0 || this.disposed) return;
+    this.leftoverTimer = setTimeout(() => {
+      this.leftoverTimer = undefined;
+      this.passLeftovers();
+    }, this.grace());
+  }
+
+  private grace(): number {
+    return this.deps.leftoverMs ?? LEFTOVER_GRACE_MS;
+  }
+
+  /**
+   * Removes the leftovers seen at least `LEFTOVER_GRACE_MS` ago that are still unwanted with the
+   * same marker (R2); one whose marker changed meanwhile is seen anew.
+   */
+  private passLeftovers(): void {
+    if (this.disposed) return;
+    const now = this.now();
+    for (const [id, seen] of [...this.leftovers]) {
+      const session = this.deps.store.session(id);
+      if (session === undefined || !this.leftover(session)) {
+        this.leftovers.delete(id);
+        continue;
+      }
+      const marker = markerKey(session.metadata);
+      if (marker !== seen.marker) {
+        this.leftovers.set(id, { marker, since: now });
+        continue;
+      }
+      if (now - seen.since < this.grace()) continue;
+      this.leftovers.delete(id);
+      void this.remove(id, marker).catch(() => undefined);
+    }
+    this.passLater();
   }
 
   dispose(): void {
     this.disposed = true;
     this.subscription.dispose();
     if (this.recheckTimer !== undefined) clearTimeout(this.recheckTimer);
+    if (this.leftoverTimer !== undefined) clearTimeout(this.leftoverTimer);
+    this.leftovers.clear();
     for (const timer of this.retryTimers.values()) clearTimeout(timer);
     this.retryTimers.clear();
     for (const check of this.checks.values()) clearTimeout(check.timer);
@@ -558,51 +649,91 @@ export class PerChangeRules {
    * "per change" is wanted again (a quick switch back, M2). Always goes through the queue of the
    * session, after a write of it on its way.
    */
-  async leave(sessionID: string): Promise<void> {
-    // Nothing of ours can be there (N3): no write on its way, none of this window, no marker.
+  leave(sessionID: string): Promise<void> {
+    return this.remove(sessionID);
+  }
+
+  /**
+   * `leave`; `expected`: the marker (`markerKey`) a leftover had when it was seen (R2): nothing is
+   * written if the session's marker is another one by now (another window's switch on its way).
+   */
+  private async remove(sessionID: string, expected?: string): Promise<void> {
+    const session = this.deps.store.session(sessionID);
+    // Nothing of ours can be there (N3): no write on its way, none of this window, no marker, and
+    // (gate on) no rule that may be a copy of ours that asks (R8).
     if (
       !this.chains.has(sessionID) &&
       !this.wrote.has(sessionID) &&
-      markerOf(this.deps.store.session(sessionID)?.metadata) === undefined
+      markerOf(session?.metadata) === undefined &&
+      !(PER_CHANGE.enabled && this.mayHoldOurs(session))
     ) {
       return;
     }
     let removed = false;
     let kept = false;
+    let skipped = false;
+    /** This window's block is not in the list any more: its memory of it goes. */
+    let gone = false;
     try {
       await this.run(sessionID, () =>
         this.deps.writer.write(sessionID, (record) => {
           if (this.disposed || this.wantsRules(sessionID, record.metadata)) return undefined;
+          if (expected !== undefined && markerKey(record.metadata) !== expected) {
+            skipped = true;
+            return undefined;
+          }
           const current = record.permissions === undefined ? [] : parseRules(record.permissions);
           if (current === undefined) {
             throw new RulesError('changed', 'The session rules are not readable');
           }
           const marker = markerOf(record.metadata);
+          const mine = this.wrote.get(sessionID);
           if (marker === undefined) {
-            // Ours without the marker (another client wrote the metadata without it, m4).
-            const mine = this.wrote.get(sessionID);
+            // Ours without the marker (another client wrote the metadata without it, m4; R8).
             const cut = mine === undefined ? undefined : withoutLastBlock(current, mine.rules);
-            if (cut === undefined || mine === undefined) return undefined;
-            removed = true;
-            // A second copy of ours may stay (R1): then a marker without rules stays behind.
-            if (!keepsResidue(cut, false)) return { permissions: cut };
+            if (cut !== undefined && mine !== undefined) {
+              removed = true;
+              // A second copy of ours may stay (R1), or ours were changed once (R9): then a marker
+              // without rules stays behind. Without the marker, any ask that matches `edit` in
+              // either case may be a copy of ours that another client changed (R8; gate on).
+              if (!keepsResidue(cut, mine.changed || PER_CHANGE.enabled))
+                return { permissions: cut };
+              kept = true;
+              return {
+                permissions: cut,
+                metadata: withMarker(record.metadata, {
+                  agent: mine.agent,
+                  rules: [],
+                  changed: true,
+                }) as NonNullable<UpdateSessionBody['metadata']>,
+              };
+            }
+            gone = mine !== undefined;
+            // No block of this window in the list (R8): a copy of ours may be there all the same,
+            // left with neither the marker nor the mode (written by another window, or ours changed
+            // since). A marker without rules makes every window hold the session; it follows the
+            // release rule of any residue. Any ask that matches `edit` in either case counts: ours
+            // may have been changed by another client before the marker was lost. Over-holds a
+            // session's own such asks. Gate on only.
+            if (!PER_CHANGE.enabled || !keepsResidue(current, true)) return undefined;
             kept = true;
             return {
-              permissions: cut,
               metadata: withMarker(record.metadata, {
-                agent: mine.agent,
+                agent: mine?.agent ?? str(record.agent) ?? DEFAULT_AGENT,
                 rules: [],
                 changed: true,
               }) as NonNullable<UpdateSessionBody['metadata']>,
             };
           }
           const { own, found } = this.ownOf(sessionID, current, marker);
-          // Ours were changed by another client once (N1), or a second copy of ours is left (a
-          // window without memory of a lost marker wrote ours again, R1): such copies may turn a
-          // deny of the agent into an ask. Ours are cut out where found, and a marker without rules
-          // stays behind with `changed`, so the session stays held and checked, and is never copied
-          // from again. It goes once the list holds no rule that could let an edit through (R3).
-          if (!keepsResidue(found ? own : current, !found || marker.changed === true)) {
+          // Ours were changed by another client once (N1, also remembered by this window when the
+          // marker was lost: R9), or a second copy of ours is left (a window without memory of a
+          // lost marker wrote ours again, R1): such copies may turn a deny of the agent into an
+          // ask. Ours are cut out where found, and a marker without rules stays behind with
+          // `changed`, so the session stays held and checked, and is never copied from again. It
+          // goes once the list holds no rule that may be a copy of ours that asks (R3, R11).
+          const changed = !found || marker.changed === true || mine?.changed === true;
+          if (!keepsResidue(found ? own : current, changed)) {
             removed = true;
             return {
               ...(found ? { permissions: own } : {}),
@@ -627,16 +758,28 @@ export class PerChangeRules {
           };
         }),
       );
+      if (skipped) {
+        // Seen anew, with the marker it has now: removed on a pass after that (R2).
+        const now = this.deps.store.session(sessionID);
+        if (now !== undefined) this.leaveLeftovers([now]);
+        return;
+      }
       this.leaveFailed.delete(sessionID);
+      if (gone) {
+        this.wrote.delete(sessionID);
+        this.lastAgent.delete(sessionID);
+      }
       if (removed) {
         this.wrote.delete(sessionID);
+        this.lastAgent.delete(sessionID);
         this.told.delete(sessionID);
         this.deps.log.debug(`Removed the review rules of session ${sessionID}`);
       }
       if (kept) {
-        this.deps.log.warn(
-          `Review rules of session ${sessionID} were changed elsewhere: parts are left`,
-        );
+        // Once per session until it is told anew (a pass over a residue that stays repeats it).
+        const line = `Review rules of session ${sessionID} were changed elsewhere: parts are left`;
+        if (this.told.get(sessionID) === 'changed') this.deps.log.debug(line);
+        else this.deps.log.warn(line);
         this.fail(sessionID, new RulesError('changed', 'Our rules were changed by another client'));
       }
     } catch (error) {
@@ -695,11 +838,28 @@ export class PerChangeRules {
     return wanted === undefined ? isPerChange(metadata) : wanted === 'perChange';
   }
 
-  /** Whether the session's edits are held: its mode or a switch (`holds`), or our marker (B2, m6). */
+  /**
+   * Whether the session's edits are held: its mode or a switch (`holds`), our marker (B2, m6), or
+   * with the gate on a rule in its list that may be a copy of ours that asks (R8).
+   */
   private holdsSession(sessionID: string): boolean {
-    const metadata = this.deps.store.session(sessionID)?.metadata;
+    const session = this.deps.store.session(sessionID);
+    const metadata = session?.metadata;
     if (namesPerChange(metadata) || markerOf(metadata) !== undefined) return true;
-    return PER_CHANGE.enabled && this.deps.holds(sessionID);
+    if (!PER_CHANGE.enabled) return false;
+    return this.deps.holds(sessionID) || this.mayHoldOurs(session);
+  }
+
+  /**
+   * Whether a session's list holds a rule that may be a copy of ours that asks (`keepsResidue`):
+   * our rules may be left there without the marker and without the mode (another client, a lost
+   * update: R8), also after another client changed them (any ask that matches `edit` in either
+   * case). A list that cannot be read decides nothing.
+   */
+  private mayHoldOurs(session: SessionRecord | undefined): boolean {
+    if (session === undefined) return false;
+    const rules = parseRules(session.permissions ?? []);
+    return rules !== undefined && keepsResidue(rules, true);
   }
 
   /**
@@ -739,26 +899,29 @@ export class PerChangeRules {
     // The session's own edit rules that do not deny are never copied (B1, N1): the list may hold an
     // old or altered copy of ours, whose `edit * ask` would turn a later agent's deny into an ask.
     // Over-restricts an own allow after an agent's deny, never under. `changed`: ours were not found
-    // once; it stays while the marker does.
-    const changed = !found || marker?.changed === true;
-    const ours = editRulesFor(effectiveRules(agentRules, strictOwn(own)));
+    // once; it stays while the marker does, and while this window remembers it (a lost marker, R9).
     const mine = this.wrote.get(sessionID);
+    const changed = !found || marker?.changed === true || mine?.changed === true;
+    const ours = editRulesFor(effectiveRules(agentRules, strictOwn(own)));
     const intact =
       marker !== undefined && found && endsWith(current, marker.rules) && marker.agent === agent;
-    if (intact && sameRules(marker.rules, ours)) return { kind: 'none' };
+    // A marker that lost `changed` while this window remembers it gets it back (R9).
+    if (intact && sameRules(marker.rules, ours) && (marker.changed === true || !changed)) {
+      return { kind: 'none' };
+    }
     const foreign =
       marker !== undefined && found && (mine === undefined || !sameRules(mine.rules, marker.rules));
-    if (intact && foreign && atLeastAsStrict(marker.rules, ours)) return { kind: 'accept' };
+    if (intact && foreign && atLeastAsStrict(marker.rules, ours)) return { kind: 'accept', agent };
     return {
       kind: 'write',
       agent,
       own,
       ours,
       changed,
-      // A fight only if this window's last write was for this agent too: after an agent switch the
-      // other window's rules are a switch (N10); two windows that resolve different agents for one
-      // session do count (R6).
-      foreign: foreign && mine?.agent === agent,
+      // A fight only if this window's last write (or rules of another window it left) was for this
+      // agent too: after an agent switch the other window's rules are a switch (N10); two windows
+      // that resolve different agents for one session do count (R6).
+      foreign: foreign && this.lastAgent.get(sessionID) === agent,
     };
   }
 
@@ -767,11 +930,13 @@ export class PerChangeRules {
     const session = this.deps.store.session(sessionID);
     if (!session) throw new RulesError('unset', 'The session is not known');
     const catalog = await this.catalog(session.directory ?? this.deps.rootFolder());
-    let written = undefined as { agent: string; rules: Rule[] } | undefined;
+    let written = undefined as Written | undefined;
+    let accepted = undefined as string | undefined;
     await this.deps.writer.write(sessionID, (record) => {
       // The mode went meanwhile (a switch back, a leave): nothing to write (M2).
       if (this.disposed || !this.wantsRules(sessionID, record.metadata)) return undefined;
       const plan = this.plan(sessionID, record, catalog);
+      if (plan.kind === 'accept') accepted = plan.agent;
       if (plan.kind !== 'write') return undefined;
       // Another window wrote other rules after ours: overwrite them a few times, then stop (M6).
       if (why === 'sync' && plan.foreign) {
@@ -786,14 +951,17 @@ export class PerChangeRules {
         ? { agent: plan.agent, rules: plan.ours, changed: true }
         : { agent: plan.agent, rules: plan.ours };
       if (!markerFits(next)) throw new RulesError('unset', 'Too many rules for the marker');
-      written = { agent: plan.agent, rules: plan.ours };
+      written = { agent: plan.agent, rules: plan.ours, changed: plan.changed };
       return {
         permissions: [...plan.own, ...plan.ours],
         metadata: withMarker(record.metadata, next) as NonNullable<UpdateSessionBody['metadata']>,
       };
     });
+    // Rules of another window left as they are count as this window's last for the agent (R6).
+    if (accepted !== undefined) this.lastAgent.set(sessionID, accepted);
     if (written === undefined) return;
     this.wrote.set(sessionID, written);
+    this.lastAgent.set(sessionID, written.agent);
     this.deps.log.debug(
       `Wrote ${String(written.rules.length)} review rules of session ${sessionID}`,
     );
@@ -983,9 +1151,12 @@ export class PerChangeRules {
       this.contested.clear();
       this.overwrites.clear();
       for (const id of [...this.wrote.keys()]) if (!store.session(id)) this.wrote.delete(id);
+      for (const id of [...this.lastAgent.keys()])
+        if (!store.session(id)) this.lastAgent.delete(id);
       for (const session of store.sessions()) this.sync(session.id);
       // Removals that failed (offline) go again (m3), and our rules left in a session that is not in
-      // "per change" any more, also from before a reload (N4): `leave` re-checks the mode.
+      // "per change" any more, also from before a reload (N4) or without the marker (R8), on a later
+      // pass (R2): `leave` re-checks the mode and the marker.
       for (const id of [...this.leaveFailed]) if (!store.session(id)) this.leaveFailed.delete(id);
       this.leaveLeftovers();
     }
@@ -1003,6 +1174,8 @@ export class PerChangeRules {
       for (const id of change.sessionIDs) {
         if (!store.session(id)) {
           this.wrote.delete(id);
+          this.lastAgent.delete(id);
+          this.leftovers.delete(id);
           this.told.delete(id);
           this.leaveFailed.delete(id);
           this.attempts.delete(id);
@@ -1016,6 +1189,11 @@ export class PerChangeRules {
         // A new child (its own agent), an agent switch, the mode or the rules changed elsewhere.
         this.sync(id);
       }
+      // Our rules left with neither the marker nor the mode (another client, a lost update: R8).
+      const changed = [...change.sessionIDs]
+        .map((id) => store.session(id))
+        .filter((session): session is SessionRecord => session !== undefined);
+      this.leaveLeftovers(changed, false);
     }
     // Deny checks go again once the agents, the config or the connection changed: a failed one may
     // pass now, a passed one may deny now.

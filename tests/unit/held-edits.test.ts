@@ -20,7 +20,7 @@ import {
   REVIEW_PATH_LENGTH,
   reviewListingOf,
 } from '../../src/permissions/held';
-import { HeldFiles } from '../../src/review/heldFiles';
+import { HeldFiles, heldPathOf } from '../../src/review/heldFiles';
 import { forwardApply, invertPatch, parsePatch } from '../../src/review/patch';
 import type { PermissionRequest } from '../../src/store/model';
 import { SessionStore } from '../../src/store/store';
@@ -177,6 +177,78 @@ describe('what a review card shows of a held edit', () => {
     // A moved-from path over 4096 characters is cut.
     const long = reviewListingOf(request([move(`/w/${'a'.repeat(REVIEW_PATH_LENGTH)}`)], []), '/w');
     expect([...long.cut]).toEqual([0]);
+  });
+
+  it('a session in a subfolder of a Git repository: paths are relative to the session folder, a file above it is `../x` with an absolute header (#367)', () => {
+    // `probes-per-change` P1: `resources` and `file` are relative to the session's folder at any
+    // depth, a file above it (inside the repository) is `../x`, one outside the repository is
+    // absolute; the patch headers of `patch` are absolute.
+    const request = (files: Json[], resources: string[]): PermissionRequest => ({
+      ...asRequest(rawRequest('per_x', 'ses_a', files)),
+      resources,
+    });
+    for (const directory of ['/repo/pkg', '/repo/a/b/pkg', '/plain']) {
+      const parent = directory.slice(0, directory.lastIndexOf('/')) || '/';
+      const above = `${parent === '/' ? '' : parent}/pu.txt`;
+      const files = [
+        fileDiff('pf.txt', { patch: patchOf(`${directory}/pf.txt`) }),
+        // A file above the folder: its path as OpenCode names it, and the header's absolute path.
+        fileDiff('../pu.txt', { patch: patchOf(above) }),
+        // A file outside the repository: absolute in both.
+        fileDiff('/elsewhere/o.txt', { patch: patchOf('/elsewhere/o.txt') }),
+        fileDiff('moved.txt', { patch: patchOf(`${directory}/pm.txt`) }),
+      ];
+      const asked = request(files, [
+        'pf.txt',
+        '../pu.txt',
+        '/elsewhere/o.txt',
+        'pm.txt',
+        'moved.txt',
+      ]);
+      expect(
+        heldFilesOf(asked, directory)?.map((file) => file.from),
+        directory,
+      ).toEqual([undefined, undefined, undefined, `${directory}/pm.txt`]);
+      expect(reviewListingOf(asked, directory), directory).toMatchObject({
+        uncovered: 0,
+        unshown: 0,
+      });
+      // The path the guard reads is the one the call writes.
+      expect(heldPathOf('../pu.txt', directory, 'linux')).toBe(above);
+      expect(heldPathOf('pf.txt', directory, 'linux')).toBe(`${directory}/pf.txt`);
+    }
+    // A path of `resources` that names a file above the folder and no file: not shown.
+    const orphan = request([fileDiff('p.txt')], ['p.txt', '../gone.txt']);
+    expect(reviewListingOf(orphan, '/repo/pkg')).toMatchObject({ uncovered: 1, unshown: 1 });
+    // `..` that comes back into the folder is the file inside it.
+    expect(
+      heldFilesOf(
+        request([fileDiff('../pkg/p.txt', { patch: patchOf('/repo/pkg/p.txt') })], []),
+        '/repo/pkg',
+      )?.[0]?.from,
+    ).toBeUndefined();
+    // 0, 1 and 50 files above the folder, a name with spaces and non-ASCII characters, and a
+    // 260-character relative path.
+    const names = (n: number) =>
+      Array.from({ length: n }, (_, index) => `../up ${String(index)} ä日.txt`);
+    for (const n of [0, 1, 50]) {
+      const above = names(n).map((name) =>
+        fileDiff(name, { patch: patchOf(`/repo/${name.slice(3)}`) }),
+      );
+      const listing = reviewListingOf(request(above, names(n)), '/repo/pkg');
+      expect(listing.files?.length, String(n)).toBe(n);
+      expect(listing.uncovered, String(n)).toBe(0);
+      expect(
+        listing.files?.every((file) => file.from === undefined),
+        String(n),
+      ).toBe(true);
+    }
+    const long = `${'d'.repeat(100)}/${'e'.repeat(100)}/${'f'.repeat(54)}.txt`;
+    expect(long).toHaveLength(260);
+    const deep = request([fileDiff(long, { patch: patchOf(`/repo/pkg/${long}`) })], [long]);
+    expect(heldFilesOf(deep, '/repo/pkg')?.[0]?.from).toBeUndefined();
+    expect(reviewListingOf(deep, '/repo/pkg')).toMatchObject({ unshown: 0, uncovered: 0 });
+    expect(heldPathOf(long, '/repo/pkg', 'linux')).toBe(`/repo/pkg/${long}`);
   });
 
   it('does not show in full a file that is not UTF-8 (U+FFFD in its removed lines)', () => {

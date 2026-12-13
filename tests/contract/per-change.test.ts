@@ -51,8 +51,13 @@ const shell = (command: string): ToolCall => ({ name: 'shell', args: { command }
 /**
  * One window of the extension on the stack, wired as extension.ts wires it. `beforePatch`: a PATCH
  * of the metadata writer waits for it (the race, with the rules of a child not written yet).
+ * `leftoverMs`: how long a leftover waits for its later pass (R2).
  */
-function windowOf(setup: Setup, beforePatch?: (sessionID: string) => Promise<void>) {
+function windowOf(
+  setup: Setup,
+  beforePatch?: (sessionID: string) => Promise<void>,
+  leftoverMs?: number,
+) {
   const { store, connection, lines, sandbox } = setup;
   const client = () => (connection.state === 'connected' ? connection.client : undefined);
   const log = {
@@ -109,6 +114,7 @@ function windowOf(setup: Setup, beforePatch?: (sessionID: string) => Promise<voi
     wanted: (sessionID) => box.review?.wantedMode(sessionID),
     rootFolder: () => sandbox.work,
     log,
+    ...(leftoverMs === undefined ? {} : { leftoverMs }),
   });
   box.rules = rules;
   const review: ReviewModes = new ReviewModes({
@@ -474,6 +480,83 @@ describe.each(TARGETS)('OpenCode $version: review mode "per change"', ({ binary,
     );
     await until('the child is idle', idle(setup, child), 60_000);
     subscription.dispose();
+    window.dispose();
+  }, 180_000);
+
+  it('R8: both keys of a session in "per change" dropped by another client, then a switch to plan: an edit under unattended mode is held and rejected, in the window that wrote the rules and in a fresh one; a fresh window then leaves a marker without rules', async () => {
+    const setup = await connect(binary, version);
+    const { store, mock } = setup;
+    files(setup, { 'free.txt': 'v\n' });
+    const id = await newSession(setup);
+    store.registerOpenSessions(() => [id]);
+    // Leftovers wait for their later pass longer than this test: what holds is the list (R8).
+    const LONG = 600_000;
+    let window = windowOf(setup, undefined, LONG);
+    expect(await window.review.set(id, 'perChange')).toEqual({ ok: true });
+    const build = await agentRules(setup, 'build');
+    expect((await recordOf(setup, id)).permissions).toEqual(editRulesFor(build));
+    // Another client writes the metadata without our keys: the marker and the modes go.
+    await setup.second().updateSession(id, { metadata: {} });
+    await until(
+      'the store lost the keys',
+      () => !isRecord(store.session(id)?.metadata?.[MARKER_KEY]),
+    );
+    await setup.second().request('POST', `/api/session/${id}/agent`, { body: { agent: 'plan' } });
+    await until('the agent is plan', () => store.session(id)?.agent === 'plan');
+    // Our block is still there; plan denies the edit, our `edit * ask` after it would ask.
+    expect((await recordOf(setup, id)).permissions).toEqual(editRulesFor(build));
+    for (const [round, word] of ['RLEFTSAME', 'RLEFTFRESH'].entries()) {
+      if (round === 1) {
+        window.dispose();
+        window = windowOf(setup, undefined, LONG);
+      }
+      expect(await window.approvals.set(id, 'unattended')).toEqual({ ok: true });
+      const rejectedBefore = setup.lines.filter((line) =>
+        line.startsWith('info Rejected held edit request'),
+      ).length;
+      mock.script(
+        {
+          kind: 'tools',
+          when: both(fromUser(word), notAfterTool),
+          calls: [edit('free.txt', 'v', 'w')],
+        },
+        { kind: 'text', when: both(fromUser(word), afterTool), text: 'Done.' },
+      );
+      await window.actions.send(id, word);
+      await until(
+        'the model went on after the edit',
+        () => mock.turns().some(both(fromUser(word), afterTool)),
+        60_000,
+      );
+      await until('the turn ended', idle(setup, id), 60_000);
+      expect(text(setup, 'free.txt')).toBe('v\n');
+      expect(toolsOf(store, id).map((tool) => tool.status)).toEqual(
+        Array.from({ length: round + 1 }, () => 'error'),
+      );
+      // The model got this window's reject, not OpenCode's own deny.
+      const results = (mock.turns().find(both(fromUser(word), afterTool))?.body.messages ?? [])
+        .filter((message) => message.role === 'tool')
+        .map((message) =>
+          typeof message.content === 'string' ? message.content : JSON.stringify(message.content),
+        );
+      expect(results.at(-1)).toContain(AGENT_DENIED);
+      expect(
+        setup.lines.filter((line) => line.startsWith('info Rejected held edit request')),
+      ).toHaveLength(rejectedBefore + 1);
+      expect(setup.lines.filter((line) => line.startsWith('info Approved permission'))).toEqual([]);
+      expect(await window.approvals.set(id, 'asConfigured')).toEqual({ ok: true });
+    }
+    // A fresh window whose leftovers pass at once: a marker without rules, so every window holds it.
+    window.dispose();
+    window = windowOf(setup, undefined, 0);
+    await until('a marker without rules', () => {
+      const marker = store.session(id)?.metadata?.[MARKER_KEY];
+      return isRecord(marker) && Array.isArray(marker.rules) && marker.rules.length === 0;
+    });
+    const record = await recordOf(setup, id);
+    expect(record.metadata[MARKER_KEY]).toEqual({ agent: 'plan', rules: [], changed: true });
+    expect(record.permissions).toEqual(editRulesFor(build));
+    expect(setup.lines.filter((line) => /free\.txt/.test(line))).toEqual([]);
     window.dispose();
   }, 180_000);
 
