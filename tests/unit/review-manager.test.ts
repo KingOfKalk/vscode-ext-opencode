@@ -929,6 +929,67 @@ describe('review 1 of the review manager', () => {
     expect(review.changes('ses_a', 'msg_u1')?.final).toBe(true);
   });
 
+  it('MJ1 (review 3 of #373): a whole read of the running turn that answers after the final read never replaces it', async () => {
+    let version = 1;
+    let hold = false;
+    let release: (() => void) | undefined;
+    const { client } = fakeClient((_id, query) => {
+      if (hold && query.context === undefined) {
+        hold = false;
+        // The answer as it was when the request went (before the foreign write).
+        const old = [diff('a.ts', { additions: version })];
+        return new Promise<Json[]>((resolve) => {
+          release = () => resolve(old);
+        });
+      }
+      return [diff('a.ts', { additions: version })];
+    });
+    const review = managerOf(client);
+    startTurn('ses_a', 'msg_u1');
+    step('ses_a', ['a.ts']);
+    await vi.advanceTimersByTimeAsync(COALESCE_MS);
+    // The whole view while the turn runs: its answer is held back.
+    hold = true;
+    const view = review.diff('ses_a', 'msg_u1', 'a.ts', 'whole');
+    await flush();
+    expect(release).toBeDefined();
+    // A foreign write, then the turn ends and its final read finishes.
+    version = 2;
+    endTurn('ses_a');
+    await flush();
+    expect(review.changes('ses_a', 'msg_u1')?.final).toBe(true);
+    expect(review.cachedWhole('ses_a', 'msg_u1')?.get('a.ts')?.additions).toBe(2);
+    // The old answer comes now.
+    release?.();
+    await view;
+    await flush();
+    expect(review.cachedWhole('ses_a', 'msg_u1')?.get('a.ts')?.additions).toBe(2);
+    expect((await review.wholeFiles('ses_a', 'msg_u1'))?.get('a.ts')?.additions).toBe(2);
+  });
+
+  it('m-a (review 3 of #373): a turn that runs again under its ID gives no whole diff until its new end, then the new one', async () => {
+    let version = 1;
+    const { client } = fakeClient(() => [diff('a.ts', { additions: version })]);
+    const review = managerOf(client);
+    // A child session no chat editor holds: the manager reads it only when asked.
+    apply(created('ses_child', { parentID: 'ses_a' }));
+    startTurn('ses_child', 'msg_c1');
+    step('ses_child', ['a.ts']);
+    endTurn('ses_child');
+    await flush();
+    expect((await review.wholeFiles('ses_child', 'msg_c1'))?.get('a.ts')?.additions).toBe(1);
+    // The same turn runs again (a replayed delivery) and writes the file once more.
+    startTurn('ses_child', 'msg_c1');
+    version = 2;
+    step('ses_child', ['a.ts']);
+    await flush();
+    expect(review.cachedWhole('ses_child', 'msg_c1')).toBeUndefined();
+    endTurn('ses_child');
+    await flush();
+    expect((await review.wholeFiles('ses_child', 'msg_c1'))?.get('a.ts')?.additions).toBe(2);
+    expect(review.cachedWhole('ses_child', 'msg_c1')?.get('a.ts')?.additions).toBe(2);
+  });
+
   it('M6: the whole files of a running turn go when a newer compact read comes', async () => {
     let added = 1;
     const { client } = fakeClient(() => [diff('a.ts', { additions: added })]);

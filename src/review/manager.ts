@@ -1073,7 +1073,8 @@ export class ReviewManager {
   cachedWhole(sessionID: string, turn: string): ReadonlyMap<string, FileDiff> | undefined {
     if (this.disposed || isUnnamed(turn)) return undefined;
     const entry = this.entries.get(keyOf(sessionID, turn));
-    return entry?.final === true && !entry.gone ? entry.whole : undefined;
+    // A turn that runs again under its ID is stale (m-a of review 3 of #373): not its end.
+    return entry?.final === true && !entry.stale && !entry.gone ? entry.whole : undefined;
   }
 
   /**
@@ -1090,13 +1091,15 @@ export class ReviewManager {
     const entry = await this.loaded(sessionID, turn);
     // A read may be on its way (the one the turn's end started, or one asked again meanwhile):
     // wait for it; else read again. A few rounds at most.
-    for (let round = 0; round < 3 && entry && !entry.final; round++) {
+    for (let round = 0; round < 3 && entry && (!entry.final || entry.stale); round++) {
       if (entry.gone || this.disposed || this.info(sessionID, turn).running) break;
       if (entry.reading) {
         await entry.reading;
         continue;
       }
+      // A full read: a final entry that is stale takes its whole files anew too.
       entry.stale = true;
+      entry.final = false;
       await this.ensure(entry);
     }
     return this.cachedWhole(sessionID, turn);
@@ -1453,7 +1456,9 @@ export class ReviewManager {
   private readWhole(entry: Entry): Promise<void> {
     entry.readingWhole ??= (async () => {
       const whole = await this.fetch(entry, undefined);
-      if (!whole) return;
+      // A read sent while the turn ran that answers after the turn's final read: older than it,
+      // never stored over it (MJ1 of review 3 of #373: the content proof reads the final one).
+      if (!whole || entry.final) return;
       entry.whole = new Map(whole.map((diff) => [diff.file, diff]));
       entry.wholeFailed = undefined;
       entry.list = undefined;
@@ -1660,7 +1665,11 @@ export class ReviewManager {
     // A turn of a session the manager does not read by itself, asked for while it runs: the next
     // ask reads it again (P2 of verification 2).
     const asked = this.entries.get(keyOf(sessionID, running.id));
-    if (asked && !this.eager(sessionID)) asked.stale = true;
+    // Not final either (m-a of review 3 of #373): its next read takes its whole files anew.
+    if (asked && !this.eager(sessionID)) {
+      asked.stale = true;
+      asked.final = false;
+    }
     if (running.paths.size === 0 && running.more === 0) return;
     // An unnamed turn is named for every session (the index keeps it right); its diff is read
     // eagerly only for roots and open sessions.
