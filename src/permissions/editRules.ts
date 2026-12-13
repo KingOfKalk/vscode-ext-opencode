@@ -53,7 +53,7 @@ export interface Marker {
    * Ours were once not found in the session's list (another client changed them, F6): the list may
    * hold an altered old copy of ours. The flag stays while the marker does (N1): leaving cuts ours
    * out and keeps the marker without rules, so the session stays held and its requests checked,
-   * until the list holds no rule that could let an edit through (`keepsResidue`, R3).
+   * until the list holds no rule that may be a copy of ours that asks (`keepsResidue`, R3, R11).
    */
   changed?: true;
 }
@@ -237,24 +237,25 @@ export function strictOwn(own: readonly Rule[]): Rule[] {
 }
 
 /**
- * Whether a session's rules, ours cut out, still need a marker without rules after a switch away
- * (a residue, N1, R1, R3): they hold a rule that could make an edit ask or run (not a deny, its
- * action matching `edit` under either case reading), and either ours were changed by another client
- * once (`changed`) or `edit * ask`, the first rule of every block of ours, is still among them (a
- * second copy, left by a window without memory of a lost marker). A list without such a rule can
- * never turn a deny of the agent into an ask: its residue goes.
+ * Whether a rule may be a copy of one of ours that asks (R1, R9): action `edit` and effect `ask`,
+ * the shape of every rule of a block of ours that is not a deny (`editRulesFor`). With `changed`
+ * (another client altered ours once, F6) also any `ask` whose action matches `edit` under either
+ * case reading (m2). An `allow` is never ours: our blocks hold none (R11).
+ */
+export function asksLikeOurs(rule: Rule, changed = false): boolean {
+  if (rule.effect !== 'ask') return false;
+  return rule.action === EDIT_ACTION || (changed && matchesEdit(rule, { ignoreCase: true }));
+}
+
+/**
+ * Whether a session's rules, ours cut out, still need a marker without rules (a residue: N1, R1,
+ * R3, R9, R11): a rule among them may be a copy of ours that asks (`asksLikeOurs`), left by a
+ * window without memory of a lost marker or altered by another client. After an agent's deny such
+ * a rule would turn it into an ask. A list without one keeps every deny of the agent a deny: the
+ * residue goes. The same test finds ours in a list without the marker (R8).
  */
 export function keepsResidue(remaining: readonly Rule[], changed: boolean): boolean {
-  const mayLetThrough = remaining.some(
-    (rule) => rule.effect !== 'deny' && matchesEdit(rule, { ignoreCase: true }),
-  );
-  if (!mayLetThrough) return false;
-  return (
-    changed ||
-    remaining.some(
-      (rule) => rule.action === EDIT_ACTION && rule.resource === '*' && rule.effect === 'ask',
-    )
-  );
+  return remaining.some((rule) => asksLikeOurs(rule, changed));
 }
 
 /**

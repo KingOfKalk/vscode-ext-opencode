@@ -20,7 +20,8 @@
 //   A parent without a mode of its own passes on nothing: the child is on the default as well. If
 //   the write of that parent then fails, the child gets back what it had: it must not keep a mode
 //   its parent did not get. For "per change" it also stops trying to write its rules and has those
-//   it got removed (R4).
+//   it got removed (R4). A child created while this window switches its parent away from "per
+//   change" has the rules and marker it copied removed after its mode (R5).
 // - One request per session, one after the other (OpenCode answers each in turn): a tree of 1,000
 //   subagent sessions is some 2,000 requests (a read and a write each), so a switch over 100
 //   sessions says so in the log.
@@ -31,6 +32,7 @@ import {
   explicitReview,
   type MetadataWriter,
   type ModesStore,
+  PER_CHANGE,
   type ReviewMode,
   shownReview,
   type StoredReviewMode,
@@ -39,10 +41,19 @@ import {
   withReview,
   withoutReview,
 } from './modes';
-import { RETRY_MAX_MS } from './perChange';
+import { RETRY_MAX_MS, RulesError } from './perChange';
 
 /** A switch over more subagent sessions than this is logged as a long one (one request each). */
 export const LONG_SWITCH = 100;
+
+/** The type of an error for a log line: never its message (it may name a path). */
+function typeOf(error: unknown): string {
+  if (error instanceof RulesError) return error.reason;
+  if (error instanceof Error && 'type' in error && typeof error.type === 'string') {
+    return error.type;
+  }
+  return error instanceof Error ? error.name : 'Error';
+}
 
 /** A child created while its parent's switch was on its way, and the mode it had before. */
 interface Follower {
@@ -311,13 +322,9 @@ export class ReviewModes {
       });
       this.deps.log.debug(`Wrote the review mode ${mode} of session ${sessionID}`);
     } catch (error) {
-      const type =
-        error instanceof Error && 'type' in error && typeof error.type === 'string'
-          ? error.type
-          : error instanceof Error
-            ? error.name
-            : 'Error';
-      this.deps.log.warn(`Writing the review mode of session ${sessionID} failed: ${type}`);
+      this.deps.log.warn(
+        `Writing the review mode of session ${sessionID} failed: ${typeOf(error)}`,
+      );
       throw error;
     }
   }
@@ -354,7 +361,15 @@ export class ReviewModes {
     const parent =
       this.wanted.get(parentID)?.mode ?? explicitReview(store.session(parentID)?.metadata);
     if (parent === undefined) return;
-    if (explicitReview(store.session(childID)?.metadata) === parent) return;
+    // A switch of this window away from "per change" on its way: the child may have copied the
+    // parent's rules and marker (before their removal), which the switch does not visit (R5). Gate
+    // on only: with it off nothing changes here.
+    const away =
+      PER_CHANGE.enabled && this.wanted.get(parentID) !== undefined && parent !== 'perChange';
+    if (explicitReview(store.session(childID)?.metadata) === parent) {
+      if (away) void this.deps.rules?.leave(childID).catch(() => undefined);
+      return;
+    }
     const switchNo = ++this.switches;
     // The parent's switch in progress: if it fails for the parent, the child gives the mode back.
     const parentSwitch = this.wanted.get(parentID)?.switchNo;
@@ -382,8 +397,13 @@ export class ReviewModes {
         try {
           await rules.enter(childID);
           return true;
-        } catch {
-          this.deps.log.debug(`The review rules of subagent session ${childID} wait`);
+        } catch (error) {
+          // Said once at warning level (R5): no sync of the child warns for it.
+          if (attempt === 0) {
+            this.deps.log.warn(
+              `Writing the review rules of subagent session ${childID} failed: ${typeOf(error)}; tried again`,
+            );
+          } else this.deps.log.debug(`The review rules of subagent session ${childID} wait`);
           const delay = Math.min((this.deps.retryMs ?? 1000) * 2 ** attempt, RETRY_MAX_MS);
           await new Promise((resolve) => setTimeout(resolve, delay));
         }
@@ -391,7 +411,12 @@ export class ReviewModes {
       return false;
     };
     enterRules()
-      .then((entered) => (entered && current() ? this.write(childID, parent) : undefined))
+      .then(async (entered) => {
+        if (!entered || !current()) return;
+        await this.write(childID, parent);
+        // Away from "per change": the copied rules go after the mode, as for the switch's targets.
+        if (away) await this.deps.rules?.leave(childID);
+      })
       .catch(() => undefined)
       .finally(() => {
         if (this.wanted.get(childID)?.switchNo === switchNo) this.wanted.delete(childID);

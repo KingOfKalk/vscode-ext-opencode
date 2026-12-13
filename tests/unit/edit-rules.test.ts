@@ -5,6 +5,7 @@
 import { describe, expect, it } from 'vitest';
 import type { Json } from '../../src/api/json';
 import {
+  asksLikeOurs,
   deniesEdit,
   editEffect,
   editRulesFor,
@@ -453,31 +454,37 @@ describe('deniesEdit (the race, F5)', () => {
   });
 });
 
-describe('keepsResidue: a marker without rules after a switch away (N1, R1, R3)', () => {
-  it('0 rules: nothing can let an edit through, the residue goes, also with `changed`', () => {
+describe('keepsResidue: a marker without rules after a switch away, or for ours without the marker (N1, R1, R3, R8, R9, R11)', () => {
+  it('0 rules: nothing can be a copy of ours that asks, the residue goes, also with `changed`', () => {
     expect(keepsResidue([], false)).toBe(false);
     expect(keepsResidue([], true)).toBe(false);
   });
 
-  it('1 rule: `edit * ask` (the head of every block of ours) keeps it; a deny or another action does not', () => {
+  it('1 rule: any `edit … ask` (the shape of every rule of ours that is not a deny) keeps it; a deny, an allow or another action does not', () => {
     expect(keepsResidue([ASK_EDITS], false)).toBe(true);
+    // R9: a copy without its first rule still asks where the agent denies.
+    expect(keepsResidue([rule('edit', 'notes/*', 'ask')], false)).toBe(true);
     expect(keepsResidue([rule('edit', '*', 'deny')], true)).toBe(false);
-    expect(keepsResidue([rule('shell', '*', 'allow')], true)).toBe(false);
+    expect(keepsResidue([rule('shell', '*', 'ask')], true)).toBe(false);
     // Rules for `write` or `patch` never match an edit (P1).
-    expect(keepsResidue([rule('write', '*', 'allow')], true)).toBe(false);
-    // A rule that may let an edit through, without `changed` and without `edit * ask`: the
-    // session's own list, restored as it was.
+    expect(keepsResidue([rule('write', '*', 'ask')], true)).toBe(false);
+    // R11: our blocks hold no `allow`, so an allow is never ours, also with `changed`.
     expect(keepsResidue([rule('edit', 'notes/*', 'allow')], false)).toBe(false);
-    expect(keepsResidue([rule('edit', 'notes/*', 'allow')], true)).toBe(true);
-    // Under either case reading (m2): `E*` may match `edit` on the server.
-    expect(keepsResidue([rule('E*', 'x', 'allow')], true)).toBe(true);
-    expect(keepsResidue([ALLOW_ALL], true)).toBe(true);
+    expect(keepsResidue([rule('edit', 'notes/*', 'allow')], true)).toBe(false);
+    expect(keepsResidue([ALLOW_ALL], true)).toBe(false);
+    // An ask whose action matches `edit` only as a wildcard or without case (m2): an altered copy
+    // of ours only counts with `changed`.
+    for (const action of ['E*', 'Edit', '*', 'e*']) {
+      expect(keepsResidue([rule(action, 'x', 'ask')], false), action).toBe(false);
+      expect(keepsResidue([rule(action, 'x', 'ask')], true), action).toBe(true);
+    }
   });
 
-  it('n rules: a second copy of ours (R1) keeps it; only denies and other actions drop it', () => {
+  it('n rules: a second copy of ours (R1) keeps it; only denies, allows and other actions drop it', () => {
     const block = editRulesFor([ALLOW_ALL, rule('edit', 'cfg/*', 'deny')]);
     expect(keepsResidue([...filler(30), ...block], false)).toBe(true);
     expect(keepsResidue([...filler(30), rule('edit', 'cfg/*', 'deny')], true)).toBe(false);
+    expect(keepsResidue([...filler(29), rule('edit', 'x', 'allow')], true)).toBe(false);
   });
 
   it('1,000 rules and a 4,000-character pattern', () => {
@@ -485,8 +492,23 @@ describe('keepsResidue: a marker without rules after a switch away (N1, R1, R3)'
     expect(keepsResidue(denies, true)).toBe(false);
     expect(keepsResidue([...denies.slice(1), ASK_EDITS], false)).toBe(true);
     const long = 'x'.repeat(4000);
-    expect(keepsResidue([...filler(999), rule('edit', long, 'ask')], true)).toBe(true);
-    expect(keepsResidue([...filler(999), rule('edit', long, 'ask')], false)).toBe(false);
+    expect(keepsResidue([...filler(999), rule('edit', long, 'ask')], false)).toBe(true);
+    expect(keepsResidue([...filler(999), rule('edit', long, 'allow')], true)).toBe(false);
+    // A 4,000-character action is matched in linear time (wildcard.ts).
+    expect(keepsResidue([rule(`${'*'.repeat(3999)}t`, '*', 'ask')], true)).toBe(true);
+    expect(keepsResidue([rule(`${'*'.repeat(3999)}x`, '*', 'ask')], true)).toBe(false);
+  });
+});
+
+describe('asksLikeOurs: a rule that may be a copy of ours that asks (R8, R9)', () => {
+  it('every rule of a block of ours that is not a deny, and no rule of another shape', () => {
+    const ours = editRulesFor([ALLOW_ALL, rule('edit', 'cfg/*', 'deny'), rule('e*', 'n/*', 'ask')]);
+    expect(ours.filter((each) => each.effect !== 'deny').every((each) => asksLikeOurs(each))).toBe(
+      true,
+    );
+    expect(asksLikeOurs(rule('edit', '*', 'deny'))).toBe(false);
+    expect(asksLikeOurs(rule('edit', '*', 'allow'), true)).toBe(false);
+    expect(asksLikeOurs(rule('write', '*', 'ask'), true)).toBe(false);
   });
 });
 
