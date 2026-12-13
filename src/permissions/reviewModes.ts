@@ -21,7 +21,9 @@
 //   the write of that parent then fails, the child gets back what it had: it must not keep a mode
 //   its parent did not get. For "per change" it also stops trying to write its rules and has those
 //   it got removed (R4). A child created while this window switches its parent away from "per
-//   change" has the rules and marker it copied removed after its mode (R5).
+//   change" has the rules and marker it copied removed after its mode (R5); if that switch fails
+//   for the parent, the child gets "per change" back with its rules, in one PATCH, never the mode
+//   alone (#379).
 // - One request per session, one after the other (OpenCode answers each in turn): a tree of 1,000
 //   subagent sessions is some 2,000 requests (a read and a write each), so a switch over 100
 //   sessions says so in the log.
@@ -62,6 +64,20 @@ interface Follower {
   switchNo: number;
   mode: StoredReviewMode;
   before: StoredReviewMode | undefined;
+  /**
+   * A newer switch of the user took the child over: no give-back. Marked, not removed, so a
+   * give-back that walks the list meanwhile still sees the followers added after it (m2).
+   */
+  claimed?: boolean;
+  /** Its give-back has started: a child created under it from now on follows what it has. */
+  done?: boolean;
+}
+
+/** What a switch in progress wants for a session; `giveBack`: the wish of a give-back (#379). */
+interface Wish {
+  mode: StoredReviewMode;
+  switchNo: number;
+  giveBack?: true;
 }
 
 export interface ReviewModesDeps {
@@ -73,10 +89,12 @@ export interface ReviewModesDeps {
   /**
    * The session rules of "per change" (perChange.ts, SPEC-PERM-06): a switch to it writes the rules
    * of a session with its mode in one PATCH (`enter`, #375; a failure leaves the mode as it was); a
-   * switch away writes the mode first, then restores the rules (so edits ask until then).
+   * switch away writes the mode first, then restores the rules (so edits ask until then). `only`:
+   * nothing is written where it refuses the metadata as read (a give-back, #379). Resolves whether
+   * a PATCH went.
    */
   rules?: {
-    enter(sessionID: string): Promise<void>;
+    enter(sessionID: string, only?: (metadata: unknown) => boolean): Promise<boolean>;
     leave(sessionID: string): Promise<void>;
   };
   /**
@@ -88,10 +106,15 @@ export interface ReviewModesDeps {
 
 export class ReviewModes {
   /** What a switch in progress wants per session, with its number: a newer switch takes over. */
-  private readonly wanted = new Map<string, { mode: StoredReviewMode; switchNo: number }>();
+  private readonly wanted = new Map<string, Wish>();
   private switches = 0;
   /** The children created while a switch's write of its session was on its way, by switch. */
   private readonly followers = new Map<number, Follower[]>();
+  /**
+   * The followers of the switches in progress, by session, with the switch whose list they are in
+   * (m2): a child created under one while that switch lasts follows it back.
+   */
+  private readonly following = new Map<string, { root: number; follower: Follower }>();
   /** The sessions seen: a session that is not one of them is new. */
   private known = new Set<string>();
   private readonly listeners = new Set<() => void>();
@@ -153,10 +176,24 @@ export class ReviewModes {
    * of the setting must not move it), or a subagent session does not have it.
    */
   needsWrite(sessionID: string, mode: StoredReviewMode): boolean {
-    const own =
-      this.wanted.get(sessionID)?.mode ??
-      explicitReview(this.deps.store.session(sessionID)?.metadata);
-    return own !== mode || this.targets(sessionID, mode).length > 1;
+    return (
+      this.named(sessionID, this.deps.store.session(sessionID)?.metadata) !== mode ||
+      this.targets(sessionID, mode).length > 1
+    );
+  }
+
+  /**
+   * The mode a session has for a switch: that of a switch in progress, which the switch takes over,
+   * else the one its metadata names. A session whose give-back is on its way has no mode here at
+   * all (#379, reviews m1, M1): every newer switch targets and claims it, whatever its mode. A
+   * switch to "per change" writes it itself after the give-back (which may fail or be refused, and
+   * is not tried again); a switch to another mode takes the wish over, so the give-back writes
+   * nothing, or its write is followed by the newer one's.
+   */
+  private named(sessionID: string, metadata: unknown): StoredReviewMode | undefined {
+    const wanted = this.wanted.get(sessionID);
+    if (wanted?.giveBack) return undefined;
+    return wanted === undefined ? explicitReview(metadata) : wanted.mode;
   }
 
   /** Call after `opencode.reviewMode.default` changed: sessions without a mode of their own follow it. */
@@ -181,9 +218,7 @@ export class ReviewModes {
       .descendants(sessionID)
       .filter((descendant) => {
         const record = store.session(descendant.id);
-        if (record === undefined) return false;
-        const wanted = this.wanted.get(descendant.id);
-        return (wanted === undefined ? explicitReview(record.metadata) : wanted.mode) !== mode;
+        return record !== undefined && this.named(descendant.id, record.metadata) !== mode;
       })
       .sort((a, b) => a.depth - b.depth)
       .map((descendant) => descendant.id);
@@ -203,11 +238,8 @@ export class ReviewModes {
     for (const id of targets) this.wanted.set(id, { mode, switchNo });
     // A child the user switches themselves is theirs now: no give-back of an older switch's failure.
     const claimed = new Set(targets);
-    for (const [no, list] of this.followers) {
-      this.followers.set(
-        no,
-        list.filter((follower) => !claimed.has(follower.childID)),
-      );
+    for (const list of this.followers.values()) {
+      for (const follower of list) if (claimed.has(follower.childID)) follower.claimed = true;
     }
     this.deps.log.info(
       `Review mode of session ${sessionID} set to ${mode}` +
@@ -279,9 +311,19 @@ export class ReviewModes {
           await rules.leave(id).catch(() => undefined);
         }
       }
-      // Children created meanwhile took the mode of the switch: give back what they had.
-      if (sessionFailed) await this.giveBack(this.followers.get(switchNo) ?? []);
+      // Children created meanwhile took the mode of the switch: give back what they had. No target
+      // got the mode, so its wish goes first: a child created during the give-back follows what
+      // its parent has, not the failed switch (m2).
+      if (sessionFailed) {
+        for (const id of targets) {
+          if (this.wanted.get(id)?.switchNo === switchNo) this.wanted.delete(id);
+        }
+        await this.giveBack(this.followers.get(switchNo) ?? []);
+      }
     } finally {
+      for (const { childID } of this.followers.get(switchNo) ?? []) {
+        if (this.following.get(childID)?.root === switchNo) this.following.delete(childID);
+      }
       this.followers.delete(switchNo);
       for (const id of targets) {
         if (this.wanted.get(id)?.switchNo === switchNo) this.wanted.delete(id);
@@ -294,13 +336,23 @@ export class ReviewModes {
    * Gives the children that took the mode of a failed switch what they had before, unless they
    * have another mode by now (a newer switch, or a choice of another window): the switch did not
    * happen for their parent, so it must not for them. A child still waiting for its "per change"
-   * rules stops (its wish goes) and has those it got removed, after its mode (R4). Best effort: a
-   * failure is logged only.
+   * rules stops (its wish goes) and has those it got removed, after its mode (R4). A child that had
+   * "per change" gets it back with its rules (`giveBackRules`, #379). A child of a follower follows
+   * it back (m2): it joins the list after its parent. The list is the live one: followers added
+   * while it is walked are given back too. Best effort: a failure is logged only.
    */
   private async giveBack(followers: readonly Follower[]): Promise<void> {
-    for (const { childID, switchNo, mode, before } of followers) {
+    for (const follower of followers) {
+      const { childID, switchNo, mode, before } = follower;
+      if (follower.claimed) continue;
+      follower.done = true;
       // Its wish goes: `inherit` writes no mode and tries no rules any more (`current()`).
       if (this.wanted.get(childID)?.switchNo === switchNo) this.wanted.delete(childID);
+      // Only with the gate on: with it off no metadata names "per change" here (`explicitReview`).
+      if (before === 'perChange') {
+        await this.giveBackRules(childID, mode);
+        continue;
+      }
       try {
         await this.deps.writer.update(childID, (metadata) => {
           const wanted = this.wanted.get(childID);
@@ -315,6 +367,40 @@ export class ReviewModes {
       // The rules it got go after its mode; `leave` keeps them while "per change" is wanted (a newer
       // switch, its record) and reports a failure itself.
       if (mode === 'perChange') await this.deps.rules?.leave(childID).catch(() => undefined);
+    }
+  }
+
+  /**
+   * Gives a child "per change" back with its rules, marker and mode in one PATCH (`enter`, #379),
+   * as a switch to it writes them (#375). The failed switch away wrote the child's new mode and may
+   * have removed its rules already: the mode alone would leave it in "per change" without our
+   * `edit * ask` until a sync wrote them, and an edit in that gap would run without a request.
+   * Nothing is written where a newer switch wants a mode for it (its own writes do it), or where its
+   * record names neither the failed switch's mode nor "per change" (another window's choice). It is
+   * held while the write is on its way (the wish, over-hold). The wish is marked as a give-back's:
+   * a newer switch to "per change" does not count it as the mode (`named`, m1), so it writes the
+   * child itself, after this write. A write that fails leaves the child as the failed switch left
+   * it, not in "per change", and is logged; never the mode alone, also without `rules`.
+   */
+  private async giveBackRules(childID: string, mode: StoredReviewMode): Promise<void> {
+    const { rules } = this.deps;
+    if (rules === undefined || this.wanted.has(childID)) return;
+    const switchNo = ++this.switches;
+    this.wanted.set(childID, { mode: 'perChange', switchNo, giveBack: true });
+    try {
+      const wrote = await rules.enter(childID, (metadata) => {
+        const now = explicitReview(metadata);
+        return now === mode || now === 'perChange';
+      });
+      if (wrote) {
+        this.deps.log.debug(`Gave back the review mode of session ${childID} with its rules`);
+      }
+    } catch (error) {
+      this.deps.log.warn(
+        `Giving back the review mode of session ${childID} failed: ${typeOf(error)}`,
+      );
+    } finally {
+      if (this.wanted.get(childID)?.switchNo === switchNo) this.wanted.delete(childID);
     }
   }
 
@@ -364,29 +450,47 @@ export class ReviewModes {
    */
   private inherit(childID: string, parentID: string): void {
     const { store } = this.deps;
-    const parent =
-      this.wanted.get(parentID)?.mode ?? explicitReview(store.session(parentID)?.metadata);
+    // A give-back of the parent on its way is no wish for its children: they follow its record as
+    // it is now (#379, review m4.2), as they would if the give-back had not started.
+    const parentWish = this.wanted.get(parentID);
+    const wish = parentWish?.giveBack ? undefined : parentWish;
+    const parent = wish?.mode ?? explicitReview(store.session(parentID)?.metadata);
     if (parent === undefined) return;
     // A switch of this window away from "per change" on its way: the child may have copied the
     // parent's rules and marker (before their removal), which the switch does not visit (R5). Gate
     // on only: with it off nothing changes here.
-    const away =
-      PER_CHANGE.enabled && this.wanted.get(parentID) !== undefined && parent !== 'perChange';
-    if (explicitReview(store.session(childID)?.metadata) === parent) {
+    const away = PER_CHANGE.enabled && wish !== undefined && parent !== 'perChange';
+    // The parent's switch in progress: if it fails for the parent, the child gives the mode back. A
+    // child of a follower (not taken over by a newer switch, not given back yet) joins the list of
+    // the switch its parent follows, after its parent, and gets back what its parent had (m2).
+    const parentSwitch = wish?.switchNo;
+    const followed = this.following.get(parentID);
+    const via =
+      followed !== undefined && !followed.follower.claimed && !followed.follower.done
+        ? followed
+        : undefined;
+    const root = via?.root ?? parentSwitch;
+    const list = root === undefined ? undefined : this.followers.get(root);
+    const copied = explicitReview(store.session(childID)?.metadata);
+    const follow = (no: number) => {
+      if (list === undefined || root === undefined) return;
+      const follower: Follower = {
+        childID,
+        switchNo: no,
+        mode: via?.follower.mode ?? parent,
+        before: via === undefined ? copied : via.follower.before,
+      };
+      list.push(follower);
+      this.following.set(childID, { root, follower });
+    };
+    if (copied === parent) {
+      // A child of a follower that copied the mode from it still follows it back.
+      if (via !== undefined) follow(++this.switches);
       if (away) void this.deps.rules?.leave(childID).catch(() => undefined);
       return;
     }
     const switchNo = ++this.switches;
-    // The parent's switch in progress: if it fails for the parent, the child gives the mode back.
-    const parentSwitch = this.wanted.get(parentID)?.switchNo;
-    if (parentSwitch !== undefined) {
-      this.followers.get(parentSwitch)?.push({
-        childID,
-        switchNo,
-        mode: parent,
-        before: explicitReview(store.session(childID)?.metadata),
-      });
-    }
+    follow(switchNo);
     this.wanted.set(childID, { mode: parent, switchNo });
     this.deps.log.debug(`Subagent session ${childID} gets the review mode ${parent}`);
     const { rules } = this.deps;
