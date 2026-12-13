@@ -143,14 +143,24 @@ export class SessionStore {
   }
 
   displayStatus(id: string): DisplayStatus {
+    const pending = this.permissions(id);
+    const { held } = this;
+    const heldEdits = held === undefined ? 0 : pending.filter((one) => held(one)).length;
     return displayStatus({
       server: this.serverStatus(id),
       outcome: this.state.sessions.get(id)?.outcome,
-      pendingPermissions: this.permissions(id).length,
+      pendingPermissions: pending.length - heldEdits,
       pendingForms: this.forms(id).length,
+      heldEdits,
       flags: this.state.flags.get(id) ?? new Set(),
     });
   }
+
+  /**
+   * Whether a pending request is an edit held for review in "per change" (`PerChangeRules.held`,
+   * #359): the session then waits for review, not for permission (SPEC-CHG-06, F10 of #18).
+   */
+  held: ((request: PermissionRequest) => boolean) | undefined;
 
   /** Sessions with server status `busy` or `retry` (FR-UI-08): the "working" count. */
   workingSessions(): string[] {

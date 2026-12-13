@@ -68,6 +68,7 @@ import {
   type DiffView,
   splitRange,
   type ViewChange,
+  type ViewChangeMark,
   type ViewChangesState,
   type ViewTurnChanges,
 } from '../chat/protocol';
@@ -96,6 +97,7 @@ import {
   type StoredReview,
   type StoredTurn,
   stateOf,
+  withAccepted,
 } from './states';
 import { hasBefore } from './sides';
 
@@ -273,6 +275,17 @@ export interface TaskLookup {
   knows?(sessionID: string, turn: string): boolean;
 }
 
+/** What the manager needs of review mode "per change" (#359; `PerChangeReview` has both). */
+export interface PerChangeLookup {
+  /** The accepted states judged for a session that `review` does not show yet, by turn. */
+  overlay(
+    sessionID: string,
+    review: StoredReview,
+  ): ReadonlyMap<string, { at: number; paths: ReadonlySet<string> }> | undefined;
+  /** The marks of a turn's or a task range's paths (SPEC-CHG-09). */
+  marksOf(sessionID: string, key: string): (path: string) => readonly ViewChangeMark[] | undefined;
+}
+
 /** A turn of a task's range, with what says which paths it changed. */
 interface RangeTurn {
   id: string;
@@ -440,6 +453,13 @@ export class ReviewManager {
    */
   tasks: TaskLookup | undefined;
 
+  /**
+   * Review mode "per change" in the review states (#359, perChangeReview.ts): the edits accepted
+   * on their cards that are judged but not in the record yet (read as `accepted`), and the marks of
+   * the rows. Set once both exist (it writes through the manager).
+   */
+  perChange: PerChangeLookup | undefined;
+
   constructor(private readonly deps: ReviewDeps) {
     this.timers = deps.timers ?? {
       set: (run, ms) => setTimeout(run, ms),
@@ -562,6 +582,8 @@ export class ReviewManager {
   ): ViewTurnChanges {
     const max = this.deps.maxTextBytes();
     const state = this.statesOf(sessionID, turn);
+    // #359: why a change of "per change" waits (SPEC-CHG-09).
+    const marks = this.perChange?.marksOf(sessionID, turn);
     const from = Number.isSafeInteger(page) && page > 0 ? page * MAX_VIEW_CHANGES : 0;
     const files = changes.changes.slice(from, from + MAX_VIEW_CHANGES).map((change): ViewChange => {
       const view: ViewChange = {
@@ -577,6 +599,8 @@ export class ReviewManager {
         view.size = change.size;
         if (change.size > max) view.tooLarge = true;
       }
+      const marked = marks?.(change.path);
+      if (marked !== undefined && marked.length > 0) view.marks = [...marked];
       return view;
     });
     const view: ViewTurnChanges = { turn, state: changes.state, files };
@@ -1106,7 +1130,8 @@ export class ReviewManager {
       review = reviewOf(metadata, this.now());
       this.reviews.set(metadata, review);
     }
-    return review;
+    // #359: edits accepted on their cards whose states are on their way into the record.
+    return withAccepted(review, this.perChange?.overlay(sessionID, review));
   }
 
   /**

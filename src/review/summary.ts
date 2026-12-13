@@ -90,6 +90,7 @@ import {
   rangeKey,
   splitRange,
   type ViewChange,
+  type ViewChangeMark,
   type ViewChangeSource,
   type ViewTaskResult,
   type ViewTaskSubagent,
@@ -135,6 +136,7 @@ import {
   type TaskPatch,
   taskDone,
   withStates,
+  withAccepted,
 } from './states';
 
 /** At most this many reads of subagents' sets run at once (#303). */
@@ -549,6 +551,19 @@ export interface SummaryActions {
   ): Promise<readonly boolean[]>;
 }
 
+/** What the summary needs of review mode "per change" (#359; `PerChangeReview` has all of it). */
+export interface PerChangeSettle {
+  /** Judges the ended turns of the root's tree whose history the store holds, now. */
+  settle(rootID: string): void;
+  /** The accepted states judged for a session that `review` does not show yet, by turn. */
+  overlay(
+    sessionID: string,
+    review: StoredReview,
+  ): ReadonlyMap<string, { at: number; paths: ReadonlySet<string> }> | undefined;
+  /** Whether an overlay of these sessions stands for a write not in their record yet. */
+  overlaid(sessionIDs: Iterable<string>): boolean;
+}
+
 export interface SummaryDeps {
   store: SummaryStore;
   review: SummaryReview;
@@ -859,6 +874,14 @@ export class TaskResults implements TaskLookup {
   private readonly defer: (run: () => void) => void;
   private disposed = false;
 
+  /**
+   * Review mode "per change" in the review states (#359, perChangeReview.ts): judges the turns
+   * that ended at a task end before it is decided, and the edits accepted on their cards whose
+   * states are on their way into the record (read as `accepted`, never a reason for `done`).
+   * Set once both exist.
+   */
+  perChange: PerChangeSettle | undefined;
+
   constructor(private readonly deps: SummaryDeps) {
     this.now = deps.now ?? Date.now;
     this.defer = deps.defer ?? queueMicrotask;
@@ -907,6 +930,8 @@ export class TaskResults implements TaskLookup {
    */
   ended(rootID: string, taskStart: number, seenStart?: number | null): boolean {
     if (this.disposed) return false;
+    // #359: edits accepted on their cards in turns that just ended count before the decision.
+    this.perChange?.settle(rootID);
     const root = this.deps.store.session(rootID);
     if (!root || root.parentID !== undefined) return false;
     const mark = this.marks.get(rootID);
@@ -3867,6 +3892,10 @@ export class TaskResults implements TaskLookup {
           if (gone) continue;
           row.states.push(file.state);
           row.again ||= again(file.path);
+          // #359: why the subagent's change waits too (SPEC-CHG-09).
+          if (file.marks !== undefined) {
+            row.file = { ...row.file, marks: joinMarks(row.file.marks, file.marks) };
+          }
           continue;
         }
         const moved = unlisted.get(file.path);
@@ -4434,7 +4463,8 @@ export class TaskResults implements TaskLookup {
         ? this.resolved(rootID, task, review, false, false) === true
         : true;
     if (this.resolved(rootID, task, review, task.dropped !== true) === true) {
-      if (sure) this.writeDone(rootID, task);
+      // #359: not on the strength of states still on their way into the record (over-mark).
+      if (sure && !this.overlaid(rootID, task)) this.writeDone(rootID, task);
       return false;
     }
     return true;
@@ -5331,7 +5361,18 @@ export class TaskResults implements TaskLookup {
       review = reviewOf(metadata, this.now());
       this.reviews.set(metadata, review);
     }
-    return review;
+    // #359: edits accepted on their cards whose states are on their way into the record.
+    return withAccepted(review, this.perChange?.overlay(sessionID, review));
+  }
+
+  /**
+   * Whether the task's resolution rests on states still on their way into a record (#359): the
+   * root's or a source's overlay. No `done` then: a write that fails leaves the rows open.
+   */
+  private overlaid(rootID: string, task: TaskRecord): boolean {
+    if (this.perChange === undefined) return false;
+    const ids = [rootID, ...(task.subagents ?? []).map((source) => source.session)];
+    return this.perChange.overlaid(ids);
   }
 
   /** Tells the listeners: of a root's tasks, or (`key`) of one task's rows. */
@@ -5427,6 +5468,15 @@ const sourceAgain =
   (source: TaskSource) =>
   (path: string): boolean =>
     source.again === true || (source.again !== undefined && source.again.includes(path));
+
+/** The marks of two sources of a row, each once, in their order (#359). */
+function joinMarks(
+  a: readonly ViewChangeMark[] | undefined,
+  b: readonly ViewChangeMark[],
+): ViewChangeMark[] {
+  const all = new Set([...(a ?? []), ...b]);
+  return (['withoutReview', 'formatter', 'afterAccept'] as const).filter((mark) => all.has(mark));
+}
 
 /**
  * The state of a row of several sources (#303): open while any is, else discarded if any is (a

@@ -4017,6 +4017,30 @@ const taskResult: Fixture = {
     },
     {
       label:
+        'review mode "per change" (#359): why rows wait, marked while open: written without review, changed by formatter, changed after you accepted it',
+      message: init({
+        messages: taskTurns({
+          files: CHANGED_FILES.map((file, index) => {
+            if (index === 0) return { ...file, marks: ['withoutReview' as const] };
+            if (index === 1) return { ...file, marks: ['afterAccept' as const] };
+            if (index !== 3) return file;
+            return {
+              ...file,
+              marks: ['withoutReview' as const, 'formatter' as const, 'afterAccept' as const],
+            };
+          }),
+        }),
+      }),
+      shows: async (page) => {
+        // The accepted row shows no mark (#359): 1 + 3.
+        await expect(page.locator('[data-oc-id="chat.change-mark"]')).toHaveCount(4);
+        await expect(
+          page.locator('[data-oc-id="chat.change-mark"][data-oc-state="withoutReview"]'),
+        ).toHaveCount(2);
+      },
+    },
+    {
+      label:
         'its subagents changed files (#303): a line per subagent, one deleted without Open, who changed each row',
       message: init({
         messages: taskTurns({

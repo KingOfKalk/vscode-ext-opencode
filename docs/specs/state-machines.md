@@ -260,12 +260,16 @@ A read again keeps the last answer until the new one is there, so the hint does 
 stateDiagram-v2
   state "waiting-permission" as waitingPermission
   state "waiting-answer" as waitingAnswer
+  state "waiting-review" as waitingReview
   [*] --> idle
   idle --> working: execution started
   working --> waitingPermission: permission asked
   waitingPermission --> working: permission replied
   working --> waitingAnswer: question asked
   waitingAnswer --> working: question replied or cancelled
+  working --> waitingReview: edit held ("per change"), or a task ended with files to review ("per task")
+  waitingReview --> working: held edit answered
+  waitingReview --> idle: every change of the task resolved
   working --> done: succeeded, chat editor not active
   working --> idle: succeeded, chat editor active
   working --> error: execution failed
@@ -280,7 +284,7 @@ stateDiagram-v2
 
 - `working` covers the server statuses `busy` and `retry` (OpenCode retries by itself, section 13).
 - `done` is the `unseen` flag: set when a turn succeeds while its chat editor is not the active editor (also for a turn that ended during a disconnect), cleared when the chat editor becomes active or the next turn starts.
-- `waiting-review` is a client flag that no code sets yet (section 18).
+- `waiting-review`: in "per change" while a held edit request of the session waits (#359; a request that is not a held edit, such as a shell command, keeps `waiting-permission` above it, F10 of #18); in "per task" the client flag `review` from task end until every change of the task is resolved (SPEC-CHG-06, #235), also after a "per change" task whose rows are not all resolved.
 - `interrupted` is the client flag of SPEC-INST-07 (`src/instance/recovery.ts`), below. It goes before `error` and `cancelled`: after a kill the record keeps the outcome of the turn before, which says nothing about the turn that was cut off. Any new turn or message clears it (`session.execution.started`, `session.inbox.enqueued`).
 - The chat editor's live region speaks on these moves: "OpenCode is answering" when a working or waiting status begins; when it ends, "The answer failed" (`error`), "The answer was stopped" (`cancelled`, `interrupted`), else "Answer finished" with the number of changed files. A Stop adds "Stopping..." once (section 11).
 
@@ -288,7 +292,7 @@ stateDiagram-v2
 | --- | --- | --- | --- | --- |
 | 1 | `waiting-permission` | `shield`, warning colour | "Waiting for permission" | "Waiting for permission"; the pending area shows a card per request (below) |
 | 2 | `waiting-answer` | `question`, warning colour | "Waiting for an answer" | "Waiting for an answer"; the pending area names the question, with Stop |
-| 3 | `waiting-review` | `diff`, warning colour | "Waiting for review" | (not set in v0.2.0) |
+| 3 | `waiting-review` | `diff`, warning colour | "Waiting for review" | "per change": while a held edit waits, the review card in the pending area; "per task": nothing (the task result) |
 | 4 | `working` | `sync~spin`, blue | "Working" | "Working: read src/a.ts" while a tool runs, else "OpenCode is answering" |
 | 5 | `interrupted` | `debug-disconnect`, orange | "Interrupted" | above the input box "Interrupted when OpenCode stopped." with **Continue** |
 | 6 | `error` | `error`, red | "Error" | – |
@@ -879,11 +883,13 @@ stateDiagram-v2
   accepted --> unreviewed: set back
   discarded --> unreviewed: set back
   unreviewed --> accepted: the turn left the 2,000 entries
+  unreviewed --> accepted: "per change", its turn ended and every write was accepted on its card
 ```
+
+In review mode "per change" (v0.7.0, #359, `src/review/perChangeReview.ts`) a change becomes `accepted` without a click in the list: when the turn of a held edit accepted on its card in this window ends, its file is written `accepted` if every write of it in the turn came through such a card, the card's diff equals what the call wrote, and nothing else wrote it (decision 1 of #18). Anything else leaves it `unreviewed`, with a mark on its row: "Written without review", "Changed by formatter" or "Changed after you accepted it" (SPEC-CHG-09). The marks are no state: they show only while the change is `unreviewed`.
 
 ## 19. Not built yet
 
 These states exist in the specs or in the code's types, but the code never reaches them yet:
 
-- **`waiting-review`** display status (SPEC-CHG-06): set by the review manager, which comes later.
 - **Queued messages** (SPEC-CHAT-05, v0.4.0): until then Send waits while the session itself works (section 11).

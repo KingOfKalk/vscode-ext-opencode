@@ -126,13 +126,13 @@ After every (re)connect, in this order:
 
 **Traces:** FR-SES-04, FR-SES-08, FR-UI-08
 
-The store derives one display status per session (glossary "Session status"), highest first. The review and interrupted rows are client flags (`setFlag`): the review manager sets the first (not built yet), the session recovery of SPEC-INST-07 the second. "interrupted" goes before "error" and "cancelled": after an instance end the record still has the outcome of the turn before (SPEC-INST-07), which says nothing about the turn that was cut off. A new turn or message clears it.
+The store derives one display status per session (glossary "Session status"), highest first. The review row is a held edit request ("per change", #359) or the client flag `review` (`setFlag`, set by the task result in "per task", #235); the interrupted row is the client flag of the session recovery of SPEC-INST-07. "interrupted" goes before "error" and "cancelled": after an instance end the record still has the outcome of the turn before (SPEC-INST-07), which says nothing about the turn that was cut off. A new turn or message clears it.
 
 | Display status | Condition |
 | --- | --- |
-| waiting for permission | at least one pending permission request for the session |
+| waiting for permission | at least one pending permission request for the session that is not an edit held for review |
 | waiting for answer | at least one pending form for the session |
-| waiting for review | review manager has unresolved changes (SPEC-CHG-06) |
+| waiting for review | at least one pending edit request held for review ("per change"), or the review manager has unresolved changes (SPEC-CHG-06) |
 | working | server status `busy` or `retry` |
 | interrupted | client flag from SPEC-INST-07 (set after an instance end, cleared by the next turn or message) |
 | error | last turn outcome `failed` |
@@ -147,6 +147,7 @@ The store derives one display status per session (glossary "Session status"), hi
 
 - AC-1 Given a working session with a pending permission, then its status is "waiting for permission".
 - AC-2 Given a session finished while its chat editor was in a background tab, then it shows "done" until the user activates the tab, then "idle".
+- AC-3 Given "per change", a held edit request and no other request of the session, then its status is "waiting for review"; with a shell request of the same session pending too, "waiting for permission" (F10 of #18, #359).
 
 ## SPEC-API-07 Several sessions and clients at once
 

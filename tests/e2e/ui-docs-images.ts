@@ -313,12 +313,13 @@ export const IMAGES: Shot[] = [
   {
     name: 'task-result',
     state:
-      'the result of a task of two user turns under its last answer: 5 files (one accepted, one discarded, one changed again after the task), one a subagent changed after it with Open file and Accept only, and the notes under the list',
+      'the result of a task of two user turns under its last answer: 5 files (one accepted, one discarded, one changed again after the task, one written without review in "per change"), one a subagent changed after it with Open file and Accept only, and the notes under the list',
     steps: states.TASK_RESULT,
     scope: 'chat.task-result',
     height: 700,
     only: [
       'chat.change-again',
+      'chat.change-mark',
       'chat.task-result',
       'chat.task-bar',
       'chat.task-heading',

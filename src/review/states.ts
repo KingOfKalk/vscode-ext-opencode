@@ -880,6 +880,35 @@ export function stateOf(
     : 'unreviewed';
 }
 
+/**
+ * The review states with `accepted` added for these paths of these turns where the record has no
+ * entry (review mode "per change", #359: edits accepted on their cards, judged and on their way
+ * into the record): what the manager and the summary read meanwhile. Never over an entry, so a
+ * `discarded` stays. The record itself is not changed; without any path to add it comes back as
+ * it is.
+ */
+export function withAccepted(
+  review: StoredReview,
+  overlay: ReadonlyMap<string, { at: number; paths: ReadonlySet<string> }> | undefined,
+): StoredReview {
+  if (overlay === undefined || overlay.size === 0) return review;
+  let turns: Record<string, StoredTurn> | undefined;
+  for (const [turnID, { at, paths }] of overlay) {
+    if (!isKey(turnID)) continue;
+    const turn = own(review.turns, turnID);
+    let files: Record<string, StoredState> | undefined;
+    for (const path of paths) {
+      if (!isKey(path) || (turn && Object.hasOwn(turn.files, path))) continue;
+      files ??= Object.assign(Object.create(null) as Record<string, StoredState>, turn?.files);
+      files[path] = 'accepted';
+    }
+    if (files === undefined) continue;
+    turns ??= Object.assign(Object.create(null) as Record<string, StoredTurn>, review.turns);
+    turns[turnID] = { ...turn, at: turn?.at ?? at, files };
+  }
+  return turns === undefined ? review : { ...review, turns };
+}
+
 /** New states of one turn: the time it started and the state per path. */
 export interface TurnStates {
   at: number;

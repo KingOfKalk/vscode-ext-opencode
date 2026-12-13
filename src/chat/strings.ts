@@ -490,6 +490,12 @@ export function chatStrings(t: Translate): ChatStrings {
         accepted: t('Accepted'),
         discarded: t('Discarded'),
       },
+      // Why a change of review mode "per change" waits (SPEC-CHG-09, #359).
+      marks: {
+        withoutReview: t('Written without review'),
+        formatter: t('Changed by formatter'),
+        afterAccept: t('Changed after you accepted it'),
+      },
       added: t('+{0}', '{0}'),
       removed: t('−{0}', '{0}'),
       lines: {

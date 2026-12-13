@@ -223,6 +223,7 @@ export const ELEMENT_STATES = {
   'chat.change-kind': ['added', 'modified', 'deleted'],
   'chat.change-note': [],
   'chat.change-again': [],
+  'chat.change-mark': ['withoutReview', 'formatter', 'afterAccept'],
   'chat.change-size': [],
   'chat.change-lines': [],
   'chat.change-added': [],
