@@ -1171,6 +1171,243 @@ describe('review 1 of the review manager', () => {
   });
 });
 
+describe('#381: a read that a re-run, a revert or the idle made stale never marks a turn final', () => {
+  /**
+   * A client that answers with `a.ts` at `state.version` as it is when the request goes; while
+   * `state.holds` of a kind is above 0, a request of that kind waits until `release` answers it.
+   */
+  function heldClient() {
+    const state = { version: 1, holds: { compact: 0, whole: 0 } };
+    const held: { answer: Json[]; resolve: (answer: Json[]) => void }[] = [];
+    const { client, calls } = fakeClient((_id, query) => {
+      const answer = [diff('a.ts', { additions: state.version })];
+      const kind = query.context === undefined ? 'whole' : 'compact';
+      if (state.holds[kind] > 0) {
+        state.holds[kind]--;
+        return new Promise<Json[]>((resolve) => held.push({ answer, resolve }));
+      }
+      return answer;
+    });
+    const release = () => {
+      const next = held.shift();
+      next?.resolve(next.answer);
+    };
+    return { client, calls, state, held, release };
+  }
+  const wholeReads = (calls: readonly { query: DiffQuery }[]) =>
+    calls.filter((call) => call.query.context === undefined).length;
+
+  /** A child session no chat editor holds (read only when asked) with an ended turn that wrote a.ts. */
+  function endedChildTurn(): void {
+    apply(created('ses_child', { parentID: 'ses_a' }));
+    startTurn('ses_child', 'msg_c1');
+    step('ses_child', ['a.ts']);
+    endTurn('ses_child');
+  }
+  /** The same turn runs again under its ID (a replayed delivery) and writes a.ts once more. */
+  function rerun(state: { version: number }, end = true): void {
+    startTurn('ses_child', 'msg_c1');
+    state.version = 2;
+    step('ses_child', ['a.ts']);
+    if (end) endTurn('ses_child');
+  }
+
+  it.each([
+    { name: 'no ask', between: false },
+    { name: 'a changes() call', between: true },
+  ])(
+    'MJ-a: a view’s whole read that answers after a re-run ended gives no whole diff; the next read gives the new one ($name in between)',
+    async ({ between }) => {
+      const { client, state, held, release } = heldClient();
+      const review = managerOf(client);
+      endedChildTurn();
+      // The parent's task results ask for the turn: its whole answer waits.
+      state.holds.whole = 1;
+      review.changes('ses_child', 'msg_c1');
+      await flush();
+      expect(held).toHaveLength(1);
+      // The turn runs again and writes a.ts once more; then the old answer comes.
+      rerun(state);
+      await flush();
+      release();
+      await flush();
+      expect(review.cachedWhole('ses_child', 'msg_c1')).toBeUndefined();
+      if (between) {
+        review.changes('ses_child', 'msg_c1');
+        await flush();
+      }
+      expect((await review.wholeFiles('ses_child', 'msg_c1'))?.get('a.ts')?.additions).toBe(2);
+      expect(review.cachedWhole('ses_child', 'msg_c1')?.get('a.ts')?.additions).toBe(2);
+    },
+  );
+
+  it('the judge’s own read, in flight across a re-run, is read again: wholeFiles gives the new diff (m-t a)', async () => {
+    const { client, calls, state, held, release } = heldClient();
+    const review = managerOf(client);
+    endedChildTurn();
+    state.holds.whole = 1;
+    const judged = review.wholeFiles('ses_child', 'msg_c1');
+    await flush();
+    expect(held).toHaveLength(1);
+    rerun(state);
+    await flush();
+    release();
+    expect((await judged)?.get('a.ts')?.additions).toBe(2);
+    expect(wholeReads(calls)).toBe(2);
+  });
+
+  it('a read whose list answers while the turn runs again sends no whole read until the new end', async () => {
+    const { client, calls, state, held, release } = heldClient();
+    const review = managerOf(client);
+    endedChildTurn();
+    state.holds.compact = 1;
+    review.changes('ses_child', 'msg_c1');
+    await flush();
+    expect(held).toHaveLength(1);
+    rerun(state, false);
+    release();
+    await flush();
+    expect(wholeReads(calls)).toBe(0);
+    expect(review.cachedWhole('ses_child', 'msg_c1')).toBeUndefined();
+    endTurn('ses_child');
+    await flush();
+    expect((await review.wholeFiles('ses_child', 'msg_c1'))?.get('a.ts')?.additions).toBe(2);
+    expect(wholeReads(calls)).toBe(1);
+  });
+
+  it('a revert committed inside the turn while its whole read is in flight: no whole diff from before the revert', async () => {
+    const { client, state, held, release } = heldClient();
+    const review = managerOf(client);
+    apply(created('ses_child', { parentID: 'ses_a' }));
+    startTurn('ses_child', 'msg_c1');
+    step('ses_child', ['a.ts']);
+    step('ses_child', ['b.ts']);
+    const boundary = `msg_a${String(steps)}`;
+    endTurn('ses_child');
+    state.holds.whole = 1;
+    review.changes('ses_child', 'msg_c1');
+    await flush();
+    expect(held).toHaveLength(1);
+    // The revert changes the turn's diff; the answer on its way is from before it.
+    state.version = 2;
+    apply(ev('session.revert.committed', { sessionID: 'ses_child', to: boundary }));
+    release();
+    await flush();
+    expect(review.cachedWhole('ses_child', 'msg_c1')).toBeUndefined();
+    expect((await review.wholeFiles('ses_child', 'msg_c1'))?.get('a.ts')?.additions).toBe(2);
+  });
+
+  it('a whole read of the running turn that answers between the final read’s list and its whole files is replaced by them (m-t c)', async () => {
+    const { client, calls, state, held, release } = heldClient();
+    const review = managerOf(client);
+    startTurn('ses_a', 'msg_u1');
+    step('ses_a', ['a.ts']);
+    await vi.advanceTimersByTimeAsync(COALESCE_MS);
+    // The whole view while the turn runs, and the final read's whole files, both wait.
+    state.holds.whole = 2;
+    const view = review.diff('ses_a', 'msg_u1', 'a.ts', 'whole');
+    await flush();
+    expect(held).toHaveLength(1);
+    state.version = 2;
+    endTurn('ses_a');
+    await flush();
+    expect(held).toHaveLength(2);
+    const judged = review.wholeFiles('ses_a', 'msg_u1');
+    // The view's answer (version 1) comes first: stored for the view, not final.
+    release();
+    await view;
+    await flush();
+    expect(review.cachedWhole('ses_a', 'msg_u1')).toBeUndefined();
+    // The final read's whole files come.
+    release();
+    expect((await judged)?.get('a.ts')?.additions).toBe(2);
+    expect(review.cachedWhole('ses_a', 'msg_u1')?.get('a.ts')?.additions).toBe(2);
+    expect(wholeReads(calls)).toBe(2);
+  });
+
+  it.each([0, 1, 2, 50])(
+    '%i wholeFiles calls at once on one ended turn: one whole read, the same map for all (m-t d)',
+    async (count) => {
+      const { client, calls } = fakeClient(() => [diff('a.ts', { additions: 2 })]);
+      const review = managerOf(client);
+      endedChildTurn();
+      const results = await Promise.all(
+        Array.from({ length: count }, () => review.wholeFiles('ses_child', 'msg_c1')),
+      );
+      expect(results).toHaveLength(count);
+      expect(wholeReads(calls)).toBe(count === 0 ? 0 : 1);
+      // One list read, and one more for a call that came while the first ran.
+      expect(calls.length).toBeLessThanOrEqual(count === 0 ? 0 : 3);
+      for (const result of results) {
+        expect(result).toBe(results[0]);
+        expect(result?.get('a.ts')?.additions).toBe(2);
+      }
+    },
+  );
+
+  it('N1: a final turn that runs again gives no whole diff before its first read of the new run', async () => {
+    const { client, state } = heldClient();
+    const review = managerOf(client);
+    startTurn('ses_a', 'msg_u1');
+    step('ses_a', ['a.ts']);
+    endTurn('ses_a');
+    await vi.advanceTimersByTimeAsync(COALESCE_MS);
+    expect(review.cachedWhole('ses_a', 'msg_u1')?.get('a.ts')?.additions).toBe(1);
+    // A root session: the manager reads the new run itself, after `COALESCE_MS`.
+    startTurn('ses_a', 'msg_u1');
+    state.version = 2;
+    expect(review.cachedWhole('ses_a', 'msg_u1')).toBeUndefined();
+    expect(await review.wholeFiles('ses_a', 'msg_u1')).toBeUndefined();
+    step('ses_a', ['a.ts']);
+    endTurn('ses_a');
+    await vi.advanceTimersByTimeAsync(COALESCE_MS);
+    expect(review.cachedWhole('ses_a', 'msg_u1')?.get('a.ts')?.additions).toBe(2);
+  });
+
+  it('N2: without a client a final turn keeps its whole diff, and one not read yet sends no rounds of reads; after the reconnect it is read', async () => {
+    const link: { client?: ReviewClient } = {};
+    const asked = vi.fn(() => link.client);
+    const { client, calls } = fakeClient(() => [diff('a.ts', { additions: 2 })]);
+    const review = managerOf(undefined, { client: asked });
+    // A final turn of the root.
+    link.client = client;
+    startTurn('ses_a', 'msg_u1');
+    step('ses_a', ['a.ts']);
+    endTurn('ses_a');
+    await vi.advanceTimersByTimeAsync(COALESCE_MS);
+    link.client = undefined;
+    expect((await review.wholeFiles('ses_a', 'msg_u1'))?.get('a.ts')?.additions).toBe(2);
+    // A turn not read yet: one try (its list), then nothing.
+    endedChildTurn();
+    asked.mockClear();
+    expect(await review.wholeFiles('ses_child', 'msg_c1')).toBeUndefined();
+    expect(asked).toHaveBeenCalledTimes(2);
+    const before = calls.length;
+    link.client = client;
+    expect((await review.wholeFiles('ses_child', 'msg_c1'))?.get('a.ts')?.additions).toBe(2);
+    expect(calls.length - before).toBe(2);
+  });
+
+  it('N3: a turn no diff names (404) sends no whole read on any patches or wholeChanges call, and is not final', async () => {
+    const { client, calls } = fakeClient(() => {
+      throw new OpenCodeError(404, 'MessageNotFoundError', 'gone', {});
+    });
+    const review = managerOf(client);
+    review.changes('ses_a', 'msg_gone');
+    await flush();
+    expect(calls).toHaveLength(1);
+    for (let i = 0; i < 3; i++) {
+      expect(await review.patches('ses_a', 'msg_gone', 'a.ts')).toBeUndefined();
+      expect(await review.wholeChanges('ses_a', 'msg_gone')).toEqual([]);
+    }
+    expect(calls).toHaveLength(1);
+    expect(review.changes('ses_a', 'msg_gone')).toMatchObject({
+      state: 'unavailable',
+      final: false,
+    });
+  });
+});
+
 describe('cutPatch, review 1 (minor 1)', () => {
   it('cuts a single line over 1 MiB, within the budget with its newline', () => {
     const one = cutPatch(`+${'b'.repeat(MAX_DIFF_CHARS * 2)}`);
