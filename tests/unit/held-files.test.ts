@@ -8,7 +8,13 @@
 // Windows paths and a linked folder.
 import { describe, expect, it } from 'vitest';
 import type { FileNow } from '../../src/review/files';
-import { HeldFiles, heldKey, MAX_TRACKED_FILES, placeHeld } from '../../src/review/heldFiles';
+import {
+  HeldFiles,
+  heldKey,
+  MAX_TRACKED_FILES,
+  placeHeld,
+  READS_AT_ONCE,
+} from '../../src/review/heldFiles';
 import type { PermissionRequest } from '../../src/store/model';
 
 const flush = async (times = 10) => {
@@ -77,6 +83,8 @@ function setup(
   const reads: string[] = [];
   /** The next read waits for this (once): a read that started earlier and ends later. */
   let gate: Promise<void> | undefined;
+  /** Reads of these files (by path) end only when their hold is released: `holdFile`. */
+  const holds = new Map<string, Promise<void>>();
   /** The requests the store first learned from a snapshot or resync (all others: a live event). */
   const late = new Set<string>(options.late ?? []);
   /** The requests the session's mode does not hold (yet). */
@@ -95,7 +103,7 @@ function setup(
     read: (file) => {
       reads.push(file);
       const now = files.get(file) ?? { state: 'unreadable' };
-      const wait = gate;
+      const wait = gate ?? holds.get(file);
       gate = undefined;
       return wait ? wait.then(() => now) : Promise.resolve(now);
     },
@@ -121,6 +129,17 @@ function setup(
       gate = new Promise((resolve) => {
         release = resolve;
       });
+      return release;
+    },
+    /** Reads of `file` get the file as it is when they start and end once `release` runs. */
+    holdFile: (file: string) => {
+      let release = () => undefined as void;
+      holds.set(
+        file,
+        new Promise((resolve) => {
+          release = resolve;
+        }),
+      );
       return release;
     },
     setPending: (next: PermissionRequest[]) => {
@@ -302,6 +321,135 @@ describe('the files of held edits (HeldFiles)', () => {
     expect(reads.filter((file) => file === `/ws/f${String(MAX_TRACKED_FILES)}.ts`)).toEqual([]);
     expect(lines.join('\n')).not.toContain('f1.ts');
     expect(lines.some((line) => line.includes('per_big'))).toBe(true);
+  });
+
+  describe('an event while the first read of a request runs (#374)', () => {
+    const name = (index: number) => `f${String(index)}.ts`;
+    const path = (index: number) => `/ws/${name(index)}`;
+    /** A live, held request of `count` files, all as the agent saw them. */
+    const started = (count: number) => {
+      const paths = Array.from({ length: count }, (_, index) => name(index));
+      const live = setup([request('per_1', paths)]);
+      for (let index = 0; index < count; index++) live.files.set(path(index), text('old\n'));
+      return live;
+    };
+    const SIZES = [1, 8, 9, 1000];
+
+    it.each(SIZES)(
+      'a save during the read of its own file is a change, with %i files',
+      async (count) => {
+        const { held, files, changed, holdFile } = started(count);
+        // The read of the first file started with the old text and ends after the save.
+        const release = holdFile(path(0));
+        changed();
+        await flush();
+        expect(held.state('per_1')).toBeUndefined();
+        expect(held.watches(path(0))).toBe(true);
+        expect(held.watches(path(count - 1))).toBe(true);
+        files.set(path(0), text('mine\n'));
+        held.notice(path(0));
+        release();
+        await flush();
+        expect(held.state('per_1')).toEqual({ ...none, changed: [0] });
+      },
+    );
+
+    it.each(SIZES.filter((count) => count > READS_AT_ONCE))(
+      'a save before the read of its own file starts is a change, with %i files',
+      async (count) => {
+        const { held, files, changed, holdFile } = started(count);
+        // The first round hangs, so the last file is not read yet (a later round) and its read
+        // finds the user's text: it would be its baseline.
+        const release = holdFile(path(0));
+        changed();
+        await flush();
+        files.set(path(count - 1), text('mine\n'));
+        held.notice(path(count - 1));
+        release();
+        await flush();
+        expect(held.state('per_1')).toEqual({ ...none, changed: [count - 1] });
+      },
+    );
+
+    it.each(SIZES.filter((count) => count > 1))(
+      'a save after the read of its own file is compared with its baseline, with %i files',
+      async (count) => {
+        const { held, files, changed, holdFile } = started(count);
+        // The first file is read, the last one is not (the first read of the request goes on).
+        const release = holdFile(path(count - 1));
+        changed();
+        await flush();
+        expect(held.state('per_1')).toBeUndefined();
+        files.set(path(0), text('mine\n'));
+        held.notice(path(0));
+        release();
+        await flush();
+        expect(held.state('per_1')).toEqual({ ...none, changed: [0] });
+      },
+    );
+
+    it('a save that leaves the text as it was, after its own read, is no change', async () => {
+      const { held, changed, holdFile } = started(3);
+      const release = holdFile(path(2));
+      changed();
+      await flush();
+      held.notice(path(0));
+      release();
+      await flush();
+      expect(held.state('per_1')).toEqual(none);
+    });
+
+    it('a move: an event naming either path before its read ends is a change', async () => {
+      for (const named of ['/ws/mv.ts', '/ws/moved.ts']) {
+        const { held, files, changed, holdFile } = setup([
+          request('per_1', [move('/ws/mv.ts', 'moved.ts'), 'other.ts']),
+        ]);
+        files.set('/ws/mv.ts', text('old\n'));
+        files.set('/ws/moved.ts', { state: 'missing' });
+        files.set('/ws/other.ts', text('old\n'));
+        const release = holdFile('/ws/mv.ts');
+        changed();
+        await flush();
+        expect(held.watches(named)).toBe(true);
+        held.notice(named);
+        release();
+        await flush();
+        expect(held.state('per_1')).toEqual({ ...none, changed: [0] });
+      }
+    });
+
+    it('0 files: nothing to watch, an event changes nothing', async () => {
+      const { held, changed } = setup([request('per_1', [])]);
+      changed();
+      held.notice('/ws/a.ts');
+      await flush();
+      expect(held.watches('/ws/a.ts')).toBe(false);
+      expect(held.state('per_1')).toEqual(none);
+    });
+
+    it('an event for a file that is not in the request has no effect', async () => {
+      const { held, files, changed, holdFile } = started(9);
+      files.set('/ws/elsewhere.ts', text('x\n'));
+      const release = holdFile(path(0));
+      changed();
+      await flush();
+      expect(held.watches('/ws/elsewhere.ts')).toBe(false);
+      held.notice('/ws/elsewhere.ts');
+      release();
+      await flush();
+      expect(held.state('per_1')).toEqual(none);
+    });
+
+    it('an event after the first read has finished is left to refresh, as before', async () => {
+      const { held, files, changed } = started(2);
+      changed();
+      await flush();
+      held.notice(path(0));
+      expect(held.state('per_1')).toEqual(none);
+      files.set(path(0), text('mine\n'));
+      await held.refresh([path(0)]);
+      expect(held.state('per_1')).toEqual({ ...none, changed: [0] });
+    });
   });
 
   describe('a request first listed by a resync has no baseline (#368)', () => {
