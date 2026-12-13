@@ -6,7 +6,7 @@
 // ("Settled by the probes (v0.7.0, #356)") name each result with its test. FR-CHG-21, FR-PERM-09,
 // FR-CHG-15.1, FR-CHG-17.2.
 import { existsSync, mkdirSync, readFileSync, writeFileSync } from 'node:fs';
-import { join } from 'node:path';
+import { join, relative, resolve } from 'node:path';
 import { afterEach, describe, expect, it } from 'vitest';
 import {
   cleanUp,
@@ -35,7 +35,7 @@ import {
   subagentCall,
   type ToolCall,
 } from './mock-llm';
-import { gate, record, repo, settle } from './subagents';
+import { gate, git, record, repo, settle } from './subagents';
 import { TARGETS } from './versions';
 
 afterEach(cleanUp);
@@ -596,6 +596,218 @@ describe.each(TARGETS)('OpenCode $version', ({ binary }) => {
     expect(toolResults(next).at(-1)).toContain('Not in p.txt.');
   }, 120_000);
 
+  // The base of the relative paths of an edit request for a session in a subfolder of a Git
+  // repository (#367, finding 11 of review 1 of #358): the session's folder, at depth 1 and 3, and
+  // whatever the instance's own folder is; a file above the folder is `../x` inside the repository
+  // and absolute outside it. The data-loss guard, Open diff and the card resolve against it.
+  describe.each([['work'], ['home']])(
+    'P1 (SPEC-CHG-09, #367): a session in a subfolder of a Git repository (instance started in %s)',
+    (instanceFolder) => {
+      it('`resources`, `metadata.files[].file` and the paths the call writes are relative to the session folder, not to the repository root or the instance; a file above the folder is `../x` in the repository, absolute outside it; the patch headers are absolute', async () => {
+        const { mock, sandbox } = await prepare();
+        addPatchModel(sandbox);
+        const instance = await startOpencode({
+          binary,
+          sandbox,
+          cwd: instanceFolder === 'work' ? sandbox.work : sandbox.home,
+        });
+        const stream = await instance.events();
+        const filesOf = (request: unknown) =>
+          (request as { metadata: { files: { file: string; patch: string }[] } }).metadata.files;
+        const resourcesOf = (request: unknown) => (request as { resources: string[] }).resources;
+        git(sandbox.work, 'init', '-q', '-b', 'main');
+        // Names with spaces and non-ASCII characters, and a relative path of 260 characters.
+        const spaced = 'dir with space/Äö ü ß 日本.txt';
+        const long = `${'d'.repeat(100)}/${'e'.repeat(100)}/${'f'.repeat(54)}.txt`;
+        expect(long).toHaveLength(260);
+        const places = [
+          { name: 'depth 1', dir: join(sandbox.work, 'pkg'), inRepo: true },
+          { name: 'depth 3', dir: join(sandbox.work, 'a', 'b', 'pkg'), inRepo: true },
+          { name: 'outside a repository', dir: join(sandbox.root, 'plain'), inRepo: false },
+        ];
+        // The same names in the repository root and in the session folder, with other texts: the
+        // file a call changes says which base it used. A file above the folder has one text.
+        const NAMES = ['f.txt', 'g.txt', 'pf.txt', 'pd.txt', 'pm.txt', spaced, long];
+        for (const { dir, inRepo } of places) {
+          for (const base of new Set([dir, inRepo ? sandbox.work : dir])) {
+            for (const name of NAMES) {
+              mkdirSync(join(base, name, '..'), { recursive: true });
+              writeFileSync(join(base, name), `same\n${base === dir ? 'sub' : 'root'}\n`);
+            }
+          }
+          for (const name of ['up.txt', 'up2.txt', 'pu.txt']) {
+            writeFileSync(join(dir, '..', name), 'same\nup\n');
+          }
+        }
+        git(sandbox.work, 'add', '-A');
+        git(sandbox.work, 'commit', '-qm', 'init');
+
+        for (const { name: place, dir, inRepo } of places) {
+          const at = (...names: string[]) => join(dir, ...names);
+          // The root of the repository, or the folder itself where there is none.
+          const root = inRepo ? sandbox.work : dir;
+          /** The path OpenCode names `file` (absolute) by. */
+          const named = (file: string) => {
+            const path = relative(dir, file);
+            return inRepo || !path.startsWith('..') ? path : file;
+          };
+          const s1 = await createSession(instance, dir, { permissions: ASK_EDITS });
+          const above = (name: string) => resolve(dir, '..', name);
+          const turn = await step(instance, stream, mock, s1.id, 'SUBFOLDER', [
+            edit('f.txt', 'same', 'SAME'),
+            edit('../up.txt', 'same', 'SAME'),
+            edit(above('up2.txt'), 'same', 'SAME'),
+            edit(spaced, 'same', 'SAME'),
+            edit(long, 'same', 'SAME'),
+            write(at('abs.txt'), 'abs\n'),
+            write('w.txt', 'new\n'),
+            write('g.txt', 'over\n'),
+          ]);
+          expect(turn.calls.map(decision), place).toEqual(turn.calls.map(() => 'ask'));
+          const expected = [
+            'f.txt',
+            named(above('up.txt')),
+            named(above('up2.txt')),
+            spaced,
+            long,
+            'abs.txt',
+            'w.txt',
+            'g.txt',
+          ];
+          // Whatever the call named: the request names the file relative to the session's folder.
+          expect(
+            turn.calls.map((call) => call.request.resources),
+            place,
+          ).toEqual(expected.map((path) => [path]));
+          turn.calls.forEach((call, index) => {
+            const [file] = filesOf(call.request);
+            expect(file!.file, place).toBe(expected[index]);
+            // The jsdiff headers of an edit or write request name the same relative path.
+            expect(file!.patch.split('\n').slice(0, 4), place).toEqual([
+              `Index: ${expected[index]!}`,
+              '='.repeat(67),
+              `--- ${expected[index]!}`,
+              `+++ ${expected[index]!}`,
+            ]);
+          });
+          expect(expected[1], place).toBe(inRepo ? '../up.txt' : above('up.txt'));
+          for (const call of turn.calls) {
+            expect((await reply(instance, call.request, { decision: 'once' })).status).toBe(204);
+          }
+          expect((await executionEnd(stream, s1.id, { from: turn.from })).type, place).toBe(
+            'session.execution.succeeded',
+          );
+          // What the call wrote is `<session folder>/<the path of the request>`, never the file
+          // of the same name in the repository root.
+          for (const path of ['f.txt', spaced, long]) {
+            expect(text(at(path)), `${place} ${path}`).toBe('SAME\nsub\n');
+            if (inRepo)
+              expect(text(join(root, path)), `${place} root ${path}`).toBe('same\nroot\n');
+          }
+          expect(text(resolve(dir, expected[1]!)), place).toBe('SAME\nup\n');
+          expect(text(resolve(dir, expected[2]!)), place).toBe('SAME\nup\n');
+          expect(text(at('abs.txt')), place).toBe('abs\n');
+          expect(text(at('w.txt')), place).toBe('new\n');
+          expect(text(at('g.txt')), place).toBe('over\n');
+          if (inRepo) {
+            for (const name of ['w.txt', 'abs.txt'])
+              expect(text(join(root, name)), place).toBeNull();
+            expect(text(join(root, 'g.txt')), place).toBe('same\nroot\n');
+          }
+
+          // `patch`: the same base, headers with absolute paths; a move names both paths.
+          const s2 = await createSession(instance, dir, { permissions: ASK_EDITS, ...patchModel });
+          const many = Array.from({ length: 50 }, (_, i) => `many/f${String(i + 1)}.txt`);
+          for (const name of many) {
+            mkdirSync(at(name, '..'), { recursive: true });
+            writeFileSync(at(name), 'n\n');
+          }
+          const update = (file: string) => [`*** Update File: ${file}`, '@@', '-same', '+SAME'];
+          const turn2 = await step(instance, stream, mock, s2.id, 'SUBPATCH', [
+            patch(
+              ...update('pf.txt'),
+              ...update('../pu.txt'),
+              '*** Add File: added.txt',
+              '+added',
+              '*** Delete File: pd.txt',
+              '*** Update File: pm.txt',
+              '*** Move to: moved.txt',
+              '@@',
+              '-same',
+              '+moved',
+            ),
+            patch(...many.flatMap((file) => [`*** Update File: ${file}`, '@@', '-n', '+N'])),
+            patch(),
+          ]);
+          expect(turn2.calls.map(decision), place).toEqual([
+            'ask',
+            'ask',
+            'failed: patch rejected: empty patch',
+          ]);
+          const [mixed, fifty] = turn2.calls.map((call) => call.request);
+          const files = ['pf.txt', named(above('pu.txt')), 'added.txt', 'pd.txt', 'moved.txt'];
+          expect(resourcesOf(mixed), place).toEqual([
+            'pf.txt',
+            files[1],
+            'added.txt',
+            'pd.txt',
+            'pm.txt',
+            'moved.txt',
+          ]);
+          expect((mixed as { metadata: { filepath: string } }).metadata.filepath, place).toBe(
+            resourcesOf(mixed).join(', '),
+          );
+          expect(
+            filesOf(mixed).map((file) => file.file),
+            place,
+          ).toEqual(files);
+          // The headers are absolute: under the folder, the file above it by its real path, a move
+          // headed by the old path.
+          expect(
+            filesOf(mixed).map((file) => file.patch.split('\n')[2]),
+            place,
+          ).toEqual(
+            [at('pf.txt'), above('pu.txt'), at('added.txt'), at('pd.txt'), at('pm.txt')].map(
+              (path) => `--- ${path}`,
+            ),
+          );
+          expect(resourcesOf(fifty), place).toEqual(many);
+          expect(
+            filesOf(fifty).map((file) => file.file),
+            place,
+          ).toEqual(many);
+          expect(
+            filesOf(fifty).every((file, index) =>
+              file.patch.startsWith(`Index: ${at(many[index]!)}\n`),
+            ),
+            place,
+          ).toBe(true);
+          for (const request of [mixed, fifty]) {
+            expect((await reply(instance, request, { decision: 'once' })).status).toBe(204);
+          }
+          expect((await executionEnd(stream, s2.id, { from: turn2.from })).type, place).toBe(
+            'session.execution.succeeded',
+          );
+          expect(text(at('pf.txt')), place).toBe('SAME\nsub\n');
+          expect(text(above('pu.txt')), place).toBe('SAME\nup\n');
+          expect(text(at('added.txt')), place).toBe('added\n');
+          expect(text(at('pd.txt')), place).toBeNull();
+          expect(text(at('pm.txt')), place).toBeNull();
+          expect(text(at('moved.txt')), place).toBe('moved\nsub\n');
+          expect(text(at('many', 'f50.txt')), place).toBe('N\n');
+          if (inRepo) {
+            // The repository root's namesakes are untouched.
+            for (const name of ['pf.txt', 'pd.txt', 'pm.txt']) {
+              expect(text(join(root, name)), `${place} root ${name}`).toBe('same\nroot\n');
+            }
+            for (const name of ['added.txt', 'moved.txt']) {
+              expect(text(join(root, name)), `${place} root ${name}`).toBeNull();
+            }
+          }
+        }
+      }, 180_000);
+    },
+  );
   // ---------------------------------------------------------------------------------------------
   // P2: replies
   // ---------------------------------------------------------------------------------------------
