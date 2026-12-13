@@ -845,6 +845,41 @@ describe('the inbox, permissions and forms', () => {
       expect(store.permissionLive('per_3')).toBe(true);
     });
 
+    it.each([
+      [
+        'a reply',
+        () => apply(ev('permission.replied', { sessionID: 'ses_1', requestID: 'per_1' })),
+      ],
+      [
+        'a Stop of its session',
+        () => apply(ev('session.execution.interrupted', { sessionID: 'ses_1', reason: 'user' })),
+      ],
+      ['a withdrawal after a cancel', () => store.withdrawPermissions(['per_1'], [])],
+      ['markInterrupted', () => void store.markInterrupted(['ses_1'])],
+      ['a deleted session', () => apply(ev('session.deleted', { sessionID: 'ses_1' }))],
+      ['a snapshot that no longer lists it', () => snapshotWith([])],
+    ])('after %s, the same ID listed by a snapshot is not live', (_name, end) => {
+      apply(create('ses_1'), ev('permission.asked', raw('per_1')));
+      expect(store.permissionLive('per_1')).toBe(true);
+      end();
+      expect(store.permission('per_1')).toBeUndefined();
+      snapshotWith(['per_1']);
+      expect(store.permission('per_1')).toBeDefined();
+      expect(store.permissionLive('per_1')).toBe(false);
+    });
+
+    it('an ask that waited in the buffer of a resync or during a history load is not live; one as it happens is', () => {
+      apply(create('ses_1'));
+      store.applyEvent(ev('permission.asked', raw('per_buffered')), { replayed: true });
+      store.applyEvent(ev('permission.asked', raw('per_live')));
+      expect(store.permission('per_buffered')).toBeDefined();
+      expect(store.permissionLive('per_buffered')).toBe(false);
+      expect(store.permissionLive('per_live')).toBe(true);
+      // The flag does not stick to the next event.
+      store.applyEvent(ev('permission.asked', raw('per_next')));
+      expect(store.permissionLive('per_next')).toBe(true);
+    });
+
     it('1,000 requests: the live ones stay live across a resync, those first listed there do not', () => {
       const ids = Array.from({ length: 1000 }, (_, index) => `per_${String(index)}`);
       apply(create('ses_1'));

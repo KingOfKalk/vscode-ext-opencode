@@ -51,6 +51,12 @@ const move = (from: string, to: string, hunks?: string[]): Entry => ({
   patch: patchOf(from, hunks),
 });
 
+/** A 20-line file and a patch of its lines 8 to 14: a change of line 1 keeps the patch applying. */
+const FILE_LINES = Array.from({ length: 20 }, (_, index) => `l${String(index + 1)}`);
+const FILE = `${FILE_LINES.join('\n')}\n`;
+const EDITED = `${['mine', ...FILE_LINES.slice(1)].join('\n')}\n`;
+const MIDDLE = ['@@ -8,7 +8,7 @@', ' l8', ' l9', ' l10', '-l11', '+NEW', ' l12', ' l13', ' l14'];
+
 function setup(
   requests: PermissionRequest[],
   options: {
@@ -59,17 +65,22 @@ function setup(
     place?: (file: string) => string;
     /** IDs of requests first listed by a resync. */
     late?: string[];
+    /** IDs of requests that are not held at first (a mode that comes later). */
+    unheld?: string[];
   } = {},
 ) {
   const files = new Map<string, FileNow>();
   const listeners = new Set<() => void>();
-  let pending = requests;
+  // The guard starts before any request is pending, as at activation (no I/O there).
+  let pending: PermissionRequest[] = [];
   const lines: string[] = [];
   const reads: string[] = [];
   /** The next read waits for this (once): a read that started earlier and ends later. */
   let gate: Promise<void> | undefined;
   /** The requests the store first learned from a snapshot or resync (all others: a live event). */
   const late = new Set<string>(options.late ?? []);
+  /** The requests the session's mode does not hold (yet). */
+  const unheld = new Set<string>(options.unheld ?? []);
   const held = new HeldFiles({
     store: {
       permissions: () => pending,
@@ -80,7 +91,7 @@ function setup(
         return { dispose: () => listeners.delete(listener) };
       },
     },
-    held: () => true,
+    held: (request) => !unheld.has(request.id),
     read: (file) => {
       reads.push(file);
       const now = files.get(file) ?? { state: 'unreadable' };
@@ -92,12 +103,14 @@ function setup(
     ...(options.place ? { place: options.place } : {}),
     log: { debug: (line) => lines.push(line) },
   });
+  pending = requests;
   const changed = () => {
     for (const listener of listeners) listener();
   };
   return {
     held,
     late,
+    unheld,
     files,
     lines,
     reads,
@@ -170,7 +183,7 @@ describe('the files of held edits (HeldFiles)', () => {
     expect((await held.check(request('per_1', ['a.ts']))).risky).toEqual([0]);
   });
 
-  it('cannot check a request it has not read yet (a reload, or a resync that listed it first): no first text to compare with', async () => {
+  it('cannot check a request it has not read yet (a reload): no first text to compare with', async () => {
     const { held, files } = setup([]);
     files.set('/ws/a.ts', text('old\n'));
     files.set('/ws/b.ts', text('else\n'));
@@ -180,6 +193,23 @@ describe('the files of held edits (HeldFiles)', () => {
       lossy: [],
       untracked: 0,
     });
+    expect(held.state('per_9')).toEqual({ ...none, changed: [1], unknown: [0] });
+  });
+
+  it('a request the store first listed in a resync, checked before and after its read: no first text to compare with (#368)', async () => {
+    const { held, files, changed } = setup([request('per_9', ['a.ts', 'b.ts'])], {
+      late: ['per_9'],
+    });
+    files.set('/ws/a.ts', text('old\n'));
+    files.set('/ws/b.ts', text('else\n'));
+    // Checked before the read of the sync has finished, and again after it.
+    changed();
+    const early = await held.check(request('per_9', ['a.ts', 'b.ts']));
+    await flush();
+    const after = await held.check(request('per_9', ['a.ts', 'b.ts']));
+    for (const result of [early, after]) {
+      expect(result).toEqual({ risky: [0, 1], changed: [1], lossy: [], untracked: 0 });
+    }
     expect(held.state('per_9')).toEqual({ ...none, changed: [1], unknown: [0] });
   });
 
@@ -411,6 +441,95 @@ describe('the files of held edits (HeldFiles)', () => {
       for (const id of ids) {
         expect(held.state(id), id).toEqual(live.has(id) ? none : { ...none, unknown: [0] });
       }
+    });
+  });
+
+  describe('a baseline is the state at the ask, not at the first read (review 1 of #371)', () => {
+    it('a pending edit that is not held becomes held after the user changed the file: not checkable', async () => {
+      const edit = request('per_1', [{ file: 'a.ts', patch: patchOf('a.ts', MIDDLE) }]);
+      const { held, files, changed, unheld, reads } = setup([edit], { unheld: ['per_1'] });
+      files.set('/ws/a.ts', text(FILE));
+      changed();
+      await flush();
+      // Not held (a normal permission card): nothing is read, nothing is tracked.
+      expect(held.state('per_1')).toBeUndefined();
+      expect(reads).toEqual([]);
+      // The user saves a change that keeps the patch applying, then switches to "per change".
+      files.set('/ws/a.ts', text(EDITED));
+      unheld.delete('per_1');
+      changed();
+      await flush();
+      expect(held.state('per_1')).toEqual({ ...none, unknown: [0] });
+      expect(await held.check(edit)).toEqual({ risky: [0], changed: [], lossy: [], untracked: 0 });
+    });
+
+    it('held, not held for one store change, held again: the first baseline stays', async () => {
+      const edit = request('per_1', [
+        { file: 'a.ts', patch: patchOf('a.ts', MIDDLE) },
+        { file: 'b.ts', patch: patchOf('b.ts', MIDDLE) },
+      ]);
+      const { held, files, changed, unheld } = setup([edit]);
+      files.set('/ws/a.ts', text(FILE));
+      files.set('/ws/b.ts', text(FILE));
+      changed();
+      await flush();
+      expect(held.state('per_1')).toEqual(none);
+      // Another client switches the mode away and back; a.ts changes in between.
+      unheld.add('per_1');
+      changed();
+      await flush();
+      expect(held.state('per_1')).toEqual(none);
+      files.set('/ws/a.ts', text(EDITED));
+      unheld.delete('per_1');
+      changed();
+      await flush();
+      // No new baseline from the changed text: the old one still compares.
+      await held.refresh();
+      expect(held.state('per_1')).toEqual({ ...none, changed: [0] });
+      expect(await held.check(edit)).toEqual({ risky: [0], changed: [0], lossy: [], untracked: 0 });
+    });
+
+    it('a child whose inherited mode comes after its first ask: its files cannot be checked', async () => {
+      const ask = request('per_child', ['a.ts', 'b.ts']);
+      const { held, files, changed, unheld } = setup([ask], { unheld: ['per_child'] });
+      files.set('/ws/a.ts', text('old\n'));
+      files.set('/ws/b.ts', text('old\n'));
+      changed();
+      await flush();
+      // The child's mode lands later; the files are as the agent saw them, but nobody knows that.
+      unheld.delete('per_child');
+      changed();
+      await flush();
+      expect(held.state('per_child')).toEqual({ ...none, unknown: [0, 1] });
+    });
+
+    it('a request that leaves the store and comes back is read without a baseline', async () => {
+      const edit = request('per_1', ['a.ts']);
+      const { held, files, changed, setPending, late } = setup([edit]);
+      files.set('/ws/a.ts', text('old\n'));
+      changed();
+      await flush();
+      expect(held.state('per_1')).toEqual(none);
+      setPending([]);
+      expect(held.state('per_1')).toBeUndefined();
+      // The same ID is listed again by a resync: the store no longer counts it as live.
+      late.add('per_1');
+      setPending([edit]);
+      await flush();
+      expect(held.state('per_1')).toEqual({ ...none, unknown: [0] });
+    });
+
+    it('1,000 requests that are held one sync later: every one cannot be checked', async () => {
+      const ids = Array.from({ length: 1000 }, (_, index) => `per_${String(index)}`);
+      const requests = ids.map((id, index) => request(id, [`f${String(index)}.ts`]));
+      const { held, files, changed, unheld } = setup(requests, { unheld: ids });
+      ids.forEach((_, index) => files.set(`/ws/f${String(index)}.ts`, text('old\n')));
+      changed();
+      await flush();
+      unheld.clear();
+      changed();
+      await flush(400);
+      for (const id of ids) expect(held.state(id), id).toEqual({ ...none, unknown: [0] });
     });
   });
 

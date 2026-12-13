@@ -400,6 +400,8 @@ export class StoreState {
    * listed first stays out, also when its event comes after; an entry goes with its request.
    */
   readonly liveRequests = new Set<string>();
+  /** An event that waited (a resync's buffer, a history load) is being reduced: it is not live. */
+  replaying = false;
   readonly forms = new Map<string, FormRequest>();
   readonly flags = new Map<string, Set<Flag>>();
   /** The session of the active chat editor: its turns do not end as "done" (SPEC-API-06 AC-2). */

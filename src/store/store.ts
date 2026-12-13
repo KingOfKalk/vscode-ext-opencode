@@ -668,8 +668,12 @@ export class SessionStore {
     }
   }
 
-  /** Reduces one event. Unknown types are logged once at debug, a bad event once per call as a warning. */
-  applyEvent(event: ApiEvent): void {
+  /**
+   * Reduces one event. Unknown types are logged once at debug, a bad event once per call as a
+   * warning. `replayed`: the event waited (in the buffer of a resync, or during a history load) and
+   * comes late: a request it asks is not counted as live (#368).
+   */
+  applyEvent(event: ApiEvent, options: { replayed?: boolean } = {}): void {
     if (event.id !== undefined) {
       if (this.seen.has(event.id)) return;
       this.seen.add(event.id);
@@ -678,9 +682,15 @@ export class SessionStore {
         if (oldest !== undefined) this.seen.delete(oldest);
       }
     }
-    const outcome = reduce(this.state, event, Date.now(), (reason) => {
-      this.log.warn(`Dropped an event (${reason})`);
-    });
+    this.state.replaying = options.replayed === true;
+    let outcome: ReturnType<typeof reduce>;
+    try {
+      outcome = reduce(this.state, event, Date.now(), (reason) => {
+        this.log.warn(`Dropped an event (${reason})`);
+      });
+    } finally {
+      this.state.replaying = false;
+    }
     if (outcome === 'unknown' && !this.unknownTypes.has(event.type)) {
       this.unknownTypes.add(event.type);
       this.log.debug(`Ignored events of the unknown type ${event.type}`);

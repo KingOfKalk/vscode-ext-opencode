@@ -15,11 +15,15 @@
 //   - unknown (it cannot be checked): no path to read (no session folder for a relative path), a
 //     file outside every workspace folder or behind a link (`read`, files.ts), one that cannot be
 //     read or is too large, a read that fails, and a file without a first read to compare with: all
-//     files of a request the store first learned from a snapshot or a resync, not from a live
-//     `permission.asked` (after a reload or a reconnect: the user may have changed a file between
-//     the ask and that list), and those of a request checked before its first read finished. A
-//     request read live keeps its first text across a reconnect. The files after the first
-//     `MAX_TRACKED_FILES` of a request are not read (`untracked`).
+//     files of a request that was not read from its ask. That is a request the store first learned
+//     from a snapshot or a resync (after a reload or a reconnect), from an event that waited for
+//     one or for a history load, or one this guard first saw before it was held (a pending edit
+//     that a switch to "per change" held later, a child whose inherited mode came after its ask):
+//     the user may have changed a file since the ask. Also those of a request checked before its
+//     first read finished. A request read live and held from the start keeps its first text across
+//     a reconnect, and across a moment in which it is not held; it is forgotten only when it leaves
+//     the store. The files after the first `MAX_TRACKED_FILES` of a request are not read
+//     (`untracked`).
 //   - lossy: its text holds U+FFFD (a file that is not UTF-8, read as UTF-8): OpenCode writes the
 //     whole file back as UTF-8, so bytes the card never showed are replaced. Sticky as changed.
 //   Accept of a card with a changed, unknown or lossy file asks first, for exactly those files; the
@@ -79,8 +83,10 @@ export interface HeldFilesDeps {
     permissions(): readonly PermissionRequest[];
     session(id: string): { directory?: string } | undefined;
     /**
-     * Whether the store learned the pending request from a live `permission.asked` (not from a
-     * snapshot or resync): only then is the first read of its files the state at ask time.
+     * Whether the store learned the pending request from a live `permission.asked` as it happened
+     * (not from a snapshot or resync, not from an event that waited for one). It says nothing of
+     * when this guard first read the request: the guard takes a baseline only for a request that
+     * is live and was held from the first time it saw it.
      */
     permissionLive(id: string): boolean;
     onDidChange(listener: () => void): { dispose(): void };
@@ -222,6 +228,11 @@ export class HeldFiles {
   private readonly untracked = new Map<string, number>();
   /** Requests whose first read is on its way. */
   private readonly reading = new Set<string>();
+  /**
+   * Every pending request of the store this guard has seen, held or not, until it leaves the store:
+   * the first read of a request is a baseline only if it is also the first time it was seen.
+   */
+  private readonly seen = new Set<string>();
   private readonly listeners = new Set<(requestIDs: readonly string[]) => void>();
   private readonly subscription: { dispose(): void };
   private readonly platform: NodeJS.Platform;
@@ -233,6 +244,8 @@ export class HeldFiles {
 
   constructor(private readonly deps: HeldFilesDeps) {
     this.platform = deps.platform ?? process.platform;
+    // Requests already pending were not seen from their ask: they are read without a baseline.
+    for (const request of deps.store.permissions()) this.seen.add(request.id);
     this.subscription = deps.store.onDidChange(() => this.sync());
   }
 
@@ -379,19 +392,29 @@ export class HeldFiles {
     if (changed.length > 0) this.fire(changed);
   }
 
-  /** The held requests now: new ones are read, those no longer pending are forgotten. */
+  /**
+   * The requests of the store now: held ones not read yet are read, those that left the store are
+   * forgotten. A request held for one sync only (or not at all) stays known: it is forgotten only
+   * when it leaves the store, so it never gets a new baseline.
+   */
   private sync(): void {
     if (this.disposed) return;
-    const pending = new Set<string>();
+    const present = new Set<string>();
     for (const request of this.deps.store.permissions()) {
+      present.add(request.id);
+      const firstSight = !this.seen.has(request.id);
+      this.seen.add(request.id);
       if (!this.deps.held(request)) continue;
-      pending.add(request.id);
       if (this.tracked.has(request.id) || this.reading.has(request.id)) continue;
       this.reading.add(request.id);
       const files = this.filesOf(request);
-      // A request first listed by a snapshot or resync has no first text: the user may have changed
-      // a file since the ask, so the read takes no baseline and its files cannot be checked.
-      const mode: ReadMode = this.deps.store.permissionLive(request.id) ? 'first' : 'late';
+      // The first read is the state at ask time only for a request the store heard of from its
+      // live event and that was held from the first sync that saw it. A request listed by a
+      // snapshot or resync, or one that was not held at first (a pending edit that a switch to "per
+      // change" held later, a child whose inherited mode came after its ask), may have been
+      // changed by the user since: no baseline, its files cannot be checked.
+      const mode: ReadMode =
+        firstSight && this.deps.store.permissionLive(request.id) ? 'first' : 'late';
       // A first read that fails leaves its files without a first text: they cannot be checked.
       const first = this.readAll(files, mode).catch((): Reading[] => files.map(() => [UNKNOWN]));
       void first.then((readings) => {
@@ -414,13 +437,14 @@ export class HeldFiles {
         this.tracked.set(request.id, files);
         this.deps.log.debug(
           `Watching ${String(files.length)} files of held edit request ${request.id}` +
-            (mode === 'late' ? ' (first listed by a resync: no baseline)' : ''),
+            (mode === 'late' ? ' (no baseline: first seen late)' : ''),
         );
         this.fire([request.id]);
       });
     }
+    for (const id of [...this.seen]) if (!present.has(id)) this.seen.delete(id);
     for (const id of [...this.tracked.keys()]) {
-      if (!pending.has(id)) {
+      if (!present.has(id)) {
         this.tracked.delete(id);
         this.untracked.delete(id);
       }
