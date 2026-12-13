@@ -1970,7 +1970,7 @@ const approval: Fixture = {
 
 const SAVED_EDITS_TITLE = 'A long session title that wraps in a narrow editor, '.repeat(5);
 const savedEditsSession = (extra: Partial<ViewSession>) =>
-  session({ approval: 'unattended', review: 'perChange', folder: 'api-server', ...extra });
+  session({ approval: 'unattended', review: 'perChange', ...extra });
 const savedEditsShown = async (page: Page) => {
   await expect(page.locator('[data-oc-id="chat.saved-edit-warning"]')).toBeVisible();
 };

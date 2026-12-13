@@ -45,6 +45,18 @@
         "chat.title"
       ]
     },
+    "saved-edits.png": {
+      "state": "a session in the review mode Per change, run unattended, whose project has 30 saved approvals that allow edits",
+      "ids": [
+        "chat.header",
+        "chat.saved-edit-icon",
+        "chat.saved-edit-remove",
+        "chat.saved-edit-show",
+        "chat.saved-edit-text",
+        "chat.saved-edit-warning",
+        "chat.unattended-badge"
+      ]
+    },
     "subagent.png": {
       "state": "a subagent three levels down that works, its input locked, a permission request to answer",
       "ids": [
