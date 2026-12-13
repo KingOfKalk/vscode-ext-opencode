@@ -1,38 +1,59 @@
 // Review mode "per change" in the review states (SPEC-CHG-06, SPEC-CHG-09, SPEC-CHG-10; FR-CHG-16,
-// FR-CHG-11, FR-CHG-21; #359, decision 1 of #18, M5 of review 1 of #365): which held edits accepted
-// on their cards count as reviewed, the marks of the rows, the record kept across a reload, and the
-// overlay read at the task end. Over-mark, never under-mark.
+// FR-CHG-11, FR-CHG-21; #359, decision 1 of #18, M5 of review 1 of #365, review 1 of #373): which
+// held edits accepted on their cards count as reviewed, the content proof, the marks of the rows,
+// the record kept across a reload and in the review record for other windows, and the overlay read
+// at the task end. Over-mark, never under-mark.
 import { describe, expect, it, vi } from 'vitest';
 import type { Json } from '../../src/api/json';
+import { REVIEW_LIST_LENGTH, REVIEW_PATH_LENGTH } from '../../src/permissions/held';
 import type {
   AssistantMessage,
+  FileDiff,
   Message,
   PermissionRequest,
   ServerStatus,
   SessionRecord,
   ToolPart,
 } from '../../src/store/model';
-import type { IndexedTurn, StoreChange } from '../../src/store/state';
+import type { IndexedTurn, SavedFiles, StoreChange } from '../../src/store/state';
 import {
   type AcceptedCall,
   judgeTurn,
   MAX_ACCEPTED_CALLS,
+  MAX_CALL_AGE_MS,
   MAX_CALL_FILES,
+  MAX_HISTORY_PAGES,
+  MAX_KNOWN_CALLS,
+  MAX_MARKED_PATHS,
+  MAX_MARKED_TURNS,
+  MAX_RECORDED_FILES,
+  MAX_TURN_MARK_PATHS,
+  OVERLAY_TTL_MS,
   PerChangeReview,
   type PerChangeReviewStore,
+  proves,
 } from '../../src/review/perChangeReview';
-import { type ReviewState, reviewOf, withAccepted } from '../../src/review/states';
+import {
+  MAX_MARKED_RECORD_TURNS,
+  REVIEW_KEY,
+  type ReviewState,
+  reviewOf,
+  type StoredMark,
+  stateOf,
+  withAccepted,
+  withStates,
+} from '../../src/review/states';
 import { displayStatus } from '../../src/store/status';
 
 const DIR = '/work';
 
-/** A jsdiff patch of one file, as OpenCode's request and result carry it. */
-const patchOf = (path: string, line = 'y') =>
-  `Index: ${path}\n===================================================================\n--- ${path}\n+++ ${path}\n@@ -1,1 +1,1 @@\n-x\n+${line}\n`;
+/** A jsdiff patch of a one-line file, as OpenCode's request and result carry it. */
+const patchOf = (path: string, line = 'y', old = 'x') =>
+  `Index: ${path}\n===================================================================\n--- ${path}\n+++ ${path}\n@@ -1,1 +1,1 @@\n-${old}\n+${line}\n`;
 
-const fileDiff = (path: string, line = 'y'): Json => ({
+const fileDiff = (path: string, line = 'y', old = 'x'): Json => ({
   file: path,
-  patch: patchOf(path, line),
+  patch: patchOf(path, line, old),
   status: 'modified',
   additions: 1,
   deletions: 1,
@@ -42,7 +63,13 @@ const fileDiff = (path: string, line = 'y'): Json => ({
 function editCall(
   id: string,
   paths: readonly string[],
-  options: { name?: string; line?: string; status?: ToolPart['status']; error?: string } = {},
+  options: {
+    name?: string;
+    line?: string;
+    old?: string;
+    status?: ToolPart['status'];
+    error?: string;
+  } = {},
 ): ToolPart {
   const name = options.name ?? (paths.length > 1 ? 'patch' : 'edit');
   const part: ToolPart = {
@@ -51,11 +78,11 @@ function editCall(
     name,
     status: options.status ?? 'completed',
     state: 'done',
-    input: name === 'write' ? { filePath: paths[0] } : { filePath: paths[0] },
+    input: { filePath: paths[0] },
     time: {},
   };
   if (name !== 'write')
-    part.metadata = { files: paths.map((path) => fileDiff(path, options.line)) };
+    part.metadata = { files: paths.map((path) => fileDiff(path, options.line, options.old)) };
   else part.metadata = { truncated: false };
   if (options.error !== undefined) part.error = { type: options.error, message: options.error };
   return part;
@@ -76,12 +103,13 @@ const step = (
   parts: ToolPart[],
   files?: string[],
   complete = true,
+  at = 101,
 ): AssistantMessage => {
   const message: AssistantMessage = {
     kind: 'assistant',
     id,
     parts,
-    time: { created: 1 },
+    time: { created: at, completed: at + 1 },
     complete,
     incomplete: false,
   };
@@ -89,31 +117,32 @@ const step = (
   return message;
 };
 
-/** The record of a card accepted here for `call` (its request showed `line` for each path). */
+/** The record of a card accepted here for `call` of step `msg_<call>` (its request showed `line`). */
 const accepted = (
   sessionID: string,
   callID: string,
   paths: readonly string[],
   line = 'y',
+  old = 'x',
 ): AcceptedCall => ({
   sessionID,
   requestID: `per_${callID}`,
   messageID: `msg_${callID}`,
   callID,
   at: 1,
-  files: paths.map((path) => ({ path, hash: hashOfPatch(path, line) })),
+  files: paths.map((path) => ({ path, hash: hashOfPatch(path, line, old) })),
 });
 
 /** The hash the record keeps, through the class itself (no second copy of the rule). */
-function hashOfPatch(path: string, line: string): string {
+function hashOfPatch(path: string, line: string, old = 'x'): string {
   const review = new PerChangeReview({
-    store: emptyStore(),
+    store: fake().store,
     client: () => undefined,
     states: { setStates: () => Promise.resolve(), stateOf: () => 'unreviewed' },
     perChange: () => true,
     log: { debug() {}, info() {}, warn() {} },
   });
-  review.accepted(request('ses_x', 'c', [path], line));
+  review.accepted(request('ses_x', 'c', [path], line, old));
   const hash = review.acceptedCalls()[0]?.files[0]?.hash ?? '';
   review.dispose();
   return hash;
@@ -124,27 +153,34 @@ function request(
   callID: string,
   paths: readonly string[],
   line = 'y',
+  old = 'x',
+  messageID = `msg_${callID}`,
 ): PermissionRequest {
   return {
-    id: `per_${callID}`,
+    id: `per_${callID}_${messageID}`,
     sessionID,
     action: 'edit',
     resources: [...paths],
     save: ['*'],
-    source: { messageID: `msg_${callID}`, toolID: callID },
-    raw: { metadata: { files: paths.map((path) => fileDiff(path, line)) } },
+    source: { messageID, toolID: callID },
+    raw: { metadata: { files: paths.map((path) => fileDiff(path, line, old)) } },
   };
 }
 
 const base = {
-  once: () => false,
+  reviewed: () => false,
+  withdrawn: () => false,
   directory: DIR,
   others: new Set<string>() as ReadonlySet<string>,
   saved: new Set<string>() as ReadonlySet<string>,
   perChange: true,
 };
 
-const byCall = (...calls: AcceptedCall[]) => new Map(calls.map((call) => [call.callID, call]));
+const byCall = (...calls: AcceptedCall[]) =>
+  new Map(calls.map((call) => [`${call.messageID}\u0000${call.callID}`, call]));
+
+const paths = (count: number, prefix = 'src/p') =>
+  Array.from({ length: count }, (_, i) => `${prefix}${String(i)}.ts`);
 
 describe('judgeTurn (decision 1, F8)', () => {
   it.each([0, 1, 5, 50])('accepts %i edits accepted on their cards', (count) => {
@@ -158,17 +194,60 @@ describe('judgeTurn (decision 1, F8)', () => {
     steps.push(step('msg_end', [], []));
     const judgement = judgeTurn({ ...base, steps, accepted: byCall(...calls) });
     expect(judgement.accepted.size).toBe(count);
+    expect(judgement.writes.size).toBe(count);
     expect(judgement.marks.size).toBe(0);
   });
 
-  it('accepts a patch of 1,000 files accepted on one card', () => {
-    const paths = Array.from({ length: 1000 }, (_, i) => `src/p${String(i)}.ts`);
+  it('a patch of 50 files shown in full on one card: all 50 may count', () => {
+    const list = paths(REVIEW_LIST_LENGTH);
+    const call = acceptedThroughCard('c', list);
+    expect(call.partial).toBeUndefined();
     const judgement = judgeTurn({
       ...base,
-      steps: [step('msg_c', [editCall('c', paths, { name: 'patch' })], paths)],
-      accepted: byCall(accepted('ses_a', 'c', paths)),
+      steps: [step('msg_c', [editCall('c', list, { name: 'patch' })], list)],
+      accepted: byCall(call),
     });
-    expect(judgement.accepted.size).toBe(1000);
+    expect(judgement.accepted.size).toBe(REVIEW_LIST_LENGTH);
+  });
+
+  it('B2: a patch of 1,000 files (950 not listed on the card): none counts, the unlisted ones are written without review', () => {
+    const list = paths(1000);
+    const call = acceptedThroughCard('c', list);
+    expect(call.partial).toBe(true);
+    expect(call.files.filter((file) => file.unshown === true)).toHaveLength(950);
+    const judgement = judgeTurn({
+      ...base,
+      steps: [step('msg_c', [editCall('c', list, { name: 'patch' })], list)],
+      accepted: byCall(call),
+    });
+    expect(judgement.accepted.size).toBe(0);
+    expect(judgement.marks.size).toBe(950);
+    expect([...(judgement.marks.get('src/p0.ts') ?? [])]).toEqual([]);
+    expect([...(judgement.marks.get('src/p999.ts') ?? [])]).toEqual(['withoutReview']);
+  });
+
+  it('B2: a cut path or a file that is not UTF-8 on the card: none of the call counts', () => {
+    const long = `${'d/'.repeat(REVIEW_PATH_LENGTH)}a.ts`;
+    const cut = acceptedThroughCard('c1', ['a.ts', long]);
+    expect(cut.partial).toBe(true);
+    expect(cut.files.map((file) => file.unshown === true)).toEqual([false, true]);
+    const judgement = judgeTurn({
+      ...base,
+      steps: [step('msg_c1', [editCall('c1', ['a.ts', long], { name: 'patch' })], ['a.ts'])],
+      accepted: byCall(cut),
+    });
+    expect(judgement.accepted.size).toBe(0);
+    expect([...(judgement.marks.get('a.ts') ?? [])]).toEqual([]);
+
+    const lossy = acceptedThroughCard('c2', ['b.ts'], '�');
+    expect(lossy.partial).toBe(true);
+    expect(
+      judgeTurn({
+        ...base,
+        steps: [step('msg_c2', [editCall('c2', ['b.ts'], { old: '�' })], ['b.ts'])],
+        accepted: byCall(lossy),
+      }).accepted.size,
+    ).toBe(0);
   });
 
   it('a file of 2 accepted edits, then a shell call that wrote it: unreviewed, changed after you accepted it', () => {
@@ -176,13 +255,32 @@ describe('judgeTurn (decision 1, F8)', () => {
       ...base,
       steps: [
         step('msg_c1', [editCall('c1', ['a.ts'])], ['a.ts']),
-        step('msg_c2', [editCall('c2', ['a.ts'], { line: 'z' })], ['a.ts']),
+        step('msg_c2', [editCall('c2', ['a.ts'], { line: 'z', old: 'y' })], ['a.ts']),
         step('msg_sh', [tool('sh', 'bash')], ['a.ts']),
       ],
-      accepted: byCall(accepted('ses_a', 'c1', ['a.ts']), accepted('ses_a', 'c2', ['a.ts'], 'z')),
+      accepted: byCall(
+        accepted('ses_a', 'c1', ['a.ts']),
+        accepted('ses_a', 'c2', ['a.ts'], 'z', 'y'),
+      ),
     });
     expect([...judgement.accepted]).toEqual([]);
     expect([...(judgement.marks.get('a.ts') ?? [])]).toEqual(['afterAccept']);
+  });
+
+  it('2 accepted edits of one file: both patches, in order, for the content proof', () => {
+    const judgement = judgeTurn({
+      ...base,
+      steps: [
+        step('msg_c1', [editCall('c1', ['a.ts'])], ['a.ts']),
+        step('msg_c2', [editCall('c2', ['a.ts'], { line: 'z', old: 'y' })], ['a.ts']),
+      ],
+      accepted: byCall(
+        accepted('ses_a', 'c1', ['a.ts']),
+        accepted('ses_a', 'c2', ['a.ts'], 'z', 'y'),
+      ),
+    });
+    expect([...judgement.accepted]).toEqual(['a.ts']);
+    expect(judgement.writes.get('a.ts')).toEqual([patchOf('a.ts'), patchOf('a.ts', 'z', 'y')]);
   });
 
   it('a shell call whose step names other files leaves the accepted file accepted', () => {
@@ -197,13 +295,27 @@ describe('judgeTurn (decision 1, F8)', () => {
     expect([...judgement.accepted]).toEqual(['a.ts']);
   });
 
-  it('a shell call in the step of the accepted edit: not known, unreviewed', () => {
+  it('m4: a shell call in the step of the accepted edit: not known, unreviewed, no mark', () => {
     const judgement = judgeTurn({
       ...base,
       steps: [step('msg_c1', [editCall('c1', ['a.ts']), tool('sh', 'bash')], ['a.ts'])],
       accepted: byCall(accepted('ses_a', 'c1', ['a.ts'])),
     });
     expect(judgement.accepted.size).toBe(0);
+    expect(judgement.marks.size).toBe(0);
+  });
+
+  it('m4: another writer before the Accept: unreviewed, not "changed after you accepted it"', () => {
+    const judgement = judgeTurn({
+      ...base,
+      steps: [
+        step('msg_sh', [tool('sh', 'bash')], ['a.ts']),
+        step('msg_c1', [editCall('c1', ['a.ts'])], ['a.ts']),
+      ],
+      accepted: byCall(accepted('ses_a', 'c1', ['a.ts'])),
+    });
+    expect(judgement.accepted.size).toBe(0);
+    expect(judgement.marks.size).toBe(0);
   });
 
   it('a step with a tool of unknown files and no snapshot: nothing counts', () => {
@@ -285,15 +397,51 @@ describe('judgeTurn (decision 1, F8)', () => {
     for (const marks of judgement.marks.values()) expect([...marks]).toEqual(['withoutReview']);
   });
 
-  it('a call whose request another client answered once: no mark, and not accepted here', () => {
-    const judgement = judgeTurn({
+  it('M4.1: a call answered once without a card here (another window, unattended, a session grant, Allow once) is marked; a card accepted here is not', () => {
+    const steps = [step('msg_c1', [editCall('c1', ['a.ts'])], ['a.ts'])];
+    const marked = judgeTurn({ ...base, steps, accepted: new Map() });
+    expect([...(marked.marks.get('a.ts') ?? [])]).toEqual(['withoutReview']);
+    const reviewed = judgeTurn({
       ...base,
-      once: (id) => id === 'c1',
-      steps: [step('msg_c1', [editCall('c1', ['a.ts'])], ['a.ts'])],
+      reviewed: (messageID, callID) => messageID === 'msg_c1' && callID === 'c1',
+      steps,
       accepted: new Map(),
     });
-    expect(judgement.accepted.size).toBe(0);
-    expect(judgement.marks.size).toBe(0);
+    expect(reviewed.accepted.size).toBe(0);
+    expect(reviewed.marks.size).toBe(0);
+  });
+
+  it('m3: a call ID used again in another step is another call', () => {
+    const judgement = judgeTurn({
+      ...base,
+      steps: [
+        step('msg_c1', [editCall('c1', ['a.ts'])], ['a.ts']),
+        step('msg_x', [editCall('c1', ['b.ts'])], ['b.ts']),
+      ],
+      accepted: byCall(accepted('ses_a', 'c1', ['a.ts'])),
+    });
+    expect([...judgement.accepted]).toEqual(['a.ts']);
+    expect([...(judgement.marks.get('b.ts') ?? [])]).toEqual(['withoutReview']);
+  });
+
+  it('m5: an edit without a card that failed `aborted` counts as a writer unless its held request was withdrawn', () => {
+    const steps = [
+      step(
+        'msg_c1',
+        [editCall('c1', ['a.ts']), editCall('c2', ['b.ts'], { status: 'error', error: 'aborted' })],
+        ['a.ts'],
+      ),
+    ];
+    const accept = byCall(accepted('ses_a', 'c1', ['a.ts']));
+    expect(judgeTurn({ ...base, steps, accepted: accept }).accepted.size).toBe(0);
+    expect([
+      ...judgeTurn({
+        ...base,
+        withdrawn: (_, callID) => callID === 'c2',
+        steps,
+        accepted: accept,
+      }).accepted,
+    ]).toEqual(['a.ts']);
   });
 
   it('outside "per change" an edit without a card is not marked', () => {
@@ -306,7 +454,7 @@ describe('judgeTurn (decision 1, F8)', () => {
     expect(judgement.marks.size).toBe(0);
   });
 
-  it('a step whose files name a path no accepted call of it wrote: unreviewed', () => {
+  it('a later step whose files name a path no accepted call of it wrote: unreviewed', () => {
     const judgement = judgeTurn({
       ...base,
       steps: [
@@ -337,17 +485,19 @@ describe('judgeTurn (decision 1, F8)', () => {
     expect([...judgement.accepted]).toEqual(['a.ts']);
   });
 
-  it('another session of the tree wrote the file, or the user saved it: unreviewed', () => {
+  it('another session of the tree wrote the file, or the user saved it: unreviewed, no mark', () => {
     const steps = [step('msg_c1', [editCall('c1', ['a.ts'])], ['a.ts'])];
     const accept = byCall(accepted('ses_a', 'c1', ['a.ts']));
-    expect(
-      judgeTurn({ ...base, steps, accepted: accept, others: new Set(['a.ts']) }).accepted.size,
-    ).toBe(0);
-    expect(judgeTurn({ ...base, steps, accepted: accept, others: 'all' }).accepted.size).toBe(0);
-    expect(
-      judgeTurn({ ...base, steps, accepted: accept, saved: new Set(['a.ts']) }).accepted.size,
-    ).toBe(0);
-    expect(judgeTurn({ ...base, steps, accepted: accept, saved: 'all' }).accepted.size).toBe(0);
+    for (const input of [
+      { others: new Set(['a.ts']) },
+      { others: 'all' as const },
+      { saved: new Set(['a.ts']) },
+      { saved: 'all' as const },
+    ]) {
+      const judgement = judgeTurn({ ...base, ...input, steps, accepted: accept });
+      expect(judgement.accepted.size).toBe(0);
+      expect(judgement.marks.size).toBe(0);
+    }
   });
 
   it('a step that did not end: nothing counts', () => {
@@ -373,6 +523,43 @@ describe('judgeTurn (decision 1, F8)', () => {
   });
 });
 
+describe('proves (M1: the content proof)', () => {
+  const whole = (line: string, old = 'x'): FileDiff => fileDiff('a.ts', line, old) as never;
+
+  it('the turn’s diff is what the accepted patches give: proven', () => {
+    expect(proves(whole('y'), [patchOf('a.ts')])).toBe(true);
+    // Two accepted edits in order.
+    expect(proves(whole('z'), [patchOf('a.ts'), patchOf('a.ts', 'z', 'y')])).toBe(true);
+  });
+
+  it('a writer outside the tree (another chat, a terminal, git) changed it too: not proven', () => {
+    expect(proves(whole('w'), [patchOf('a.ts')])).toBe(false);
+    expect(proves(whole('y', 'q'), [patchOf('a.ts')])).toBe(false);
+  });
+
+  it('no diff, no patch, a binary file, a deleted file: not proven', () => {
+    expect(proves(undefined, [patchOf('a.ts')])).toBe(false);
+    expect(proves(whole('y'), [])).toBe(false);
+    expect(
+      proves({ file: 'a.ts', patch: '', status: 'modified', additions: 0, deletions: 0 }, [
+        patchOf('a.ts'),
+      ]),
+    ).toBe(false);
+    expect(
+      proves(
+        {
+          file: 'a.ts',
+          patch: 'Index: a.ts\n===\n--- a.ts\n+++ /dev/null\n@@ -1,1 +0,0 @@\n-x\n',
+          status: 'deleted',
+          additions: 0,
+          deletions: 1,
+        },
+        [patchOf('a.ts')],
+      ),
+    ).toBe(false);
+  });
+});
+
 describe('withAccepted (the overlay)', () => {
   it('adds accepted where the record has no entry, never over a discarded one', () => {
     const review = reviewOf({
@@ -387,6 +574,87 @@ describe('withAccepted (the overlay)', () => {
     expect(review.turns.msg_t?.files['a.ts']).toBeUndefined();
     expect(withAccepted(review, undefined)).toBe(review);
     expect(withAccepted(review, new Map())).toBe(review);
+  });
+});
+
+describe('the review record (m2, M4: `ifAbsent` and the marks of a turn)', () => {
+  const marksOfTurn = (metadata: Json | undefined, turn: string) =>
+    reviewOf(metadata).turns[turn]?.marks;
+
+  it('an `accepted` set if absent never replaces a state, a plain one does', () => {
+    const metadata = {
+      [REVIEW_KEY]: { turns: { msg_t: { at: 1, files: { 'a.ts': 'discarded' } } } },
+    };
+    const next = withStates(
+      metadata,
+      new Map([
+        [
+          'msg_t',
+          {
+            at: 1,
+            files: new Map<string, ReviewState>([
+              ['a.ts', 'accepted'],
+              ['b.ts', 'accepted'],
+            ]),
+            ifAbsent: new Set(['a.ts', 'b.ts']),
+          },
+        ],
+      ]),
+      1_000,
+    );
+    expect(reviewOf(next).turns.msg_t?.files).toEqual({ 'a.ts': 'discarded', 'b.ts': 'accepted' });
+  });
+
+  it('marks are only added, read back, and kept on a turn without states', () => {
+    const one = withStates(
+      {},
+      new Map([['msg_t', { at: 1, files: new Map(), marks: new Set<StoredMark>(['formatter']) }]]),
+      1_000,
+    );
+    expect(marksOfTurn(one, 'msg_t')).toEqual(['formatter']);
+    const two = withStates(
+      one ?? {},
+      new Map([
+        ['msg_t', { at: 1, files: new Map(), marks: new Set<StoredMark>(['withoutReview']) }],
+      ]),
+      1_000,
+    );
+    expect(marksOfTurn(two, 'msg_t')).toEqual(['withoutReview', 'formatter']);
+    // Nothing new: no write.
+    expect(
+      withStates(
+        two ?? {},
+        new Map([
+          ['msg_t', { at: 1, files: new Map(), marks: new Set<StoredMark>(['formatter']) }],
+        ]),
+        1_000,
+      ),
+    ).toBeUndefined();
+    // A value this version cannot read goes back as it came.
+    const odd = { [REVIEW_KEY]: { turns: { msg_t: { at: 1, files: {}, marks: ['later'] } } } };
+    expect(reviewOf(odd).turns.msg_t?.marks).toBeUndefined();
+  });
+
+  it(`at most ${String(MAX_MARKED_RECORD_TURNS)} turns keep marks; the oldest lose theirs`, () => {
+    let metadata: Json = {};
+    for (let i = 0; i <= MAX_MARKED_RECORD_TURNS; i++) {
+      metadata =
+        withStates(
+          metadata,
+          new Map([
+            [
+              `msg_${String(i).padStart(4, '0')}`,
+              { at: i, files: new Map(), marks: new Set<StoredMark>(['withoutReview']) },
+            ],
+          ]),
+          10_000,
+        ) ?? metadata;
+    }
+    const turns = reviewOf(metadata).turns;
+    expect(Object.values(turns).filter((turn) => turn.marks !== undefined)).toHaveLength(
+      MAX_MARKED_RECORD_TURNS,
+    );
+    expect(turns.msg_0000).toBeUndefined();
   });
 });
 
@@ -414,11 +682,8 @@ interface Fake {
   messages: Map<string, Message[]>;
   open: Set<string>;
   turns: Map<string, IndexedTurn[]>;
+  resync: Map<string, SavedFiles>;
   fire(change: Partial<StoreChange>): void;
-}
-
-function emptyStore(): PerChangeReviewStore {
-  return fake().store;
 }
 
 function fake(): Fake {
@@ -427,6 +692,7 @@ function fake(): Fake {
   const messages = new Map<string, Message[]>();
   const open = new Set<string>();
   const turns = new Map<string, IndexedTurn[]>();
+  const resync = new Map<string, SavedFiles>();
   const listeners = new Set<(change: StoreChange) => void>();
   const children = (id: string) => [...sessions.values()].filter((one) => one.parentID === id);
   const store: PerChangeReviewStore = {
@@ -436,6 +702,7 @@ function fake(): Fake {
     messages: (id) => messages.get(id) ?? [],
     isOpen: (id) => open.has(id),
     reviewTurns: (id) => turns.get(id) ?? [],
+    resyncSaves: (id) => resync.get(id),
     ancestry: (id) => {
       const chain: string[] = [];
       let current: string | undefined = id;
@@ -476,7 +743,7 @@ function fake(): Fake {
     };
     for (const listener of [...listeners]) listener(full);
   };
-  return { store, sessions, status, messages, open, turns, fire };
+  return { store, sessions, status, messages, open, turns, resync, fire };
 }
 
 const session = (id: string, parentID?: string): SessionRecord => ({
@@ -497,11 +764,11 @@ const userMessage = (id: string, at = 100): Message => ({
   time: { created: at },
 });
 
-const indexed = (id: string, paths: string[], at = 100): IndexedTurn => ({
+const indexed = (id: string, list: string[], at = 100): IndexedTurn => ({
   id,
   at,
   open: false,
-  paths: new Set(paths),
+  paths: new Set(list),
   more: 0,
   steps: new Set(),
 });
@@ -538,6 +805,22 @@ function durable(
   return out.reverse();
 }
 
+/** The record of a card accepted through the class (`reviewListingOf` decides what it showed). */
+function acceptedThroughCard(callID: string, list: readonly string[], old = 'x'): AcceptedCall {
+  const review = new PerChangeReview({
+    store: fake().store,
+    client: () => undefined,
+    states: { setStates: () => Promise.resolve(), stateOf: () => 'unreviewed' },
+    perChange: () => true,
+    log: { debug() {}, info() {}, warn() {} },
+  });
+  review.accepted(request('ses_a', callID, list, 'y', old));
+  const [call] = review.acceptedCalls();
+  review.dispose();
+  if (!call) throw new Error('not recorded');
+  return call;
+}
+
 interface Harness {
   f: Fake;
   review: PerChangeReview;
@@ -545,17 +828,54 @@ interface Harness {
   saved: { value: Json | undefined };
   pages: Map<string, Json[]>;
   fail: { next: boolean };
+  /** The whole diff of a path in a turn; default: `x` to `y`. */
+  whole: Map<string, Json | undefined>;
   flush(): Promise<void>;
+  idle(id: string): void;
 }
 
 function harness(
-  options: { persisted?: Json; perChange?: (id: string) => boolean; now?: () => number } = {},
+  options: {
+    persisted?: Json;
+    perChange?: (id: string) => boolean;
+    now?: () => number;
+    /** A store shared with another window (the server's state). */
+    f?: Fake;
+    /** The whole diffs are in the manager's cache (default), or only read. */
+    cached?: boolean;
+    /** No workspace state (the cap tests that save thousands of times). */
+    persist?: false;
+  } = {},
 ): Harness {
-  const f = fake();
+  const f = options.f ?? fake();
   const writes: Harness['writes'] = [];
   const saved: Harness['saved'] = { value: options.persisted };
   const pages = new Map<string, Json[]>();
   const fail = { next: false };
+  const whole = new Map<string, Json | undefined>();
+  const now = options.now ?? (() => 50);
+  const write = (
+    sessionID: string,
+    turn: string,
+    files: ReadonlyMap<string, ReviewState>,
+    extra: { ifAbsent?: ReadonlySet<string>; marks?: ReadonlySet<StoredMark> },
+  ) => {
+    const record = f.sessions.get(sessionID);
+    if (!record) return;
+    const next = withStates(
+      record.metadata ?? {},
+      new Map([[turn, { at: 100, files, ...extra }]]),
+      now(),
+    );
+    if (next !== undefined) f.sessions.set(sessionID, { ...record, metadata: next });
+  };
+  // Only `get` is read (`proves`).
+  const wholeOf = (turn: string): ReadonlyMap<string, FileDiff> =>
+    ({
+      get: (path: string) =>
+        (whole.has(`${turn}\u0000${path}`) ? whole.get(`${turn}\u0000${path}`) : fileDiff(path)) as
+          FileDiff | undefined,
+    }) as unknown as ReadonlyMap<string, FileDiff>;
   const review = new PerChangeReview({
     store: f.store,
     client: () => ({
@@ -569,33 +889,60 @@ function harness(
       },
     }),
     states: {
-      setStates: (sessionID, turn, files) => {
+      setStates: (sessionID, turn, files, opts) => {
         if (fail.next) {
           fail.next = false;
           return Promise.reject(new Error('offline'));
         }
         writes.push({ sessionID, turn, files: new Map(files) });
+        write(sessionID, turn, files, opts?.ifAbsent ? { ifAbsent: new Set(files.keys()) } : {});
         return Promise.resolve();
       },
-      stateOf: () => 'unreviewed',
+      setMarks: (sessionID, turn, marks) => {
+        write(sessionID, turn, new Map(), { marks: new Set(marks) });
+        return Promise.resolve();
+      },
+      stateOf: (sessionID, turn, path) =>
+        stateOf(reviewOf(f.sessions.get(sessionID)?.metadata), turn, path, undefined),
+      cachedWhole: (_, turn) => (options.cached === false ? undefined : wholeOf(turn)),
+      wholeFiles: (_, turn) => Promise.resolve(wholeOf(turn)),
     },
     perChange: options.perChange ?? (() => true),
-    persist: {
-      load: () => saved.value,
-      save: (value) => {
-        saved.value = value;
-      },
-    },
+    ...(options.persist === false
+      ? {}
+      : {
+          persist: {
+            load: () => saved.value,
+            save: (value: Json) => {
+              saved.value = value;
+            },
+          },
+        }),
     log: { debug() {}, info() {}, warn() {} },
     defer: (run) => run(),
-    now: options.now ?? (() => 50),
+    now,
   });
   const flush = async () => {
     for (let i = 0; i < 20; i++) await Promise.resolve();
     await new Promise((resolve) => setTimeout(resolve, 0));
     for (let i = 0; i < 20; i++) await Promise.resolve();
   };
-  return { f, review, writes, saved, pages, fail, flush };
+  const idle = (id: string) => f.fire({ kinds: new Set(['status']), sessionIDs: new Set([id]) });
+  return { f, review, writes, saved, pages, fail, whole, flush, idle };
+}
+
+/** This window's own marks of a turn, as the workspace state keeps them (no turn flags). */
+function localMarks(h: Harness, turn: string): Record<string, string[]> | undefined {
+  const value = h.saved.value as { marks?: { t: string; m: Record<string, string[]> }[] };
+  return value.marks?.find((one) => one.t === turn)?.m;
+}
+
+/** A root session with an open chat whose turn `msg_t` has these steps. */
+function rootTurn(h: Harness, steps: AssistantMessage[], list: string[]): void {
+  h.f.sessions.set('ses_a', session('ses_a'));
+  h.f.open.add('ses_a');
+  h.f.turns.set('ses_a', [indexed('msg_t', list)]);
+  h.f.messages.set('ses_a', [userMessage('msg_t'), ...steps]);
 }
 
 describe('PerChangeReview', () => {
@@ -603,13 +950,13 @@ describe('PerChangeReview', () => {
     const { review, saved } = harness();
     review.accepted(request('ses_a', 'c1', ['a.ts']));
     expect(review.acceptedCalls()).toHaveLength(1);
-    expect(JSON.stringify(saved.value)).not.toContain('patch');
+    expect(JSON.stringify(saved.value)).not.toContain('@@');
     review.forget(request('ses_a', 'c1', ['a.ts']));
     expect(review.acceptedCalls()).toHaveLength(0);
   });
 
-  it('keeps at most 2,000 accepted calls, the oldest go first', () => {
-    const { review } = harness();
+  it(`keeps at most ${String(MAX_ACCEPTED_CALLS)} accepted calls, the oldest go first`, () => {
+    const { review } = harness({ persist: false });
     for (let i = 0; i <= MAX_ACCEPTED_CALLS; i++)
       review.accepted(request('ses_a', `c${String(i)}`, ['a.ts']));
     const calls = review.acceptedCalls();
@@ -617,51 +964,96 @@ describe('PerChangeReview', () => {
     expect(calls[0]?.callID).toBe('c1');
   });
 
-  it('keeps at most 1,000 files of one call; such a call counts in part only', () => {
+  it(`keeps at most ${String(MAX_CALL_FILES)} files of one call; such a call counts in part only`, () => {
     const { review } = harness();
-    const paths = Array.from({ length: MAX_CALL_FILES + 5 }, (_, i) => `f${String(i)}.ts`);
-    review.accepted(request('ses_a', 'c1', paths));
+    review.accepted(request('ses_a', 'c1', paths(MAX_CALL_FILES + 5, 'f')));
     const [call] = review.acceptedCalls();
     expect(call?.files).toHaveLength(MAX_CALL_FILES);
     expect(call?.partial).toBe(true);
   });
 
-  it('judges a turn at its end from the store and writes its accepted states (one write)', async () => {
+  it(`m1: at most ${String(MAX_RECORDED_FILES)} files of all calls, and none older than a week after a reload`, () => {
+    const { review, saved } = harness();
+    for (let i = 0; i < MAX_RECORDED_FILES / MAX_CALL_FILES + 1; i++)
+      review.accepted(request('ses_a', `c${String(i)}`, paths(MAX_CALL_FILES, `d${String(i)}/`)));
+    const calls = review.acceptedCalls();
+    expect(calls.reduce((n, call) => n + call.files.length, 0)).toBeLessThanOrEqual(
+      MAX_RECORDED_FILES,
+    );
+    expect(calls[0]?.callID).toBe('c1');
+    const later = harness({ persisted: saved.value, now: () => 50 + MAX_CALL_AGE_MS + 1 });
+    expect(later.review.acceptedCalls()).toEqual([]);
+  });
+
+  it('judges a turn at its end from the store and writes its accepted states (one write, if absent)', async () => {
     const h = harness();
-    h.f.sessions.set('ses_a', session('ses_a'));
-    h.f.open.add('ses_a');
-    h.f.turns.set('ses_a', [indexed('msg_t', ['a.ts', 'b.ts'])]);
-    h.f.messages.set('ses_a', [
-      userMessage('msg_t'),
-      step('msg_c1', [editCall('c1', ['a.ts'])], ['a.ts']),
-      step('msg_b1', [editCall('b1', ['b.ts'])], ['b.ts']),
-    ]);
+    rootTurn(
+      h,
+      [
+        step('msg_c1', [editCall('c1', ['a.ts'])], ['a.ts']),
+        step('msg_b1', [editCall('b1', ['b.ts'])], ['b.ts']),
+      ],
+      ['a.ts', 'b.ts'],
+    );
     h.review.accepted(request('ses_a', 'c1', ['a.ts']));
-    h.f.fire({ kinds: new Set(['status']), sessionIDs: new Set(['ses_a']) });
+    h.idle('ses_a');
     await h.flush();
     expect(h.writes).toEqual([
       { sessionID: 'ses_a', turn: 'msg_t', files: new Map([['a.ts', 'accepted']]) },
     ]);
     expect(h.review.marksOf('ses_a', 'msg_t')('b.ts')).toEqual(['withoutReview']);
-    expect(h.review.marksOf('ses_a', 'msg_t')('a.ts')).toBeUndefined();
+    // This window's own marks name only the bypass (the row of a.ts is accepted: a row shows its
+    // marks only while it is unreviewed, so the turn flag below does not reach it).
+    expect(localMarks(h, 'msg_t')).toEqual({ 'b.ts': ['withoutReview'] });
+    // The marks of the turn are in the review record too, for other windows.
+    expect(reviewOf(h.f.sessions.get('ses_a')?.metadata).turns.msg_t?.marks).toEqual([
+      'withoutReview',
+    ]);
     // The record of the turn goes once its states are written.
     expect(h.review.acceptedCalls()).toHaveLength(0);
   });
 
+  it('M1: a writer outside the tree changed the accepted file in the turn: not accepted, no mark', async () => {
+    const h = harness();
+    rootTurn(h, [step('msg_c1', [editCall('c1', ['a.ts'])], ['a.ts'])], ['a.ts']);
+    h.whole.set('msg_t\u0000a.ts', fileDiff('a.ts', 'terminal'));
+    h.review.accepted(request('ses_a', 'c1', ['a.ts']));
+    h.idle('ses_a');
+    await h.flush();
+    expect(h.writes).toEqual([]);
+    expect(h.review.marksOf('ses_a', 'msg_t')('a.ts')).toBeUndefined();
+  });
+
+  it('m2: a Discard set while the judgement ran is kept', async () => {
+    const h = harness();
+    rootTurn(h, [step('msg_c1', [editCall('c1', ['a.ts'])], ['a.ts'])], ['a.ts']);
+    h.f.sessions.set('ses_a', {
+      ...session('ses_a'),
+      metadata: { [REVIEW_KEY]: { turns: { msg_t: { at: 100, files: { 'a.ts': 'discarded' } } } } },
+    });
+    h.review.accepted(request('ses_a', 'c1', ['a.ts']));
+    h.idle('ses_a');
+    await h.flush();
+    expect(h.writes).toEqual([]);
+    expect(reviewOf(h.f.sessions.get('ses_a')?.metadata).turns.msg_t?.files['a.ts']).toBe(
+      'discarded',
+    );
+  });
+
   it('a rejected edit gives no row and no state', async () => {
     const h = harness();
-    h.f.sessions.set('ses_a', session('ses_a'));
-    h.f.open.add('ses_a');
-    h.f.turns.set('ses_a', [indexed('msg_t', [])]);
-    h.f.messages.set('ses_a', [
-      userMessage('msg_t'),
-      step(
-        'msg_c1',
-        [editCall('c1', ['a.ts'], { status: 'error', error: 'permission.rejected' })],
-        [],
-      ),
-    ]);
-    h.f.fire({ kinds: new Set(['status']), sessionIDs: new Set(['ses_a']) });
+    rootTurn(
+      h,
+      [
+        step(
+          'msg_c1',
+          [editCall('c1', ['a.ts'], { status: 'error', error: 'permission.rejected' })],
+          [],
+        ),
+      ],
+      [],
+    );
+    h.idle('ses_a');
     await h.flush();
     expect(h.writes).toEqual([]);
     expect(h.review.marksOf('ses_a', 'msg_t')('a.ts')).toBeUndefined();
@@ -669,39 +1061,50 @@ describe('PerChangeReview', () => {
 
   it('settle at the task end: the overlay reads accepted at once, until the record shows it', () => {
     const h = harness();
-    h.f.sessions.set('ses_a', session('ses_a'));
-    h.f.open.add('ses_a');
-    h.f.turns.set('ses_a', [indexed('msg_t', ['a.ts'])]);
-    h.f.messages.set('ses_a', [
-      userMessage('msg_t'),
-      step('msg_c1', [editCall('c1', ['a.ts'])], ['a.ts']),
-    ]);
+    rootTurn(h, [step('msg_c1', [editCall('c1', ['a.ts'])], ['a.ts'])], ['a.ts']);
     h.review.accepted(request('ses_a', 'c1', ['a.ts']));
+    h.fail.next = true;
     h.review.settle('ses_a');
     const empty = reviewOf({});
     expect([...(h.review.overlay('ses_a', empty)?.get('msg_t')?.paths ?? [])]).toEqual(['a.ts']);
     expect(h.review.overlaid(['ses_a'])).toBe(true);
-    // The record shows it: the overlay goes.
-    h.f.sessions.set('ses_a', {
-      ...session('ses_a'),
-      metadata: {
-        'vscodeExt.review': { turns: { msg_t: { at: 100, files: { 'a.ts': 'accepted' } } } },
-      },
+    // A write about to send it counts as written (its `done` goes or fails with it).
+    const sent = reviewOf({
+      [REVIEW_KEY]: { turns: { msg_t: { at: 100, files: { 'a.ts': 'accepted' } } } },
     });
+    expect(h.review.overlaid(['ses_a'], { ses_a: sent })).toBe(false);
+    expect(h.review.overlaid(['ses_a'])).toBe(true);
+  });
+
+  it('settle waits for the whole diff when the manager does not hold it yet; the scan judges it right after', async () => {
+    const h = harness({ cached: false });
+    rootTurn(h, [step('msg_c1', [editCall('c1', ['a.ts'])], ['a.ts'])], ['a.ts']);
+    h.review.accepted(request('ses_a', 'c1', ['a.ts']));
+    h.review.settle('ses_a');
     expect(h.review.overlaid(['ses_a'])).toBe(false);
+    h.idle('ses_a');
+    await h.flush();
+    expect(h.writes).toHaveLength(1);
+  });
+
+  it(`a written overlay that the record never shows goes after ${String(OVERLAY_TTL_MS)} ms`, async () => {
+    let now = 50;
+    const h = harness({ now: () => now });
+    rootTurn(h, [step('msg_c1', [editCall('c1', ['a.ts'])], ['a.ts'])], ['a.ts']);
+    h.review.accepted(request('ses_a', 'c1', ['a.ts']));
+    h.review.settle('ses_a');
+    await h.flush();
+    const empty = reviewOf({});
+    expect(h.review.overlay('ses_a', empty)).toBeDefined();
+    now += OVERLAY_TTL_MS + 1;
+    expect(h.review.overlay('ses_a', empty)).toBeUndefined();
   });
 
   it('a write that fails drops the overlay and keeps the records for the next try', async () => {
     const h = harness();
     const changed = vi.fn();
     h.review.onDidChange(changed);
-    h.f.sessions.set('ses_a', session('ses_a'));
-    h.f.open.add('ses_a');
-    h.f.turns.set('ses_a', [indexed('msg_t', ['a.ts'])]);
-    h.f.messages.set('ses_a', [
-      userMessage('msg_t'),
-      step('msg_c1', [editCall('c1', ['a.ts'])], ['a.ts']),
-    ]);
+    rootTurn(h, [step('msg_c1', [editCall('c1', ['a.ts'])], ['a.ts'])], ['a.ts']);
     h.review.accepted(request('ses_a', 'c1', ['a.ts']));
     h.fail.next = true;
     h.review.settle('ses_a');
@@ -710,20 +1113,17 @@ describe('PerChangeReview', () => {
     expect(h.review.acceptedCalls()).toHaveLength(1);
     expect(changed).toHaveBeenCalledWith('ses_a');
     // The next change of the session tries again.
-    h.f.fire({ kinds: new Set(['status']), sessionIDs: new Set(['ses_a']) });
+    h.idle('ses_a');
     await h.flush();
     expect(h.writes).toHaveLength(1);
     expect(h.review.acceptedCalls()).toHaveLength(0);
   });
 
-  it('a reload between Accept and the turn’s end: the record and the once answers come back', async () => {
+  it('M2: a reload between Accept and the turn’s end: the records come back, but the saves of the turn are not known, so nothing is accepted; bypasses are marked', async () => {
     const first = harness({ now: () => 50 });
     first.review.accepted(request('ses_a', 'c1', ['a.ts']));
-    first.f.fire({
-      settled: [{ request: request('ses_a', 'o1', ['o.ts']), how: 'once' }],
-    });
     first.review.dispose();
-    // The window starts again at 500, after the turn started (100): the history of the tree is read.
+    // The window starts again at 500, after the turn started (100).
     const h = harness({ persisted: first.saved.value, now: () => 500 });
     expect(h.review.acceptedCalls()).toHaveLength(1);
     h.f.sessions.set('ses_a', session('ses_a'));
@@ -731,52 +1131,82 @@ describe('PerChangeReview', () => {
       'ses_a',
       durable('msg_t', [
         { id: 'c1', paths: ['a.ts'] },
-        { id: 'o1', paths: ['o.ts'] },
         { id: 'b1', paths: ['b.ts'] },
       ]),
     );
     h.f.fire({ reset: true, kinds: new Set(['sessions']) });
     await h.flush();
-    expect(h.writes).toEqual([
-      { sessionID: 'ses_a', turn: 'msg_t', files: new Map([['a.ts', 'accepted']]) },
-    ]);
-    const marks = h.review.marksOf('ses_a', 'msg_t');
-    expect(marks('b.ts')).toEqual(['withoutReview']);
-    // Answered once in another window: no mark.
-    expect(marks('o.ts')).toBeUndefined();
+    expect(h.writes).toEqual([]);
+    expect(h.review.marksOf('ses_a', 'msg_t')('b.ts')).toEqual(['withoutReview']);
+    // Accepted on its card before the reload: no mark of its own (the turn flag still reaches its
+    // unreviewed row: over-mark).
+    expect(localMarks(h, 'msg_t')).toEqual({ 'b.ts': ['withoutReview'] });
     // The marks are kept for the next reload too.
     const again = harness({ persisted: h.saved.value });
     expect(again.review.marksOf('ses_a', 'msg_t')('b.ts')).toEqual(['withoutReview']);
   });
 
-  it('a call that completed before the window opened (resync): its turn is read whole', async () => {
-    const h = harness({ now: () => 500 });
-    h.f.sessions.set('ses_a', session('ses_a'));
-    // The index has the turn from the resync on; the history has the call from before.
-    h.f.turns.set('ses_a', [indexed('msg_t', ['a.ts'], 100)]);
-    h.pages.set('ses_a', durable('msg_t', [{ id: 'b1', paths: ['a.ts'] }]));
-    h.f.fire({ reset: true, kinds: new Set(['sessions']) });
+  it('M2: a resync or a gap at the turn, or a save a resync moved, keeps the file unreviewed', async () => {
+    const cases: ((h: Harness) => void)[] = [
+      (h) => h.f.turns.set('ses_a', [{ ...indexed('msg_t', ['a.ts']), resynced: true }]),
+      (h) => h.f.turns.set('ses_a', [{ ...indexed('msg_t', ['a.ts']), gapAfter: true }]),
+      (h) => h.f.resync.set('ses_a', { saved: new Set(['a.ts']) }),
+      (h) => h.f.resync.set('ses_a', { savedMore: 1 }),
+      (h) => h.f.turns.set('ses_a', [{ ...indexed('msg_t', ['a.ts']), saved: new Set(['a.ts']) }]),
+      // No index turn: its saves are not known.
+      (h) => h.f.turns.set('ses_a', []),
+    ];
+    for (const prepare of cases) {
+      const h = harness();
+      rootTurn(h, [step('msg_c1', [editCall('c1', ['a.ts'])], ['a.ts'])], ['a.ts']);
+      prepare(h);
+      h.review.accepted(request('ses_a', 'c1', ['a.ts']));
+      h.idle('ses_a');
+      await h.flush();
+      expect(h.writes).toEqual([]);
+    }
+    // A save of another file a resync moved: the accepted one counts.
+    const h = harness();
+    rootTurn(h, [step('msg_c1', [editCall('c1', ['a.ts'])], ['a.ts'])], ['a.ts']);
+    h.f.resync.set('ses_a', { saved: new Set(['b.ts']) });
+    h.review.accepted(request('ses_a', 'c1', ['a.ts']));
+    h.idle('ses_a');
     await h.flush();
-    expect(h.writes).toEqual([]);
-    expect(h.review.marksOf('ses_a', 'msg_t')('a.ts')).toEqual(['withoutReview']);
+    expect(h.writes).toHaveLength(1);
   });
 
   it('a turn of many steps is read back across history pages', async () => {
     const h = harness({ now: () => 50 });
     h.f.sessions.set('ses_a', session('ses_a'));
+    h.f.turns.set('ses_a', [indexed('msg_t', [])]);
     const calls = Array.from({ length: 80 }, (_, i) => ({
       id: `c${String(i)}`,
       paths: [`f${String(i)}.ts`],
     }));
     for (const call of calls) h.review.accepted(request('ses_a', call.id, call.paths));
     h.pages.set('ses_a', durable('msg_t', calls));
-    h.f.fire({ kinds: new Set(['status']), sessionIDs: new Set(['ses_a']) });
+    h.idle('ses_a');
     await h.flush();
     expect(h.writes[0]?.files.size).toBe(80);
   });
 
+  it(`a turn past ${String(MAX_HISTORY_PAGES)} history pages: its records go, nothing is accepted`, async () => {
+    const h = harness({ now: () => 50 });
+    h.f.sessions.set('ses_a', session('ses_a'));
+    const calls = Array.from({ length: MAX_HISTORY_PAGES * 50 + 10 }, (_, i) => ({
+      id: `c${String(i)}`,
+      paths: [`f${String(i)}.ts`],
+    }));
+    h.review.accepted(request('ses_a', 'c0', ['f0.ts']));
+    h.pages.set('ses_a', durable('msg_t', calls));
+    h.idle('ses_a');
+    await h.flush();
+    expect(h.writes).toEqual([]);
+    expect(h.review.acceptedCalls()).toEqual([]);
+  });
+
   it.each([1, 2, 10])(
-    'a subagent at depth %i: its held edit accepted in the root’s chat counts in its own session',
+    'B1: a subagent at depth %i is judged only once the whole tree is idle; its accepted edit then counts in its own session',
     async (depth) => {
       const h = harness({ now: () => 50 });
       h.f.sessions.set('ses_root', session('ses_root'));
@@ -787,6 +1217,7 @@ describe('PerChangeReview', () => {
         parent = id;
       }
       h.f.turns.set('ses_root', [{ ...indexed('msg_root', [], 90), open: true }]);
+      h.f.turns.set(parent, [indexed('msg_child', ['a.ts', 'b.ts'])]);
       h.f.status.set('ses_root', 'busy');
       h.review.accepted(request(parent, 'c1', ['a.ts']));
       h.pages.set(
@@ -796,7 +1227,14 @@ describe('PerChangeReview', () => {
           { id: 'b1', paths: ['b.ts'] },
         ]),
       );
-      h.f.fire({ kinds: new Set(['status']), sessionIDs: new Set([parent]) });
+      h.idle(parent);
+      await h.flush();
+      // The root still runs: nothing judged.
+      expect(h.writes).toEqual([]);
+      expect(h.review.marksOf(parent, 'msg_child')('b.ts')).toBeUndefined();
+      h.f.status.set('ses_root', 'idle');
+      h.f.turns.set('ses_root', [indexed('msg_root', [], 90)]);
+      h.idle('ses_root');
       await h.flush();
       expect(h.writes).toEqual([
         { sessionID: parent, turn: 'msg_child', files: new Map([['a.ts', 'accepted']]) },
@@ -804,6 +1242,30 @@ describe('PerChangeReview', () => {
       expect(h.review.marksOf(parent, 'msg_child')('b.ts')).toEqual(['withoutReview']);
     },
   );
+
+  it('B1: a sibling’s step that still runs and writes the same file: not judged until it ended, then not accepted', async () => {
+    const h = harness({ now: () => 50 });
+    h.f.sessions.set('ses_root', session('ses_root'));
+    h.f.sessions.set('ses_a', session('ses_a', 'ses_root'));
+    h.f.sessions.set('ses_b', session('ses_b', 'ses_root'));
+    h.f.turns.set('ses_root', [indexed('msg_root', [], 90)]);
+    h.f.turns.set('ses_a', [indexed('msg_child', ['a.ts'])]);
+    // B's step runs: its files are not in the index yet.
+    h.f.turns.set('ses_b', [{ ...indexed('msg_b', [], 110), open: true }]);
+    h.f.status.set('ses_b', 'busy');
+    h.review.accepted(request('ses_a', 'c1', ['a.ts']));
+    h.pages.set('ses_a', durable('msg_child', [{ id: 'c1', paths: ['a.ts'] }]));
+    h.idle('ses_a');
+    await h.flush();
+    expect(h.writes).toEqual([]);
+    // B's step ended and wrote a.ts.
+    h.f.turns.set('ses_b', [indexed('msg_b', ['a.ts'], 110)]);
+    h.f.status.set('ses_b', 'idle');
+    h.idle('ses_b');
+    await h.flush();
+    expect(h.writes).toEqual([]);
+    expect(h.review.acceptedCalls()).toEqual([]);
+  });
 
   it('a subagent that wrote the root’s accepted file keeps the root’s row open', () => {
     const h = harness({ now: () => 50 });
@@ -819,28 +1281,169 @@ describe('PerChangeReview', () => {
     h.review.accepted(request('ses_root', 'c1', ['a.ts']));
     h.review.settle('ses_root');
     expect(h.review.overlaid(['ses_root'])).toBe(false);
-    expect(h.review.marksOf('ses_root', 'msg_t')('a.ts')).toEqual(['afterAccept']);
+  });
+
+  it('M4.2: a switch from "per change" to "per task" before the judgement: the turn is still judged and its bypasses marked', async () => {
+    let perChange = true;
+    let clock = 50;
+    const h = harness({ now: () => clock, perChange: () => perChange });
+    rootTurn(
+      h,
+      [
+        step('msg_c1', [editCall('c1', ['a.ts'])], ['a.ts']),
+        step('msg_b1', [editCall('b1', ['b.ts'])], ['b.ts']),
+      ],
+      ['a.ts', 'b.ts'],
+    );
+    // Seen in "per change" while the turn still runs, then switched before it was judged.
+    h.f.status.set('ses_a', 'busy');
+    h.f.fire({ reset: true, kinds: new Set(['sessions']) });
+    await h.flush();
+    clock = 200;
+    perChange = false;
+    h.f.fire({ kinds: new Set(['sessions']), sessionIDs: new Set(['ses_a']) });
+    h.f.status.set('ses_a', 'idle');
+    h.idle('ses_a');
+    await h.flush();
+    expect(localMarks(h, 'msg_t')).toEqual({
+      'a.ts': ['withoutReview'],
+      'b.ts': ['withoutReview'],
+    });
+  });
+
+  it('M4.2: a session never seen in "per change" is not marked', async () => {
+    const h = harness({ now: () => 50, perChange: () => false });
+    rootTurn(h, [step('msg_b1', [editCall('b1', ['b.ts'])], ['b.ts'])], ['b.ts']);
+    h.f.fire({ reset: true, kinds: new Set(['sessions']) });
+    h.idle('ses_a');
+    await h.flush();
+    expect(h.review.marksOf('ses_a', 'msg_t')('b.ts')).toBeUndefined();
   });
 
   it('a switch from "per change" to "per task" in the middle of a task: what is unresolved stays', () => {
     let perChange = true;
     const h = harness({ now: () => 50, perChange: () => perChange });
-    h.f.sessions.set('ses_a', session('ses_a'));
-    h.f.open.add('ses_a');
-    h.f.turns.set('ses_a', [indexed('msg_t', ['a.ts', 'b.ts'])]);
-    h.f.messages.set('ses_a', [
-      userMessage('msg_t'),
-      step('msg_c1', [editCall('c1', ['a.ts'])], ['a.ts']),
-      // After the switch: no request, no card.
-      step('msg_b1', [editCall('b1', ['b.ts'])], ['b.ts']),
-    ]);
+    rootTurn(
+      h,
+      [
+        step('msg_c1', [editCall('c1', ['a.ts'])], ['a.ts']),
+        // After the switch: no request, no card.
+        step('msg_b1', [editCall('b1', ['b.ts'])], ['b.ts']),
+      ],
+      ['a.ts', 'b.ts'],
+    );
     h.review.accepted(request('ses_a', 'c1', ['a.ts']));
     perChange = false;
+    h.fail.next = true;
     h.review.settle('ses_a');
     const overlay = h.review.overlay('ses_a', reviewOf({}));
     expect([...(overlay?.get('msg_t')?.paths ?? [])]).toEqual(['a.ts']);
-    // The turn had a card accepted: its write without one is still named.
     expect(h.review.marksOf('ses_a', 'msg_t')('b.ts')).toEqual(['withoutReview']);
+  });
+
+  it(`M4.3: a bypassed patch of ${String(MAX_TURN_MARK_PATHS)} files and more: every row of the turn is marked`, async () => {
+    const h = harness();
+    const list = paths(MAX_TURN_MARK_PATHS + 1);
+    rootTurn(h, [step('msg_b1', [editCall('b1', list, { name: 'patch' })], list)], list);
+    h.f.fire({ reset: true, kinds: new Set(['sessions']) });
+    await h.flush();
+    const marks = h.review.marksOf('ses_a', 'msg_t');
+    expect(marks('src/p0.ts')).toEqual(['withoutReview']);
+    expect(marks(`src/p${String(MAX_TURN_MARK_PATHS)}.ts`)).toEqual(['withoutReview']);
+    // After a reload too.
+    const again = harness({ persisted: h.saved.value });
+    expect(again.review.marksOf('ses_a', 'msg_t')('any.ts')).toEqual(['withoutReview']);
+  });
+
+  it(`at most ${String(MAX_MARKED_TURNS)} turns keep marks in this window; the oldest go`, async () => {
+    const h = harness();
+    h.f.sessions.set('ses_a', session('ses_a'));
+    h.f.open.add('ses_a');
+    const turns: IndexedTurn[] = [];
+    const messages: Message[] = [];
+    for (let i = 0; i <= MAX_MARKED_TURNS; i++) {
+      const id = `msg_t${String(i).padStart(4, '0')}`;
+      const file = `f${String(i)}.ts`;
+      turns.push(indexed(id, [file], 100 + i * 10));
+      messages.push(
+        userMessage(id, 100 + i * 10),
+        step(`msg_b${String(i)}`, [editCall(`b${String(i)}`, [file])], [file], true, 101 + i * 10),
+      );
+    }
+    h.f.turns.set('ses_a', turns);
+    h.f.messages.set('ses_a', messages);
+    h.f.fire({ reset: true, kinds: new Set(['sessions']) });
+    await h.flush();
+    // A window without the record's turn flags: only its own marks.
+    const local = harness({ persisted: h.saved.value });
+    expect(local.review.marksOf('ses_a', 'msg_t0000')('f0.ts')).toBeUndefined();
+    expect(local.review.marksOf('ses_a', 'msg_t0001')('f1.ts')).toEqual(['withoutReview']);
+    expect(
+      local.review.marksOf(
+        'ses_a',
+        `msg_t${String(MAX_MARKED_TURNS).padStart(4, '0')}`,
+      )(`f${String(MAX_MARKED_TURNS)}.ts`),
+    ).toEqual(['withoutReview']);
+  });
+
+  it(`at most ${String(MAX_MARKED_PATHS)} marked paths in all are kept; the oldest turns go`, () => {
+    const per = MAX_TURN_MARK_PATHS;
+    const count = MAX_MARKED_PATHS / per + 1;
+    const marks = Array.from({ length: count }, (_, t) => ({
+      s: 'ses_a',
+      t: `msg_t${String(t).padStart(4, '0')}`,
+      at: t,
+      m: Object.fromEntries(paths(per, `t${String(t)}/`).map((path) => [path, ['withoutReview']])),
+    }));
+    const { review } = harness({ persisted: { calls: [], reviewed: [], withdrawn: [], marks } });
+    expect(review.marksOf('ses_a', 'msg_t0000')('t0/0.ts')).toBeUndefined();
+    expect(review.marksOf('ses_a', 'msg_t0001')('t1/0.ts')).toEqual(['withoutReview']);
+  });
+
+  it(`at most ${String(MAX_KNOWN_CALLS)} calls accepted here are kept for the marks`, () => {
+    const keys = Array.from(
+      { length: MAX_KNOWN_CALLS + 1 },
+      (_, i) => `ses_a\u0000msg_c${String(i)}\u0000c${String(i)}`,
+    );
+    const { review, saved } = harness({
+      persisted: { calls: [], reviewed: keys, withdrawn: keys, marks: [] },
+    });
+    review.accepted(request('ses_a', 'new', ['a.ts']));
+    const value = saved.value as { reviewed: string[]; withdrawn: string[] };
+    expect(value.reviewed).toHaveLength(MAX_KNOWN_CALLS);
+    expect(value.reviewed[0]).toBe(keys[2]);
+    expect(value.reviewed.at(-1)).toBe('ses_a\u0000msg_new\u0000new');
+    expect(value.withdrawn).toHaveLength(MAX_KNOWN_CALLS);
+    expect(value.withdrawn[0]).toBe(keys[1]);
+  });
+
+  it('M5: a second window (its own instance and workspace state) over-marks: no accepted state of its own, the turn’s marks from the record', async () => {
+    const shared = fake();
+    const first = harness({ f: shared });
+    rootTurn(
+      first,
+      [
+        step('msg_c1', [editCall('c1', ['a.ts'])], ['a.ts']),
+        step('msg_b1', [editCall('b1', ['b.ts'])], ['b.ts']),
+      ],
+      ['a.ts', 'b.ts'],
+    );
+    const second = harness({ f: shared });
+    first.review.accepted(request('ses_a', 'c1', ['a.ts']));
+    first.idle('ses_a');
+    await first.flush();
+    expect(first.writes).toHaveLength(1);
+    // The second window judged the same turn without the card: a.ts is marked there, not accepted
+    // by it (the first window's state stays).
+    expect(second.writes).toEqual([]);
+    expect(second.review.marksOf('ses_a', 'msg_t')('a.ts')).toEqual(['withoutReview']);
+    expect(reviewOf(shared.sessions.get('ses_a')?.metadata).turns.msg_t?.files['a.ts']).toBe(
+      'accepted',
+    );
+    // A third window that never judged it marks every row of the turn from the record.
+    const third = harness({ f: shared });
+    third.review.dispose();
+    expect(third.review.marksOf('ses_a', 'msg_t')('c.ts')).toEqual(['withoutReview']);
   });
 
   it('a range key reads the marks of every judged turn of the task', async () => {
@@ -854,12 +1457,12 @@ describe('PerChangeReview', () => {
       userMessage('msg_t3', 300),
       step('msg_b2', [editCall('b2', ['b.ts'])], ['b.ts']),
     ]);
-    h.f.fire({ kinds: new Set(['status']), sessionIDs: new Set(['ses_a']) });
+    h.f.fire({ reset: true, kinds: new Set(['sessions']) });
     await h.flush();
     const marks = h.review.marksOf('ses_a', 'msg_t1\u0001msg_t3');
     expect(marks('a.ts')).toEqual(['withoutReview']);
     expect(marks('b.ts')).toEqual(['withoutReview']);
-    expect(h.review.marksOf('ses_a', 'msg_t2\u0001msg_t3')('a.ts')).toBeUndefined();
+    expect(h.review.marksOf('ses_a', 'msg_t4\u0001msg_t5')('a.ts')).toBeUndefined();
   });
 
   it('a deleted session takes its records and marks along', () => {
@@ -874,7 +1477,7 @@ describe('PerChangeReview', () => {
       null,
       'x',
       { calls: 'x' },
-      { calls: [{ s: 1 }], once: [1], marks: [{ s: 'a' }] },
+      { calls: [{ s: 1 }], reviewed: [1], withdrawn: ['x'], marks: [{ s: 'a' }] },
     ]) {
       const h = harness({ persisted: persisted as Json });
       expect(h.review.acceptedCalls()).toEqual([]);

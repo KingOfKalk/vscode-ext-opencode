@@ -1,10 +1,14 @@
-// The review states of review mode "per change" (SPEC-CHG-09, SPEC-CHG-10; #359), against the
-// released OpenCode binaries and the mock LLM, on the extension's own stack (stack.ts), with nothing
-// faked but the model, the review manager's writes and the gate `PER_CHANGE` on (off in production
-// until #360): a held edit accepted on its card is `accepted` once its turn ended, read from the
-// store while a chat editor holds the session and from the history while none does; a `patch` of 3
-// files accepted on one card gives all 3; a shell call that wrote the accepted file after it leaves
-// it unreviewed with "Changed after you accepted it"; a rejected edit gives no state.
+// The review states of review mode "per change" (SPEC-CHG-09, SPEC-CHG-10; #359, review 1 of #373),
+// against the released OpenCode binaries and the mock LLM, on the extension's own stack (stack.ts)
+// with the real review manager (its writes go into the metadata, its whole diffs give the content
+// proof), with nothing faked but the model and the gate `PER_CHANGE` on (off in production until
+// #360): a held edit accepted on its card is `accepted` once its turn ended, read from the store while
+// a chat editor holds the session and from the history while none does; a `patch` of 3 files
+// accepted on one card gives all 3; a shell call that wrote the accepted file after it leaves it
+// unreviewed with "Changed after you accepted it"; a rejected edit gives no state; a resync after a
+// cut connection leaves an accepted edit unreviewed (M2); an edit another client allowed once while
+// this window was cut off is "Written without review" (M4).
+import { execFileSync } from 'node:child_process';
 import { existsSync, mkdirSync, readFileSync, writeFileSync } from 'node:fs';
 import { dirname, join } from 'node:path';
 import { afterEach, beforeEach, describe, expect, it } from 'vitest';
@@ -16,11 +20,12 @@ import { PerChangeRules } from '../../src/permissions/perChange';
 import { ReviewModes } from '../../src/permissions/reviewModes';
 import type { FileNow } from '../../src/review/files';
 import { HeldFiles } from '../../src/review/heldFiles';
+import { ReviewManager } from '../../src/review/manager';
 import { PerChangeReview } from '../../src/review/perChangeReview';
-import type { ReviewState } from '../../src/review/states';
+import { type ReviewState, ReviewStates } from '../../src/review/states';
 import type { PermissionRequest } from '../../src/store/model';
 import { format } from '../unit/l10n-format';
-import { cleanUp, MODEL, PROVIDER } from './harness';
+import { cleanUp, eventually, MODEL, PROVIDER, type Sandbox } from './harness';
 import {
   afterTool,
   both,
@@ -60,6 +65,26 @@ function addPatchModel(config: string): void {
   const parsed = JSON.parse(readFileSync(file, 'utf8'));
   parsed.providers[PROVIDER].models[PATCH_MODEL] = parsed.providers[PROVIDER].models[MODEL];
   writeFileSync(file, JSON.stringify(parsed, null, 2));
+}
+
+function git(cwd: string, ...args: string[]): void {
+  execFileSync(
+    'git',
+    ['-c', 'user.name=Contract', '-c', 'user.email=contract@example.invalid', ...args],
+    {
+      cwd,
+      stdio: 'ignore',
+      env: { ...process.env, GIT_CONFIG_NOSYSTEM: '1', GIT_CONFIG_GLOBAL: '/dev/null' },
+    },
+  );
+}
+
+/** A Git repository in the workspace folder (OpenCode's snapshots give the turns' whole diffs). */
+function repo(sandbox: Sandbox): void {
+  git(sandbox.work, 'init', '-q', '-b', 'main');
+  writeFileSync(join(sandbox.work, '.keep'), '');
+  git(sandbox.work, 'add', '-A');
+  git(sandbox.work, 'commit', '-qm', 'init');
 }
 
 /** A request after this many tool results. */
@@ -123,18 +148,28 @@ function windowOf(setup: Setup) {
     rules,
   });
   box.modes = modes;
-  // The review manager's writes, as they would go into the metadata.
+  // The review manager, as extension.ts wires it; its writes are logged here too.
+  const manager = new ReviewManager({
+    store,
+    client,
+    log,
+    maxTextBytes: () => 512 * 1024,
+    states: new ReviewStates(new MetadataWriter(client)),
+  });
   const written: { sessionID: string; turn: string; files: Map<string, ReviewState> }[] = [];
   const saved: { value?: unknown } = {};
   const review = new PerChangeReview({
     store,
     client,
     states: {
-      setStates: (sessionID, turn, files) => {
+      setStates: async (sessionID, turn, files, options) => {
+        await manager.setStates(sessionID, turn, files, options);
         written.push({ sessionID, turn, files: new Map(files) });
-        return Promise.resolve();
       },
-      stateOf: () => 'unreviewed',
+      setMarks: (sessionID, turn, marks) => manager.setMarks(sessionID, turn, marks),
+      stateOf: (sessionID, turn, path) => manager.stateOf(sessionID, turn, path),
+      cachedWhole: (sessionID, turn) => manager.cachedWhole(sessionID, turn),
+      wholeFiles: (sessionID, turn) => manager.wholeFiles(sessionID, turn),
     },
     perChange: (sessionID) => store.ancestry(sessionID).some((id) => modes.perChange(id)),
     persist: {
@@ -163,6 +198,7 @@ function windowOf(setup: Setup) {
     broker,
     modes,
     review,
+    manager,
     cards,
     acceptOnly,
     written,
@@ -177,6 +213,7 @@ function windowOf(setup: Setup) {
     },
     dispose: () => {
       review.dispose();
+      manager.dispose();
       modes.dispose();
       rules.dispose();
       broker.dispose();
@@ -218,7 +255,7 @@ describe.each(TARGETS)(
     ])(
       'SPEC-CHG-09: a held edit accepted on its card is accepted once its turn ended, read from $from; no mark',
       async ({ open }) => {
-        const setup = await connect(binary, version);
+        const setup = await connect(binary, version, { beforeStart: repo });
         const { mock } = setup;
         files(setup, { 'a.txt': 'v\n' });
         const id = await session(setup, { open });
@@ -254,7 +291,10 @@ describe.each(TARGETS)(
 
     it('SPEC-CHG-09: a `patch` of 3 files accepted on one card gives all 3 accepted', async () => {
       const setup = await connect(binary, version, {
-        beforeStart: (sandbox) => addPatchModel(sandbox.config),
+        beforeStart: (sandbox) => {
+          repo(sandbox);
+          addPatchModel(sandbox.config);
+        },
       });
       const { mock } = setup;
       files(setup, { 'p1.txt': 'one\n', 'p2.txt': 'two\n', 'p3.txt': 'three\n' });
@@ -297,7 +337,7 @@ describe.each(TARGETS)(
     }, 120_000);
 
     it('decision 1 of #18: a shell call that wrote the accepted file after it leaves it unreviewed, "Changed after you accepted it"; a rejected edit gives no state', async () => {
-      const setup = await connect(binary, version);
+      const setup = await connect(binary, version, { beforeStart: repo });
       const { mock } = setup;
       files(setup, { 'a.txt': 'v\n', 'b.txt': 'v\n' });
       const id = await session(setup);
@@ -349,6 +389,66 @@ describe.each(TARGETS)(
         second === undefined ? undefined : window.review.marksOf(id, second)('b.txt'),
       ).toBeUndefined();
       expect(window.statesOf(id).get('b.txt')).toBeUndefined();
+      window.dispose();
+    }, 120_000);
+
+    it('M2, M4 (review 1 of #373): the connection drops after an Accept and another client allows the next edit once: after the resync both stay unreviewed, only the other client\'s is "Written without review"', async () => {
+      const setup = await connect(binary, version, { beforeStart: repo });
+      const { mock, network, connection } = setup;
+      files(setup, { 'a.txt': 'v\n', 'b.txt': 'v\n' });
+      const id = await session(setup);
+      const window = windowOf(setup);
+      expect(await window.modes.set(id, 'perChange')).toEqual({ ok: true });
+      mock.script(
+        {
+          kind: 'tools',
+          when: both(fromUser('STATEGAP'), afterTools(0)),
+          calls: [edit('a.txt', 'v', 'w')],
+        },
+        {
+          kind: 'tools',
+          when: both(fromUser('STATEGAP'), afterTools(1)),
+          calls: [edit('b.txt', 'v', 'w')],
+        },
+        { kind: 'text', when: both(fromUser('STATEGAP'), afterTools(2)), text: 'Done.' },
+      );
+      await window.actions.send(id, 'STATEGAP');
+      await until('the first edit waits', () => window.cards(id).length === 1);
+      const first = window.cards(id)[0]!.id;
+      await window.acceptOnly(id);
+      await until('the second edit waits', () =>
+        window.cards(id).some((card) => card.id !== first),
+      );
+      const second = window.cards(id).find((card) => card.id !== first)!.id;
+      // This window is cut off; another client (another window, the TUI) allows it once.
+      network.sever();
+      await until('the connection notices', () => connection.state === 'connecting');
+      await setup.second().replyPermission(id, second, { decision: 'once' });
+      await eventually('the turn ended', async () =>
+        (await setup.second().messages(id)).some((message) => message.type === 'idle')
+          ? true
+          : undefined,
+      );
+      network.restore();
+      connection.retry();
+      await until('the connection is back', () => connection.state === 'connected');
+      await until('the turn ended', idle(setup, id));
+      expect(text(setup, 'a.txt')).toBe('w\n');
+      expect(text(setup, 'b.txt')).toBe('w\n');
+      const turn = lastUser(setup, id);
+      if (turn === undefined) throw new Error('no turn');
+      await until(
+        'the turn was judged',
+        () => window.review.marksOf(id, turn)('b.txt') !== undefined,
+      );
+      expect(window.review.marksOf(id, turn)('b.txt')).toEqual(['withoutReview']);
+      // The saves of a turn across a resync are not known: the Accept does not count (M2).
+      await until('the records of the turn went', () => window.review.acceptedCalls().length === 0);
+      expect(window.written).toEqual([]);
+      expect(window.manager.stateOf(id, turn, 'a.txt')).toBe('unreviewed');
+      expect(setup.lines.filter((line) => line.includes('a.txt') || line.includes('b.txt'))).toEqual(
+        [],
+      );
       window.dispose();
     }, 120_000);
   },

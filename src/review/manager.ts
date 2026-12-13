@@ -859,7 +859,7 @@ export class ReviewManager {
     sessionID: string,
     turn: string,
     files: ReadonlyMap<string, ReviewState>,
-    options: { restore?: true } = {},
+    options: { restore?: true; ifAbsent?: true } = {},
   ): Promise<void> {
     const { states } = this.deps;
     if (!states || files.size === 0) return;
@@ -873,7 +873,14 @@ export class ReviewManager {
     const { turn: from, to } = splitRange(turn);
     const at = (id: string) => this.turnStart(sessionID, id) ?? this.now();
     if (to === undefined) {
-      await states.set(sessionID, from, at(from), listed);
+      // #359 (review 1 of #373, m2): `ifAbsent` keeps a state set meanwhile (a click wins).
+      await states.set(
+        sessionID,
+        from,
+        at(from),
+        listed,
+        options.ifAbsent ? { ifAbsent: true } : {},
+      );
       return;
     }
     const { turns: heldTurns, ranges: heldRanges } = this.review(sessionID);
@@ -1050,6 +1057,37 @@ export class ReviewManager {
     return changes.map((change) =>
       change.binary || change.kind === 'added' ? change : { ...change, noBefore: true as const },
     );
+  }
+
+  /**
+   * Adds marks of review mode "per change" to a turn's record (#359, `StoredTurn.marks`): other
+   * windows mark the turn's unreviewed rows with them.
+   */
+  async setMarks(sessionID: string, turn: string, marks: readonly ViewChangeMark[]): Promise<void> {
+    const { states } = this.deps;
+    if (!states || marks.length === 0 || isUnnamed(turn) || turn.includes('\u0001')) return;
+    await states.set(sessionID, turn, this.turnStart(sessionID, turn) ?? this.now(), new Map(), {
+      marks,
+    });
+  }
+
+  /**
+   * The whole files of an ended turn by path, if the cache holds them (#359: the content proof of
+   * review mode "per change"); undefined while the turn runs or before its whole read.
+   */
+  cachedWhole(sessionID: string, turn: string): ReadonlyMap<string, FileDiff> | undefined {
+    if (this.disposed || isUnnamed(turn)) return undefined;
+    const entry = this.entries.get(keyOf(sessionID, turn));
+    return entry?.final === true && !entry.gone ? entry.whole : undefined;
+  }
+
+  /** As `cachedWhole`, read if needed (one read per turn at a time, as for `patches`). */
+  async wholeFiles(
+    sessionID: string,
+    turn: string,
+  ): Promise<ReadonlyMap<string, FileDiff> | undefined> {
+    const entry = await this.withWhole(sessionID, turn);
+    return entry?.whole;
   }
 
   // Internals

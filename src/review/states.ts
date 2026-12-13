@@ -167,7 +167,21 @@ export interface StoredTurn {
   rest?: Json;
   /** File entries this version cannot read (a later version's state or shape), written back as they came. */
   otherFiles?: Json;
+  /**
+   * Marks of review mode "per change" (#359): why rows of the turn wait. Another window that did
+   * not judge the turn marks every unreviewed row of it with them (over-mark). Only ever added.
+   */
+  marks?: StoredMark[];
 }
+
+/** A mark of a turn (`StoredTurn.marks`, the same names as the rows' marks, SPEC-CHG-09). */
+export type StoredMark = 'withoutReview' | 'formatter' | 'afterAccept';
+
+/** The marks in the order they are stored. */
+export const STORED_MARKS: readonly StoredMark[] = ['withoutReview', 'formatter', 'afterAccept'];
+
+/** At most this many turns of a record keep marks; the oldest lose theirs first. */
+export const MAX_MARKED_RECORD_TURNS = 500;
 
 export interface StoredReview {
   turns: Record<string, StoredTurn>;
@@ -383,7 +397,15 @@ function readTurns(raw: Json, into: Record<string, StoredTurn>): Json | undefine
     }
     const stored: StoredTurn = { at, files };
     if (otherFiles) stored.otherFiles = otherFiles;
-    const turnRest = restOf(turn, ['at', 'files']);
+    // #359: marks this version knows; a value it cannot read goes back as it came.
+    const marks = Array.isArray(turn.marks)
+      ? STORED_MARKS.filter((mark) => (turn.marks as unknown[]).includes(mark))
+      : [];
+    const readable =
+      Array.isArray(turn.marks) &&
+      turn.marks.every((mark) => STORED_MARKS.includes(mark as StoredMark));
+    if (readable && marks.length > 0) stored.marks = marks;
+    const turnRest = restOf(turn, readable ? ['at', 'files', 'marks'] : ['at', 'files']);
     if (turnRest) stored.rest = turnRest;
     into[turnID] = stored;
   }
@@ -913,6 +935,13 @@ export function withAccepted(
 export interface TurnStates {
   at: number;
   files: ReadonlyMap<string, ReviewState>;
+  /**
+   * Paths of `files` set only where the record has no entry when the write goes (#359: an
+   * `accepted` of review mode "per change" never replaces a click, review 1 of #373, m2).
+   */
+  ifAbsent?: ReadonlySet<string>;
+  /** Marks added to the turn (#359, `StoredTurn.marks`). */
+  marks?: ReadonlySet<StoredMark>;
 }
 
 const turnJson = (turn: StoredTurn): Json => ({
@@ -922,6 +951,7 @@ const turnJson = (turn: StoredTurn): Json => ({
     ...Object.entries(turn.otherFiles ?? {}),
     ...Object.entries(turn.files),
   ]),
+  ...(turn.marks === undefined || turn.marks.length === 0 ? {} : { marks: [...turn.marks] }),
 });
 
 const taskJson = (task: StoredTask): Json => {
@@ -1367,6 +1397,7 @@ export function withStates(
   const ofTurns = new Map([...changes].filter(([id]) => !id.includes(RANGE_SEPARATOR)));
   const ofRanges = new Map([...changes].filter(([id]) => id.includes(RANGE_SEPARATOR)));
   const changedTurns = applyStates(turns, ofTurns);
+  boundMarkedTurns(turns);
   const changedRanges = applyStates(ranges, ofRanges);
   const changed =
     records !== undefined || joined?.changed === true || changedTurns || changedRanges;
@@ -1435,6 +1466,10 @@ function applyStates(
       if (!isKey(path)) continue;
       // A state set here replaces an entry this version could not read.
       const other = turn.otherFiles !== undefined && Object.hasOwn(turn.otherFiles, path);
+      // #359: only where the record has no entry (a click wins).
+      if (update.ifAbsent?.has(path) === true && (other || own(turn.files, path) !== undefined)) {
+        continue;
+      }
       if (!other && (own(turn.files, path) ?? 'unreviewed') === state) continue;
       changed = true;
       if (other && turn.otherFiles) {
@@ -1444,13 +1479,40 @@ function applyStates(
       if (state === 'unreviewed') delete turn.files[path];
       else turn.files[path] = state;
     }
-    if (Object.keys(turn.files).length > 0 || turn.rest || turn.otherFiles) {
+    if (update.marks !== undefined && update.marks.size > 0) {
+      const marks = new Set([...(turn.marks ?? []), ...update.marks]);
+      if (marks.size !== (turn.marks?.length ?? 0)) {
+        turn.marks = STORED_MARKS.filter((mark) => marks.has(mark));
+        changed = true;
+      }
+    }
+    if (
+      Object.keys(turn.files).length > 0 ||
+      turn.rest ||
+      turn.otherFiles ||
+      (turn.marks?.length ?? 0) > 0
+    ) {
       turns.set(turnID, turn);
     } else {
       turns.delete(turnID);
     }
   }
   return changed;
+}
+
+/** At most `MAX_MARKED_RECORD_TURNS` turns keep marks (#359): the oldest lose theirs first. */
+function boundMarkedTurns(turns: Map<string, StoredTurn>): void {
+  const marked = [...turns.entries()]
+    .filter(([, turn]) => (turn.marks?.length ?? 0) > 0)
+    .sort(([a, x], [b, y]) => x.at - y.at || (a < b ? -1 : 1));
+  for (const [turnID, turn] of marked.slice(
+    0,
+    Math.max(0, marked.length - MAX_MARKED_RECORD_TURNS),
+  )) {
+    delete turn.marks;
+    if (Object.keys(turn.files).length === 0 && !turn.rest && !turn.otherFiles)
+      turns.delete(turnID);
+  }
 }
 
 /**
@@ -2014,14 +2076,29 @@ export class ReviewStates {
     turnID: string,
     at: number,
     files: ReadonlyMap<string, ReviewState>,
+    options: { ifAbsent?: true; marks?: readonly StoredMark[] } = {},
   ): Promise<void> {
     if (this.disposed) return Promise.reject(new Error('The review states are disposed'));
     const session = this.pendingOf(sessionID);
     const turn = session.turns.get(turnID);
-    session.turns.set(turnID, {
-      at: turn?.at ?? at,
-      files: new Map([...(turn?.files ?? []), ...files]),
-    });
+    // #359: a state set `ifAbsent` never replaces a plain state of this burst, and a plain one
+    // replaces it (a click wins).
+    const merged = new Map(turn?.files ?? []);
+    const ifAbsent = new Set(turn?.ifAbsent ?? []);
+    for (const [path, state] of files) {
+      if (options.ifAbsent) {
+        if (merged.has(path) && !ifAbsent.has(path)) continue;
+        ifAbsent.add(path);
+      } else {
+        ifAbsent.delete(path);
+      }
+      merged.set(path, state);
+    }
+    const marks = new Set([...(turn?.marks ?? []), ...(options.marks ?? [])]);
+    const next: TurnStates = { at: turn?.at ?? at, files: merged };
+    if (ifAbsent.size > 0) next.ifAbsent = ifAbsent;
+    if (marks.size > 0) next.marks = marks;
+    session.turns.set(turnID, next);
     return this.wait(sessionID, session);
   }
 

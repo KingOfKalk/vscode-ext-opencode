@@ -561,7 +561,7 @@ export interface PerChangeSettle {
     review: StoredReview,
   ): ReadonlyMap<string, { at: number; paths: ReadonlySet<string> }> | undefined;
   /** Whether an overlay of these sessions stands for a write not in their record yet. */
-  overlaid(sessionIDs: Iterable<string>): boolean;
+  overlaid(sessionIDs: Iterable<string>, reviews?: Readonly<Record<string, StoredReview>>): boolean;
 }
 
 export interface SummaryDeps {
@@ -4383,6 +4383,9 @@ export class TaskResults implements TaskLookup {
       if (this.resolved(sessionID, record, review, record.dropped !== true, false) !== true) {
         continue;
       }
+      // #359 (review 1, M3): never `done` on the strength of an overlay: a write of a source that
+      // fails later would leave its rows open under a task the record calls done.
+      if (this.overlaid(sessionID, record, review)) continue;
       done.set(from, { ...patchOf(record), done: true });
     }
     // The write had the check of the whole metadata's size; `done` adds a few characters a record,
@@ -5198,6 +5201,8 @@ export class TaskResults implements TaskLookup {
     // record stays for it and for a reload (over-mark); this window's task leaves them out.
     if (
       left.sessions === 0 &&
+      // #359 (review 1, M3): not on the strength of an overlay.
+      this.perChange?.overlaid([rootID, ...sources.map((source) => source.sessionID)]) !== true &&
       this.sourcesResolved(sources, true, out) === true &&
       (out === undefined ||
         out.size === 0 ||
@@ -5369,10 +5374,18 @@ export class TaskResults implements TaskLookup {
    * Whether the task's resolution rests on states still on their way into a record (#359): the
    * root's or a source's overlay. No `done` then: a write that fails leaves the rows open.
    */
-  private overlaid(rootID: string, task: TaskRecord): boolean {
+  private overlaid(rootID: string, task: TaskRecord, rootReview?: StoredReview): boolean {
     if (this.perChange === undefined) return false;
-    const ids = [rootID, ...(task.subagents ?? []).map((source) => source.session)];
-    return this.perChange.overlaid(ids);
+    const ids = new Set([
+      rootID,
+      ...(this.deps.store.descendants?.(rootID) ?? []).map((one) => one.id),
+      ...(task.subagents ?? []).map((source) => source.session),
+    ]);
+    // The root's states this write carries count as written: they go or fail with its `done`.
+    return this.perChange.overlaid(
+      ids,
+      rootReview === undefined ? undefined : { [rootID]: rootReview },
+    );
   }
 
   /** Tells the listeners: of a root's tasks, or (`key`) of one task's rows. */
