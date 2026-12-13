@@ -617,6 +617,9 @@ const REDUCERS: Record<string, Reducer> = {
 
   'permission.asked': (context) => {
     const request = need(context, 'id and sessionID', parsePermission(context.data));
+    // Live only when this event is the first the store hears of the request: one a snapshot listed
+    // already was asked before this window could read its files (#368).
+    if (!context.state.permissions.has(request.id)) context.state.liveRequests.add(request.id);
     context.state.permissions.set(request.id, request);
     context.state.touchRequestRow(request);
     context.state.touch('permissions', request.sessionID);

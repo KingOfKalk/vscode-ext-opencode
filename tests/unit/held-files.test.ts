@@ -2,9 +2,10 @@
 // counts as changed when its text differs from the first read, the request's patch no longer
 // applies, or it had unsaved changes since; once changed it stays changed. A move is guarded on its
 // old path (the patch's file, which Accept deletes) and its new path (must stay as first seen). A
-// file the guard cannot read, one without a first read (a reload), and the files after the first
-// 1000 cannot be checked; a text with U+FFFD is lossy. 0, 1, 50 and 1000 files; a disk change,
-// unsaved changes, both; refreshes one at a time; Windows paths and a linked folder.
+// file the guard cannot read, one without a first read (a request first listed by a resync, #368),
+// and the files after the first 1000 cannot be checked; a text with U+FFFD is lossy. 0, 1, 50 and
+// 1000 files, 1,000 requests; a disk change, unsaved changes, both; refreshes one at a time;
+// Windows paths and a linked folder.
 import { describe, expect, it } from 'vitest';
 import type { FileNow } from '../../src/review/files';
 import { HeldFiles, heldKey, MAX_TRACKED_FILES, placeHeld } from '../../src/review/heldFiles';
@@ -56,6 +57,8 @@ function setup(
     directory?: string;
     platform?: NodeJS.Platform;
     place?: (file: string) => string;
+    /** IDs of requests first listed by a resync. */
+    late?: string[];
   } = {},
 ) {
   const files = new Map<string, FileNow>();
@@ -65,10 +68,13 @@ function setup(
   const reads: string[] = [];
   /** The next read waits for this (once): a read that started earlier and ends later. */
   let gate: Promise<void> | undefined;
+  /** The requests the store first learned from a snapshot or resync (all others: a live event). */
+  const late = new Set<string>(options.late ?? []);
   const held = new HeldFiles({
     store: {
       permissions: () => pending,
       session: () => ({ directory: options.directory ?? '/ws' }),
+      permissionLive: (id) => !late.has(id),
       onDidChange: (listener) => {
         listeners.add(listener);
         return { dispose: () => listeners.delete(listener) };
@@ -91,6 +97,7 @@ function setup(
   };
   return {
     held,
+    late,
     files,
     lines,
     reads,
@@ -163,7 +170,7 @@ describe('the files of held edits (HeldFiles)', () => {
     expect((await held.check(request('per_1', ['a.ts']))).risky).toEqual([0]);
   });
 
-  it('cannot check a request it has not read yet (a reload): no first text to compare with', async () => {
+  it('cannot check a request it has not read yet (a reload, or a resync that listed it first): no first text to compare with', async () => {
     const { held, files } = setup([]);
     files.set('/ws/a.ts', text('old\n'));
     files.set('/ws/b.ts', text('else\n'));
@@ -196,6 +203,7 @@ describe('the files of held edits (HeldFiles)', () => {
       store: {
         permissions: () => [],
         session: () => ({}),
+        permissionLive: () => true,
         onDidChange: () => ({ dispose: () => undefined }),
       },
       held: () => true,
@@ -264,6 +272,146 @@ describe('the files of held edits (HeldFiles)', () => {
     expect(reads.filter((file) => file === `/ws/f${String(MAX_TRACKED_FILES)}.ts`)).toEqual([]);
     expect(lines.join('\n')).not.toContain('f1.ts');
     expect(lines.some((line) => line.includes('per_big'))).toBe(true);
+  });
+
+  describe('a request first listed by a resync has no baseline (#368)', () => {
+    it('all files of a late request cannot be checked, also those still as the agent saw them', async () => {
+      // A hunk in the middle of a 20-line file: a change of line 1 leaves the patch applying.
+      const lines = Array.from({ length: 20 }, (_, index) => `l${String(index + 1)}`);
+      const middle = [
+        '@@ -8,7 +8,7 @@',
+        ' l8',
+        ' l9',
+        ' l10',
+        '-l11',
+        '+NEW',
+        ' l12',
+        ' l13',
+        ' l14',
+      ];
+      const late = request('per_late', [
+        { file: 'a.ts', patch: patchOf('a.ts', middle) },
+        { file: 'b.ts', patch: patchOf('b.ts', middle) },
+      ]);
+      const { held, files, changed } = setup([late], { late: ['per_late'] });
+      // The user saved a change to a.ts while the stream was down; b.ts is as it was.
+      files.set('/ws/a.ts', text(['mine', ...lines.slice(1)].join('\n') + '\n'));
+      files.set('/ws/b.ts', text(lines.join('\n') + '\n'));
+      changed();
+      await flush();
+      expect(held.state('per_late')).toEqual({ ...none, unknown: [0, 1] });
+      expect(await held.check(late)).toEqual({
+        risky: [0, 1],
+        changed: [],
+        lossy: [],
+        untracked: 0,
+      });
+      // Later reads never make a baseline of it, so the files stay "cannot be checked".
+      await held.refresh();
+      expect(held.state('per_late')).toEqual({ ...none, unknown: [0, 1] });
+      expect(await held.vouch('per_late', 1, text(lines.join('\n') + '\n'))).toBe(false);
+    });
+
+    it('a late file the patch no longer applies to, or with unsaved changes, is still changed', async () => {
+      const late = request('per_late', ['a.ts', 'b.ts', 'c.ts']);
+      const { held, files, changed } = setup([late], { late: ['per_late'] });
+      files.set('/ws/a.ts', text('else\n'));
+      files.set('/ws/b.ts', text('old\n', true));
+      files.set('/ws/c.ts', text('old\n'));
+      changed();
+      await flush();
+      expect(held.state('per_late')).toEqual({
+        ...none,
+        unsaved: [1],
+        changed: [0, 1],
+        unknown: [2],
+      });
+      expect((await held.check(late)).risky).toEqual([0, 1, 2]);
+    });
+
+    it('a request read live keeps its baseline across a reconnect, one first listed there has none', async () => {
+      const live = request('per_live', ['a.ts']);
+      const { held, files, changed, late, setPending } = setup([live]);
+      files.set('/ws/a.ts', text('old\n'));
+      changed();
+      await flush();
+      expect(held.state('per_live')).toEqual(none);
+      // The stream drops; the user changes the file; the resync lists the request again, and a new
+      // request the store never heard of live.
+      files.set('/ws/b.ts', text('old\n'));
+      const fresh = request('per_new', ['b.ts']);
+      late.add('per_new');
+      setPending([request('per_live', ['a.ts']), fresh]);
+      await flush();
+      expect(held.state('per_live')).toEqual(none);
+      expect(held.state('per_new')).toEqual({ ...none, unknown: [0] });
+      files.set('/ws/a.ts', text('old\nmine\n'));
+      expect((await held.check(live)).changed).toEqual([0]);
+      expect(held.state('per_live')).toEqual({ ...none, changed: [0] });
+      expect((await held.check(fresh)).risky).toEqual([0]);
+    });
+
+    it('0, 1 and 50 files', async () => {
+      const fifty = Array.from({ length: 50 }, (_, index) => `f${String(index)}.ts`);
+      const { held, files, changed } = setup(
+        [request('per_0', []), request('per_1', ['a.ts']), request('per_50', fifty)],
+        { late: ['per_0', 'per_1', 'per_50'] },
+      );
+      files.set('/ws/a.ts', text('old\n'));
+      for (const path of fifty) files.set(`/ws/${path}`, text('old\n'));
+      changed();
+      await flush(20);
+      expect(held.state('per_0')).toEqual(none);
+      expect(held.state('per_1')).toEqual({ ...none, unknown: [0] });
+      expect(held.state('per_50')?.unknown).toEqual(fifty.map((_, index) => index));
+      expect(held.state('per_50')?.changed).toEqual([]);
+    });
+
+    it('a late move cannot be checked on either path; an edit of the old path is still seen as before the resync read', async () => {
+      const moved = request('per_mv', [move('/ws/mv.ts', 'moved.ts')]);
+      const { held, files, changed } = setup([moved], { late: ['per_mv'] });
+      files.set('/ws/mv.ts', text('old\n'));
+      files.set('/ws/moved.ts', { state: 'missing' });
+      changed();
+      await flush();
+      expect(held.state('per_mv')).toEqual({ ...none, unknown: [0] });
+      // Even a new file at the new path is not a change here: there is no first state of it.
+      files.set('/ws/moved.ts', text('mine\n'));
+      expect((await held.check(moved)).risky).toEqual([0]);
+      // The old path no longer matches the patch: a change, whatever the baseline.
+      files.set('/ws/mv.ts', text('else\n'));
+      expect((await held.check(moved)).changed).toEqual([0]);
+    });
+
+    it('a request of more than 1000 files: the first 1000 cannot be checked, the rest are untracked', async () => {
+      const many = Array.from(
+        { length: MAX_TRACKED_FILES + 5 },
+        (_, index) => `f${String(index)}.ts`,
+      );
+      const big = request('per_big', many);
+      const { held, files, changed } = setup([big], { late: ['per_big'] });
+      for (const path of many) files.set(`/ws/${path}`, text('old\n'));
+      changed();
+      await flush(200);
+      const state = held.state('per_big');
+      expect(state?.unknown.length).toBe(MAX_TRACKED_FILES);
+      expect(state?.untracked).toBe(5);
+    });
+
+    it('a resync that lists 1,000 held requests: each late one cannot be checked, the live ones keep their baseline', async () => {
+      const ids = Array.from({ length: 1000 }, (_, index) => `per_${String(index)}`);
+      const live = new Set(ids.filter((_, index) => index % 10 === 0));
+      const requests = ids.map((id, index) => request(id, [`f${String(index)}.ts`]));
+      const { held, files, changed } = setup(requests, {
+        late: ids.filter((id) => !live.has(id)),
+      });
+      ids.forEach((_, index) => files.set(`/ws/f${String(index)}.ts`, text('old\n')));
+      changed();
+      await flush(400);
+      for (const id of ids) {
+        expect(held.state(id), id).toEqual(live.has(id) ? none : { ...none, unknown: [0] });
+      }
+    });
   });
 
   it('forgets a request that is no longer pending', async () => {

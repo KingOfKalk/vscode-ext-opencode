@@ -14,9 +14,12 @@
 //     new path must stay as it was first seen (no file, or the same text). Either changed: changed.
 //   - unknown (it cannot be checked): no path to read (no session folder for a relative path), a
 //     file outside every workspace folder or behind a link (`read`, files.ts), one that cannot be
-//     read or is too large, a read that fails, and a file without a first read to compare with (a
-//     request first seen after a reload, or checked before its first read finished). The files
-//     after the first `MAX_TRACKED_FILES` of a request are not read (`untracked`).
+//     read or is too large, a read that fails, and a file without a first read to compare with: all
+//     files of a request the store first learned from a snapshot or a resync, not from a live
+//     `permission.asked` (after a reload or a reconnect: the user may have changed a file between
+//     the ask and that list), and those of a request checked before its first read finished. A
+//     request read live keeps its first text across a reconnect. The files after the first
+//     `MAX_TRACKED_FILES` of a request are not read (`untracked`).
 //   - lossy: its text holds U+FFFD (a file that is not UTF-8, read as UTF-8): OpenCode writes the
 //     whole file back as UTF-8, so bytes the card never showed are replaced. Sticky as changed.
 //   Accept of a card with a changed, unknown or lossy file asks first, for exactly those files; the
@@ -75,6 +78,11 @@ export interface HeldFilesDeps {
   store: {
     permissions(): readonly PermissionRequest[];
     session(id: string): { directory?: string } | undefined;
+    /**
+     * Whether the store learned the pending request from a live `permission.asked` (not from a
+     * snapshot or resync): only then is the first read of its files the state at ask time.
+     */
+    permissionLive(id: string): boolean;
     onDidChange(listener: () => void): { dispose(): void };
   };
   /** Whether a request is held for review (`PerChangeRules.held`). */
@@ -174,6 +182,13 @@ interface SideReading {
   /** The hash of a first read without unsaved changes (the baseline). */
   first?: string;
 }
+
+/**
+ * Which read of a request this is: `first` (a request read live: the text it takes is the
+ * baseline), `late` (a request first listed by a snapshot or resync: no baseline, ever) or `later`
+ * (compared with the baseline, if any).
+ */
+type ReadMode = 'first' | 'late' | 'later';
 
 /** What one read of a file found: its source, then its target. */
 type Reading = SideReading[];
@@ -278,7 +293,7 @@ export class HeldFiles {
       this.tracked.set(request.id, files);
     }
     const before = keyOf(this.state(request.id));
-    const readings = await this.readAll(files, false);
+    const readings = await this.readAll(files, 'later');
     const risky: number[] = [];
     const changed: number[] = [];
     const lossy: number[] = [];
@@ -306,10 +321,10 @@ export class HeldFiles {
     if (!tracked || tracked.changed || tracked.unknown || tracked.lossy || tracked.unsaved) {
       return false;
     }
-    const source = this.judge(tracked.source, now, false, tracked.patch);
+    const source = this.judge(tracked.source, now, 'later', tracked.patch);
     if (source.dirty || source.changed || source.unknown || source.lossy) return false;
     if (tracked.target) {
-      const target = this.judge(tracked.target, await this.load(tracked.target.file), false);
+      const target = this.judge(tracked.target, await this.load(tracked.target.file), 'later');
       if (target.dirty || target.changed || target.unknown) return false;
     }
     return true;
@@ -354,7 +369,7 @@ export class HeldFiles {
             );
       if (some.length === 0) continue;
       const before = keyOf(this.state(id));
-      const readings = await this.readAll(some, false);
+      const readings = await this.readAll(some, 'later');
       some.forEach((file, index) => {
         const reading = readings[index];
         if (reading !== undefined) this.merge(file, reading);
@@ -374,8 +389,11 @@ export class HeldFiles {
       if (this.tracked.has(request.id) || this.reading.has(request.id)) continue;
       this.reading.add(request.id);
       const files = this.filesOf(request);
+      // A request first listed by a snapshot or resync has no first text: the user may have changed
+      // a file since the ask, so the read takes no baseline and its files cannot be checked.
+      const mode: ReadMode = this.deps.store.permissionLive(request.id) ? 'first' : 'late';
       // A first read that fails leaves its files without a first text: they cannot be checked.
-      const first = this.readAll(files, true).catch((): Reading[] => files.map(() => [UNKNOWN]));
+      const first = this.readAll(files, mode).catch((): Reading[] => files.map(() => [UNKNOWN]));
       void first.then((readings) => {
         this.reading.delete(request.id);
         if (this.disposed || !this.deps.store.permissions().some((one) => one.id === request.id)) {
@@ -395,7 +413,8 @@ export class HeldFiles {
         });
         this.tracked.set(request.id, files);
         this.deps.log.debug(
-          `Watching ${String(files.length)} files of held edit request ${request.id}`,
+          `Watching ${String(files.length)} files of held edit request ${request.id}` +
+            (mode === 'late' ? ' (first listed by a resync: no baseline)' : ''),
         );
         this.fire([request.id]);
       });
@@ -433,12 +452,12 @@ export class HeldFiles {
     }));
   }
 
-  /** Reads `files`, `READS_AT_ONCE` at a time; `first`: the first read of the request. */
-  private async readAll(files: readonly Tracked[], first: boolean): Promise<Reading[]> {
+  /** Reads `files`, `READS_AT_ONCE` at a time; `mode`: which read of the request this is. */
+  private async readAll(files: readonly Tracked[], mode: ReadMode): Promise<Reading[]> {
     const readings: Reading[] = [];
     for (let at = 0; at < files.length; at += READS_AT_ONCE) {
       const some = await Promise.all(
-        files.slice(at, at + READS_AT_ONCE).map((file) => this.read(file, first)),
+        files.slice(at, at + READS_AT_ONCE).map((file) => this.read(file, mode)),
       );
       readings.push(...some);
     }
@@ -456,13 +475,13 @@ export class HeldFiles {
   }
 
   /** One read of a file (both paths of a move), compared with what was known; changes nothing. */
-  private async read(tracked: Tracked, first: boolean): Promise<Reading> {
+  private async read(tracked: Tracked, mode: ReadMode): Promise<Reading> {
     const [source, target] = await Promise.all([
       this.load(tracked.source.file),
       tracked.target ? this.load(tracked.target.file) : Promise.resolve(undefined),
     ]);
-    const reading: Reading = [this.judge(tracked.source, source, first, tracked.patch)];
-    if (tracked.target) reading.push(this.judge(tracked.target, target, first));
+    const reading: Reading = [this.judge(tracked.source, source, mode, tracked.patch)];
+    if (tracked.target) reading.push(this.judge(tracked.target, target, mode));
     return reading;
   }
 
@@ -470,7 +489,7 @@ export class HeldFiles {
   private judge(
     side: Side,
     now: FileNow | undefined,
-    first: boolean,
+    mode: ReadMode,
     patch?: FilePatch,
   ): SideReading {
     // No path, a failed read, outside the workspace folders, behind a link, too large, not readable.
@@ -479,7 +498,9 @@ export class HeldFiles {
     const dirty = now.state === 'text' && now.dirty;
     const hash = text === undefined ? 'missing' : hashOf(text);
     // Unsaved changes when first seen: what is on disk is not known, so it counts as changed.
-    const baseline = first ? (dirty ? undefined : hash) : side.first;
+    // A late request (first listed by a resync) has no baseline at all, now or later.
+    const baseline =
+      mode === 'first' ? (dirty ? undefined : hash) : mode === 'late' ? undefined : side.first;
     const applies =
       patch === undefined ? true : forwardApply(text ?? '', patch).status === 'applied';
     const reading: SideReading = {
@@ -488,7 +509,7 @@ export class HeldFiles {
       unknown: baseline === undefined,
       lossy: text?.includes('\uFFFD') === true,
     };
-    if (first && !dirty) reading.first = hash;
+    if (mode === 'first' && !dirty) reading.first = hash;
     return reading;
   }
 

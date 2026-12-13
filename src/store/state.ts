@@ -394,6 +394,12 @@ export class StoreState {
   readonly messages = new Map<string, MessageLog>();
   readonly inbox = new Map<string, Map<string, InboxItem>>();
   readonly permissions = new Map<string, PermissionRequest>();
+  /**
+   * The pending requests first learned from a live `permission.asked`, not from a snapshot or
+   * resync (#368): the held-edit guard takes a baseline only for these. A request a snapshot
+   * listed first stays out, also when its event comes after; an entry goes with its request.
+   */
+  readonly liveRequests = new Set<string>();
   readonly forms = new Map<string, FormRequest>();
   readonly flags = new Map<string, Set<Flag>>();
   /** The session of the active chat editor: its turns do not end as "done" (SPEC-API-06 AC-2). */
@@ -540,6 +546,7 @@ export class StoreState {
     this.withdrawn.permissions.push(...permissions);
     this.withdrawn.forms.push(...forms);
     for (const id of permissions) {
+      this.liveRequests.delete(id);
       const request = this.permissions.get(id);
       if (!request) continue;
       this.dropCall(request);
@@ -568,6 +575,7 @@ export class StoreState {
     const request = this.permissions.get(id);
     if (!request) return;
     this.permissions.delete(id);
+    this.liveRequests.delete(id);
     this.dropCall(request);
     this.settled.push({ request, how });
     this.touchRequestRow(request);
@@ -1095,7 +1103,9 @@ export class StoreState {
     this.compacting.delete(sessionID);
     if (this.review.delete(sessionID)) this.touch('changes', sessionID);
     for (const [id, request] of this.permissions) {
-      if (request.sessionID === sessionID) this.permissions.delete(id);
+      if (request.sessionID !== sessionID) continue;
+      this.permissions.delete(id);
+      this.liveRequests.delete(id);
     }
     for (const [id, form] of this.forms) if (form.sessionID === sessionID) this.forms.delete(id);
     this.touch('sessions', sessionID);

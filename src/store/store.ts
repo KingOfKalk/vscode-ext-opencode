@@ -209,6 +209,14 @@ export class SessionStore {
   }
 
   /**
+   * Whether a pending request was first learned from a live `permission.asked` event (it stays so
+   * across a resync that lists it again), not from a snapshot or resync (#368).
+   */
+  permissionLive(id: string): boolean {
+    return this.state.permissions.has(id) && this.state.liveRequests.has(id);
+  }
+
+  /**
    * The shell call loaded for a pending request whose session's messages the store does not keep
    * (#145, `setLoadedCalls`): the call of its message with its call ID, while it is pending.
    */
@@ -747,6 +755,10 @@ export class SessionStore {
       );
       state.permissions.clear();
       state.forms.clear();
+      // A request the store read live and the snapshot lists again stays live (its baseline is
+      // kept across the reconnect); one first listed here is not (#368).
+      for (const id of [...state.liveRequests])
+        if (!permissions.has(id)) state.liveRequests.delete(id);
       for (const [id, request] of permissions) state.permissions.set(id, request);
       for (const [id, form] of forms) state.forms.set(id, form);
 
