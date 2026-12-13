@@ -271,6 +271,9 @@ interface Written {
   changed: boolean;
 }
 
+/** What a rule write did: a `PATCH`, none needed, or none as `only` refused the record (#379). */
+type WriteResult = 'wrote' | 'none' | 'refused';
+
 /** The marker of a session as JSON, `null` without one: a leftover seen twice must match (R2). */
 const markerKey = (metadata: unknown) => JSON.stringify(markerOf(metadata) ?? null);
 
@@ -650,14 +653,27 @@ export class PerChangeRules {
    * a switch and a removal that cross, the one that lands last lands whole). Rejects (`RulesError`)
    * when they could not be written, and the mode is not either. Writes nothing once the switch no
    * longer wants "per change" (M2), nor where `only` refuses the metadata as read (a give-back
-   * whose session got another mode meanwhile, #379).
+   * whose session got another mode meanwhile, #379: then the state of its syncs stays as it is,
+   * M6). Resolves whether a `PATCH` went.
    */
-  async enter(sessionID: string, only?: (metadata: unknown) => boolean): Promise<void> {
+  async enter(sessionID: string, only?: (metadata: unknown) => boolean): Promise<boolean> {
     if (!PER_CHANGE.enabled) throw new RulesError('unset', 'Review mode "per change" is off');
-    this.contested.delete(sessionID);
-    this.attempts.delete(sessionID);
-    await this.run(sessionID, () => this.writeRules(sessionID, 'enter', only));
+    const reset = () => {
+      this.contested.delete(sessionID);
+      this.attempts.delete(sessionID);
+    };
+    if (only === undefined) reset();
+    let result: WriteResult;
+    try {
+      result = await this.run(sessionID, () => this.writeRules(sessionID, 'enter', only));
+    } catch (error) {
+      if (only !== undefined) reset();
+      throw error;
+    }
+    if (result === 'refused') return false;
+    if (only !== undefined) reset();
     this.told.delete(sessionID);
+    return result === 'wrote';
   }
 
   /**
@@ -965,17 +981,21 @@ export class PerChangeRules {
     sessionID: string,
     why: 'enter' | 'sync',
     only?: (metadata: unknown) => boolean,
-  ): Promise<void> {
+  ): Promise<WriteResult> {
     const session = this.deps.store.session(sessionID);
     if (!session) throw new RulesError('unset', 'The session is not known');
     const catalog = await this.catalog(session.directory ?? this.deps.rootFolder());
     let written = undefined as Written | undefined;
     let accepted = undefined as string | undefined;
     let moded = false;
+    let refused = false;
     await this.deps.writer.write(sessionID, (record) => {
       // The mode went meanwhile (a switch back, a leave): nothing to write (M2).
       if (this.disposed || !this.wantsRules(sessionID, record.metadata)) return undefined;
-      if (only !== undefined && !only(record.metadata)) return undefined;
+      if (only !== undefined && !only(record.metadata)) {
+        refused = true;
+        return undefined;
+      }
       const hasMode = isPerChange(record.metadata);
       // A switch of this window on its way, the record without the mode yet: the switch's own write
       // puts the rules there with the mode (#375); rules without it could be taken for a leftover.
@@ -1020,12 +1040,14 @@ export class PerChangeRules {
     if (moded) this.deps.log.debug(`Wrote the review mode perChange of session ${sessionID}`);
     // Rules of another window left as they are count as this window's last for the agent (R6).
     if (accepted !== undefined) this.lastAgent.set(sessionID, accepted);
-    if (written === undefined) return;
+    if (refused) return 'refused';
+    if (written === undefined) return moded ? 'wrote' : 'none';
     this.wrote.set(sessionID, written);
     this.lastAgent.set(sessionID, written.agent);
     this.deps.log.debug(
       `Wrote ${String(written.rules.length)} review rules of session ${sessionID}`,
     );
+    return 'wrote';
   }
 
   /** The catalog of a location: read once per change of the agents or the config. */
