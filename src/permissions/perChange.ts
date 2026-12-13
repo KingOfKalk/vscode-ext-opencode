@@ -13,8 +13,11 @@
 // through the shared metadata writer, and the writes of one session (enter, leave, sync) go one
 // after the other here, each checking the mode in the record it reads (M2):
 // - a switch to "per change" writes the rules of the session and of every descendant, parents first,
-//   then the modes (reviewModes.ts, M1); a session or new child whose rules failed gets no mode
-//   (a new child's are tried again, held meanwhile: N5);
+//   each with its mode in the same `PATCH` (reviewModes.ts, M1, #375): no record carries the marker
+//   without the mode while a switch is on its way, so no window's pass takes it for a leftover,
+//   however long the switch takes. A session or new child whose rules failed gets no mode (a new
+//   child's are tried again, held meanwhile: N5). A sync writes no rules where the record does not
+//   name the mode yet: the switch writes them with it;
 // - a switch away writes the mode, then removes our rules (AC-3). Ours are cut out where they are,
 //   also with another client's rule after them (B1). If another client changed ours once (`changed`),
 //   altered copies may stay: a marker without rules stays behind with the flag, so the session stays
@@ -22,8 +25,8 @@
 //   ours that asks (`edit … ask`) is left in the list (a second copy of ours, R1, R9). It goes once
 //   none is left: no deny can turn into an ask any more (R3, R11). A removal that failed is
 //   reported with Retry and tried again after a resync, and a new window removes what a removal
-//   left (m3, N4), but only on a later pass: on first sight it may be another window's switch on
-//   its way, rules written and mode not yet (R2);
+//   left (m3, N4), but only on a later pass, the grace on by a clock no change of the wall clock
+//   moves: on first sight it may be the switch of a writer that puts the rules before the mode (R2);
 // - our rules left without the marker and without the mode (another client, a lost update: R8):
 //   a window that wrote them cuts them out (a later pass after a change of the session or a
 //   resync); a window that did not (gate on) holds the session while its list holds `edit … ask`
@@ -103,6 +106,7 @@ import {
   namesPerChange,
   PER_CHANGE,
   type StoredReviewMode,
+  withReview,
 } from './modes';
 
 /** The reject message of a held edit its agent's rules deny (the race, F5); the agent reads it. */
@@ -129,8 +133,9 @@ export const MAX_CHECK_TRIES = 2;
 /**
  * How long a leftover this window did not just try to remove itself stays before it is removed, in
  * ms (R2): first seen, then removed on a later pass if it is still unwanted with the same marker.
- * Another window's switch to "per change" writes every rule list before the first mode (M1), so a
- * session it switches carries the marker without the mode for that long. Over-hold meanwhile.
+ * A switch of this build writes each session's rules and mode in one `PATCH` (#375), so it never
+ * shows the marker without the mode; the grace is the margin for a writer that puts the rules
+ * before the mode (an earlier build). Measured by a monotonic clock. Over-hold meanwhile.
  */
 export const LEFTOVER_GRACE_MS = 60_000;
 
@@ -239,6 +244,11 @@ export interface PerChangeDeps {
   retryMs?: number;
   /** How long a leftover waits before it is removed (default `LEFTOVER_GRACE_MS`, R2). */
   leftoverMs?: number;
+  /**
+   * A monotonic time in ms for the grace of leftovers (default `performance.now`): a change of the
+   * wall clock (`now`) never makes a leftover due early (#375).
+   */
+  clock?: () => number;
   /** The time in ms (default `Date.now`): writes seen after this object began are recorded. */
   now?: () => number;
 }
@@ -447,7 +457,7 @@ export class PerChangeRules {
   private readonly lastAgent = new Map<string, string>();
   /** The sessions whose rules could not be removed: tried again after a resync or on Retry. */
   private readonly leaveFailed = new Set<string>();
-  /** Leftovers seen, by session: the marker they had (JSON) and since when (R2). */
+  /** Leftovers seen, by session: the marker they had (JSON) and since when (`clock`, R2). */
   private readonly leftovers = new Map<string, { marker: string; since: number }>();
   private leftoverTimer: ReturnType<typeof setTimeout> | undefined;
   /** Failed syncs: their count and the timer of the next try (M4). */
@@ -492,7 +502,7 @@ export class PerChangeRules {
    * (R8, `withMarker` false: only those). A marker left on purpose (`changed`) is reported once.
    */
   private leaveLeftovers(sessions = this.deps.store.sessions(), withMarker = true): void {
-    const now = this.now();
+    const now = this.clock();
     for (const session of sessions) {
       if (!withMarker && markerOf(session.metadata) !== undefined) continue;
       if (!this.leftover(session)) continue;
@@ -532,7 +542,7 @@ export class PerChangeRules {
    */
   private passLeftovers(): void {
     if (this.disposed) return;
-    const now = this.now();
+    const now = this.clock();
     for (const [id, seen] of [...this.leftovers]) {
       const session = this.deps.store.session(id);
       if (session === undefined || !this.leftover(session)) {
@@ -568,6 +578,11 @@ export class PerChangeRules {
 
   private now(): number {
     return (this.deps.now ?? Date.now)();
+  }
+
+  /** The monotonic time of the grace of leftovers (#375). */
+  private clock(): number {
+    return this.deps.clock?.() ?? performance.now();
   }
 
   /**
@@ -631,8 +646,11 @@ export class PerChangeRules {
 
   /**
    * Writes the rules of a session switched to "per change" (`ReviewModes.set`, `inherit`): for its
-   * agent, after its own rules. Rejects (`RulesError`) when they could not be written; then the
-   * mode must not be. Writes nothing once the switch no longer wants "per change" (M2).
+   * agent, after its own rules, with the mode in the same `PATCH` (#375), also where the rules are
+   * right already (then with the list as read; every removal sends the metadata as read too, so of
+   * a switch and a removal that cross, the one that lands last lands whole). Rejects (`RulesError`)
+   * when they could not be written, and the mode is not either. Writes nothing once the switch no
+   * longer wants "per change" (M2).
    */
   async enter(sessionID: string): Promise<void> {
     if (!PER_CHANGE.enabled) throw new RulesError('unset', 'Review mode "per change" is off');
@@ -678,6 +696,11 @@ export class PerChangeRules {
       await this.run(sessionID, () =>
         this.deps.writer.write(sessionID, (record) => {
           if (this.disposed || this.wantsRules(sessionID, record.metadata)) return undefined;
+          // The record names "per change" again (another window switched it back after this
+          // window's switch away wrote its mode): its rules stay (#375). Every removal below sends
+          // the metadata as read with the list, so one that crosses a switch to "per change" undoes
+          // it whole (no mode), never leaves the mode without the rules.
+          if (isPerChange(record.metadata)) return undefined;
           if (expected !== undefined && markerKey(record.metadata) !== expected) {
             skipped = true;
             return undefined;
@@ -696,8 +719,17 @@ export class PerChangeRules {
               // A second copy of ours may stay (R1), or ours were changed once (R9): then a marker
               // without rules stays behind. Without the marker, any ask that matches `edit` in
               // either case may be a copy of ours that another client changed (R8; gate on).
-              if (!keepsResidue(cut, mine.changed || PER_CHANGE.enabled))
-                return { permissions: cut };
+              // The metadata as read goes with the cut (#375): a switch to "per change" that lands
+              // between this read and this write loses its mode and marker with its rules.
+              if (!keepsResidue(cut, mine.changed || PER_CHANGE.enabled)) {
+                return {
+                  permissions: cut,
+                  // `{}` for none: a body without the key would keep a crossing switch's metadata.
+                  metadata: withMarker(record.metadata, undefined) as NonNullable<
+                    UpdateSessionBody['metadata']
+                  >,
+                };
+              }
               kept = true;
               return {
                 permissions: cut,
@@ -925,19 +957,38 @@ export class PerChangeRules {
     };
   }
 
-  /** The rules of a session for its agent, written unless they are there already. */
+  /**
+   * The rules of a session for its agent, written unless they are there already; `enter`: with the
+   * mode "per change" in the same `PATCH` (#375).
+   */
   private async writeRules(sessionID: string, why: 'enter' | 'sync'): Promise<void> {
     const session = this.deps.store.session(sessionID);
     if (!session) throw new RulesError('unset', 'The session is not known');
     const catalog = await this.catalog(session.directory ?? this.deps.rootFolder());
     let written = undefined as Written | undefined;
     let accepted = undefined as string | undefined;
+    let moded = false;
     await this.deps.writer.write(sessionID, (record) => {
       // The mode went meanwhile (a switch back, a leave): nothing to write (M2).
       if (this.disposed || !this.wantsRules(sessionID, record.metadata)) return undefined;
+      const hasMode = isPerChange(record.metadata);
+      // A switch of this window on its way, the record without the mode yet: the switch's own write
+      // puts the rules there with the mode (#375); rules without it could be taken for a leftover.
+      if (why === 'sync' && !hasMode) return undefined;
       const plan = this.plan(sessionID, record, catalog);
       if (plan.kind === 'accept') accepted = plan.agent;
-      if (plan.kind !== 'write') return undefined;
+      const addMode = why === 'enter' && !hasMode;
+      if (plan.kind !== 'write') {
+        if (!addMode) return undefined;
+        // The rules are right already: the mode goes with the list as read (`plan` read it whole).
+        moded = true;
+        return {
+          permissions: parseRules(record.permissions ?? []) ?? [],
+          metadata: withReview(record.metadata, 'perChange') as NonNullable<
+            UpdateSessionBody['metadata']
+          >,
+        };
+      }
       // Another window wrote other rules after ours: overwrite them a few times, then stop (M6).
       if (why === 'sync' && plan.foreign) {
         const now = this.now();
@@ -952,11 +1003,16 @@ export class PerChangeRules {
         : { agent: plan.agent, rules: plan.ours };
       if (!markerFits(next)) throw new RulesError('unset', 'Too many rules for the marker');
       written = { agent: plan.agent, rules: plan.ours, changed: plan.changed };
+      moded = addMode;
+      const metadata = withMarker(record.metadata, next);
       return {
         permissions: [...plan.own, ...plan.ours],
-        metadata: withMarker(record.metadata, next) as NonNullable<UpdateSessionBody['metadata']>,
+        metadata: (addMode ? withReview(metadata, 'perChange') : metadata) as NonNullable<
+          UpdateSessionBody['metadata']
+        >,
       };
     });
+    if (moded) this.deps.log.debug(`Wrote the review mode perChange of session ${sessionID}`);
     // Rules of another window left as they are count as this window's last for the agent (R6).
     if (accepted !== undefined) this.lastAgent.set(sessionID, accepted);
     if (written === undefined) return;
@@ -1037,6 +1093,9 @@ export class PerChangeRules {
     if (this.disposed || !PER_CHANGE.enabled) return;
     const session = this.deps.store.session(sessionID);
     if (!session || !this.wantsRules(sessionID, session.metadata)) return;
+    // Not in the record yet: a switch of this window writes the rules with the mode (#375); its
+    // metadata update syncs the session again.
+    if (!isPerChange(session.metadata)) return;
     if (this.contested.has(sessionID) && !force) return;
     if (this.syncing.has(sessionID)) {
       this.again.add(sessionID);
