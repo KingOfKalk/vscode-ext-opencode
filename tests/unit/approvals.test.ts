@@ -97,9 +97,28 @@ describe('parseSaved', () => {
 
 describe('allowsEdits and parseSaved with `edits` (SPEC-PERM-06, #360)', () => {
   it('counts an action that matches `edit` as a wildcard, under either case reading (over-mark)', () => {
-    for (const action of ['edit', '*', 'e*', 'ed?t', '*t', 'Edit', 'EDIT', 'E*', '**']) {
-      expect(allowsEdits(action), action).toBe(true);
+    for (const action of [
+      'edit',
+      '*',
+      'e*',
+      'ed?t',
+      '*t',
+      'Edit',
+      'EDIT',
+      'E*',
+      '**',
+      // A trailing ` *` is optional (`ruleMatches`), and an action of any length counts: review 1.
+      'edit *',
+      '* *',
+      'e* *',
+      'E* *',
+      '*'.repeat(65),
+      `e${'*'.repeat(64)}`,
+      `${'*'.repeat(10_000)}edit`,
+    ]) {
+      expect(allowsEdits(action), JSON.stringify(action.slice(0, 20))).toBe(true);
     }
+    // `ed it` does not match `edit` (no wildcard, no trailing ` *`), so it allows no edit call.
     for (const action of [
       'write',
       'patch',
@@ -110,11 +129,31 @@ describe('allowsEdits and parseSaved with `edits` (SPEC-PERM-06, #360)', () => {
       '',
       'ed it',
       'edit\n',
-      '*'.repeat(65),
+      'edit x',
+      `${'x'.repeat(64)}*`,
       'e'.repeat(10_000),
     ]) {
       expect(allowsEdits(action), JSON.stringify(action.slice(0, 20))).toBe(false);
     }
+  });
+
+  it('lists every saved approval that allows edits, whatever its action looks like (review 1)', () => {
+    const long = `e${'*'.repeat(64)}`;
+    const { approvals, ignored } = parseSaved(
+      [
+        raw(1, { action: 'edit *' }),
+        raw(2, { action: '* *' }),
+        raw(3, { action: 'e* *' }),
+        raw(4, { action: long }),
+        raw(5, { action: 'ed it' }),
+      ],
+      PROJECT,
+      { edits: true },
+    );
+    expect(approvals.map((approval) => approval.action).sort()).toEqual(
+      ['* *', 'e* *', 'edit *', long].sort(),
+    );
+    expect(ignored).toBe(1);
   });
 
   it.each([0, 1, 30, 2000])(
@@ -253,6 +292,15 @@ describe('entryText', () => {
   it('never draws an icon or a hidden character of a pattern', () => {
     const { label } = entryText(saved('$(check) ‮txt.exe'), format, time);
     expect(label).toBe('\\$(check) \\u{202E}txt.exe');
+  });
+
+  it('shows at most 64 characters of an action, no icon or hidden character (review 1)', () => {
+    const entry = (action: string): Listed => ({ ...saved('*'), action });
+    const long = entryText(entry(`e${'*'.repeat(99)}`), format, time);
+    expect(long.description).toBe(`e${'*'.repeat(63)}…`);
+    expect(long.detail).toBe(`Saved T5 · Allows every e${'*'.repeat(63)}… request`);
+    const hidden = entryText(entry('$(check) ‮*'), format, time);
+    expect(hidden.description).toBe('\\$(check) \\u{202E}*');
   });
 });
 

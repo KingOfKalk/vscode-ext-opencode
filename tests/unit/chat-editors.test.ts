@@ -3867,8 +3867,9 @@ describe('ChatEditors', () => {
 
   describe('the warning of saved edit approvals (SPEC-PERM-06, #360)', () => {
     let views: Map<string, ViewSavedEdits>;
-    let changed: ((projectID: string) => void) | undefined;
+    let changed: (() => void) | undefined;
     let disposed: boolean;
+    let shown: string[];
     const savedOf = () => {
       const view = [...posted(panel())]
         .reverse()
@@ -3878,7 +3879,7 @@ describe('ChatEditors', () => {
     const set = (id: string, view: ViewSavedEdits | undefined) => {
       if (view) views.set(id, view);
       else views.delete(id);
-      changed?.('prj_a');
+      changed?.();
       vi.advanceTimersByTime(PATCH_INTERVAL_MS);
     };
 
@@ -3887,6 +3888,7 @@ describe('ChatEditors', () => {
       views = new Map();
       changed = undefined;
       disposed = false;
+      shown = [];
       editors = new ChatEditors({
         extensionUri: new Uri(EXT) as never,
         store,
@@ -3896,6 +3898,7 @@ describe('ChatEditors', () => {
         start,
         savedEdits: {
           view: (id) => views.get(id),
+          shown: (id) => shown.push(id),
           onDidChange: (listener) => {
             changed = listener;
             return {
@@ -3927,6 +3930,17 @@ describe('ChatEditors', () => {
       set('ses_a', undefined);
       expect(savedOf()).toBeUndefined();
       expect(patches(panel()).at(-1)?.session).not.toHaveProperty('savedEdits');
+    });
+
+    it('asks for a read when a chat editor opens visible or becomes visible again, never when it hides (review 1)', async () => {
+      await openers.open('ses_a');
+      expect(shown.length).toBeGreaterThan(0);
+      expect(new Set(shown)).toEqual(new Set(['ses_a']));
+      const opened = shown.length;
+      panel().setState({ visible: false });
+      expect(shown).toHaveLength(opened);
+      panel().setState({ visible: true });
+      expect(shown).toHaveLength(opened + 1);
     });
 
     it('the listener goes with the editors', async () => {

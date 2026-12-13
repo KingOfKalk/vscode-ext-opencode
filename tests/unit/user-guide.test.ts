@@ -208,6 +208,13 @@ describe('docs/user-guide.md: review mode "per change" (SPEC-CHG-09, SPEC-CHG-11
       'Saved approvals could not be read; edits they allow are not held.',
       '**Edits in review mode "Per change":**',
       'Edits still wait for your review',
+      // Review 1: when the warning reads again, a session's own ask rule, and the limits.
+      'a change another program makes shows at the next read',
+      'is held like **Per change** whatever mode it shows',
+      '- **Limits:**',
+      '#385',
+      'version 0.6 or older',
+      '**Remove** says that more may remain',
     ]) {
       expect(guide, phrase).toContain(phrase);
     }

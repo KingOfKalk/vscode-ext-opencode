@@ -7,17 +7,21 @@
 // approvalsCommand.ts shows and removes them.
 //
 // - Which count: an entry whose action matches `edit` as OpenCode's wildcard does, under either
-//   case reading (`edit`, `*`, `e*`: over-mark, never under), with a plain ID, the project asked
-//   for and a resource (`parseSaved` with `edits`). Only the first `MAX_SAVED` entries are read;
-//   past them the warning says how many were read (`first`).
-// - When: a session's record gets the mode (entering "per change"), after an `always` reply (it
-//   saves approvals), a resync, and a removal; at most once a second per project, one read per
-//   project at a time and one more after it if asked for meanwhile. A read that fails, or a session
-//   whose project is not known, gives `failed`: the edits such approvals allow are not held, and
-//   the warning says so.
-// - The project is the `projectID` of the session's record in the store (a plain ID only), never
-//   one of the webview.
-// - Logs name project IDs and counts, never a pattern.
+//   case reading, at any length (`edit`, `*`, `e*`, `edit *`: over-mark, never under), with a
+//   plain ID, the project asked for and a resource (`parseSaved` with `edits`, as Show and Remove
+//   count). Only the first `MAX_SAVED` entries are read; past them the warning says how many were
+//   read (`first`).
+// - When: a session's record gets the mode (entering "per change"), its chat editor becomes
+//   visible, after an `always` reply (it saves approvals; once more `READ_INTERVAL_MS` later, as
+//   the approval may be saved after the reply arrives), a resync, and a removal; at most once a
+//   second per project, one read per project at a time and one more after it if asked for
+//   meanwhile. A change another client makes shows at the next read. A read that fails, or a
+//   session whose project is not known, gives `failed`: the edits such approvals allow are not
+//   held, and the warning says so. Before the first read nothing shows.
+// - The project is the one Show and Remove read: the `projectID` of the session's record in the
+//   store (a plain ID only), else OpenCode's project of the session's folder (or the workspace
+//   folder), never one of the webview.
+// - Logs name project IDs and counts, never a pattern or a folder.
 //
 // No VS Code API here: the unit tests drive it with fakes.
 import type { ViewSavedEdits } from '../chat/protocol';
@@ -32,14 +36,29 @@ export type SavedEditsState =
   /** `ids`: the saved approvals that allow edits; `first`: the project has more than were read. */
   { state: 'found'; ids: readonly string[]; first?: number } | { state: 'failed' };
 
+interface SessionOfStore {
+  id: string;
+  projectID?: string;
+  /** `location.directory`. */
+  directory?: string;
+}
+
 export interface SavedEditsDeps {
   store: {
-    session(id: string): { id: string; projectID?: string } | undefined;
-    sessions(): readonly { id: string; projectID?: string }[];
+    session(id: string): SessionOfStore | undefined;
+    sessions(): readonly SessionOfStore[];
     onDidChange(listener: (change: StoreChange) => void): { dispose(): void };
   };
   /** The client while connected. */
-  client(): { savedApprovals(projectID: string): Promise<Record<string, unknown>[]> } | undefined;
+  client():
+    | {
+        savedApprovals(projectID: string): Promise<Record<string, unknown>[]>;
+        /** OpenCode's project of a folder, if it knows one. */
+        projectOf(directory: string): Promise<string | undefined>;
+      }
+    | undefined;
+  /** The workspace folder OpenCode runs in, for a session without a folder. */
+  rootFolder(): string;
   /** Whether the session is in review mode "per change", as its picker shows (`ReviewModes.mode`). */
   perChange(sessionID: string): boolean;
   log: { debug(message: string): void; warn(message: string): void };
@@ -48,6 +67,9 @@ export interface SavedEditsDeps {
   /** The least time between two reads of a project; `READ_INTERVAL_MS` by default. */
   intervalMs?: number;
 }
+
+/** Where a session's project stands: known, being looked up from its folder, or not known. */
+type Located = { projectID: string } | 'pending' | 'failed';
 
 interface Project {
   state?: SavedEditsState;
@@ -61,10 +83,16 @@ interface Project {
 
 export class SavedEdits {
   private readonly projects = new Map<string, Project>();
+  /** The project of each folder looked up (`null`: not known); cleared by a resync. */
+  private readonly folders = new Map<string, string | null>();
+  /** The folders being looked up. */
+  private readonly looking = new Set<string>();
   /** The sessions in "per change" as last seen: a session not in it that has the mode entered it. */
   private readonly inPerChange = new Set<string>();
-  private readonly listeners = new Set<(projectID: string) => void>();
+  private readonly listeners = new Set<() => void>();
   private readonly subscription: { dispose(): void };
+  /** The second read after an `always` reply. */
+  private followUp?: ReturnType<typeof setTimeout>;
   private disposed = false;
 
   constructor(private readonly deps: SavedEditsDeps) {
@@ -78,11 +106,12 @@ export class SavedEdits {
     for (const project of this.projects.values()) {
       if (project.timer !== undefined) clearTimeout(project.timer);
     }
+    if (this.followUp !== undefined) clearTimeout(this.followUp);
     this.listeners.clear();
   }
 
-  /** Called when what a project's warning shows changed. */
-  onDidChange(listener: (projectID: string) => void): { dispose(): void } {
+  /** Called when what a warning shows may have changed. */
+  onDidChange(listener: () => void): { dispose(): void } {
     this.listeners.add(listener);
     return { dispose: () => this.listeners.delete(listener) };
   }
@@ -90,13 +119,14 @@ export class SavedEdits {
   /**
    * What the header of the session's chat editor shows: nothing unless the session is in "per
    * change" and its project has saved approvals that allow edits (or more than were read), or the
-   * read failed; nothing before the first read ended.
+   * read failed or its project is not known; nothing before the first read ended.
    */
   view(sessionID: string): ViewSavedEdits | undefined {
     if (!this.deps.perChange(sessionID)) return undefined;
-    const projectID = this.projectOf(sessionID);
-    if (projectID === undefined) return { state: 'failed' };
-    const state = this.projects.get(projectID)?.state;
+    const located = this.locate(sessionID);
+    if (located === 'pending') return undefined;
+    if (located === 'failed') return { state: 'failed' };
+    const state = this.projects.get(located.projectID)?.state;
     if (state === undefined) return undefined;
     if (state.state === 'failed') return { state: 'failed' };
     if (state.ids.length === 0 && state.first === undefined) return undefined;
@@ -107,10 +137,11 @@ export class SavedEdits {
     };
   }
 
-  /** The project of a session as the store has it, if it is a plain ID. */
-  projectOf(sessionID: string): string | undefined {
-    const projectID = this.deps.store.session(sessionID)?.projectID;
-    return projectID !== undefined && PLAIN_ID.test(projectID) ? projectID : undefined;
+  /** The session's chat editor became visible: its project is read again, within the limits. */
+  shown(sessionID: string): void {
+    if (this.disposed || !this.deps.perChange(sessionID)) return;
+    const located = this.locate(sessionID);
+    if (typeof located === 'object') this.request(located.projectID);
   }
 
   /** Read the project's saved approvals again (after a removal), if a session in "per change" has it. */
@@ -118,11 +149,70 @@ export class SavedEdits {
     if (this.wanted().has(projectID)) this.request(projectID);
   }
 
+  /**
+   * The session's project as Show and Remove find it: the store's `projectID` (a plain ID only),
+   * else the project of its folder, looked up once (`pending` meanwhile; a lookup that ends reads
+   * the project of the sessions in "per change" that wait for it).
+   */
+  private locate(sessionID: string): Located {
+    const session = this.deps.store.session(sessionID);
+    if (session === undefined) return 'failed';
+    if (session.projectID !== undefined) {
+      return PLAIN_ID.test(session.projectID) ? { projectID: session.projectID } : 'failed';
+    }
+    const folder = session.directory ?? this.deps.rootFolder();
+    const known = this.folders.get(folder);
+    if (known === null) return 'failed';
+    if (known !== undefined) return { projectID: known };
+    this.lookUp(folder);
+    return 'pending';
+  }
+
+  private lookUp(folder: string): void {
+    if (this.looking.has(folder) || this.disposed) return;
+    this.looking.add(folder);
+    void (async () => {
+      let projectID: string | null = null;
+      try {
+        const client = this.deps.client();
+        if (!client) throw new Error('OpenCode is not connected.');
+        const found = await client.projectOf(folder);
+        if (found !== undefined && PLAIN_ID.test(found)) projectID = found;
+      } catch (error) {
+        this.deps.log.warn(`Could not find the project of a session: ${errorTypeOf(error)}`);
+      }
+      this.looking.delete(folder);
+      if (this.disposed) return;
+      this.folders.set(folder, projectID);
+      if (projectID !== null) {
+        if (this.wanted().has(projectID)) this.request(projectID);
+      } else
+        this.deps.log.warn('The project of a session in review mode "per change" is not known');
+      this.fire();
+    })();
+  }
+
+  private fire(): void {
+    for (const listener of [...this.listeners]) listener();
+  }
+
   private storeChanged(change: StoreChange): void {
     if (this.disposed) return;
-    // A resync, or an `always` reply that saved approvals somewhere: every project again.
-    if (change.reset || change.settled.some((settled) => settled.how === 'always')) {
+    if (change.reset) {
+      // A resync: every folder is looked up and every project read again.
+      this.folders.clear();
       this.rescan(true);
+      return;
+    }
+    if (change.settled.some((settled) => settled.how === 'always')) {
+      // An `always` reply saved approvals somewhere: every project now and once more a little
+      // later, in case OpenCode saves it after the reply arrived.
+      this.rescan(true);
+      if (this.followUp !== undefined) clearTimeout(this.followUp);
+      this.followUp = setTimeout(() => {
+        this.followUp = undefined;
+        if (!this.disposed) this.rescan(true);
+      }, this.deps.intervalMs ?? READ_INTERVAL_MS);
       return;
     }
     for (const sessionID of change.sessionIDs) {
@@ -132,8 +222,8 @@ export class SavedEdits {
       if (now) {
         this.inPerChange.add(sessionID);
         // Entering "per change": its project is read (again).
-        const projectID = this.projectOf(sessionID);
-        if (projectID !== undefined) this.request(projectID);
+        const located = this.locate(sessionID);
+        if (typeof located === 'object') this.request(located.projectID);
       } else this.inPerChange.delete(sessionID);
     }
   }
@@ -148,12 +238,12 @@ export class SavedEdits {
     for (const projectID of this.wanted()) this.request(projectID);
   }
 
-  /** The projects of the sessions in "per change". */
+  /** The known projects of the sessions in "per change" (a folder not looked up yet is). */
   private wanted(): Set<string> {
     const projects = new Set<string>();
     for (const sessionID of this.inPerChange) {
-      const projectID = this.projectOf(sessionID);
-      if (projectID !== undefined) projects.add(projectID);
+      const located = this.locate(sessionID);
+      if (typeof located === 'object') projects.add(located.projectID);
     }
     return projects;
   }
@@ -209,7 +299,7 @@ export class SavedEdits {
     project.reading = false;
     if (this.disposed) return;
     project.state = state;
-    for (const listener of [...this.listeners]) listener(projectID);
+    this.fire();
     if (project.again) {
       project.again = false;
       this.request(projectID);

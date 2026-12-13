@@ -36,6 +36,8 @@ const NONE = { [MODES_KEY]: { review: 'none' } };
 
 /** Lets queued microtasks and promise chains run. */
 const flush = () => new Promise((resolve) => setTimeout(resolve, 0));
+/** The rules of "per change" (perChange.ts): none are written here; their tests are per-change-rules'. */
+const NO_RULES = { enter: () => Promise.resolve(false), leave: () => Promise.resolve() };
 
 /** A promise and the function that ends it. */
 function gate(): { promise: Promise<void>; open: () => void } {
@@ -233,6 +235,7 @@ describe('ReviewModes', () => {
       store,
       writer: new MetadataWriter(() => (opencode.connected ? opencode : undefined)),
       defaultMode: () => defaultMode,
+      rules: NO_RULES,
       log: {
         debug: (message) => lines.push(`debug ${message}`),
         info: (message) => lines.push(`info ${message}`),
@@ -1065,7 +1068,13 @@ describe('ReviewModes', () => {
       const writer = new MetadataWriter(() => (opencode.connected ? opencode : undefined));
       const log = { debug: () => undefined, info: () => undefined, warn: () => undefined };
       const approval = new ApprovalModes({ store, writer, log });
-      modes = new ReviewModes({ store, writer, defaultMode: () => defaultMode, log });
+      modes = new ReviewModes({
+        store,
+        writer,
+        defaultMode: () => defaultMode,
+        log,
+        rules: NO_RULES,
+      });
       approvals.push(approval);
       return approval;
     };

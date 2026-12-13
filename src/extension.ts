@@ -32,7 +32,6 @@ import { Notifier } from './notify/notifier';
 import { signalLabel } from './notify/signals';
 import { plural } from './plural';
 import type { PermissionRequest } from './store/model';
-import type { SessionStore } from './store/store';
 import { BEFORE_SCHEME, BeforeDocuments, DiffOpener } from './review/documents';
 import { ReviewActions } from './review/discard';
 import { discardFiles, discardUi } from './review/discardHost';
@@ -55,9 +54,9 @@ import {
 } from './sessions/commands';
 import { SessionManager } from './sessions/manage';
 import { registerManageCommands } from './sessions/manageCommands';
+import { perChangeDefault } from './sessions/perChangeDefault';
 import { pickEntries, WaitClock } from './ui/sessionOverview';
 import { SessionsView } from './ui/sessionsView';
-import { notifyText } from './ui/safeText';
 import { Throttle } from './ui/throttle';
 import { buildCommit, extensionVersionLabel, serverVersion, versionMessage } from './version';
 
@@ -65,30 +64,6 @@ const t = vscode.l10n.t;
 
 /** More session trees than this whose review rules failed at once become one warning. */
 const MAX_RULE_NOTICES = 3;
-
-/** How long a new session of a default "per change" waits for the store to know it (#360). */
-const NEW_SESSION_WAIT_MS = 5000;
-
-/** Whether the store knows the session now, or does within `ms`. */
-function storeKnows(
-  store: Pick<SessionStore, 'session' | 'onDidChange'>,
-  sessionID: string,
-  ms: number,
-): Promise<boolean> {
-  if (store.session(sessionID)) return Promise.resolve(true);
-  return new Promise((resolve) => {
-    const timer = setTimeout(() => {
-      subscription.dispose();
-      resolve(false);
-    }, ms);
-    const subscription = store.onDidChange(() => {
-      if (!store.session(sessionID)) return;
-      clearTimeout(timer);
-      subscription.dispose();
-      resolve(true);
-    });
-  });
-}
 
 let host: InstanceHost | undefined;
 
@@ -522,6 +497,7 @@ export function activate(context: vscode.ExtensionContext): void {
   const savedEdits = new SavedEdits({
     store: instance.store,
     client: connectedClient,
+    rootFolder: () => instance.rootFolder(),
     perChange: (sessionID) => reviewModes.mode(sessionID) === 'perChange',
     log: instance.logger,
   });
@@ -790,17 +766,13 @@ export function activate(context: vscode.ExtensionContext): void {
     reviewDefault: readReviewDefault,
     // #360: a new session of a default "per change" gets the mode with its rules once the store
     // knows it (the switch needs its record); it is told if that failed (then "Per task" shows).
-    enterPerChange: async (sessionID) => {
-      const known = await storeKnows(instance.store, sessionID, NEW_SESSION_WAIT_MS);
-      const outcome = known
-        ? await reviewModes.set(sessionID, 'perChange')
-        : { ok: false as const, error: t('The session did not arrive from OpenCode in time.') };
-      if (outcome.ok) return;
-      instance.logger.warn(`Review mode perChange of new session ${sessionID} was not set`);
-      void vscode.window.showWarningMessage(
-        t('The new session is not in review mode "Per change": {0}', notifyText(outcome.error)),
-      );
-    },
+    enterPerChange: perChangeDefault({
+      store: instance.store,
+      set: (sessionID) => reviewModes.set(sessionID, 'perChange'),
+      warn: (message) => void vscode.window.showWarningMessage(message),
+      log: instance.logger,
+      t,
+    }),
   };
   // One session at a time: a second New Session or Send to OpenCode joins the first (SPEC-SES-02).
   const newSession = sessionCreator(sessionDeps);

@@ -192,7 +192,8 @@ export class ApprovalsList implements vscode.Disposable {
         );
         return;
       }
-      await this.removeConfirmed(saved.projectID, saved.entries, false, true);
+      // More than `MAX_SAVED`: the modal says that more may remain after the removal.
+      await this.removeConfirmed(saved.projectID, saved.entries, false, true, saved.unread > 0);
     } finally {
       this.removing = false;
       if (projectID !== undefined) this.deps.savedChanged?.(projectID);
@@ -402,7 +403,7 @@ export class ApprovalsList implements vscode.Disposable {
     const run = (listed: readonly Listed[], all = false) => {
       if (listed.length === 0) return;
       pick.hide();
-      void this.remove(target, saved.projectID, listed, all, edits);
+      void this.remove(target, saved.projectID, listed, all, edits, edits && saved.unread > 0);
     };
     const subscriptions = [
       pick.onDidTriggerItemButton((event) => {
@@ -451,11 +452,13 @@ export class ApprovalsList implements vscode.Disposable {
     listed: readonly Listed[],
     all: boolean,
     edits: boolean,
+    /** OpenCode has more saved approvals than were read (`MAX_SAVED`). */
+    more = false,
   ): Promise<void> {
     if (this.busy()) return;
     this.removing = true;
     try {
-      await this.removeConfirmed(projectID, listed, all, edits);
+      await this.removeConfirmed(projectID, listed, all, edits, more);
     } finally {
       this.removing = false;
     }
@@ -468,6 +471,8 @@ export class ApprovalsList implements vscode.Disposable {
     listed: readonly Listed[],
     all: boolean,
     edits: boolean,
+    /** OpenCode has more saved approvals than were read (`MAX_SAVED`): more may remain. */
+    more = false,
   ): Promise<void> {
     const { log, grants } = this.deps;
     const removal = removalOf(listed);
@@ -494,9 +499,18 @@ export class ApprovalsList implements vscode.Disposable {
       question,
       {
         modal: true,
-        detail: t(
-          'The requests they allow ask again. Saved approvals are removed in OpenCode, for every session of the project.',
-        ),
+        detail: [
+          t(
+            'The requests they allow ask again. Saved approvals are removed in OpenCode, for every session of the project.',
+          ),
+          ...(more
+            ? [
+                t(
+                  'OpenCode has more saved approvals than were read: more that allow edits may remain. Remove them again afterwards.',
+                ),
+              ]
+            : []),
+        ].join(' '),
       },
       confirm,
     );

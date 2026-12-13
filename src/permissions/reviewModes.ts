@@ -124,9 +124,9 @@ export interface ReviewModesDeps {
    * of a session with its mode in one PATCH (`enter`, #375; a failure leaves the mode as it was); a
    * switch away writes the mode first, then restores the rules (so edits ask until then). `only`:
    * nothing is written where it refuses the metadata as read (a give-back, #379). Resolves whether
-   * a PATCH went.
+   * a PATCH went. Required: "per change" never goes without its rules (review 1 of issue 360).
    */
-  rules?: {
+  rules: {
     enter(sessionID: string, only?: (metadata: unknown) => boolean): Promise<boolean>;
     leave(sessionID: string): Promise<void>;
   };
@@ -337,7 +337,7 @@ export class ReviewModes {
       // them, and no record carries the rules' marker without the mode however long the switch
       // takes (another window would take it for a leftover, R2). A target whose rules failed gets
       // no mode.
-      const withRules = mode === 'perChange' && rules !== undefined;
+      const withRules = mode === 'perChange';
       const moded = new Set<string>();
       // A newer switch took the write of the session over (its wish was there before this switch
       // wrote it, or when its read came back): this switch's mode did not land on the session, so
@@ -394,7 +394,7 @@ export class ReviewModes {
       }
       // Away from it: the modes first, then the rules go (over-hold, never under). A removal that
       // fails is reported and tried again by the rules themselves (perChange.ts).
-      if (mode !== 'perChange' && rules && !sessionFailed) {
+      if (mode !== 'perChange' && !sessionFailed) {
         for (const id of targets) {
           if (this.wanted.get(id)?.switchNo !== switchNo || !moded.has(id)) continue;
           await rules.leave(id).catch(() => undefined);
@@ -558,7 +558,7 @@ export class ReviewModes {
     }
     // The rules it got go after its mode; `leave` keeps them while "per change" is wanted (a newer
     // switch, its record) and reports a failure itself.
-    if (mode === 'perChange') await this.deps.rules?.leave(childID).catch(() => undefined);
+    if (mode === 'perChange') await this.deps.rules.leave(childID).catch(() => undefined);
     return landed;
   }
 
@@ -573,13 +573,13 @@ export class ReviewModes {
    * a newer switch to "per change" does not count it as the mode (`named`, m1), so it writes the
    * child itself, after this write; a newer switch that fails for its own session runs this again
    * (m3, m10). A write that fails leaves the child as the failed switch left it, not in "per
-   * change", and is logged; never the mode alone, also without `rules`. Resolves whether the child
+   * change", and is logged; never the mode alone. Resolves whether the child
    * has "per change" by it: written, or there already.
    */
   private async giveBackRules(follower: Follower): Promise<boolean> {
     const { childID, mode } = follower;
     const { rules } = this.deps;
-    if (rules === undefined || this.wanted.has(childID)) return false;
+    if (this.wanted.has(childID)) return false;
     const switchNo = ++this.switches;
     this.wanted.set(childID, { mode: 'perChange', switchNo, giveBack: follower });
     let found: ReviewMode | undefined;
@@ -698,7 +698,7 @@ export class ReviewModes {
     if (copied === parent) {
       // A child of a follower that copied the mode from it still follows it back.
       if (via !== undefined) follow(++this.switches);
-      if (away) void this.deps.rules?.leave(childID).catch(() => undefined);
+      if (away) void this.deps.rules.leave(childID).catch(() => undefined);
       return;
     }
     const switchNo = ++this.switches;
@@ -710,7 +710,7 @@ export class ReviewModes {
     // the mode without them (N5). Until they are there the switch's wish holds its requests
     // (over-hold), and they are tried again with a growing delay for as long as it is this switch's
     // and the child is.
-    const withRules = parent === 'perChange' && rules !== undefined;
+    const withRules = parent === 'perChange';
     const current = () =>
       !this.disposed &&
       this.wanted.get(childID)?.switchNo === switchNo &&
@@ -740,7 +740,7 @@ export class ReviewModes {
         if (!entered || !current() || withRules) return;
         await this.write(childID, parent);
         // Away from "per change": the copied rules go after the mode, as for the switch's targets.
-        if (away) await this.deps.rules?.leave(childID);
+        if (away) await this.deps.rules.leave(childID);
       })
       .catch(() => undefined)
       .finally(() => {

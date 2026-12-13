@@ -8,6 +8,7 @@ import { OpenCodeError } from '../../src/api/errors';
 import type { Json } from '../../src/api/json';
 import { COMMANDS } from '../../src/ids';
 import type { Logger } from '../../src/log/logger';
+import { MAX_SAVED } from '../../src/permissions/approvals';
 import { registerApprovalsCommand } from '../../src/permissions/approvalsCommand';
 import { SessionGrants } from '../../src/permissions/grants';
 import type { SessionManager } from '../../src/sessions/manage';
@@ -606,6 +607,44 @@ describe('opencode.approvals.show (SPEC-PERM-09)', () => {
       );
       expect(changedProjects).toEqual(['prj_a']);
     });
+
+    it('Show and Remove count the same saved approvals: any action that matches `edit` (`edit *`, `* *`, 65 characters), shown cut (review 1)', async () => {
+      const long = `e${'*'.repeat(64)}`;
+      list = [
+        saved(1),
+        edit(2, 'edit *'),
+        edit(3, '* *'),
+        edit(4, long),
+        edit(5, 'ed it'),
+        edit(6, 'write *'),
+      ];
+      await show('ses_a');
+      const pick = lastPick();
+      expect(labels(pick)[0]).toBe('-- Saved for this project (3)');
+      expect(entries(pick).map((item) => item.description)).toContain(`e${'*'.repeat(63)}…`);
+      lastPick().hide();
+      modal(undefined);
+      await remove('ses_a');
+      expect(mock.notifications.at(-1)?.message).toBe('Remove 3 saved edit approvals?');
+    });
+
+    it.each([
+      [MAX_SAVED, false],
+      [MAX_SAVED + 5, true],
+    ])(
+      'Remove with %i saved edit approvals: the modal says that more may remain only past the first 10,000 (review 1)',
+      async (n, more) => {
+        list = Array.from({ length: n }, (_, i) => edit(i));
+        modal(undefined);
+        await remove('ses_a');
+        const last = mock.notifications.at(-1);
+        expect(last?.message).toBe(`Remove ${String(MAX_SAVED)} saved edit approvals?`);
+        const detail = (last?.items[0] as unknown as { detail?: string } | undefined)?.detail ?? '';
+        expect(detail.startsWith('The requests they allow ask again.')).toBe(true);
+        expect(detail.includes('more that allow edits may remain')).toBe(more);
+        expect(client?.removed).toEqual([]);
+      },
+    );
 
     it('Cancel in the modal removes nothing; 0 edit approvals asks nothing; no session says where', async () => {
       list = [edit(1)];

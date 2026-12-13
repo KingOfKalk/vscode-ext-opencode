@@ -282,8 +282,10 @@ export interface ReviewControl {
 export interface SavedEditWarnings {
   /** What the header of a session's chat editor shows; none: no warning. */
   view(sessionID: string): ViewSavedEdits | undefined;
-  /** A project's saved approvals were read again. */
-  onDidChange(listener: (projectID: string) => void): { dispose(): void };
+  /** What a warning shows may have changed (a read or a lookup of a project ended). */
+  onDidChange(listener: () => void): { dispose(): void };
+  /** A session's chat editor became visible: its project is read again, within the limits. */
+  shown?(sessionID: string): void;
 }
 
 /** What the chat editors need of the session grants (permissions/grants.ts, `SessionGrants`). */
@@ -1490,6 +1492,9 @@ export class ChatEditors implements vscode.Disposable {
           // Its queries that wait are the page's that was hidden: not read (#249).
           chat.diffsWaiting.clear();
           chat.unfocused();
+        } else {
+          // Saved edit approvals another client made show at the next read (#360).
+          this.deps.savedEdits?.shown?.(sessionID);
         }
         this.activeChanged();
       }),
@@ -1517,6 +1522,7 @@ export class ChatEditors implements vscode.Disposable {
     );
     this.updateTab(chat);
     this.activeChanged();
+    if (panel.visible) this.deps.savedEdits?.shown?.(sessionID);
     this.loadHistory(chat);
     return chat;
   }
@@ -3206,9 +3212,11 @@ export class ChatEditors implements vscode.Disposable {
   /**
    * SPEC-CHG-11, FR-CHG-12: sets the review mode of the session of a chat editor, from the picker
    * (`{reviewMode}`) or the Command Palette (a Quick Pick of the modes, for the active chat editor).
-   * The mode goes to the session and its subagent sessions (`ReviewModes.set`). It widens nothing,
-   * so nothing is asked first; a failed write is reported and the picker keeps showing the mode
-   * OpenCode has.
+   * The mode goes to the session and its subagent sessions (`ReviewModes.set`). A switch away
+   * from "Per change" does widen (its `edit * ask` rule goes, issue 360): edits then run as the
+   * rules of the agent and the config allow, without a review card. That is the user's choice in
+   * the picker and widens nothing past their own rules, so nothing is asked first.
+   * A failed write is reported and the picker keeps showing the mode OpenCode has.
    */
   private async setReviewMode(sessionID: unknown, args: unknown): Promise<void> {
     const chat = this.target(sessionID);

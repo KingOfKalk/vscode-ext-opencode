@@ -950,6 +950,7 @@
   "Saved approvals that allow edits": "Gespeicherte Freigaben, die Änderungen erlauben",
   "Remove {0} saved edit approval?": "{0} gespeicherte Freigabe für Änderungen entfernen?",
   "Remove {0} saved edit approvals?": "{0} gespeicherte Freigaben für Änderungen entfernen?",
+  "OpenCode has more saved approvals than were read: more that allow edits may remain. Remove them again afterwards.": "OpenCode hat mehr gespeicherte Freigaben, als gelesen wurden: Weitere, die Änderungen erlauben, können bleiben. Entfernen Sie sie danach erneut.",
   "The session did not arrive from OpenCode in time.": "Die Sitzung kam nicht rechtzeitig von OpenCode an.",
   "The new session is not in review mode \"Per change\": {0}": "Die neue Sitzung ist nicht im Prüfmodus „Pro Änderung“: {0}"
 }

@@ -2,7 +2,8 @@
 // review mode "per change", as the header's warning counts them. Which sessions are read (only those
 // in "per change", by the project of their record), when (entering "per change", an `always` reply,
 // a resync, a removal; at most once a second, one read at a time), what it shows for 0, 1, 30,
-// 2,000 and more than 10,000 saved edit approvals, a failed read and an unknown project, and logs
+// 2,000 and more than 10,000 saved edit approvals, a failed read and an unknown project, the
+// project of a session's folder, a chat editor that becomes visible, and logs
 // with IDs and counts only. A fake store and client, fake timers.
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import type { Json } from '../../src/api/json';
@@ -37,7 +38,11 @@ const settled = (how: string): StoreChange['settled'] =>
   [{ how }] as unknown as StoreChange['settled'];
 
 describe('SavedEdits (SPEC-PERM-06, #360)', () => {
-  let sessions: Map<string, { id: string; projectID?: string }>;
+  let sessions: Map<string, { id: string; projectID?: string; directory?: string }>;
+  /** OpenCode's project of each folder. */
+  let folders: Map<string, string>;
+  let lookups: string[];
+  let lookupFailing: boolean;
   let perChange: Set<string>;
   let lists: Map<string, Json[]>;
   let reads: string[];
@@ -49,7 +54,7 @@ describe('SavedEdits (SPEC-PERM-06, #360)', () => {
   let listener: ((change: StoreChange) => void) | undefined;
   let lines: string[];
   let saved: SavedEdits | undefined;
-  let fired: string[];
+  let fired: number;
 
   const start = () => {
     saved = new SavedEdits({
@@ -70,15 +75,22 @@ describe('SavedEdits (SPEC-PERM-06, #360)', () => {
                 if (failing) throw new Error('boom');
                 return lists.get(projectID) ?? [];
               },
+              projectOf: async (directory: string) => {
+                lookups.push(directory);
+                await Promise.resolve();
+                if (lookupFailing) throw new Error('lookup boom');
+                return folders.get(directory);
+              },
             }
           : undefined,
+      rootFolder: () => '/work',
       perChange: (id) => perChange.has(id),
       log: {
         debug: (message) => lines.push(`debug ${message}`),
         warn: (message) => lines.push(`warn ${message}`),
       },
     });
-    saved.onDidChange((projectID) => fired.push(projectID));
+    saved.onDidChange(() => fired++);
     return saved;
   };
   /** Advances the fake clock by `ms`, then lets the reads' promise chains run. */
@@ -105,7 +117,10 @@ describe('SavedEdits (SPEC-PERM-06, #360)', () => {
     release = () => undefined;
     listener = undefined;
     lines = [];
-    fired = [];
+    fired = 0;
+    folders = new Map();
+    lookups = [];
+    lookupFailing = false;
   });
 
   afterEach(() => {
@@ -138,7 +153,7 @@ describe('SavedEdits (SPEC-PERM-06, #360)', () => {
     await tick();
     expect(reads).toEqual(['prj_a']);
     expect(edits.view('ses_a')).toEqual(view);
-    expect(fired).toEqual(['prj_a']);
+    expect(fired).toBe(1);
     // The warning is the session's in "per change" only.
     expect(edits.view('ses_b')).toBeUndefined();
   });
@@ -173,8 +188,10 @@ describe('SavedEdits (SPEC-PERM-06, #360)', () => {
     expect(edits.view('ses_a')).toEqual({ state: 'failed' });
     expect(edits.view('ses_none')).toEqual({ state: 'failed' });
     expect(edits.view('ses_odd')).toEqual({ state: 'failed' });
-    // No read for a project that is no plain ID.
+    // No read for a project that is no plain ID; the folder of a session without a project is
+    // looked up (OpenCode knows none for it here).
     expect(reads).toEqual(['prj_a']);
+    expect(lookups).toEqual(['/work']);
     failing = false;
     connected = false;
     edits.reload('prj_a');
@@ -184,7 +201,7 @@ describe('SavedEdits (SPEC-PERM-06, #360)', () => {
     edits.reload('prj_a');
     await tick(READ_INTERVAL_MS);
     expect(edits.view('ses_a')).toEqual({ state: 'found', count: 1 });
-    expect(lines.join('\n')).not.toMatch(/src\/|boom|\.\.\//);
+    expect(lines.join('\n')).not.toMatch(/src\/|boom|\.\.\/|\/work/);
     expect(lines).toContain('warn Could not read the saved approvals of project prj_a: Error');
     expect(lines).toContain('debug Project prj_a has 1 saved approvals that allow edits');
   });
@@ -211,16 +228,23 @@ describe('SavedEdits (SPEC-PERM-06, #360)', () => {
     await tick(READ_INTERVAL_MS);
     expect(reads).toEqual(['prj_a', 'prj_a', 'prj_a']);
     expect(edits.view('ses_b')).toEqual({ state: 'found', count: 2 });
+    // And once more a second later (OpenCode may save it after the reply arrived), then no more.
+    lists.set('prj_a', [edit(1), edit(2), edit(3)]);
+    await tick(READ_INTERVAL_MS);
+    expect(reads).toHaveLength(4);
+    expect(edits.view('ses_b')).toEqual({ state: 'found', count: 3 });
+    await tick(READ_INTERVAL_MS * 3);
+    expect(reads).toHaveLength(4);
     // A `once` reply reads nothing.
     listener?.(change({ settled: settled('once') }));
     await tick(READ_INTERVAL_MS * 2);
-    expect(reads).toHaveLength(3);
+    expect(reads).toHaveLength(4);
     // A resync: every project of a session in "per change", also one that entered meanwhile.
     perChange.add('ses_x');
     lists.set('prj_x', [edit(5, 'edit', 'prj_x')]);
     listener?.(change({ reset: true }));
     await tick(READ_INTERVAL_MS);
-    expect(reads.slice(3).sort()).toEqual(['prj_a', 'prj_x']);
+    expect(reads.slice(4).sort()).toEqual(['prj_a', 'prj_x']);
     expect(edits.view('ses_x')).toEqual({ state: 'found', count: 1 });
     // A session leaves: no warning, and a reload of its project alone reads nothing.
     perChange.delete('ses_x');
@@ -252,6 +276,74 @@ describe('SavedEdits (SPEC-PERM-06, #360)', () => {
     expect(edits.view('ses_a')).toEqual({ state: 'found', count: 3 });
   });
 
+  it('reads again when a chat editor becomes visible, within the limits; a change of another client shows then (review 1)', async () => {
+    lists.set('prj_a', [edit(1)]);
+    perChange.add('ses_a');
+    const edits = start();
+    await tick();
+    expect(reads).toEqual(['prj_a']);
+    // Another client saved an edit approval: it shows at the next read.
+    lists.set('prj_a', [edit(1), edit(2)]);
+    await tick(READ_INTERVAL_MS * 5);
+    expect(edits.view('ses_a')).toEqual({ state: 'found', count: 1 });
+    edits.shown('ses_a');
+    await tick();
+    expect(reads).toHaveLength(2);
+    expect(edits.view('ses_a')).toEqual({ state: 'found', count: 2 });
+    // Shown three times within the second: one more read, a second after the last read.
+    for (let i = 0; i < 3; i++) edits.shown('ses_a');
+    await tick(READ_INTERVAL_MS - 10);
+    expect(reads).toHaveLength(2);
+    await tick(10);
+    expect(reads).toHaveLength(3);
+    // A session not in "per change", or one that is no session: no read.
+    edits.shown('ses_x');
+    edits.shown('ses_missing');
+    await tick(READ_INTERVAL_MS * 2);
+    expect(reads).toHaveLength(3);
+  });
+
+  it('a session without a plain project ID reads the project of its folder, as Show and Remove do; "failed" only when the lookup failed (review 1)', async () => {
+    sessions.set('ses_dir', { id: 'ses_dir', directory: '/other' });
+    sessions.set('ses_root', { id: 'ses_root' });
+    folders.set('/other', 'prj_a');
+    folders.set('/work', 'prj_w');
+    lists.set('prj_a', [edit(1)]);
+    lists.set('prj_w', [edit(2, 'edit', 'prj_w'), edit(3, '*', 'prj_w')]);
+    perChange.add('ses_dir');
+    perChange.add('ses_root');
+    const edits = start();
+    // While the folder is looked up: nothing shows, not "failed".
+    expect(edits.view('ses_dir')).toBeUndefined();
+    expect(edits.view('ses_root')).toBeUndefined();
+    await tick();
+    expect(lookups.sort()).toEqual(['/other', '/work']);
+    expect(reads.sort()).toEqual(['prj_a', 'prj_w']);
+    expect(edits.view('ses_dir')).toEqual({ state: 'found', count: 1 });
+    expect(edits.view('ses_root')).toEqual({ state: 'found', count: 2 });
+    // Looked up once: later reads go to the project at once.
+    edits.shown('ses_dir');
+    await tick(READ_INTERVAL_MS);
+    expect(lookups).toHaveLength(2);
+    expect(reads.filter((each) => each === 'prj_a')).toHaveLength(2);
+    // A resync looks the folders up again; a lookup that fails, or no project of OpenCode or no
+    // plain one: "failed", and no read.
+    lookupFailing = true;
+    folders.set('/work', '../prj');
+    listener?.(change({ reset: true }));
+    await tick(READ_INTERVAL_MS);
+    expect(edits.view('ses_dir')).toEqual({ state: 'failed' });
+    lookupFailing = false;
+    listener?.(change({ reset: true }));
+    await tick(READ_INTERVAL_MS);
+    expect(edits.view('ses_dir')).toEqual({ state: 'found', count: 1 });
+    expect(edits.view('ses_root')).toEqual({ state: 'failed' });
+    expect(reads.filter((each) => each === 'prj_w')).toHaveLength(1);
+    // Logs name project IDs and counts, never a folder.
+    expect(lines.join('\n')).not.toMatch(/\/other|\/work|boom/);
+    expect(lines).toContain('warn Could not find the project of a session: Error');
+  });
+
   it('dispose stops the reads and the listeners', async () => {
     perChange.add('ses_a');
     const edits = start();
@@ -259,6 +351,6 @@ describe('SavedEdits (SPEC-PERM-06, #360)', () => {
     await tick(READ_INTERVAL_MS * 2);
     expect(reads).toEqual([]);
     expect(listener).toBeUndefined();
-    expect(fired).toEqual([]);
+    expect(fired).toBe(0);
   });
 });

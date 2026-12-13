@@ -3295,13 +3295,15 @@ describe('the gate is gone (F13, #360)', () => {
       messages: new Map(),
       inbox: new Map(),
     });
-    const modes = new ReviewModes({
+    const modes: ReviewModes = new ReviewModes({
       store,
       writer: { update: () => Promise.resolve() },
       log: { debug: () => undefined, info: () => undefined, warn: () => undefined },
       defaultMode: () => 'none',
+      // `rules` is made below, with `modes`: read when called.
+      rules: { enter: (id, only) => rules.enter(id, only), leave: (id) => rules.leave(id) },
     });
-    const rules = new PerChangeRules({
+    const rules: PerChangeRules = new PerChangeRules({
       store,
       client: () => ({ agents: () => Promise.resolve([]), config: () => Promise.resolve([]) }),
       writer: { write: () => Promise.resolve() },
