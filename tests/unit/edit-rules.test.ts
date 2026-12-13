@@ -10,6 +10,7 @@ import {
   editRulesFor,
   effectiveRules,
   endsWith,
+  keepsResidue,
   MARKER_KEY,
   markerFits,
   markerOf,
@@ -449,6 +450,43 @@ describe('deniesEdit (the race, F5)', () => {
     const resources = Array.from({ length: 1000 }, (_, i) => `ok${String(i)}/f`);
     expect(deniesEdit(many, resources)).toBe(false);
     expect(deniesEdit(many, [...resources, 'd998/f'])).toBe(true);
+  });
+});
+
+describe('keepsResidue: a marker without rules after a switch away (N1, R1, R3)', () => {
+  it('0 rules: nothing can let an edit through, the residue goes, also with `changed`', () => {
+    expect(keepsResidue([], false)).toBe(false);
+    expect(keepsResidue([], true)).toBe(false);
+  });
+
+  it('1 rule: `edit * ask` (the head of every block of ours) keeps it; a deny or another action does not', () => {
+    expect(keepsResidue([ASK_EDITS], false)).toBe(true);
+    expect(keepsResidue([rule('edit', '*', 'deny')], true)).toBe(false);
+    expect(keepsResidue([rule('shell', '*', 'allow')], true)).toBe(false);
+    // Rules for `write` or `patch` never match an edit (P1).
+    expect(keepsResidue([rule('write', '*', 'allow')], true)).toBe(false);
+    // A rule that may let an edit through, without `changed` and without `edit * ask`: the
+    // session's own list, restored as it was.
+    expect(keepsResidue([rule('edit', 'notes/*', 'allow')], false)).toBe(false);
+    expect(keepsResidue([rule('edit', 'notes/*', 'allow')], true)).toBe(true);
+    // Under either case reading (m2): `E*` may match `edit` on the server.
+    expect(keepsResidue([rule('E*', 'x', 'allow')], true)).toBe(true);
+    expect(keepsResidue([ALLOW_ALL], true)).toBe(true);
+  });
+
+  it('n rules: a second copy of ours (R1) keeps it; only denies and other actions drop it', () => {
+    const block = editRulesFor([ALLOW_ALL, rule('edit', 'cfg/*', 'deny')]);
+    expect(keepsResidue([...filler(30), ...block], false)).toBe(true);
+    expect(keepsResidue([...filler(30), rule('edit', 'cfg/*', 'deny')], true)).toBe(false);
+  });
+
+  it('1,000 rules and a 4,000-character pattern', () => {
+    const denies = Array.from({ length: 1000 }, (_, i) => rule('edit', `d${String(i)}/*`, 'deny'));
+    expect(keepsResidue(denies, true)).toBe(false);
+    expect(keepsResidue([...denies.slice(1), ASK_EDITS], false)).toBe(true);
+    const long = 'x'.repeat(4000);
+    expect(keepsResidue([...filler(999), rule('edit', long, 'ask')], true)).toBe(true);
+    expect(keepsResidue([...filler(999), rule('edit', long, 'ask')], false)).toBe(false);
   });
 });
 

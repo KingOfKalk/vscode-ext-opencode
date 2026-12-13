@@ -51,8 +51,9 @@ export interface Marker {
   rules: Rule[];
   /**
    * Ours were once not found in the session's list (another client changed them, F6): the list may
-   * hold an altered old copy of ours. The flag is never dropped (N1): leaving cuts ours out and
-   * keeps the marker without rules, so the session stays held and its requests checked.
+   * hold an altered old copy of ours. The flag stays while the marker does (N1): leaving cuts ours
+   * out and keeps the marker without rules, so the session stays held and its requests checked,
+   * until the list holds no rule that could let an edit through (`keepsResidue`, R3).
    */
   changed?: true;
 }
@@ -233,6 +234,27 @@ export function withoutLastBlock(
  */
 export function strictOwn(own: readonly Rule[]): Rule[] {
   return own.filter((rule) => rule.effect === 'deny' || !matchesEdit(rule, { ignoreCase: true }));
+}
+
+/**
+ * Whether a session's rules, ours cut out, still need a marker without rules after a switch away
+ * (a residue, N1, R1, R3): they hold a rule that could make an edit ask or run (not a deny, its
+ * action matching `edit` under either case reading), and either ours were changed by another client
+ * once (`changed`) or `edit * ask`, the first rule of every block of ours, is still among them (a
+ * second copy, left by a window without memory of a lost marker). A list without such a rule can
+ * never turn a deny of the agent into an ask: its residue goes.
+ */
+export function keepsResidue(remaining: readonly Rule[], changed: boolean): boolean {
+  const mayLetThrough = remaining.some(
+    (rule) => rule.effect !== 'deny' && matchesEdit(rule, { ignoreCase: true }),
+  );
+  if (!mayLetThrough) return false;
+  return (
+    changed ||
+    remaining.some(
+      (rule) => rule.action === EDIT_ACTION && rule.resource === '*' && rule.effect === 'ask',
+    )
+  );
 }
 
 /**
