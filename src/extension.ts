@@ -272,6 +272,8 @@ export function activate(context: vscode.ExtensionContext): void {
   const heldTouched = new Set<string>();
   const heldChanged = (uri: vscode.Uri) => {
     if (uri.scheme !== 'file' || !heldFiles.watches(uri.fsPath)) return;
+    // At once, not with the refresh: whether it came before a first read finished is what counts.
+    heldFiles.notice(uri.fsPath);
     heldTouched.add(uri.fsPath);
     if (heldTimer !== undefined) return;
     heldTimer = setTimeout(() => {
