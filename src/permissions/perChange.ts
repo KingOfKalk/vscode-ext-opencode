@@ -649,13 +649,14 @@ export class PerChangeRules {
    * right already (then with the list as read; every removal sends the metadata as read too, so of
    * a switch and a removal that cross, the one that lands last lands whole). Rejects (`RulesError`)
    * when they could not be written, and the mode is not either. Writes nothing once the switch no
-   * longer wants "per change" (M2).
+   * longer wants "per change" (M2), nor where `only` refuses the metadata as read (a give-back
+   * whose session got another mode meanwhile, #379).
    */
-  async enter(sessionID: string): Promise<void> {
+  async enter(sessionID: string, only?: (metadata: unknown) => boolean): Promise<void> {
     if (!PER_CHANGE.enabled) throw new RulesError('unset', 'Review mode "per change" is off');
     this.contested.delete(sessionID);
     this.attempts.delete(sessionID);
-    await this.run(sessionID, () => this.writeRules(sessionID, 'enter'));
+    await this.run(sessionID, () => this.writeRules(sessionID, 'enter', only));
     this.told.delete(sessionID);
   }
 
@@ -960,7 +961,11 @@ export class PerChangeRules {
    * The rules of a session for its agent, written unless they are there already; `enter`: with the
    * mode "per change" in the same `PATCH` (#375).
    */
-  private async writeRules(sessionID: string, why: 'enter' | 'sync'): Promise<void> {
+  private async writeRules(
+    sessionID: string,
+    why: 'enter' | 'sync',
+    only?: (metadata: unknown) => boolean,
+  ): Promise<void> {
     const session = this.deps.store.session(sessionID);
     if (!session) throw new RulesError('unset', 'The session is not known');
     const catalog = await this.catalog(session.directory ?? this.deps.rootFolder());
@@ -970,6 +975,7 @@ export class PerChangeRules {
     await this.deps.writer.write(sessionID, (record) => {
       // The mode went meanwhile (a switch back, a leave): nothing to write (M2).
       if (this.disposed || !this.wantsRules(sessionID, record.metadata)) return undefined;
+      if (only !== undefined && !only(record.metadata)) return undefined;
       const hasMode = isPerChange(record.metadata);
       // A switch of this window on its way, the record without the mode yet: the switch's own write
       // puts the rules there with the mode (#375); rules without it could be taken for a leftover.

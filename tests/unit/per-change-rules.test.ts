@@ -26,8 +26,10 @@ import {
   isPerChange,
   MetadataWriter,
   MODES_KEY,
+  namesPerChange,
   PER_CHANGE,
   reviewOf,
+  withReview,
 } from '../../src/permissions/modes';
 import {
   AGENT_DENIED,
@@ -2131,6 +2133,249 @@ describe('review mode "per change" (gate on)', () => {
       );
       expect(ours).toHaveLength(2);
       expect(failures).toEqual([{ ids: ['ses_a'], reason: 'contested' }]);
+    });
+  });
+
+  describe('#379: a failed switch away gives back "per change" with its rules', () => {
+    const EDIT_ASK = rule('edit', '*', 'ask');
+    /**
+     * Checks after every PATCH that lands: every session whose record names "per change" holds our
+     * `edit * ask`. Returns the breaches, as `<session> after PATCH <session>`.
+     */
+    const watchInvariant = (): string[] => {
+      const broken: string[] = [];
+      const original = opencode.updateSession.bind(opencode);
+      opencode.updateSession = async (sessionID: string, body: UpdateSessionBody) => {
+        await original(sessionID, body);
+        for (const [id, record] of opencode.sessions) {
+          const list = (record.permissions ?? []) as Rule[];
+          const asks = list.some(
+            (each) =>
+              each.action === EDIT_ASK.action &&
+              each.resource === EDIT_ASK.resource &&
+              each.effect === EDIT_ASK.effect,
+          );
+          if (namesPerChange(record.metadata) && !asks)
+            broken.push(`${id} after PATCH ${sessionID}`);
+        }
+      };
+      return broken;
+    };
+    /**
+     * A parent in "per change" with a chain of `depth - 1` descendants below it, all with their
+     * rules; then a switch away whose PATCH of the parent waits, and fails. Returns the session the
+     * new children go under, the open of the gate and the switch.
+     */
+    const failingSwitchAway = async (depth: number) => {
+      add('ses_p', { agent: 'build' });
+      for (let d = 1; d < depth; d++) {
+        add(`ses_e${String(d)}`, {
+          agent: d % 2 ? 'reviewer' : 'build',
+          parentID: d === 1 ? 'ses_p' : `ses_e${String(d - 1)}`,
+        });
+      }
+      snapshot();
+      start();
+      expect(await modes.set('ses_p', 'perChange')).toEqual({ ok: true });
+      let open = () => undefined as void;
+      opencode.gates.set(
+        'ses_p',
+        new Promise<void>((resolve) => {
+          open = resolve;
+        }),
+      );
+      opencode.failing.add('ses_p');
+      const away = modes.set('ses_p', 'perTask');
+      await flush();
+      return { under: depth === 1 ? 'ses_p' : `ses_e${String(depth - 1)}`, open, away };
+    };
+    const agentOf = (i: number) => (i % 2 ? 'reviewer' : 'general');
+    const rulesOf = (i: number) => editRulesFor(i % 2 ? REVIEWER : BUILD);
+    /** Waits until the child's switch away is done: its mode written, its copied rules removed. */
+    const leftByTheSwitch = (id: string) => {
+      const record = opencode.sessions.get(id);
+      return (
+        reviewOf(record?.metadata, 'none') === 'perTask' &&
+        markerOf(record?.metadata) === undefined &&
+        Array.isArray(record?.permissions) &&
+        record.permissions.length === 0
+      );
+    };
+
+    it('0, 1, 5 and 50 children whose own switch away went through: each gets "per change" back with the rules of its own agent in one PATCH, never the mode alone', async () => {
+      for (const n of [0, 1, 5, 50]) {
+        sessions.length = 0;
+        opencode = new FakeOpenCode(() => store);
+        store = new SessionStore({ debug: () => undefined, warn: () => undefined });
+        rules?.dispose();
+        modes?.dispose();
+        lines = [];
+        const { under, open, away } = await failingSwitchAway(1);
+        const broken = watchInvariant();
+        const ids = Array.from({ length: n }, (_, i) => `ses_c${String(n)}_${String(i)}`);
+        for (const [i, id] of ids.entries()) spawn(id, under, agentOf(i));
+        await waitUntil(() => ids.every(leftByTheSwitch));
+        opencode.patches.length = 0;
+        open();
+        const outcome = await away;
+        expect(outcome.ok).toBe(false);
+        await flush(10);
+        expect(broken).toEqual([]);
+        // The parent's switch failed: it keeps "per change" and its rules.
+        expect(isPerChange(opencode.sessions.get('ses_p')?.metadata)).toBe(true);
+        expect(opencode.sessions.get('ses_p')?.permissions).toEqual(editRulesFor(BUILD));
+        // One PATCH per child, rules, marker and mode together.
+        expect(kinds(opencode)).toEqual(ids.map((id) => `rules+mode ${id}`));
+        for (const [i, id] of ids.entries()) {
+          const record = opencode.sessions.get(id);
+          expect(isPerChange(record?.metadata)).toBe(true);
+          expect(record?.permissions).toEqual(rulesOf(i));
+          expect(markerOf(record?.metadata)?.agent).toBe(agentOf(i));
+          expect(modes.perChange(id)).toBe(true);
+          ask(`req_${id}`, id, ['a.ts']);
+          expect(rules.held(store.permission(`req_${id}`)!)).toBe(true);
+        }
+        // Logs name session IDs only.
+        expect(lines.filter((line) => line.includes('a.ts'))).toEqual([]);
+      }
+    });
+
+    it('depth 1, 2 and 10: a child created under a descendant of the failed switch gets its rules with the mode back', async () => {
+      for (const depth of [1, 2, 10]) {
+        sessions.length = 0;
+        opencode = new FakeOpenCode(() => store);
+        store = new SessionStore({ debug: () => undefined, warn: () => undefined });
+        rules?.dispose();
+        modes?.dispose();
+        const { under, open, away } = await failingSwitchAway(depth);
+        const broken = watchInvariant();
+        spawn('ses_c', under, 'reviewer');
+        await waitUntil(() => leftByTheSwitch('ses_c'));
+        open();
+        expect((await away).ok).toBe(false);
+        await flush(10);
+        expect(broken).toEqual([]);
+        expect(isPerChange(opencode.sessions.get('ses_c')?.metadata)).toBe(true);
+        expect(opencode.sessions.get('ses_c')?.permissions).toEqual(editRulesFor(REVIEWER));
+        // The descendants the switch never reached keep "per change" with their rules.
+        for (let d = 1; d < depth; d++) {
+          const record = opencode.sessions.get(`ses_e${String(d)}`);
+          expect(isPerChange(record?.metadata)).toBe(true);
+          expect(record?.permissions).toEqual(editRulesFor(d % 2 ? REVIEWER : BUILD));
+        }
+      }
+    });
+
+    it("a child whose own mode write is still on its way when the parent's fails: its rules and mode follow that write, and its removal of the copied rules leaves them", async () => {
+      const { under, open, away } = await failingSwitchAway(1);
+      const broken = watchInvariant();
+      let openChild = () => undefined as void;
+      opencode.gates.set(
+        'ses_c',
+        new Promise<void>((resolve) => {
+          openChild = resolve;
+        }),
+      );
+      spawn('ses_c', under, 'reviewer');
+      await flush(10);
+      open();
+      await flush(10);
+      // The parent's write failed; the give-back waits behind the child's own write, and the child
+      // is held meanwhile (over-hold).
+      expect(isPerChange(opencode.sessions.get('ses_c')?.metadata)).toBe(true);
+      expect(modes.perChange('ses_c')).toBe(true);
+      openChild();
+      expect((await away).ok).toBe(false);
+      await waitUntil(() => isPerChange(opencode.sessions.get('ses_c')?.metadata));
+      await flush(10);
+      expect(broken).toEqual([]);
+      expect(opencode.sessions.get('ses_c')?.permissions).toEqual(editRulesFor(REVIEWER));
+      expect(markerOf(opencode.sessions.get('ses_c')?.metadata)?.agent).toBe('reviewer');
+      expect(kinds(opencode).filter((each) => each.endsWith('ses_c'))).toEqual([
+        'mode ses_c',
+        'rules+mode ses_c',
+      ]);
+    });
+
+    it('a give-back write that fails leaves the child as the failed switch left it and says so, with no write of the mode alone and no retry', async () => {
+      const { under, open, away } = await failingSwitchAway(1);
+      const broken = watchInvariant();
+      spawn('ses_c', under, 'reviewer');
+      await waitUntil(() => leftByTheSwitch('ses_c'));
+      opencode.failing.add('ses_c');
+      opencode.patches.length = 0;
+      open();
+      expect((await away).ok).toBe(false);
+      await flush(10);
+      expect(lines).toContain(
+        'warn Giving back the review mode of session ses_c failed: InvalidRequestError',
+      );
+      // Online again: nothing follows.
+      opencode.failing.delete('ses_c');
+      await new Promise((resolve) => setTimeout(resolve, 30));
+      await flush(10);
+      expect(broken).toEqual([]);
+      expect(kinds(opencode)).toEqual([]);
+      expect(leftByTheSwitch('ses_c')).toBe(true);
+      expect(modes.perChange('ses_c')).toBe(false);
+    });
+
+    it('a child another client switched meanwhile, or a newer switch took over, keeps that mode', async () => {
+      for (const by of ['client', 'switch'] as const) {
+        sessions.length = 0;
+        opencode = new FakeOpenCode(() => store);
+        store = new SessionStore({ debug: () => undefined, warn: () => undefined });
+        rules?.dispose();
+        modes?.dispose();
+        const { under, open, away } = await failingSwitchAway(1);
+        const broken = watchInvariant();
+        spawn('ses_c', under, 'reviewer');
+        await waitUntil(() => leftByTheSwitch('ses_c'));
+        let newer: Promise<unknown> | undefined;
+        if (by === 'client') {
+          await opencode.updateSession('ses_c', {
+            metadata: withReview({}, 'none') as NonNullable<UpdateSessionBody['metadata']>,
+          });
+        } else {
+          newer = modes.set('ses_c', 'none');
+        }
+        opencode.patches.length = 0;
+        open();
+        expect((await away).ok).toBe(false);
+        await newer;
+        await flush(10);
+        expect(broken).toEqual([]);
+        expect(reviewOf(opencode.sessions.get('ses_c')?.metadata, 'perTask')).toBe('none');
+        expect(opencode.sessions.get('ses_c')?.permissions).toEqual([]);
+        expect(kinds(opencode).filter((each) => each.startsWith('rules'))).toEqual([]);
+      }
+    });
+
+    it('gate off: a child that copied a stored "perChange" (an unknown value) gets no mode of its own back, metadata only, as before', async () => {
+      PER_CHANGE.enabled = false;
+      add('ses_p', { agent: 'build', metadata: PER_CHANGE_MODE });
+      snapshot();
+      start();
+      let open = () => undefined as void;
+      opencode.gates.set(
+        'ses_p',
+        new Promise<void>((resolve) => {
+          open = resolve;
+        }),
+      );
+      opencode.failing.add('ses_p');
+      const away = modes.set('ses_p', 'perTask');
+      await flush();
+      spawn('ses_c', 'ses_p', 'reviewer');
+      await waitUntil(
+        () => reviewOf(opencode.sessions.get('ses_c')?.metadata, 'none') === 'perTask',
+      );
+      open();
+      expect((await away).ok).toBe(false);
+      await flush(10);
+      expect(kinds(opencode)).toEqual(['mode ses_c', 'mode ses_c']);
+      expect(opencode.sessions.get('ses_c')?.metadata).toEqual({});
+      expect(opencode.sessions.get('ses_c')?.permissions).toBeUndefined();
     });
   });
 

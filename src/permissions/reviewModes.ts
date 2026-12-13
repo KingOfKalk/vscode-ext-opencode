@@ -21,7 +21,9 @@
 //   the write of that parent then fails, the child gets back what it had: it must not keep a mode
 //   its parent did not get. For "per change" it also stops trying to write its rules and has those
 //   it got removed (R4). A child created while this window switches its parent away from "per
-//   change" has the rules and marker it copied removed after its mode (R5).
+//   change" has the rules and marker it copied removed after its mode (R5); if that switch fails
+//   for the parent, the child gets "per change" back with its rules, in one PATCH, never the mode
+//   alone (#379).
 // - One request per session, one after the other (OpenCode answers each in turn): a tree of 1,000
 //   subagent sessions is some 2,000 requests (a read and a write each), so a switch over 100
 //   sessions says so in the log.
@@ -73,10 +75,11 @@ export interface ReviewModesDeps {
   /**
    * The session rules of "per change" (perChange.ts, SPEC-PERM-06): a switch to it writes the rules
    * of a session with its mode in one PATCH (`enter`, #375; a failure leaves the mode as it was); a
-   * switch away writes the mode first, then restores the rules (so edits ask until then).
+   * switch away writes the mode first, then restores the rules (so edits ask until then). `only`:
+   * nothing is written where it refuses the metadata as read (a give-back, #379).
    */
   rules?: {
-    enter(sessionID: string): Promise<void>;
+    enter(sessionID: string, only?: (metadata: unknown) => boolean): Promise<void>;
     leave(sessionID: string): Promise<void>;
   };
   /**
@@ -294,13 +297,19 @@ export class ReviewModes {
    * Gives the children that took the mode of a failed switch what they had before, unless they
    * have another mode by now (a newer switch, or a choice of another window): the switch did not
    * happen for their parent, so it must not for them. A child still waiting for its "per change"
-   * rules stops (its wish goes) and has those it got removed, after its mode (R4). Best effort: a
-   * failure is logged only.
+   * rules stops (its wish goes) and has those it got removed, after its mode (R4). A child that had
+   * "per change" gets it back with its rules (`giveBackRules`, #379). Best effort: a failure is
+   * logged only.
    */
   private async giveBack(followers: readonly Follower[]): Promise<void> {
     for (const { childID, switchNo, mode, before } of followers) {
       // Its wish goes: `inherit` writes no mode and tries no rules any more (`current()`).
       if (this.wanted.get(childID)?.switchNo === switchNo) this.wanted.delete(childID);
+      // Only with the gate on: with it off no metadata names "per change" here (`explicitReview`).
+      if (before === 'perChange') {
+        await this.giveBackRules(childID, mode);
+        continue;
+      }
       try {
         await this.deps.writer.update(childID, (metadata) => {
           const wanted = this.wanted.get(childID);
@@ -315,6 +324,37 @@ export class ReviewModes {
       // The rules it got go after its mode; `leave` keeps them while "per change" is wanted (a newer
       // switch, its record) and reports a failure itself.
       if (mode === 'perChange') await this.deps.rules?.leave(childID).catch(() => undefined);
+    }
+  }
+
+  /**
+   * Gives a child "per change" back with its rules, marker and mode in one PATCH (`enter`, #379),
+   * as a switch to it writes them (#375). The failed switch away wrote the child's new mode and may
+   * have removed its rules already: the mode alone would leave it in "per change" without our
+   * `edit * ask` until a sync wrote them, and an edit in that gap would run without a request.
+   * Nothing is written where a newer switch wants a mode for it (its own writes do it), or where its
+   * record names neither the failed switch's mode nor "per change" (another window's choice). It is
+   * held while the write is on its way (the wish, over-hold). A write that fails leaves the child as
+   * the failed switch left it, not in "per change", and is logged; never the mode alone, also
+   * without `rules`.
+   */
+  private async giveBackRules(childID: string, mode: StoredReviewMode): Promise<void> {
+    const { rules } = this.deps;
+    if (rules === undefined || this.wanted.has(childID)) return;
+    const switchNo = ++this.switches;
+    this.wanted.set(childID, { mode: 'perChange', switchNo });
+    try {
+      await rules.enter(childID, (metadata) => {
+        const now = explicitReview(metadata);
+        return now === mode || now === 'perChange';
+      });
+      this.deps.log.debug(`Gave back the review mode of session ${childID} with its rules`);
+    } catch (error) {
+      this.deps.log.warn(
+        `Giving back the review mode of session ${childID} failed: ${typeOf(error)}`,
+      );
+    } finally {
+      if (this.wanted.get(childID)?.switchNo === switchNo) this.wanted.delete(childID);
     }
   }
 
