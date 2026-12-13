@@ -1,5 +1,34 @@
 # Changelog
 
+## [0.7.0](https://github.com/KingOfKalk/vscode-ext-opencode/compare/v0.6.0...v0.7.0) (2026-12-13)
+
+
+### Features
+
+* **permissions:** hold every edit in review mode "per change": rules per agent ([#365](https://github.com/KingOfKalk/vscode-ext-opencode/issues/365)) ([cb4273d](https://github.com/KingOfKalk/vscode-ext-opencode/commit/cb4273db0f14fd72f798e59171ae893d84bb9978))
+* **review:** "Per change" in the review mode picker, and the saved edit approvals warning ([#386](https://github.com/KingOfKalk/vscode-ext-opencode/issues/386)) ([d45c9c8](https://github.com/KingOfKalk/vscode-ext-opencode/commit/d45c9c820af5bd582e0bd677774c5ad8ab4e392b))
+* **review:** "per change" in the review states: waiting for review and the task result ([#373](https://github.com/KingOfKalk/vscode-ext-opencode/issues/373)) ([aea3d7b](https://github.com/KingOfKalk/vscode-ext-opencode/commit/aea3d7b6ca4aaaecdc65818d5c55ce929813a7fb))
+* **review:** review cards for held edits — Accept, and Reject with feedback ([#366](https://github.com/KingOfKalk/vscode-ext-opencode/issues/366)) ([9bc75e0](https://github.com/KingOfKalk/vscode-ext-opencode/commit/9bc75e07d5b2db3c0f80ef20b62e50757ffd7d34))
+
+
+### Bug Fixes
+
+* **permissions:** give back "per change" with its rules after a failed switch ([#380](https://github.com/KingOfKalk/vscode-ext-opencode/issues/380)) ([c8e644e](https://github.com/KingOfKalk/vscode-ext-opencode/commit/c8e644ea191fc66f7c3f605ea4a148d5c64bedc9))
+* **permissions:** give-back edge cases after a failed per-change switch ([#384](https://github.com/KingOfKalk/vscode-ext-opencode/issues/384)) ([f9c0d2e](https://github.com/KingOfKalk/vscode-ext-opencode/commit/f9c0d2e82a20948705e431d5d91fa538c9289b1e))
+* **permissions:** keep a slow per-change switch's rules until its mode lands ([#378](https://github.com/KingOfKalk/vscode-ext-opencode/issues/378)) ([001ab54](https://github.com/KingOfKalk/vscode-ext-opencode/commit/001ab541871636301748c72cc113101c15c89840))
+* **permissions:** remove or hold per-change rules left behind when their marker and mode are lost ([#372](https://github.com/KingOfKalk/vscode-ext-opencode/issues/372)) ([3efc2ae](https://github.com/KingOfKalk/vscode-ext-opencode/commit/3efc2ae12a3471248b7bcf424ba5346a70a17437))
+* **revert:** serialize a send with a running revert stage ([#362](https://github.com/KingOfKalk/vscode-ext-opencode/issues/362)) ([e58bf0e](https://github.com/KingOfKalk/vscode-ext-opencode/commit/e58bf0e407501c39a5d79b5fb9f39d925c46acfa))
+* **review:** never mark a turn final from a read that a re-run made stale ([#383](https://github.com/KingOfKalk/vscode-ext-opencode/issues/383)) ([5ae6abb](https://github.com/KingOfKalk/vscode-ext-opencode/commit/5ae6abb8e3eae7ad190b609a9ab8419c2ecc7ef9))
+* **review:** resolve ../ paths of held edits against the session folder, probe the paths of a session in a Git subfolder ([#376](https://github.com/KingOfKalk/vscode-ext-opencode/issues/376)) ([5a64bcf](https://github.com/KingOfKalk/vscode-ext-opencode/commit/5a64bcf52fde0ca1043fc155a9b17c2f4c0b4758))
+* **review:** retry failed review-record writes and keep them across a window reload ([#361](https://github.com/KingOfKalk/vscode-ext-opencode/issues/361)) ([559f00d](https://github.com/KingOfKalk/vscode-ext-opencode/commit/559f00dfe3a75dc9dfe5bd424c02308e1bcfb29f))
+* **review:** treat a held edit first seen after a reconnect as not checkable ([#371](https://github.com/KingOfKalk/vscode-ext-opencode/issues/371)) ([1669e5a](https://github.com/KingOfKalk/vscode-ext-opencode/commit/1669e5a7542ae4c4d90afd1daf864b0ed92c13e9))
+* **review:** watch the files of a held edit while their first read runs ([#377](https://github.com/KingOfKalk/vscode-ext-opencode/issues/377)) ([9d8d638](https://github.com/KingOfKalk/vscode-ext-opencode/commit/9d8d638d911685f823d9a214bd764bd3f3bd328a))
+
+
+### Tests
+
+* **contract:** probe edit permission requests before building "per change" ([#363](https://github.com/KingOfKalk/vscode-ext-opencode/issues/363)) ([4fc912d](https://github.com/KingOfKalk/vscode-ext-opencode/commit/4fc912dd894ffbc2c7d65fe92e8456c5d0746ed3))
+
 ## [0.6.0](https://github.com/KingOfKalk/vscode-ext-opencode/compare/v0.5.0...v0.6.0) (2026-12-12)
 
 
