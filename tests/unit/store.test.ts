@@ -796,6 +796,101 @@ describe('the inbox, permissions and forms', () => {
     expect(store.permissions()).toEqual([]);
   });
 
+  describe('how the store learned a request (#368, SPEC-CHG-09)', () => {
+    const raw = (id: string): Json => ({
+      id,
+      sessionID: 'ses_1',
+      action: 'edit',
+      resources: [],
+      save: [],
+    });
+    const snapshotWith = (ids: string[]) =>
+      store.applySnapshot(
+        emptySnapshot({ sessions: [sessionJson('ses_1')], permissions: ids.map(raw) }),
+      );
+
+    it('a request of a live event is live, also after a resync that lists it again', () => {
+      apply(create('ses_1'), ev('permission.asked', raw('per_live')));
+      expect(store.permissionLive('per_live')).toBe(true);
+      snapshotWith(['per_live']);
+      expect(store.permission('per_live')).toBeDefined();
+      expect(store.permissionLive('per_live')).toBe(true);
+    });
+
+    it('a request first listed by a snapshot is not live, also when its event comes after', () => {
+      snapshotWith(['per_late']);
+      expect(store.permissionLive('per_late')).toBe(false);
+      apply(ev('permission.asked', raw('per_late')));
+      expect(store.permissionLive('per_late')).toBe(false);
+      snapshotWith(['per_late']);
+      expect(store.permissionLive('per_late')).toBe(false);
+    });
+
+    it('an unknown request is not live; a settled or withdrawn one goes, and is not live when listed again', () => {
+      expect(store.permissionLive('per_x')).toBe(false);
+      apply(
+        create('ses_1'),
+        ev('permission.asked', raw('per_1')),
+        ev('permission.asked', raw('per_2')),
+        ev('permission.asked', raw('per_3')),
+      );
+      apply(ev('permission.replied', { sessionID: 'ses_1', requestID: 'per_1', reply: 'once' }));
+      expect(store.permissionLive('per_1')).toBe(false);
+      // A resync that no longer lists per_2 withdraws it; one that lists it again later is late.
+      snapshotWith(['per_3']);
+      expect(store.permissionLive('per_2')).toBe(false);
+      expect(store.permissionLive('per_3')).toBe(true);
+      snapshotWith(['per_2', 'per_3']);
+      expect(store.permissionLive('per_2')).toBe(false);
+      expect(store.permissionLive('per_3')).toBe(true);
+    });
+
+    it.each([
+      [
+        'a reply',
+        () => apply(ev('permission.replied', { sessionID: 'ses_1', requestID: 'per_1' })),
+      ],
+      [
+        'a Stop of its session',
+        () => apply(ev('session.execution.interrupted', { sessionID: 'ses_1', reason: 'user' })),
+      ],
+      ['a withdrawal after a cancel', () => store.withdrawPermissions(['per_1'], [])],
+      ['markInterrupted', () => void store.markInterrupted(['ses_1'])],
+      ['a deleted session', () => apply(ev('session.deleted', { sessionID: 'ses_1' }))],
+      ['a snapshot that no longer lists it', () => snapshotWith([])],
+    ])('after %s, the same ID listed by a snapshot is not live', (_name, end) => {
+      apply(create('ses_1'), ev('permission.asked', raw('per_1')));
+      expect(store.permissionLive('per_1')).toBe(true);
+      end();
+      expect(store.permission('per_1')).toBeUndefined();
+      snapshotWith(['per_1']);
+      expect(store.permission('per_1')).toBeDefined();
+      expect(store.permissionLive('per_1')).toBe(false);
+    });
+
+    it('an ask that waited in the buffer of a resync or during a history load is not live; one as it happens is', () => {
+      apply(create('ses_1'));
+      store.applyEvent(ev('permission.asked', raw('per_buffered')), { replayed: true });
+      store.applyEvent(ev('permission.asked', raw('per_live')));
+      expect(store.permission('per_buffered')).toBeDefined();
+      expect(store.permissionLive('per_buffered')).toBe(false);
+      expect(store.permissionLive('per_live')).toBe(true);
+      // The flag does not stick to the next event.
+      store.applyEvent(ev('permission.asked', raw('per_next')));
+      expect(store.permissionLive('per_next')).toBe(true);
+    });
+
+    it('1,000 requests: the live ones stay live across a resync, those first listed there do not', () => {
+      const ids = Array.from({ length: 1000 }, (_, index) => `per_${String(index)}`);
+      apply(create('ses_1'));
+      for (const id of ids.slice(0, 500)) apply(ev('permission.asked', raw(id)));
+      snapshotWith(ids);
+      expect(ids.map((id) => store.permissionLive(id))).toEqual(ids.map((_, index) => index < 500));
+      snapshotWith([]);
+      expect(ids.some((id) => store.permissionLive(id))).toBe(false);
+    });
+  });
+
   it("keeps the latest note of a child session and rebuilds its parent's subagent row (SPEC-SUB-03)", () => {
     apply(
       create('ses_1'),

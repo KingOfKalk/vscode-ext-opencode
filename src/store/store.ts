@@ -219,6 +219,14 @@ export class SessionStore {
   }
 
   /**
+   * Whether a pending request was first learned from a live `permission.asked` event (it stays so
+   * across a resync that lists it again), not from a snapshot or resync (#368).
+   */
+  permissionLive(id: string): boolean {
+    return this.state.permissions.has(id) && this.state.liveRequests.has(id);
+  }
+
+  /**
    * The shell call loaded for a pending request whose session's messages the store does not keep
    * (#145, `setLoadedCalls`): the call of its message with its call ID, while it is pending.
    */
@@ -670,8 +678,12 @@ export class SessionStore {
     }
   }
 
-  /** Reduces one event. Unknown types are logged once at debug, a bad event once per call as a warning. */
-  applyEvent(event: ApiEvent): void {
+  /**
+   * Reduces one event. Unknown types are logged once at debug, a bad event once per call as a
+   * warning. `replayed`: the event waited (in the buffer of a resync, or during a history load) and
+   * comes late: a request it asks is not counted as live (#368).
+   */
+  applyEvent(event: ApiEvent, options: { replayed?: boolean } = {}): void {
     if (event.id !== undefined) {
       if (this.seen.has(event.id)) return;
       this.seen.add(event.id);
@@ -680,9 +692,15 @@ export class SessionStore {
         if (oldest !== undefined) this.seen.delete(oldest);
       }
     }
-    const outcome = reduce(this.state, event, Date.now(), (reason) => {
-      this.log.warn(`Dropped an event (${reason})`);
-    });
+    this.state.replaying = options.replayed === true;
+    let outcome: ReturnType<typeof reduce>;
+    try {
+      outcome = reduce(this.state, event, Date.now(), (reason) => {
+        this.log.warn(`Dropped an event (${reason})`);
+      });
+    } finally {
+      this.state.replaying = false;
+    }
     if (outcome === 'unknown' && !this.unknownTypes.has(event.type)) {
       this.unknownTypes.add(event.type);
       this.log.debug(`Ignored events of the unknown type ${event.type}`);
@@ -757,6 +775,10 @@ export class SessionStore {
       );
       state.permissions.clear();
       state.forms.clear();
+      // A request the store read live and the snapshot lists again stays live (its baseline is
+      // kept across the reconnect); one first listed here is not (#368).
+      for (const id of [...state.liveRequests])
+        if (!permissions.has(id)) state.liveRequests.delete(id);
       for (const [id, request] of permissions) state.permissions.set(id, request);
       for (const [id, form] of forms) state.forms.set(id, form);
 

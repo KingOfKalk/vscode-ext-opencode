@@ -7,6 +7,7 @@
 // tried with 0, 1, n and a very large one.
 import { beforeEach, describe, expect, it } from 'vitest';
 import type { PermissionReplyBody } from '../../src/api/client';
+import type { ApiEvent } from '../../src/api/events';
 import type { Json } from '../../src/api/json';
 import { MAX_DIFF_CHARS, MAX_DIFF_LINES, MAX_FEEDBACK_LENGTH } from '../../src/chat/protocol';
 import { PermissionBroker } from '../../src/permissions/broker';
@@ -19,6 +20,7 @@ import {
   REVIEW_PATH_LENGTH,
   reviewListingOf,
 } from '../../src/permissions/held';
+import { HeldFiles } from '../../src/review/heldFiles';
 import { forwardApply, invertPatch, parsePatch } from '../../src/review/patch';
 import type { PermissionRequest } from '../../src/store/model';
 import { SessionStore } from '../../src/store/store';
@@ -582,5 +584,65 @@ describe('Accept and Reject of a held edit (PermissionBroker)', () => {
     expect(store.permissionNote('msg_per_1', 'call_per_1')).toBe('review-waiting');
     expect(store.permissionNote('msg_per_free', 'call_per_free')).toBeUndefined();
     permissions.dispose();
+  });
+});
+
+// #368: the real store, the real guard and the broker together. A request the store first listed in
+// a snapshot has no baseline, so Accept needs the overwrite confirmation of its files; one it heard
+// of live and that is unchanged goes through.
+describe('Accept of a request the store first listed in a resync (#368)', () => {
+  const flush = async () => {
+    for (let i = 0; i < 10; i++) await new Promise((resolve) => setTimeout(resolve, 0));
+  };
+  const asked = (id: string): ApiEvent => {
+    const raw = rawRequest(id, 'ses_a', [fileDiff('a.ts')]);
+    return { type: 'permission.asked', id: `evt_${id}`, created: 1, data: raw, raw: { data: raw } };
+  };
+
+  it('refuses without the confirmation of its files and accepts with it; a live request that did not change goes through', async () => {
+    const store = new SessionStore({ debug: () => undefined, warn: () => undefined });
+    const sent: { requestID: string; body: PermissionReplyBody }[] = [];
+    const heldFiles = new HeldFiles({
+      store,
+      held: () => true,
+      read: () => Promise.resolve({ state: 'text', text: 'old 0\n', dirty: false }),
+      log: { debug: () => undefined },
+    });
+    const permissions = new PermissionBroker({
+      store,
+      client: () => ({
+        replyPermission: (_sessionID: string, requestID: string, body: PermissionReplyBody) => {
+          sent.push({ requestID, body });
+          return Promise.resolve();
+        },
+      }),
+      log: { debug: () => undefined, info: () => undefined, warn: () => undefined },
+      t: format,
+      held: () => true,
+      guard: (request) => heldFiles.check(request),
+      allowable: () => true,
+    });
+    // The resync lists per_late: the file is as the agent saw it, but nobody can tell.
+    store.applySnapshot({
+      sessions: [{ id: 'ses_a', time: { created: 1, updated: 1 }, location: { directory: '/ws' } }],
+      active: {},
+      permissions: [rawRequest('per_late', 'ses_a', [fileDiff('a.ts')])],
+      forms: [],
+      messages: new Map(),
+      inbox: new Map(),
+    });
+    store.applyEvent(asked('per_live'));
+    await flush();
+    expect(heldFiles.state('per_late')).toMatchObject({ unknown: [0], changed: [] });
+    expect(heldFiles.state('per_live')).toMatchObject({ unknown: [], changed: [] });
+
+    expect((await permissions.accept('ses_a', 'per_late')).ok).toBe(false);
+    expect((await permissions.accept('ses_a', 'per_late', { overwrite: [] })).ok).toBe(false);
+    expect(sent).toEqual([]);
+    expect(await permissions.accept('ses_a', 'per_late', { overwrite: [0] })).toEqual({ ok: true });
+    expect(await permissions.accept('ses_a', 'per_live')).toEqual({ ok: true });
+    expect(sent.map((one) => one.requestID)).toEqual(['per_late', 'per_live']);
+    permissions.dispose();
+    heldFiles.dispose();
   });
 });
