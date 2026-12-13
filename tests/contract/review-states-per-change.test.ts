@@ -446,9 +446,9 @@ describe.each(TARGETS)(
       await until('the records of the turn went', () => window.review.acceptedCalls().length === 0);
       expect(window.written).toEqual([]);
       expect(window.manager.stateOf(id, turn, 'a.txt')).toBe('unreviewed');
-      expect(setup.lines.filter((line) => line.includes('a.txt') || line.includes('b.txt'))).toEqual(
-        [],
-      );
+      expect(
+        setup.lines.filter((line) => line.includes('a.txt') || line.includes('b.txt')),
+      ).toEqual([]);
       window.dispose();
     }, 120_000);
   },

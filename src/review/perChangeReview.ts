@@ -44,7 +44,12 @@
 // the unit tests drive it with a real store and fakes.
 import { createHash } from 'node:crypto';
 import { isRecord, type Json, str } from '../api/json';
-import { comparablePath, heldFilesOf, reviewListingOf } from '../permissions/held';
+import {
+  comparablePath,
+  heldFilesOf,
+  REVIEW_PATH_LENGTH,
+  reviewListingOf,
+} from '../permissions/held';
 import {
   type AssistantMessage,
   type FileDiff,
@@ -82,6 +87,17 @@ export const MAX_CALL_FILES = 1000;
 
 /** At most this many files of all accepted calls together; the oldest calls go first. */
 export const MAX_RECORDED_FILES = 20_000;
+
+/**
+ * At most this many characters of paths and hashes of one call, and of all calls together (the
+ * workspace state stays small); past the first the call counts in part, past the second the oldest
+ * calls go first.
+ */
+export const MAX_CALL_CHARS = 1024 * 1024;
+export const MAX_RECORDED_CHARS = 4 * 1024 * 1024;
+
+const charsOf = (file: AcceptedFile) =>
+  file.path.length + file.hash.length + (file.from?.length ?? 0);
 
 /** An accepted call older than this (ms) whose turn was never judged goes at the next start. */
 export const MAX_CALL_AGE_MS = 7 * 24 * 60 * 60 * 1000;
@@ -551,8 +567,18 @@ export class PerChangeReview {
     const listing = reviewListingOf(request, directory);
     const files: AcceptedFile[] = [];
     let partial = listing.unshown > 0 || listing.missing;
+    let chars = 0;
     for (const [index, file] of (listing.files ?? []).entries()) {
-      if (file.path === '' || file.patch === '' || files.length >= MAX_CALL_FILES) {
+      const unshown = index >= listing.listed || listing.cut.has(index) || listing.lossy.has(index);
+      // A file the record does not keep makes the call count in part (its paths stay to review). A
+      // cut path is not kept: the card did not show it, and the call's result names it anyway.
+      if (
+        file.path === '' ||
+        file.patch === '' ||
+        files.length >= MAX_CALL_FILES ||
+        file.path.length > REVIEW_PATH_LENGTH ||
+        (file.from?.length ?? 0) > REVIEW_PATH_LENGTH
+      ) {
         partial = true;
         continue;
       }
@@ -561,8 +587,11 @@ export class PerChangeReview {
         hash: hashOf(file.patch),
       };
       if (file.from !== undefined) one.from = comparablePath(file.from, directory);
-      if (index >= listing.listed || listing.cut.has(index) || listing.lossy.has(index)) {
-        one.unshown = true;
+      if (unshown) one.unshown = true;
+      chars += charsOf(one);
+      if (chars > MAX_CALL_CHARS) {
+        partial = true;
+        break;
       }
       files.push(one);
     }
@@ -1214,17 +1243,27 @@ export class PerChangeReview {
     }
   }
 
-  /** At most `MAX_ACCEPTED_CALLS` calls and `MAX_RECORDED_FILES` files; the oldest go first. */
+  /**
+   * At most `MAX_ACCEPTED_CALLS` calls, `MAX_RECORDED_FILES` files and `MAX_RECORDED_CHARS`
+   * characters; the oldest go first.
+   */
   private boundCalls(): void {
+    const chars = (call: AcceptedCall) => call.files.reduce((sum, file) => sum + charsOf(file), 0);
     let files = 0;
-    for (const call of this.calls.values()) files += call.files.length;
+    let total = 0;
+    for (const call of this.calls.values()) {
+      files += call.files.length;
+      total += chars(call);
+    }
     while (
       this.calls.size > MAX_ACCEPTED_CALLS ||
-      (files > MAX_RECORDED_FILES && this.calls.size > 1)
+      ((files > MAX_RECORDED_FILES || total > MAX_RECORDED_CHARS) && this.calls.size > 1)
     ) {
       const oldest = this.calls.keys().next().value;
       if (oldest === undefined) break;
-      files -= this.calls.get(oldest)?.files.length ?? 0;
+      const call = this.calls.get(oldest);
+      files -= call?.files.length ?? 0;
+      total -= call ? chars(call) : 0;
       this.calls.delete(oldest);
     }
   }

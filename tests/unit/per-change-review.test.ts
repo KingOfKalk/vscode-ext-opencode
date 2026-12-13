@@ -21,11 +21,13 @@ import {
   judgeTurn,
   MAX_ACCEPTED_CALLS,
   MAX_CALL_AGE_MS,
+  MAX_CALL_CHARS,
   MAX_CALL_FILES,
   MAX_HISTORY_PAGES,
   MAX_KNOWN_CALLS,
   MAX_MARKED_PATHS,
   MAX_MARKED_TURNS,
+  MAX_RECORDED_CHARS,
   MAX_RECORDED_FILES,
   MAX_TURN_MARK_PATHS,
   OVERLAY_TTL_MS,
@@ -230,7 +232,8 @@ describe('judgeTurn (decision 1, F8)', () => {
     const long = `${'d/'.repeat(REVIEW_PATH_LENGTH)}a.ts`;
     const cut = acceptedThroughCard('c1', ['a.ts', long]);
     expect(cut.partial).toBe(true);
-    expect(cut.files.map((file) => file.unshown === true)).toEqual([false, true]);
+    // The cut path is not kept (the call's result names it).
+    expect(cut.files.map((file) => file.path)).toEqual(['a.ts']);
     const judgement = judgeTurn({
       ...base,
       steps: [step('msg_c1', [editCall('c1', ['a.ts', long], { name: 'patch' })], ['a.ts'])],
@@ -983,6 +986,27 @@ describe('PerChangeReview', () => {
     expect(calls[0]?.callID).toBe('c1');
     const later = harness({ persisted: saved.value, now: () => 50 + MAX_CALL_AGE_MS + 1 });
     expect(later.review.acceptedCalls()).toEqual([]);
+  });
+
+  it(`m1: at most ${String(MAX_CALL_CHARS)} characters of one call (it then counts in part) and ${String(MAX_RECORDED_CHARS)} of all calls`, () => {
+    const charsOf = (call: AcceptedCall) =>
+      call.files.reduce((sum, file) => sum + file.path.length + file.hash.length, 0);
+    const { review } = harness({ persist: false });
+    review.accepted(request('ses_a', 'big', paths(600, `${'d/'.repeat(1000)}`)));
+    const [big] = review.acceptedCalls();
+    expect(big?.partial).toBe(true);
+    expect(big?.files.length).toBeLessThan(600);
+    expect(charsOf(big!)).toBeLessThanOrEqual(MAX_CALL_CHARS);
+    // 5 calls of about 0.9 MiB each: the oldest go.
+    for (let i = 0; i < 5; i++)
+      review.accepted(
+        request('ses_a', `c${String(i)}`, paths(450, `${String(i)}/${'d/'.repeat(1000)}`)),
+      );
+    const calls = review.acceptedCalls();
+    expect(calls.reduce((sum, call) => sum + charsOf(call), 0)).toBeLessThanOrEqual(
+      MAX_RECORDED_CHARS,
+    );
+    expect(calls.map((call) => call.callID)).toEqual(['c1', 'c2', 'c3', 'c4']);
   });
 
   it('judges a turn at its end from the store and writes its accepted states (one write, if absent)', async () => {

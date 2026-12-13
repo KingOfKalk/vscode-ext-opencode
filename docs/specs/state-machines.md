@@ -886,7 +886,7 @@ stateDiagram-v2
   unreviewed --> accepted: "per change", its turn ended and every write was accepted on its card
 ```
 
-In review mode "per change" (v0.7.0, #359, `src/review/perChangeReview.ts`) a change becomes `accepted` without a click in the list: when the turn of a held edit accepted on its card in this window ends, its file is written `accepted` if every write of it in the turn came through such a card, the card's diff equals what the call wrote, and nothing else wrote it (decision 1 of #18). Anything else leaves it `unreviewed`, with a mark on its row: "Written without review", "Changed by formatter" or "Changed after you accepted it" (SPEC-CHG-09). The marks are no state: they show only while the change is `unreviewed`.
+In review mode "per change" (v0.7.0, #359, `src/review/perChangeReview.ts`) a change becomes `accepted` without a click in the list: once the turn of a held edit accepted on its card in this window ended and the whole tree of its chat is idle, its file is written `accepted` if every write of it in the turn came through such a card that showed it in full, the card's diff equals what the call wrote, nothing else wrote it, and the turn's whole diff proves it (decision 1 of #18, review 1 of #373). Anything else, and whatever cannot be told, leaves it `unreviewed`, with a mark on its row where the reason is known: "Written without review", "Changed by formatter" or "Changed after you accepted it" (SPEC-CHG-09). The marks are no state: they show only while the change is `unreviewed`.
 
 ## 19. Not built yet
 

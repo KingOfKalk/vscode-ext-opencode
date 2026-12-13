@@ -874,13 +874,8 @@ export class ReviewManager {
     const at = (id: string) => this.turnStart(sessionID, id) ?? this.now();
     if (to === undefined) {
       // #359 (review 1 of #373, m2): `ifAbsent` keeps a state set meanwhile (a click wins).
-      await states.set(
-        sessionID,
-        from,
-        at(from),
-        listed,
-        options.ifAbsent ? { ifAbsent: true } : {},
-      );
+      if (options.ifAbsent) await states.set(sessionID, from, at(from), listed, { ifAbsent: true });
+      else await states.set(sessionID, from, at(from), listed);
       return;
     }
     const { turns: heldTurns, ranges: heldRanges } = this.review(sessionID);
