@@ -18,7 +18,9 @@
 // - a switch away writes the mode, then removes our rules (AC-3). Ours are cut out where they are,
 //   also with another client's rule after them (B1). If another client changed ours once (`changed`),
 //   altered copies may stay: a marker without rules stays behind with the flag, so the session stays
-//   held and checked, and the user is told (F6, N1). A removal that failed is reported with Retry
+//   held and checked, and the user is told (F6, N1). So it does while `edit * ask` is left in the
+//   list (a second copy of ours, R1). It goes once the list holds no rule that could let an edit
+//   through: no deny can turn into an ask any more (R3). A removal that failed is reported with Retry
 //   and tried again after a resync, and a new window removes what a removal left (m3, N4);
 // - a session that has the mode (set by another window or client, a child OpenCode copied it into,
 //   a resync) gets its rules written here: on `session.created` (a child's own agent),
@@ -76,6 +78,7 @@ import {
   editRulesFor,
   effectiveRules,
   endsWith,
+  keepsResidue,
   markerFits,
   type Marker,
   markerOf,
@@ -403,8 +406,11 @@ export class PerChangeRules {
   /** The sessions whose rules a sync is writing, and those to sync again after that. */
   private readonly syncing = new Set<string>();
   private readonly again = new Set<string>();
-  /** The rules this window last wrote per session (also when the marker got lost: m4). */
-  private readonly wrote = new Map<string, Rule[]>();
+  /**
+   * The rules this window last wrote per session, and the agent they were for (also when the marker
+   * got lost: m4).
+   */
+  private readonly wrote = new Map<string, { agent: string; rules: Rule[] }>();
   /** The sessions whose rules could not be removed: tried again after a resync or on Retry. */
   private readonly leaveFailed = new Set<string>();
   /** Failed syncs: their count and the timer of the next try (M4). */
@@ -574,35 +580,47 @@ export class PerChangeRules {
           if (marker === undefined) {
             // Ours without the marker (another client wrote the metadata without it, m4).
             const mine = this.wrote.get(sessionID);
-            const cut = mine === undefined ? undefined : withoutLastBlock(current, mine);
-            if (cut === undefined) return undefined;
+            const cut = mine === undefined ? undefined : withoutLastBlock(current, mine.rules);
+            if (cut === undefined || mine === undefined) return undefined;
             removed = true;
-            return { permissions: cut };
+            // A second copy of ours may stay (R1): then a marker without rules stays behind.
+            if (!keepsResidue(cut, false)) return { permissions: cut };
+            kept = true;
+            return {
+              permissions: cut,
+              metadata: withMarker(record.metadata, {
+                agent: mine.agent,
+                rules: [],
+                changed: true,
+              }) as NonNullable<UpdateSessionBody['metadata']>,
+            };
           }
           const { own, found } = this.ownOf(sessionID, current, marker);
-          // Ours were changed by another client once (N1): altered copies of them may still be in
-          // the list. Ours are cut out where found, and a marker without rules stays behind with
-          // `changed`, so the session stays held and checked, and is never copied from again.
-          if (!found || marker.changed === true) {
-            kept = true;
-            const residue: Marker = {
-              agent: marker.agent,
-              rules: found ? [] : marker.rules,
-              changed: true,
-            };
-            if (!found && marker.changed === true) return undefined;
-            if (found) removed = true;
+          // Ours were changed by another client once (N1), or a second copy of ours is left (a
+          // window without memory of a lost marker wrote ours again, R1): such copies may turn a
+          // deny of the agent into an ask. Ours are cut out where found, and a marker without rules
+          // stays behind with `changed`, so the session stays held and checked, and is never copied
+          // from again. It goes once the list holds no rule that could let an edit through (R3).
+          if (!keepsResidue(found ? own : current, !found || marker.changed === true)) {
+            removed = true;
             return {
               ...(found ? { permissions: own } : {}),
-              metadata: withMarker(record.metadata, residue) as NonNullable<
+              metadata: withMarker(record.metadata, undefined) as NonNullable<
                 UpdateSessionBody['metadata']
               >,
             };
           }
-          removed = true;
+          kept = true;
+          if (!found && marker.changed === true) return undefined;
+          if (found) removed = true;
+          const residue: Marker = {
+            agent: marker.agent,
+            rules: found ? [] : marker.rules,
+            changed: true,
+          };
           return {
-            permissions: own,
-            metadata: withMarker(record.metadata, undefined) as NonNullable<
+            ...(found ? { permissions: own } : {}),
+            metadata: withMarker(record.metadata, residue) as NonNullable<
               UpdateSessionBody['metadata']
             >,
           };
@@ -693,7 +711,7 @@ export class PerChangeRules {
     current: readonly Rule[],
     marker: Marker | undefined,
   ): { own: Rule[]; found: boolean } {
-    const mine = this.wrote.get(sessionID);
+    const mine = this.wrote.get(sessionID)?.rules;
     for (const block of [marker?.rules, mine]) {
       if (block === undefined) continue;
       const cut = withoutLastBlock(current, block);
@@ -728,7 +746,7 @@ export class PerChangeRules {
       marker !== undefined && found && endsWith(current, marker.rules) && marker.agent === agent;
     if (intact && sameRules(marker.rules, ours)) return { kind: 'none' };
     const foreign =
-      marker !== undefined && found && (mine === undefined || !sameRules(mine, marker.rules));
+      marker !== undefined && found && (mine === undefined || !sameRules(mine.rules, marker.rules));
     if (intact && foreign && atLeastAsStrict(marker.rules, ours)) return { kind: 'accept' };
     return {
       kind: 'write',
@@ -736,8 +754,10 @@ export class PerChangeRules {
       own,
       ours,
       changed,
-      // Rules of another window for another agent are a switch, not a fight (N10).
-      foreign: foreign && mine !== undefined && marker?.agent === agent,
+      // A fight only if this window's last write was for this agent too: after an agent switch the
+      // other window's rules are a switch (N10); two windows that resolve different agents for one
+      // session do count (R6).
+      foreign: foreign && mine?.agent === agent,
     };
   }
 
@@ -746,7 +766,7 @@ export class PerChangeRules {
     const session = this.deps.store.session(sessionID);
     if (!session) throw new RulesError('unset', 'The session is not known');
     const catalog = await this.catalog(session.directory ?? this.deps.rootFolder());
-    let written = undefined as Rule[] | undefined;
+    let written = undefined as { agent: string; rules: Rule[] } | undefined;
     await this.deps.writer.write(sessionID, (record) => {
       // The mode went meanwhile (a switch back, a leave): nothing to write (M2).
       if (this.disposed || !this.wantsRules(sessionID, record.metadata)) return undefined;
@@ -765,7 +785,7 @@ export class PerChangeRules {
         ? { agent: plan.agent, rules: plan.ours, changed: true }
         : { agent: plan.agent, rules: plan.ours };
       if (!markerFits(next)) throw new RulesError('unset', 'Too many rules for the marker');
-      written = plan.ours;
+      written = { agent: plan.agent, rules: plan.ours };
       return {
         permissions: [...plan.own, ...plan.ours],
         metadata: withMarker(record.metadata, next) as NonNullable<UpdateSessionBody['metadata']>,
@@ -773,7 +793,9 @@ export class PerChangeRules {
     });
     if (written === undefined) return;
     this.wrote.set(sessionID, written);
-    this.deps.log.debug(`Wrote ${String(written.length)} review rules of session ${sessionID}`);
+    this.deps.log.debug(
+      `Wrote ${String(written.rules.length)} review rules of session ${sessionID}`,
+    );
   }
 
   /** The catalog of a location: read once per change of the agents or the config. */

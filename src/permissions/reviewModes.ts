@@ -19,7 +19,8 @@
 //   (FR-CHG-17.2): the mode of the switch in progress, else the one the parent's metadata names.
 //   A parent without a mode of its own passes on nothing: the child is on the default as well. If
 //   the write of that parent then fails, the child gets back what it had: it must not keep a mode
-//   its parent did not get.
+//   its parent did not get. For "per change" it also stops trying to write its rules and has those
+//   it got removed (R4).
 // - One request per session, one after the other (OpenCode answers each in turn): a tree of 1,000
 //   subagent sessions is some 2,000 requests (a read and a write each), so a switch over 100
 //   sessions says so in the log.
@@ -38,6 +39,7 @@ import {
   withReview,
   withoutReview,
 } from './modes';
+import { RETRY_MAX_MS } from './perChange';
 
 /** A switch over more subagent sessions than this is logged as a long one (one request each). */
 export const LONG_SWITCH = 100;
@@ -274,10 +276,14 @@ export class ReviewModes {
   /**
    * Gives the children that took the mode of a failed switch what they had before, unless they
    * have another mode by now (a newer switch, or a choice of another window): the switch did not
-   * happen for their parent, so it must not for them. Best effort: a failure is logged only.
+   * happen for their parent, so it must not for them. A child still waiting for its "per change"
+   * rules stops (its wish goes) and has those it got removed, after its mode (R4). Best effort: a
+   * failure is logged only.
    */
   private async giveBack(followers: readonly Follower[]): Promise<void> {
     for (const { childID, switchNo, mode, before } of followers) {
+      // Its wish goes: `inherit` writes no mode and tries no rules any more (`current()`).
+      if (this.wanted.get(childID)?.switchNo === switchNo) this.wanted.delete(childID);
       try {
         await this.deps.writer.update(childID, (metadata) => {
           const wanted = this.wanted.get(childID);
@@ -289,6 +295,9 @@ export class ReviewModes {
       } catch {
         this.deps.log.warn(`Giving back the review mode of session ${childID} failed`);
       }
+      // The rules it got go after its mode; `leave` keeps them while "per change" is wanted (a newer
+      // switch, its record) and reports a failure itself.
+      if (mode === 'perChange') await this.deps.rules?.leave(childID).catch(() => undefined);
     }
   }
 
@@ -375,7 +384,7 @@ export class ReviewModes {
           return true;
         } catch {
           this.deps.log.debug(`The review rules of subagent session ${childID} wait`);
-          const delay = Math.min((this.deps.retryMs ?? 1000) * 2 ** attempt, 60_000);
+          const delay = Math.min((this.deps.retryMs ?? 1000) * 2 ** attempt, RETRY_MAX_MS);
           await new Promise((resolve) => setTimeout(resolve, delay));
         }
       }
