@@ -665,10 +665,154 @@ describe('ReviewModes', () => {
         expect((await switching).ok).toBe(false);
         await flush();
         for (const id of ['ses_new', ...below]) {
+          // Written to the failed mode first, then given back (#382, n12): not merely left.
+          expect(
+            opencode.writes
+              .filter((write) => write.sessionID === id)
+              .map((write) => write.metadata),
+            id,
+          ).toEqual([NONE, PER_TASK]);
           expect(opencode.metadata.get(id)).toEqual(PER_TASK);
           expect(modes.mode(id)).toBe('perTask');
           expect(modes.intent(id)).toBe('perTask');
         }
+      }
+    });
+
+    /**
+     * Gate off (#382): a switch of the parent from "per task" to "none" whose write of the parent
+     * fails, `n` children created while it is on its way (OpenCode copied "per task"), their own
+     * writes of "none" landed. The parent's write and every later one are held.
+     */
+    const failedWithChildren = async (n: number) => {
+      tree(0, PER_TASK);
+      start();
+      opencode.hold = true;
+      const switching = modes.set('ses_p', 'none');
+      await flush();
+      const ids = Array.from({ length: n }, (_, i) => `ses_n${String(i)}`);
+      for (const id of ids) {
+        opencode.metadata.set(id, PER_TASK);
+        created(id, 'ses_p', PER_TASK);
+      }
+      await flush();
+      // The children's writes land; the parent's stays held.
+      for (const held of opencode.holds.splice(1)) held.open();
+      for (let round = 0; round < 20; round++) await flush();
+      for (const id of ids) expect(opencode.metadata.get(id), id).toEqual(NONE);
+      return { ids, switching };
+    };
+    /** Opens every held write, also those that come meanwhile, and holds no more. */
+    const openAll = async () => {
+      for (let round = 0; round < 20; round++) {
+        opencode.hold = false;
+        for (const held of opencode.holds.splice(0)) held.open();
+        await flush();
+      }
+    };
+    /** A fresh store, fake client and log, for a loop over cases. */
+    const fresh = () => {
+      modes?.dispose();
+      store = new SessionStore({ debug: () => undefined, warn: () => undefined });
+      opencode = new FakeOpenCode();
+      opencode.onWrite = (sessionID, metadata) => metadataEvent(sessionID, metadata);
+      lines = [];
+    };
+
+    it('#382 (gate off) M1-r: a retry of the failed switch while the give-back of the first of 2, 5 and 50 children is on its way keeps the children still waiting in "none"', async () => {
+      for (const n of [2, 5, 50]) {
+        fresh();
+        const { ids, switching } = await failedWithChildren(n);
+        opencode.failing.add('ses_p');
+        opencode.holds.splice(0)[0]?.open();
+        // The first child's give-back write is held.
+        for (let round = 0; round < 20 && opencode.holds.length === 0; round++) await flush();
+        expect(opencode.holds).toHaveLength(1);
+        opencode.failing.delete('ses_p');
+        // A child still waiting has the mode, but the give-back would take it away: a write.
+        expect(modes.needsWrite(ids[1]!, 'none')).toBe(true);
+        const again = modes.set('ses_p', 'none');
+        await openAll();
+        expect(await again).toEqual({ ok: true });
+        expect((await switching).ok).toBe(false);
+        expect(opencode.metadata.get('ses_p')).toEqual(NONE);
+        // The children the walk had not reached keep the retried mode, unwritten since. (The first
+        // one's give-back write was on its way already: a metadata-only give-back has no wish a
+        // newer switch could take over, as before #379.)
+        for (const id of ids.slice(1)) {
+          expect(opencode.metadata.get(id), id).toEqual(NONE);
+          expect(
+            written().filter((each) => each === id),
+            id,
+          ).toEqual([id]);
+        }
+      }
+    });
+
+    it('#382 (gate off) n8: a newer switch that fails for the parent too, while the failed one still writes it, lets go of the 1, 5 and 50 children it took over: they get "per task" back', async () => {
+      for (const newer of ['none', 'perTask'] as const) {
+        for (const n of [1, 5, 50]) {
+          fresh();
+          const { ids, switching } = await failedWithChildren(n);
+          // "none", a retry: it writes only the parent and takes over the children, which have its
+          // mode. "per task" writes them too, but its read of the parent fails (the parent has
+          // "per task", so its write would be none).
+          if (newer === 'perTask') {
+            const original = opencode.session.bind(opencode);
+            opencode.session = (sessionID: string) =>
+              sessionID === 'ses_p'
+                ? Promise.reject(new OpenCodeError(500, 'UnknownError', 'boom', {}))
+                : original(sessionID);
+          }
+          const again = modes.set('ses_p', newer);
+          await flush();
+          opencode.failing.add('ses_p');
+          await openAll();
+          expect((await again).ok, newer).toBe(false);
+          expect((await switching).ok).toBe(false);
+          expect(opencode.metadata.get('ses_p')).toEqual(PER_TASK);
+          for (const id of ids)
+            expect(opencode.metadata.get(id), `${newer} ${id}`).toEqual(PER_TASK);
+        }
+      }
+    });
+
+    it('#382 (gate off) m4.1: below a child whose give-back fails, a chain to depth 10 and 1, 5 and 50 grandchildren keep the failed mode with it', async () => {
+      for (const shape of ['chain', 1, 5, 50] as const) {
+        fresh();
+        tree(0, PER_TASK);
+        start();
+        opencode.hold = true;
+        const switching = modes.set('ses_p', 'none');
+        await flush();
+        opencode.metadata.set('ses_new', PER_TASK);
+        created('ses_new', 'ses_p', PER_TASK);
+        const below = Array.from(
+          { length: shape === 'chain' ? 9 : shape },
+          (_, i) => `ses_g${String(i)}`,
+        );
+        for (const [i, id] of below.entries()) {
+          opencode.metadata.set(id, PER_TASK);
+          created(id, shape === 'chain' && i > 0 ? `ses_g${String(i - 1)}` : 'ses_new', PER_TASK);
+        }
+        await flush();
+        // The children's writes of "none" land, the parent's fails; the child's give-back write
+        // is held, and fails.
+        opencode.failing.add('ses_p');
+        for (const held of opencode.holds.splice(0)) held.open();
+        for (let round = 0; round < 20 && opencode.holds.length === 0; round++) await flush();
+        expect(opencode.holds).toHaveLength(1);
+        opencode.failing.add('ses_new');
+        await openAll();
+        expect((await switching).ok).toBe(false);
+        await flush();
+        for (const id of ['ses_new', ...below]) {
+          expect(opencode.metadata.get(id), id).toEqual(NONE);
+          expect(modes.intent(id), id).toBe('none');
+        }
+        expect(lines).toContain(
+          'debug The review mode of session ses_g0 stays: session ses_new was not given back',
+        );
       }
     });
 

@@ -655,7 +655,7 @@ export class PerChangeRules {
    * when they could not be written, and the mode is not either. Writes nothing once the switch no
    * longer wants "per change" (M2), nor where `only` refuses the metadata as read (a give-back
    * whose session got another mode meanwhile, #379: then the state of its syncs stays as it is,
-   * M6). Resolves whether a `PATCH` went.
+   * M6, and so it does when such a write fails, #382). Resolves whether a `PATCH` went.
    */
   async enter(sessionID: string, only?: (metadata: unknown) => boolean): Promise<boolean> {
     if (!PER_CHANGE.enabled) throw new RulesError('unset', 'Review mode "per change" is off');
@@ -664,13 +664,9 @@ export class PerChangeRules {
       this.attempts.delete(sessionID);
     };
     if (only === undefined) reset();
-    let result: WriteResult;
-    try {
-      result = await this.run(sessionID, () => this.writeRules(sessionID, 'enter', only));
-    } catch (error) {
-      if (only !== undefined) reset();
-      throw error;
-    }
+    // With `only`, the state of its syncs is reset only by a write that went through or found the
+    // rules right: one refused or failed leaves it (#382, n2, n6).
+    const result = await this.run(sessionID, () => this.writeRules(sessionID, 'enter', only));
     if (result === 'refused') return false;
     if (only !== undefined) reset();
     this.told.delete(sessionID);
