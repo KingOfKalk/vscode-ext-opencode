@@ -2714,14 +2714,20 @@ describe('review mode "per change" (gate on)', () => {
       };
     };
     /**
-     * The failed switch with `n` children whose own switch away went through, the give-back of the
+     * The failed switch with 0, 1, n children (or a chain of 10) whose own switch away went through, the give-back of the
      * first or the last one waiting at its read, the walk on its way (#382).
      */
-    const waitingWalk = async (n: number, held: 'first' | 'last') => {
+    const waitingWalk = async (shape: number | 'chain', held: 'first' | 'last') => {
       const { under, open, away } = await failingSwitchAway(1);
       const broken = watchInvariant();
-      const ids = Array.from({ length: n }, (_, i) => `ses_c${String(i)}`);
-      for (const [i, id] of ids.entries()) spawn(id, under, agentOf(i));
+      // "chain": 10 children, each under the one before (depth 10 below the parent).
+      const ids = Array.from(
+        { length: shape === 'chain' ? 10 : shape },
+        (_, i) => `ses_c${String(i)}`,
+      );
+      for (const [i, id] of ids.entries()) {
+        spawn(id, shape === 'chain' && i > 0 ? ids[i - 1]! : under, agentOf(i));
+      }
       await waitUntil(() => ids.every(leftByTheSwitch));
       const waiting = held === 'first' ? ids[0] : ids.at(-1);
       const openGet = waiting === undefined ? () => undefined : holdGet(waiting);
@@ -2944,6 +2950,105 @@ describe('review mode "per change" (gate on)', () => {
               `debug The review mode of session ${below[0]} stays: session ses_c was not given back`,
             );
           }
+        }
+      }
+    }, 60_000);
+
+    /** Makes the next read of a session fail (500), and only that one. */
+    const failNextGet = (id: string) => {
+      let armed = true;
+      const original = opencode.session.bind(opencode);
+      opencode.session = (sessionID: string) => {
+        if (sessionID === id && armed) {
+          armed = false;
+          return Promise.reject(new OpenCodeError(500, 'InvalidRequestError', 'no', {}));
+        }
+        return original(sessionID);
+      };
+    };
+    /** The session is in "per task", not held, and no switch wants a mode for it. */
+    const leftInPerTask = (id: string) => {
+      const record = opencode.sessions.get(id);
+      expect(reviewOf(record?.metadata, 'none'), id).toBe('perTask');
+      expect(isPerChange(record?.metadata), id).toBe(false);
+      expect(modes.perChange(id), id).toBe(false);
+      expect(modes.wantedMode(id), id).toBeUndefined();
+    };
+
+    it('#382 review m-A: a still newer switch that fails for the parent while a retry that went through for it still holds the children leaves them in "per task": first or last child held, 1, 5 and 50 children, a chain to depth 10', async () => {
+      for (const held of ['first', 'last'] as const) {
+        for (const shape of [1, 5, 50, 'chain'] as const) {
+          fresh();
+          const { ids, openGet, away, broken } = await waitingWalk(shape, held);
+          opencode.failing.delete('ses_p');
+          // The retry writes the parent; its write of the waiting child waits behind the give-back.
+          const retry = modes.set('ses_p', 'perTask');
+          await waitUntil(
+            () => reviewOf(opencode.sessions.get('ses_p')?.metadata, 'none') === 'perTask',
+          );
+          await flush(10);
+          failNext('ses_p');
+          expect((await modes.set('ses_p', 'none')).ok).toBe(false);
+          openGet();
+          expect(await retry).toEqual({ ok: true });
+          expect((await away).ok).toBe(false);
+          await flush(10);
+          expect(broken).toEqual([]);
+          for (const id of ['ses_p', ...ids]) leftInPerTask(id);
+          const waiting = held === 'first' ? ids[0]! : ids.at(-1)!;
+          expect(opencode.sessions.get(waiting)?.permissions).toEqual([]);
+          // The waiting child's give-back never wrote: the retry that went through holds it.
+          expect(kinds(opencode)).not.toContain(`rules+mode ${waiting}`);
+        }
+      }
+    }, 60_000);
+
+    it('#382 review m-A: the waiting child switched itself to "per task", then the parent; the child\'s switch fails for it, the parent\'s goes through: the child stays in "per task"; first or last child held, 1, 5 and 50 children', async () => {
+      for (const held of ['first', 'last'] as const) {
+        for (const n of [1, 5, 50]) {
+          fresh();
+          const { ids, openGet, away, broken } = await waitingWalk(n, held);
+          const waiting = held === 'first' ? ids[0]! : ids.at(-1)!;
+          opencode.failing.delete('ses_p');
+          // Its read of the child comes after the give-back's, and fails.
+          failNextGet(waiting);
+          const own = modes.set(waiting, 'perTask');
+          await flush(10);
+          expect(await modes.set('ses_p', 'perTask')).toEqual({ ok: true });
+          openGet();
+          expect((await own).ok).toBe(false);
+          expect((await away).ok).toBe(false);
+          await flush(10);
+          expect(broken).toEqual([]);
+          for (const id of ['ses_p', ...ids]) leftInPerTask(id);
+          expect(opencode.sessions.get(waiting)?.permissions).toEqual([]);
+        }
+      }
+    }, 60_000);
+
+    it('#382 review m-B: a retry whose write of the parent a still newer switch takes over lets go of the children; that switch fails for the parent: every child gets "per change" back; first or last child held, 1, 5 and 50 children, a chain to depth 10', async () => {
+      for (const held of ['first', 'last'] as const) {
+        for (const shape of [1, 5, 50, 'chain'] as const) {
+          fresh();
+          const { ids, openGet, away, broken } = await waitingWalk(shape, held);
+          // The retry's read of the parent waits; the newer switch comes meanwhile.
+          const openParent = holdGet('ses_p');
+          const retry = modes.set('ses_p', 'perTask');
+          await flush(10);
+          const newer = modes.set('ses_p', 'none');
+          await flush(10);
+          openParent();
+          // Its write found the newer switch's wish: nothing written, the switch is not the user's.
+          expect(await retry).toEqual({ ok: true });
+          openGet();
+          expect((await newer).ok).toBe(false);
+          expect((await away).ok).toBe(false);
+          await flush(10);
+          expect(broken).toEqual([]);
+          expect(isPerChange(opencode.sessions.get('ses_p')?.metadata)).toBe(true);
+          expect(opencode.sessions.get('ses_p')?.permissions).toEqual(editRulesFor(BUILD));
+          for (const [i, id] of ids.entries()) withOwnRules(id, i);
+          for (const id of ['ses_p', ...ids]) expect(modes.wantedMode(id)).toBeUndefined();
         }
       }
     }, 60_000);

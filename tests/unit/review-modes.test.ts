@@ -719,32 +719,101 @@ describe('ReviewModes', () => {
       lines = [];
     };
 
-    it('#382 (gate off) M1-r: a retry of the failed switch while the give-back of the first of 2, 5 and 50 children is on its way keeps the children still waiting in "none"', async () => {
-      for (const n of [2, 5, 50]) {
-        fresh();
-        const { ids, switching } = await failedWithChildren(n);
-        opencode.failing.add('ses_p');
-        opencode.holds.splice(0)[0]?.open();
-        // The first child's give-back write is held.
-        for (let round = 0; round < 20 && opencode.holds.length === 0; round++) await flush();
-        expect(opencode.holds).toHaveLength(1);
-        opencode.failing.delete('ses_p');
-        // A child still waiting has the mode, but the give-back would take it away: a write.
-        expect(modes.needsWrite(ids[1]!, 'none')).toBe(true);
-        const again = modes.set('ses_p', 'none');
-        await openAll();
-        expect(await again).toEqual({ ok: true });
-        expect((await switching).ok).toBe(false);
-        expect(opencode.metadata.get('ses_p')).toEqual(NONE);
-        // The children the walk had not reached keep the retried mode, unwritten since. (The first
-        // one's give-back write was on its way already: a metadata-only give-back has no wish a
-        // newer switch could take over, as before #379.)
-        for (const id of ids.slice(1)) {
-          expect(opencode.metadata.get(id), id).toEqual(NONE);
-          expect(
-            written().filter((each) => each === id),
-            id,
-          ).toEqual([id]);
+    /** Makes the next read or write of a session wait; `reached()`: whether it does. */
+    const holdNext = (kind: 'GET' | 'PATCH', id: string) => {
+      const { promise, open } = gate();
+      let armed = true;
+      let waiting = false;
+      if (kind === 'GET') {
+        const original = opencode.session.bind(opencode);
+        opencode.session = async (sessionID: string) => {
+          if (sessionID === id && armed) {
+            armed = false;
+            waiting = true;
+            await promise;
+          }
+          return original(sessionID);
+        };
+      } else {
+        const original = opencode.updateSession.bind(opencode);
+        opencode.updateSession = async (sessionID: string, body: UpdateSessionBody) => {
+          if (sessionID === id && armed) {
+            armed = false;
+            waiting = true;
+            await promise;
+          }
+          return original(sessionID, body);
+        };
+      }
+      return { open, reached: () => waiting };
+    };
+
+    it('#382 (gate off) M1-r, review m-C: a retry of the failed switch while the give-back of the first or the last of 1, 5 and 50 children waits at its read or its write keeps every child in "none", also that one', async () => {
+      for (const kind of ['GET', 'PATCH'] as const) {
+        for (const which of ['first', 'last'] as const) {
+          for (const n of [1, 5, 50]) {
+            fresh();
+            const { ids, switching } = await failedWithChildren(n);
+            const waiting = which === 'first' ? ids[0]! : ids.at(-1)!;
+            const hold = holdNext(kind, waiting);
+            opencode.hold = false;
+            opencode.failing.add('ses_p');
+            opencode.holds.splice(0)[0]?.open();
+            for (let round = 0; round < 50 && !hold.reached(); round++) await flush();
+            expect(hold.reached(), `${kind} ${which} ${String(n)}`).toBe(true);
+            opencode.failing.delete('ses_p');
+            // The child whose give-back is on its way is a target; one still waiting has the mode,
+            // but the give-back would take it away: a write either way.
+            expect(modes.targets('ses_p', 'none')).toContain(waiting);
+            if (which === 'first' && n > 1) expect(modes.needsWrite(ids[1]!, 'none')).toBe(true);
+            const again = modes.set('ses_p', 'none');
+            await flush();
+            hold.open();
+            expect(await again).toEqual({ ok: true });
+            expect((await switching).ok).toBe(false);
+            await flush();
+            expect(opencode.metadata.get('ses_p')).toEqual(NONE);
+            for (const id of ids) {
+              expect(opencode.metadata.get(id), `${kind} ${which} ${String(n)} ${id}`).toEqual(
+                NONE,
+              );
+              expect(modes.intent(id), id).toBe('none');
+            }
+          }
+        }
+      }
+    });
+
+    it('#382 (gate off) review n-1: the mode a child already has, picked while the switch that gave it is on its way, is a write and holds: kept when that switch fails for the parent, the others given back; 1, 5 and 50 children, the first and the last picked', async () => {
+      for (const fails of [false, true]) {
+        for (const n of [1, 5, 50]) {
+          fresh();
+          tree(0, PER_TASK);
+          start();
+          opencode.hold = true;
+          const switching = modes.set('ses_p', 'none');
+          await flush();
+          const ids = Array.from({ length: n }, (_, i) => `ses_n${String(i)}`);
+          for (const id of ids) {
+            opencode.metadata.set(id, PER_TASK);
+            created(id, 'ses_p', PER_TASK);
+          }
+          await flush();
+          const picked = [...new Set([ids[0]!, ids.at(-1)!])];
+          for (const id of picked) expect(modes.needsWrite(id, 'none'), id).toBe(true);
+          const own = picked.map((id) => modes.set(id, 'none'));
+          await flush();
+          if (fails) opencode.failing.add('ses_p');
+          await openAll();
+          expect((await switching).ok).toBe(!fails);
+          for (const outcome of await Promise.all(own)) expect(outcome).toEqual({ ok: true });
+          await flush();
+          expect(opencode.metadata.get('ses_p')).toEqual(fails ? PER_TASK : NONE);
+          for (const id of ids) {
+            expect(opencode.metadata.get(id), id).toEqual(
+              picked.includes(id) || !fails ? NONE : PER_TASK,
+            );
+          }
         }
       }
     });
@@ -809,6 +878,50 @@ describe('ReviewModes', () => {
         for (const id of ['ses_new', ...below]) {
           expect(opencode.metadata.get(id), id).toEqual(NONE);
           expect(modes.intent(id), id).toBe('none');
+        }
+        expect(lines).toContain(
+          'debug The review mode of session ses_g0 stays: session ses_new was not given back',
+        );
+      }
+    });
+
+    it('#382 (gate off) m4.1, review n-4: below a child whose record another window changed to no mode before its give-back, a chain to depth 10 and 1, 5 and 50 grandchildren keep the failed mode', async () => {
+      for (const shape of ['chain', 1, 5, 50] as const) {
+        fresh();
+        tree(0, PER_TASK);
+        start();
+        opencode.hold = true;
+        const switching = modes.set('ses_p', 'none');
+        await flush();
+        opencode.metadata.set('ses_new', PER_TASK);
+        created('ses_new', 'ses_p', PER_TASK);
+        const below = Array.from(
+          { length: shape === 'chain' ? 9 : shape },
+          (_, i) => `ses_g${String(i)}`,
+        );
+        for (const [i, id] of below.entries()) {
+          opencode.metadata.set(id, PER_TASK);
+          created(id, shape === 'chain' && i > 0 ? `ses_g${String(i - 1)}` : 'ses_new', PER_TASK);
+        }
+        await flush();
+        // Every child's write of "none" lands; the parent's stays held.
+        for (const held of opencode.holds.splice(1)) held.open();
+        for (let round = 0; round < 20; round++) await flush();
+        for (const id of ['ses_new', ...below]) expect(opencode.metadata.get(id), id).toEqual(NONE);
+        // Another window writes the child's metadata without a mode.
+        opencode.metadata.set('ses_new', { 'other.client': 1 });
+        metadataEvent('ses_new', { 'other.client': 1 });
+        opencode.failing.add('ses_p');
+        await openAll();
+        expect((await switching).ok).toBe(false);
+        await flush();
+        expect(opencode.metadata.get('ses_new')).toEqual({ 'other.client': 1 });
+        for (const id of below) {
+          expect(opencode.metadata.get(id), id).toEqual(NONE);
+          expect(
+            written().filter((each) => each === id),
+            id,
+          ).toEqual([id]);
         }
         expect(lines).toContain(
           'debug The review mode of session ses_g0 stays: session ses_new was not given back',
