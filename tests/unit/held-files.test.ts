@@ -543,6 +543,52 @@ describe('the files of held edits (HeldFiles)', () => {
     expect(held.state('per_1')).toBeUndefined();
   });
 
+  it('a session in a subfolder of a Git repository: relative paths are read against the session folder, `../x` is the file above it (#367)', async () => {
+    // `probes-per-change` P1: OpenCode names every path relative to the session's folder (`file`,
+    // `resources`), a file above it `../x`; its patch headers are absolute.
+    for (const directory of ['/repo/pkg', '/repo/a/b/pkg']) {
+      const above = `${directory.slice(0, directory.lastIndexOf('/'))}/pu.txt`;
+      const spaced = 'dir with space/Äö ü ß 日本.txt';
+      const long = `${'d'.repeat(100)}/${'e'.repeat(100)}/${'f'.repeat(54)}.txt`;
+      const entries: Entry[] = [
+        { file: 'pf.txt', patch: patchOf(`${directory}/pf.txt`) },
+        { file: '../pu.txt', patch: patchOf(above) },
+        { file: spaced, patch: patchOf(`${directory}/${spaced}`) },
+        { file: long, patch: patchOf(`${directory}/${long}`) },
+        move(`${directory}/pm.txt`, 'moved.txt'),
+      ];
+      const asked = request('per_1', entries);
+      const { held, files, changed, reads } = setup([asked], { directory });
+      for (const path of [
+        `${directory}/pf.txt`,
+        above,
+        `${directory}/${spaced}`,
+        `${directory}/${long}`,
+        `${directory}/pm.txt`,
+      ]) {
+        files.set(path, text('old\n'));
+      }
+      files.set(`${directory}/moved.txt`, { state: 'missing' });
+      changed();
+      await flush();
+      expect(held.state('per_1'), directory).toEqual(none);
+      // The repository root's namesakes are never read.
+      expect(
+        reads.every((path) => path.startsWith(`${directory}/`) || path === above),
+        directory,
+      ).toBe(true);
+      // A change of the file above the folder, and of the one in the folder, is seen.
+      files.set(above, text('mine\n'));
+      await held.refresh([above]);
+      expect(held.state('per_1')?.changed, directory).toEqual([1]);
+      files.set(`${directory}/${long}`, text('mine\n'));
+      await held.refresh([`${directory}/${long}`]);
+      expect(held.state('per_1')?.changed, directory).toEqual([1, 3]);
+      expect(held.watches(above), directory).toBe(true);
+      expect(held.watches(`${directory}/pm.txt`), directory).toBe(true);
+    }
+  });
+
   describe('a move of `patch` (review 2 of issue 358)', () => {
     const RENAME: string[] = [];
 

@@ -39,7 +39,11 @@ export const EDIT_TOOLS: ReadonlySet<string> = new Set(['edit', 'write', 'patch'
 
 /** One file of a held request, as its `metadata.files` entry has it. */
 export interface HeldFile {
-  /** As OpenCode named it: relative to the session's folder, or absolute outside it. */
+  /**
+   * As OpenCode named it: relative to the session's folder (also for a session in a subfolder of a
+   * Git repository: `../x` for a file above it in the repository), or absolute outside the
+   * repository (`probes-per-change` P1, #367).
+   */
   path: string;
   /**
    * A move (`patch`, P1): the path its patch header names when that is another file than `path`.
@@ -89,13 +93,18 @@ function normalPath(path: string): string {
 
 /**
  * A path as the card compares it: `normalPath`, no leading `./`, relative to `directory` when it
- * lies inside it.
+ * lies inside it. A relative path that leaves the folder (`../x`: OpenCode names a file above the
+ * session's folder, inside its Git repository, that way, `probes-per-change` P1) is made absolute
+ * against it, as the absolute path its patch header carries (#367).
  */
 export function comparablePath(path: string, directory: string | undefined): string {
   let shown = normalPath(path);
   while (shown.startsWith('./')) shown = shown.slice(2);
   if (directory !== undefined && directory !== '') {
     const base = normalPath(directory).replace(/\/+$/, '');
+    if (isAbsolutePath(base) && (shown === '..' || shown.startsWith('../'))) {
+      shown = nodePath.posix.normalize(`${base}/${shown}`);
+    }
     if (shown.startsWith(`${base}/`)) shown = shown.slice(base.length + 1);
   }
   return shown;
