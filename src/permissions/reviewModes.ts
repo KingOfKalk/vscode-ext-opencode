@@ -398,8 +398,9 @@ export class ReviewModes {
           await rules.enter(childID);
           return true;
         } catch (error) {
-          // Said once at warning level (R5): no sync of the child warns for it.
-          if (attempt === 0) {
+          // Said once at warning level (R5): no sync of the child warns for it. Gate on only (with
+          // it off the write always fails, as before).
+          if (attempt === 0 && PER_CHANGE.enabled) {
             this.deps.log.warn(
               `Writing the review rules of subagent session ${childID} failed: ${typeOf(error)}; tried again`,
             );

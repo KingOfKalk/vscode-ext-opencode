@@ -693,8 +693,10 @@ export class PerChangeRules {
             if (cut !== undefined && mine !== undefined) {
               removed = true;
               // A second copy of ours may stay (R1), or ours were changed once (R9): then a marker
-              // without rules stays behind.
-              if (!keepsResidue(cut, mine.changed)) return { permissions: cut };
+              // without rules stays behind. Without the marker, any ask that matches `edit` in
+              // either case may be a copy of ours that another client changed (R8; gate on).
+              if (!keepsResidue(cut, mine.changed || PER_CHANGE.enabled))
+                return { permissions: cut };
               kept = true;
               return {
                 permissions: cut,
@@ -709,8 +711,10 @@ export class PerChangeRules {
             // No block of this window in the list (R8): a copy of ours may be there all the same,
             // left with neither the marker nor the mode (written by another window, or ours changed
             // since). A marker without rules makes every window hold the session; it follows the
-            // release rule of any residue. Over-holds a session's own `edit … ask`. Gate on only.
-            if (!PER_CHANGE.enabled || !keepsResidue(current, mine !== undefined)) return undefined;
+            // release rule of any residue. Any ask that matches `edit` in either case counts: ours
+            // may have been changed by another client before the marker was lost. Over-holds a
+            // session's own such asks. Gate on only.
+            if (!PER_CHANGE.enabled || !keepsResidue(current, true)) return undefined;
             kept = true;
             return {
               metadata: withMarker(record.metadata, {
@@ -771,9 +775,10 @@ export class PerChangeRules {
         this.deps.log.debug(`Removed the review rules of session ${sessionID}`);
       }
       if (kept) {
-        this.deps.log.warn(
-          `Review rules of session ${sessionID} were changed elsewhere: parts are left`,
-        );
+        // Once per session until it is told anew (a pass over a residue that stays repeats it).
+        const line = `Review rules of session ${sessionID} were changed elsewhere: parts are left`;
+        if (this.told.get(sessionID) === 'changed') this.deps.log.debug(line);
+        else this.deps.log.warn(line);
         this.fail(sessionID, new RulesError('changed', 'Our rules were changed by another client'));
       }
     } catch (error) {
@@ -847,12 +852,13 @@ export class PerChangeRules {
   /**
    * Whether a session's list holds a rule that may be a copy of ours that asks (`keepsResidue`):
    * our rules may be left there without the marker and without the mode (another client, a lost
-   * update: R8). A list that cannot be read decides nothing.
+   * update: R8), also after another client changed them (any ask that matches `edit` in either
+   * case). A list that cannot be read decides nothing.
    */
   private mayHoldOurs(session: SessionRecord | undefined): boolean {
     if (session === undefined) return false;
     const rules = parseRules(session.permissions ?? []);
-    return rules !== undefined && keepsResidue(rules, this.wrote.get(session.id)?.changed === true);
+    return rules !== undefined && keepsResidue(rules, true);
   }
 
   /**

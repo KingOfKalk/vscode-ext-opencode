@@ -14,6 +14,7 @@ import { PermissionBroker, type AutoOutcome } from '../../src/permissions/broker
 import {
   editEffect,
   editRulesFor,
+  keepsResidue,
   MARKER_KEY,
   markerOf,
   withMarker,
@@ -1540,6 +1541,62 @@ describe('review mode "per change" (gate on)', () => {
         rules: [],
         changed: true,
       });
+    });
+
+    it("R8: ours changed by another client (the action's case of each ask), a switch away (a marker without rules), then both keys lost: the session stays held and its deny is kept in the same window and a fresh one; a window without memory leaves a marker without rules again", async () => {
+      add('ses_a', { agent: 'build' });
+      snapshot();
+      start(60_000, 60_000);
+      await modes.set('ses_a', 'perChange');
+      const head = rule('Edit', 'notes/*', 'ask');
+      const altered = editRulesFor(BUILD).map((each) => (each.effect === 'ask' ? head : each));
+      await opencode.updateSession('ses_a', { permissions: altered });
+      await flush();
+      expect(markerOf(opencode.sessions.get('ses_a')?.metadata)).toMatchObject({ changed: true });
+      expect(await modes.set('ses_a', 'perTask')).toEqual({ ok: true });
+      await flush();
+      expect(markerOf(opencode.sessions.get('ses_a')?.metadata)).toEqual({
+        agent: 'build',
+        rules: [],
+        changed: true,
+      });
+      // Both keys lost: only an `Edit … ask` is left, which `changed` alone told from the
+      // session's own rules.
+      await dropKeys('ses_a');
+      await flush();
+      selectAgent('ses_a', 'reviewer');
+      await flush();
+      const left = opencode.sessions.get('ses_a')?.permissions as Rule[];
+      expect(left).toEqual(altered);
+      expect(keepsResidue(left, false)).toBe(false);
+      expect(editEffect([...REVIEWER, ...left], 'notes/a', { ignoreCase: true })).toBe('ask');
+      ask('req_1', 'ses_a', ['notes/a']);
+      expect(rules.held(store.permission('req_1')!)).toBe(true);
+      expect(rules.allowable(store.permission('req_1')!)).toBe(false);
+      await flush();
+      expect(rejected).toEqual([{ requestID: 'req_1', message: AGENT_DENIED }]);
+      // A fresh window, nothing in memory: held and rejected the same way.
+      rules.dispose();
+      modes.dispose();
+      start(60_000, 60_000);
+      ask('req_2', 'ses_a', ['notes/b']);
+      expect(rules.held(store.permission('req_2')!)).toBe(true);
+      await flush();
+      expect(new Set(rejected.map((each) => each.requestID))).toEqual(new Set(['req_1', 'req_2']));
+      // On its pass a window without memory writes the marker without rules again.
+      rules.dispose();
+      modes.dispose();
+      failures.length = 0;
+      start(60_000, 0);
+      await flush();
+      expect(opencode.sessions.get('ses_a')?.permissions).toEqual(altered);
+      expect(markerOf(opencode.sessions.get('ses_a')?.metadata)).toEqual({
+        agent: 'reviewer',
+        rules: [],
+        changed: true,
+      });
+      expect(failures).toEqual([{ ids: ['ses_a'], reason: 'changed' }]);
+      expect(lines.join('\n')).not.toMatch(/notes/);
     });
 
     it('R2: a window that starts while another switches a tree of 0, 1, 5 and 50 children to "per change" (rules written, modes not yet) removes nothing and holds them; a real leftover goes on a later pass, unless its marker changed meanwhile', async () => {
