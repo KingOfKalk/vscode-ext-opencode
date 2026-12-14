@@ -213,6 +213,8 @@ export const mock = {
   },
   /** Listeners of `workspace.onDidChangeWorkspaceFolders`. */
   foldersChanged: new EventEmitter<unknown>(),
+  /** Listeners of `workspace.onDidSaveTextDocument`: the tests fire it with `{uri}`. */
+  documentSaved: new EventEmitter<{ uri: Uri }>(),
   /** The user adds, removes or reorders workspace folders. */
   changeFolders(folders: FakeFolders): void {
     mock.folders = folders;
@@ -377,6 +379,7 @@ export const mock = {
     mock.terminals.length = 0;
     mock.terminalClosed.dispose();
     mock.foldersChanged.dispose();
+    mock.documentSaved.dispose();
     mock.commands.clear();
     mock.executed.length = 0;
     mock.documents.length = 0;
@@ -615,6 +618,7 @@ export const workspace = {
   },
   onDidGrantWorkspaceTrust: mock.trustGranted.event,
   onDidChangeWorkspaceFolders: mock.foldersChanged.event,
+  onDidSaveTextDocument: mock.documentSaved.event,
   onDidChangeConfiguration: mock.configurationChanged.event,
   createFileSystemWatcher: (glob: string) => {
     const watcher: FakeWatcher = {

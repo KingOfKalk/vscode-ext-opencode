@@ -792,5 +792,7 @@ export function chatStrings(t: Translate): ChatStrings {
       undo: t('Undo revert'),
       reverted: t('{0}, reverted', '{0}'),
     },
+    // SPEC-CFG-04 (F3 of #19, #391): an update of the client instructions in the history.
+    instructionsUpdated: t('The agent got updated instructions'),
   };
 }

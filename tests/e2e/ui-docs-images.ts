@@ -630,10 +630,11 @@ export const IMAGES: Shot[] = [
   },
   {
     name: 'notes',
-    state: 'an interrupted answer, a stopped one, an unknown part open',
+    state:
+      'an interrupted answer, the notice of updated instructions, a stopped one, an unknown part open',
     steps: states.NOTES,
     scope: 'chat.history-area',
-    height: 640,
+    height: 680,
   },
   {
     name: 'activity',

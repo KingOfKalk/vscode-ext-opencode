@@ -168,7 +168,8 @@ export class FooterMemo {
       if (message.role === 'user') {
         end(false);
         user = message;
-      } else {
+      } else if (message.role === 'assistant') {
+        // A notice (an instructions update, #391) is no step: the footer stays on the last answer.
         steps.push(message);
       }
     }

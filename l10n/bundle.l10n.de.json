@@ -968,5 +968,13 @@
   "OpenCode has more saved approvals than were read: more that allow edits may remain. Remove them again afterwards.": "OpenCode hat mehr gespeicherte Freigaben, als gelesen wurden: Weitere, die Änderungen erlauben, können bleiben. Entfernen Sie sie danach erneut.",
   "None of the saved approvals read for this project allows edits, but OpenCode has more that were not read: some of them may allow edits.": "Keine der gelesenen gespeicherten Freigaben dieses Projekts erlaubt Änderungen, aber OpenCode hat weitere, die nicht gelesen wurden: Einige davon können Änderungen erlauben.",
   "The session did not arrive from OpenCode in time.": "Die Sitzung kam nicht rechtzeitig von OpenCode an.",
-  "The new session is not in review mode \"Per change\": {0}": "Die neue Sitzung ist nicht im Prüfmodus „Pro Änderung“: {0}"
+  "The new session is not in review mode \"Per change\": {0}": "Die neue Sitzung ist nicht im Prüfmodus „Pro Änderung“: {0}",
+  "The agent got updated instructions": "Der Agent hat aktualisierte Anweisungen erhalten",
+  "Client instructions could not be written: {0}": "Die Clientanweisungen konnten nicht geschrieben werden: {0}",
+  "The project instructions are larger than 1 MB and are left out.": "Die Projektanweisungen sind größer als 1 MB und werden weggelassen.",
+  "The workspace instructions are larger than 1 MB and are left out.": "Die Arbeitsbereichsanweisungen sind größer als 1 MB und werden weggelassen.",
+  "The project instructions could not be read in time and are left out.": "Die Projektanweisungen konnten nicht rechtzeitig gelesen werden und werden weggelassen.",
+  "The workspace instructions could not be read in time and are left out.": "Die Arbeitsbereichsanweisungen konnten nicht rechtzeitig gelesen werden und werden weggelassen.",
+  "OPENCODE_CONFIG_CONTENT in your environment is not a JSON object. OpenCode ignores it, and the extension leaves it as it is: the client instructions and the todo tool are off.": "OPENCODE_CONFIG_CONTENT in Ihrer Umgebung ist kein JSON-Objekt. OpenCode ignoriert es, und die Erweiterung lässt es unverändert: Die Clientanweisungen und das Todo-Werkzeug sind aus.",
+  "\"instructions\" in OPENCODE_CONFIG_CONTENT of your environment is not a list: the client instructions are off.": "„instructions“ in OPENCODE_CONFIG_CONTENT Ihrer Umgebung ist keine Liste: Die Clientanweisungen sind aus."
 }

@@ -1705,7 +1705,7 @@
       ]
     },
     "notes.png": {
-      "state": "an interrupted answer, a stopped one, an unknown part open",
+      "state": "an interrupted answer, the notice of updated instructions, a stopped one, an unknown part open",
       "ids": [
         "chat.assistant-message",
         "chat.cancelled-note",
@@ -1715,6 +1715,7 @@
         "chat.history-spacer-after",
         "chat.history-spacer-before",
         "chat.incomplete-note",
+        "chat.instructions-notice",
         "chat.md-paragraph",
         "chat.message-heading",
         "chat.part-gap",

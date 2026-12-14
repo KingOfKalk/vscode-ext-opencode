@@ -97,6 +97,12 @@ const PLACES: Place[] = [
     left: { box: 'edge', content: 'text' },
     right: { content: 'text' },
   },
+  // An update of the client instructions (SPEC-CFG-04, #391): one line on the timeline as an answer.
+  {
+    id: 'chat.instructions-notice',
+    left: { box: 'edge', content: 'text' },
+    right: { content: 'text' },
+  },
   { id: 'chat.step-dot', dot: true },
   ...[
     'chat.text-part',
@@ -891,7 +897,11 @@ const CASES: Case[] = [
   fixture('pending', ['chat.permission-card', 'chat.permission-deny-step']),
   fixture('review-cards', ['chat.review-card', 'chat.review-reject-step', 'chat.review-confirm']),
   fixture('error', ['chat.error-block', 'chat.error-block (stack)']),
-  fixture('interrupted', ['chat.assistant-message', 'chat.interrupted-notice']),
+  fixture('interrupted', [
+    'chat.assistant-message',
+    'chat.interrupted-notice',
+    'chat.instructions-notice',
+  ]),
   fixture('revert', [
     'chat.assistant-message',
     'chat.revert-notice',

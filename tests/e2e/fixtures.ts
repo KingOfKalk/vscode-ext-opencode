@@ -1050,6 +1050,8 @@ const interrupted: Fixture = {
               { kind: 'text', text: 'I changed the store and', state: 'incomplete', gap: true },
             ],
           },
+          // #391: the client instructions changed before the next message (SPEC-CFG-04).
+          { id: 'msg_notice', role: 'notice', notice: 'instructions' },
           user('msg_3', 'Stop, that is the wrong file'),
           { id: 'msg_4', role: 'assistant', cancelled: true, parts: [] },
         ],

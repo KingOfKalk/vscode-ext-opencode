@@ -32,6 +32,16 @@ import {
   type TerminalLaunch,
   terminalLaunch,
 } from './binary';
+import { ClientInstructions } from '../instructions/client';
+import {
+  type BuiltContent,
+  describeTodo,
+  effectiveConfig,
+  type StartLayer,
+  startLayer,
+  userContentOf,
+} from './configContent';
+import { readUserConfig } from './configFiles';
 import { InstanceManager, type InstanceFailure } from './manager';
 import {
   actionLabel,
@@ -49,6 +59,9 @@ import { firstWarning } from './warnings';
 import { databasePath, opencodeLogLevel, sessionRoot } from './workspace';
 
 const t = vscode.l10n.t;
+
+/** How long the check of `GET /api/config` after a start waits (SPEC-CFG-01). */
+const CONFIG_CHECK_MS = 5_000;
 
 export class InstanceHost implements vscode.Disposable {
   readonly logger: Logger;
@@ -76,6 +89,10 @@ export class InstanceHost implements vscode.Disposable {
   readonly statusBar: StatusBar;
   /** The running set and the interrupted sessions (SPEC-INST-07), and the sessions of a Stop (SPEC-INST-08). */
   readonly recovery: SessionRecovery;
+  /** The client instructions and their combined file (SPEC-CFG-03, SPEC-CFG-04). */
+  readonly instructions: ClientInstructions;
+  /** The problem with a user's `OPENCODE_CONFIG_CONTENT` was shown (F1): once per window. */
+  private warnedContent = false;
   private readonly channel: vscode.LogOutputChannel;
   private server: vscode.LogOutputChannel | undefined;
   private readonly disposables: vscode.Disposable[] = [];
@@ -156,8 +173,18 @@ export class InstanceHost implements vscode.Disposable {
       store: this.store,
       rootFolder: () => this.rootFolder(),
     });
+    this.instructions = new ClientInstructions({
+      context,
+      // The project level needs a folder: a window without one has none (SPEC-CFG-03).
+      root: () => {
+        const first = vscode.workspace.workspaceFolders?.[0]?.uri;
+        return first?.scheme === 'file' ? first.fsPath : undefined;
+      },
+      logger: this.logger,
+    });
     this.disposables.push(
       this.channel,
+      this.instructions,
       this.connection,
       catalogReader,
       this.providers,
@@ -297,17 +324,108 @@ export class InstanceHost implements vscode.Disposable {
     // stays small and hides nothing else.
     this.logger.addSecret(password);
     const server = this.serverChannel();
+    // The combined instructions file is written before the spawn: OpenCode watches only files
+    // that exist at its start (SPEC-CFG-04, P2/P3 of #389).
+    const config = await this.instanceConfig(cwd, signal);
     this.logger.info(`Starting OpenCode in ${cwd}, database ${db}`);
-    return spawnInstance({
+    const instance = await spawnInstance({
       binary,
       cwd,
       db,
       env: process.env,
       password,
       logLevel: opencodeLogLevel(this.channel.logLevel),
+      configContent: config.built.value,
       signal,
       onLine: (line) => server[serverLineLevel(line)](this.logger.redact(line)),
     });
+    void this.checkConfig(instance, cwd, config);
+    return instance;
+  }
+
+  /**
+   * The extension's config layer of this start (SPEC-CFG-01): the decision of `startLayer` (the
+   * todo tool on only when no layer of the user sets `experimental.todo`, P5 of #389; left to
+   * OpenCode when a config file could not be read), the combined instructions file written with the
+   * todo statements only while the tool runs (F15), both merged into a user's own
+   * `OPENCODE_CONFIG_CONTENT`. Neither read can hold the start: each file read gives up after 2 s,
+   * the write after `PREPARE_MS`, and an aborted start stops waiting. Logs the decisions, never a
+   * config value but the todo key's.
+   */
+  private async instanceConfig(cwd: string, signal: AbortSignal): Promise<StartLayer> {
+    const user = userContentOf(process.env.OPENCODE_CONFIG_CONTENT);
+    const read = await readUserConfig(process.env, cwd, homedir());
+    const path = user.kind === 'invalid' ? undefined : this.instructions.path;
+    let layer = startLayer(user, read, path);
+    if (layer.built.instructions) {
+      const written = await this.instructions.prepare(layer.todoOn, signal);
+      if (written === undefined) layer = startLayer(user, read, undefined);
+    }
+    for (const each of read.unknown) {
+      this.logger.warn(`OpenCode config file not read: ${each.file} (${each.reason})`);
+    }
+    this.logger.info(
+      `Instance configuration: ${String(read.parsed)} of ${String(read.files)} OpenCode config files read; ` +
+        `todo tool ${describeTodo(layer)}; ` +
+        `client instructions ${layer.built.instructions ? 'on' : 'off'}`,
+    );
+    if (layer.built.problem) this.warnContent(layer.built);
+    return layer;
+  }
+
+  /** F1: a user's `OPENCODE_CONFIG_CONTENT` the extension cannot add to; shown once per window. */
+  private warnContent(built: BuiltContent): void {
+    const message =
+      built.problem === 'userContentInvalid'
+        ? t(
+            'OPENCODE_CONFIG_CONTENT in your environment is not a JSON object. OpenCode ignores it, and the extension leaves it as it is: the client instructions and the todo tool are off.',
+          )
+        : t(
+            '"instructions" in OPENCODE_CONFIG_CONTENT of your environment is not a list: the client instructions are off.',
+          );
+    this.logger.warn(message);
+    if (this.warnedContent) return;
+    this.warnedContent = true;
+    void vscode.window.showWarningMessage(message);
+  }
+
+  /**
+   * After the start (SPEC-CFG-01): `GET /api/config` once, logged at debug (the number of
+   * documents and `instructions`, the todo key). A result that differs from the pre-spawn read
+   * (a config file changed meanwhile) is logged; the next start reads the files again.
+   */
+  private async checkConfig(
+    instance: RunningInstance,
+    cwd: string,
+    config: StartLayer,
+  ): Promise<void> {
+    try {
+      const query = new URLSearchParams({ 'location[directory]': cwd });
+      const response = await fetch(`${instance.url}/api/config?${query.toString()}`, {
+        headers: { authorization: instance.authorization },
+        signal: AbortSignal.timeout(CONFIG_CHECK_MS),
+      });
+      if (!response.ok) throw new Error(`HTTP ${String(response.status)}`);
+      const found = effectiveConfig(await response.json(), this.instructions.path);
+      this.logger.debug(
+        `OpenCode configuration: ${String(found.documents)} documents, ` +
+          `${String(found.instructions)} instructions, todo ${JSON.stringify(found.todo) ?? 'not set'}`,
+      );
+      if (config.built.instructions && !found.ours) {
+        this.logger.warn(
+          'OpenCode does not list the client instructions file in its configuration; the next start sets it again',
+        );
+      }
+      if (config.expected.check && found.todo !== config.expected.value) {
+        this.logger.warn(
+          `OpenCode's todo setting (${JSON.stringify(found.todo) ?? 'not set'}) differs from the config files read before the start (${JSON.stringify(config.expected.value) ?? 'not set'}); the next start reads them again`,
+        );
+      }
+    } catch (error) {
+      this.logger.debug(
+        `GET /api/config failed: ${error instanceof Error ? error.message : String(error)}`,
+      );
+    }
   }
 
   private async showFailure(failure: InstanceFailure): Promise<void> {

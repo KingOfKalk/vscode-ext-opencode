@@ -1253,10 +1253,10 @@ export const ERRORS: Step[] = [
   ),
 ];
 
-/** What ends a step other than an answer: cut off, stopped, unknown content. */
+/** What ends a step other than an answer: cut off, stopped, unknown content; and a notice (#391). */
 export const NOTES: Step[] = [
   send(
-    'an interrupted answer, a stopped one, an unknown part',
+    'an interrupted answer, the notice of updated instructions, a stopped one, an unknown part',
     init({
       session: session({
         status: 'interrupted',
@@ -1288,6 +1288,8 @@ export const NOTES: Step[] = [
           ],
           { incomplete: true },
         ),
+        // #391: the client instructions changed before the next message (SPEC-CFG-04).
+        { id: 'msg_notice', role: 'notice', notice: 'instructions' },
         user('msg_3', 'Stop, that is the wrong file'),
         { id: 'msg_4', role: 'assistant', cancelled: true, parts: [] },
       ],
