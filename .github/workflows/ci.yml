@@ -665,11 +665,13 @@ jobs:
   # The real chat page in Chromium (Playwright): its content security policy, the colour check in a
   # loud test palette, axe and screenshots in Dark Modern, Light Modern, Dark High Contrast and Light
   # High Contrast (SPEC-DIST-05, SPEC-CHAT-11, SPEC-CHAT-17).
-  # In four parallel jobs (issue #397): three shards of `npm run test:e2e` (Playwright `--shard`; the
-  # config runs fully parallel, so it splits by test, not by file), and the labelled UI screenshots of
-  # docs/ui/ once, which are drawn again and fail if their manifest differs from the committed one
-  # (issue #110; no pixels). The aggregating job `E2E` keeps the name of the required check. To change
-  # the number of shards, change the matrix and SHARDS in `E2E` together.
+  # In four parallel jobs (issue #397): three shards of `npm run test:e2e`, and the labelled UI
+  # screenshots of docs/ui/ once, which are drawn again and fail if their manifest differs from the
+  # committed one (issue #110; no pixels). The aggregating job `E2E` keeps the name of the required
+  # check. Not Playwright's `--shard`, which cuts the ordered list into equal counts and so put the
+  # slow tests of chat.spec.ts all into one shard: every shard lists all tests and runs every third
+  # one (scripts/e2e-shard.mjs, `--test-list`), and checks it ran as many as its list holds. To change
+  # the number of shards, change the matrix, E2E_SHARDS and SHARDS in `E2E` together.
   # Builds the webview itself (a second, fast esbuild run) instead of unpacking the .vsix of Build.
   # Runs in the Playwright image of the @playwright/test version: Chromium and its system libraries
   # are already in it, so there is no apt run and no browser download (the install took 5 to 7 minutes
@@ -686,19 +688,18 @@ jobs:
       image: mcr.microsoft.com/playwright:v1.65.2-noble@sha256:d25b33f3d4d72b7cdc149823ebe8ced8df5d9cd2ceb543cfc92e1bfac071d2e5
     permissions:
       contents: read
+    env:
+      E2E_SHARDS: 3
     strategy:
       fail-fast: false
       matrix:
         include:
           - part: 1/3
-            shard: 1/3
-            index: 1
+            shard: 1
           - part: 2/3
-            shard: 2/3
-            index: 2
+            shard: 2
           - part: 3/3
-            shard: 3/3
-            index: 3
+            shard: 3
           - part: UI screenshots
             ui: true
     steps:
@@ -733,6 +734,21 @@ jobs:
         id: browser
         timeout-minutes: 5
         run: npx playwright install chromium 2>&1 | tee "$RUNNER_TEMP/logs/browser.log"
+      # All tests, listed without running them (the same commit and image in every shard, so the same
+      # list), dealt round-robin; this shard's list goes to e2e-tests.txt. Fails if none is listed.
+      - name: Plan the shard
+        id: plan
+        if: ${{ matrix.shard }}
+        env:
+          SHARD: ${{ matrix.shard }}
+        run: |
+          if ! PLAYWRIGHT_JSON_OUTPUT_FILE="$RUNNER_TEMP/e2e-list.json" npx playwright test \
+            --config tests/e2e/playwright.config.ts --list --reporter=json > "$RUNNER_TEMP/e2e-list.log" 2>&1; then
+            tail -n 50 "$RUNNER_TEMP/e2e-list.log" | tee "$RUNNER_TEMP/logs/plan.log"
+            exit 1
+          fi
+          node scripts/e2e-shard.mjs plan --list "$RUNNER_TEMP/e2e-list.json" --shards "$E2E_SHARDS" \
+            --shard "$SHARD" --out "$RUNNER_TEMP/e2e-tests.txt" 2>&1 | tee "$RUNNER_TEMP/logs/plan.log"
       # No Chromium sandbox: the runner image restricts unprivileged user namespaces, which it needs
       # (as the Smoke job runs VS Code with --no-sandbox). The page is the harness with fixtures, no
       # untrusted content.
@@ -741,8 +757,27 @@ jobs:
         if: ${{ matrix.shard }}
         env:
           E2E_NO_SANDBOX: '1'
+          EXPECTED: ${{ steps.plan.outputs.expected }}
+        run: |
+          if [ "$EXPECTED" = 0 ]; then
+            echo "No tests in this shard: there are fewer tests than shards." | tee "$RUNNER_TEMP/logs/e2e.log"
+            exit 0
+          fi
+          npm run test:e2e -- --test-list "$RUNNER_TEMP/e2e-tests.txt" 2>&1 | tee "$RUNNER_TEMP/logs/e2e.log"
+      # The shard must have run exactly the tests of its list: a test the list did not reach, or one
+      # it reached twice, fails here. Writes the counts for `E2E`.
+      - name: Check the test count
+        id: count
+        if: ${{ !cancelled() && matrix.shard && steps.plan.outcome == 'success' }}
+        env:
           SHARD: ${{ matrix.shard }}
-        run: npm run test:e2e -- --shard="$SHARD" 2>&1 | tee "$RUNNER_TEMP/logs/e2e.log"
+          EXPECTED: ${{ steps.plan.outputs.expected }}
+          TOTAL: ${{ steps.plan.outputs.total }}
+        run: |
+          mkdir -p e2e-result
+          node scripts/e2e-shard.mjs check --expected "$EXPECTED" --total "$TOTAL" --shard "$SHARD" \
+            --shards "$E2E_SHARDS" --report e2e-output/report.json --out e2e-result/result.json \
+            2>&1 | tee "$RUNNER_TEMP/logs/count.log"
       # The labelled screenshots of docs/ui/ (issue #110): drawn again into ui-docs-output/, and the
       # manifest (the IDs each image shows, the state it was taken in) must be the committed one; every
       # webview ID of docs/ui-elements.md must be in an image and no image may be above 150 KB. Pixels
@@ -764,18 +799,18 @@ jobs:
         if: ${{ !cancelled() && matrix.shard }}
         uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         with:
-          name: e2e-screenshots-${{ matrix.index }}
+          name: e2e-screenshots-${{ matrix.shard }}
           path: e2e-output/
           if-no-files-found: warn
           retention-days: 14
-      # The JSON report alone (a few KB), for the test counts in the summary of `E2E`.
-      - name: Upload the test report
-        id: report
+      # The counts of the shard (a few bytes), for the check and the summary of `E2E`.
+      - name: Upload the test count
+        id: result
         if: ${{ !cancelled() && matrix.shard }}
         uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         with:
-          name: e2e-report-${{ matrix.index }}
-          path: e2e-output/report.json
+          name: e2e-result-${{ matrix.shard }}
+          path: e2e-result/result.json
           if-no-files-found: warn
           retention-days: 14
       # The fresh labelled screenshots, for a look by eye next to the committed ones.
@@ -796,11 +831,13 @@ jobs:
           SETUP_OUTCOME: ${{ steps.setup.outcome }}
           BUILD_OUTCOME: ${{ steps.build.outcome }}
           BROWSER_OUTCOME: ${{ steps.browser.outcome }}
+          PLAN_OUTCOME: ${{ steps.plan.outcome }}
           E2E_OUTCOME: ${{ steps.e2e.outcome }}
+          COUNT_OUTCOME: ${{ steps.count.outcome }}
           UIDOCS_OUTCOME: ${{ steps.uidocs.outcome }}
           UICHECK_OUTCOME: ${{ steps.uicheck.outcome }}
           UPLOAD_OUTCOME: ${{ steps.upload.outcome }}
-          REPORT_OUTCOME: ${{ steps.report.outcome }}
+          RESULT_OUTCOME: ${{ steps.result.outcome }}
           UIUPLOAD_OUTCOME: ${{ steps.uiupload.outcome }}
           PLAYWRIGHT_VERSION: ${{ steps.playwright.outputs.version }}
         run: |
@@ -811,9 +848,11 @@ jobs:
           )
           if [ -n "$SHARD" ]; then
             steps+=(
+              --step "Plan the shard=$PLAN_OUTCOME=$RUNNER_TEMP/logs/plan.log"
               --step "E2E tests=$E2E_OUTCOME=$RUNNER_TEMP/logs/e2e.log"
+              --step "Check the test count=$COUNT_OUTCOME=$RUNNER_TEMP/logs/count.log"
               --step "Upload the screenshots=$UPLOAD_OUTCOME="
-              --step "Upload the test report=$REPORT_OUTCOME="
+              --step "Upload the test count=$RESULT_OUTCOME="
             )
           else
             steps+=(
@@ -823,21 +862,22 @@ jobs:
             )
           fi
           node scripts/ci-summary.mjs steps --title "E2E ($PART)" "${steps[@]}" >> "$GITHUB_STEP_SUMMARY"
-          if [ -n "$SHARD" ] && [ -f e2e-output/report.json ]; then
+          if [ -n "$SHARD" ] && [ -f e2e-result/result.json ]; then
             node -e '
-              const s = require(process.argv[1]).stats;
-              const n = (key) => String(Number(s[key]));
-              console.log(`\nTests: ${n("expected")} passed, ${n("unexpected")} failed, ${n("flaky")} flaky, ${n("skipped")} skipped`);
-            ' "$PWD/e2e-output/report.json" >> "$GITHUB_STEP_SUMMARY" ||
-              printf '\n_No test counts: the report cannot be read._\n' >> "$GITHUB_STEP_SUMMARY"
+              const r = require(process.argv[1]);
+              const n = (key) => String(Number(r[key]));
+              console.log(`\nTests: ran ${n("ran")} of the ${n("expected")} in its list (${n("total")} listed in all): ${n("passed")} passed, ${n("failed")} failed, ${n("flaky")} flaky, ${n("skipped")} skipped`);
+            ' "$PWD/e2e-result/result.json" >> "$GITHUB_STEP_SUMMARY" ||
+              printf '\n_No test counts: the result cannot be read._\n' >> "$GITHUB_STEP_SUMMARY"
           fi
           if [ -n "$PLAYWRIGHT_VERSION" ]; then
             printf '\nPlaywright %s, Chromium\n' "$PLAYWRIGHT_VERSION" >> "$GITHUB_STEP_SUMMARY"
           fi
 
-  # The required check `E2E`: passes only if the three shards and the UI screenshots all passed, or,
-  # on a docs-only run, all of them were skipped. It always runs, so it is never skipped after a
-  # failure (which a required check counts as passed). Its summary has the test counts per shard.
+  # The required check `E2E`: passes only if the three shards and the UI screenshots all passed and
+  # the shards' test counts add up to the number of tests listed, or, on a docs-only run, all of them
+  # were skipped. It always runs, so it is never skipped after a failure (which a required check
+  # counts as passed). Its summary has the test counts per shard.
   e2e:
     name: E2E
     needs: [changes, e2e-part]
@@ -846,54 +886,59 @@ jobs:
     timeout-minutes: 5
     permissions: {}
     steps:
-      # The artifacts of this run need no token permission. For the summary only: the result comes
-      # from the jobs, so a failed download does not fail this job.
-      - name: Download the test reports
+      # The artifacts of this run need no token permission. A failed download leaves no counts, which
+      # fails the count check below.
+      - name: Download the test counts
         if: ${{ needs.e2e-part.result != 'skipped' }}
         continue-on-error: true
         uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
         with:
-          pattern: e2e-report-*
-          path: reports
+          pattern: e2e-result-*
+          path: results
       - name: Check the results
         env:
           SHARDS: 3
           DOCS_ONLY: ${{ needs.changes.outputs.docs_only }}
           RESULT: ${{ needs.e2e-part.result }}
         run: |
+          # The shard comes from each result file, not from where it was saved.
+          mapfile -d '' files < <(find results -name result.json -print0 2> /dev/null)
+          all='[]'
+          if [ "${#files[@]}" -gt 0 ]; then
+            all="$(jq -s 'map(with_entries(.value |= tonumber)) | sort_by(.shard)' "${files[@]}")"
+          fi
+          counted=false
+          if jq -e --argjson n "$SHARDS" '
+            length == $n and (map(.shard) | unique | length) == $n
+            and (map(.total) | unique | length) == 1 and .[0].total > 0
+            and (map(.ran) | add) == .[0].total and all(.[]; .ran == .expected)
+          ' <<< "$all" > /dev/null; then
+            counted=true
+          fi
           {
             printf '## E2E\n\nShards and UI screenshots: %s\n' "$RESULT"
             if [ "$RESULT" != skipped ]; then
-              printf '\n| Shard | Passed | Failed | Flaky | Skipped |\n| --- | --- | --- | --- | --- |\n'
-              # The shard comes from the report itself (config.shard), not from where it was saved.
-              declare -A counts=()
-              while IFS= read -r -d '' report; do
-                if row="$(jq -r '[.config.shard.current, .stats.expected, .stats.unexpected, .stats.flaky, .stats.skipped] | map(tonumber) | @tsv' "$report")"; then
-                  read -r i passed failed flaky skipped <<< "$row"
-                  counts[$i]="$passed $failed $flaky $skipped"
-                fi
-              done < <(find reports -name report.json -print0 2> /dev/null)
-              total=0
-              for i in $(seq 1 "$SHARDS"); do
-                if [ -n "${counts[$i]:-}" ]; then
-                  read -r passed failed flaky skipped <<< "${counts[$i]}"
-                  total=$((total + passed + failed + flaky + skipped))
-                  printf '| %s/%s | %s | %s | %s | %s |\n' "$i" "$SHARDS" "$passed" "$failed" "$flaky" "$skipped"
-                else
-                  printf '| %s/%s | no report: the shard stopped before its tests ended | | | |\n' "$i" "$SHARDS"
-                fi
-              done
-              printf '\n%s tests in all. A failed part is the red job `E2E (i/%s)` or `E2E (UI screenshots)`; its summary has the output.\n' "$total" "$SHARDS"
+              printf '\n| Shard | In its list | Ran | Passed | Failed | Flaky | Skipped |\n| --- | --- | --- | --- | --- | --- | --- |\n'
+              jq -r '.[] | "| \(.shard)/\(.shards) | \(.expected) | \(.ran) | \(.passed) | \(.failed) | \(.flaky) | \(.skipped) |"' <<< "$all"
+              jq -r --argjson n "$SHARDS" '"\n\(length) of \($n) shards reported; \(map(.ran) | add // 0) tests ran of \(.[0].total // 0) listed."' <<< "$all"
+              if [ "$counted" != true ]; then
+                printf '\n**The test counts do not add up**: a shard is missing, ran another number of tests than its list holds, or the shards listed different totals.\n'
+              fi
+              printf '\nA failed part is the red job `E2E (i/%s)` or `E2E (UI screenshots)`; its summary has the output.\n' "$SHARDS"
             fi
           } >> "$GITHUB_STEP_SUMMARY"
-          if [ "$RESULT" = success ]; then
+          if [ "$RESULT" = success ] && [ "$counted" = true ]; then
             exit 0
           fi
           if [ "$RESULT" = skipped ] && [ "$DOCS_ONLY" = true ]; then
             echo "Docs-only run: E2E skipped."
             exit 0
           fi
-          echo "::error::E2E: a shard or the UI screenshots did not succeed ($RESULT)"
+          if [ "$RESULT" = success ]; then
+            echo "::error::E2E: the shards' test counts do not add up to the tests listed; see the summary"
+          else
+            echo "::error::E2E: a shard or the UI screenshots did not succeed ($RESULT)"
+          fi
           exit 1
 
   # The gate (issue #397): one check over every job, for the `main` ruleset. It always runs and
