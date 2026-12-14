@@ -644,6 +644,7 @@ describe.each(TARGETS)('OpenCode $version: Sessions view', ({ binary, version })
     async (_name, provider) => {
       const setup = await connect(binary, version, {
         mockKey: false,
+        withoutMock: true,
         userConfig: (url) => ({
           disabled_providers: ['opencode'],
           providers: { probe: provider(url) },
@@ -667,7 +668,11 @@ describe.each(TARGETS)('OpenCode $version: Sessions view', ({ binary, version })
   );
 
   it('SPEC-CFG-09 (b): the free built-in provider with nothing configured is listed offline, so the check is ok', async () => {
-    const setup = await connect(binary, version, { mockKey: false, userConfig: () => ({}) });
+    const setup = await connect(binary, version, {
+      mockKey: false,
+      withoutMock: true,
+      userConfig: () => ({}),
+    });
     const catalog = await settled(
       setup,
       (found) =>
@@ -699,7 +704,11 @@ describe.each(TARGETS)('OpenCode $version: Sessions view', ({ binary, version })
   ])(
     'SPEC-CFG-09: with the free provider off by %s and nothing else configured the catalog stays empty, so the check is none and the hint shows',
     async (_name, config) => {
-      const setup = await connect(binary, version, { mockKey: false, userConfig: () => config });
+      const setup = await connect(binary, version, {
+        mockKey: false,
+        withoutMock: true,
+        userConfig: () => config,
+      });
       // The catalog passes a stage that still lists the disabled `opencode` provider (see
       // `settled`): wait for the final, empty lists first.
       const catalog = await settled(

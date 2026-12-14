@@ -19,15 +19,62 @@ import { Logger } from '../../src/log/logger';
 import type { AssistantMessage } from '../../src/store/model';
 import { RevertGate } from '../../src/review/revertGate';
 import { SessionStore } from '../../src/store/store';
-import { cliEnvironment, KEY_VARIABLE, prepare, type Sandbox, sleep } from './harness';
+import {
+  assertBackstop,
+  assertMockOnly,
+  cliEnvironment,
+  KEY_VARIABLE,
+  prepare,
+  PROVIDER,
+  type Sandbox,
+  sleep,
+} from './harness';
 import type { MockLlm } from './mock-llm';
 import { format } from '../unit/l10n-format';
 
 const closers: (() => Promise<void> | void)[] = [];
+/** The guard of each stack of the test, run by `closeStacks` (#404). */
+const guards: (() => string | undefined)[] = [];
 
-/** Ends every stack of the test: call it in `afterEach`, before `cleanUp`. */
+/**
+ * Ends every stack of the test: call it in `afterEach`, before `cleanUp`. Then fails the test if a
+ * stack has an answer the mock LLM did not serve (#404).
+ */
 export async function closeStacks(): Promise<void> {
+  const found = guards.splice(0).flatMap((guard) => guard() ?? []);
   for (const close of closers.splice(0).reverse()) await close();
+  if (found.length > 0) throw new Error(found.join('\n'));
+}
+
+/**
+ * The check of one stack against its mock LLM (#404), on what the store holds: every answer is of
+ * the mock provider, and there are no more finished answers (steps) than model requests the mock
+ * served. A stack without the mock has no answer at all.
+ */
+function stackGuard(store: SessionStore, mock: MockLlm, withoutMock: boolean) {
+  return (): string | undefined => {
+    const answers = store
+      .sessions()
+      .flatMap((session) => store.messages(session.id))
+      .filter((message) => message.kind === 'assistant');
+    if (withoutMock && answers.length > 0) {
+      return `#404 guard: a stack without the mock LLM has ${String(answers.length)} answers`;
+    }
+    const other = answers.find(
+      (answer) => answer.model !== undefined && answer.model.providerID !== PROVIDER,
+    );
+    if (other) {
+      return `#404 guard: an answer of the provider ${other.model?.providerID ?? '?'}, not the mock`;
+    }
+    const finished = answers.filter((answer) => answer.complete && !answer.error).length;
+    if (finished > mock.served()) {
+      return (
+        `#404 guard: ${String(finished)} finished answers, but the mock LLM served ` +
+        `${String(mock.served())} model requests: another provider answered`
+      );
+    }
+    return undefined;
+  };
 }
 
 /** Polls `check` every 20 ms until it is true. Resolves the milliseconds it took. */
@@ -129,6 +176,12 @@ export async function connect(
     env?: (sandbox: Sandbox) => Record<string, string | undefined>;
     /** `ActionDeps.revertWaitMs`: how long a send waits for a revert call. */
     revertWaitMs?: number;
+    /**
+     * A `userConfig` without the mock provider, for the checks of the provider catalog: they send
+     * no prompt. The backstop stays on, and `closeStacks` fails the test if the stack has any
+     * answer (#404). Without it, the start is refused unless the mock is the model.
+     */
+    withoutMock?: boolean;
   } = {},
 ): Promise<Setup> {
   const { mock, sandbox } = await prepare(options.config ? { config: options.config } : {});
@@ -145,6 +198,9 @@ export async function connect(
     );
   }
   options.beforeStart?.(sandbox);
+  // The checks of the harness's own starts, before this one, so a refused start sends nothing.
+  assertBackstop(env);
+  if (!options.withoutMock) assertMockOnly(sandbox, env);
   const lines: string[] = [];
   const logger = new Logger({
     trace: (m) => lines.push(`trace ${m}`),
@@ -184,6 +240,7 @@ export async function connect(
     log: logger,
   });
   const store = new SessionStore(logger);
+  guards.push(stackGuard(store, mock, options.withoutMock === true));
   const network = new Network();
   const connected = new Connection({
     source: manager,
