@@ -385,13 +385,14 @@
   "There are no saved approvals for this project and no session grants.": "Für dieses Projekt gibt es keine gespeicherten Freigaben und keine Sitzungsfreigaben.",
   "OpenCode is not connected: the saved approvals of the project are not listed.": "OpenCode ist nicht verbunden: Die gespeicherten Freigaben des Projekts werden nicht aufgelistet.",
   "The project of this workspace is not known: its saved approvals are not listed.": "Das Projekt dieses Arbeitsbereichs ist nicht bekannt: Seine gespeicherten Freigaben werden nicht aufgelistet.",
+  "The project of this session is not known: its saved approvals are not listed.": "Das Projekt dieser Sitzung ist nicht bekannt: Seine gespeicherten Freigaben werden nicht aufgelistet.",
   "The saved approvals of the project could not be loaded: {0} ({1})": "Die gespeicherten Freigaben des Projekts konnten nicht geladen werden: {0} ({1})",
   "Allowed for this session: {0} ({1})": "Für diese Sitzung erlaubt: {0} ({1})",
   "Allowed for subagent {0}: {1} ({2})": "Für den Subagenten {0} erlaubt: {1} ({2})",
   "Allowed for session: {0} ({1})": "Für die Sitzung erlaubt: {0} ({1})",
   "Remove": "Entfernen",
-  "Saved for this project (first {0} of {1})": "Für dieses Projekt gespeichert (die ersten {0} von {1})",
   "Saved for this project ({0})": "Für dieses Projekt gespeichert ({0})",
+  "Saved for this project ({0} among the first {1} saved approvals)": "Für dieses Projekt gespeichert ({0} unter den ersten {1} gespeicherten Freigaben)",
   "Remove all": "Alle entfernen",
   "Saved approvals and session grants": "Gespeicherte Freigaben und Sitzungsfreigaben",
   "Select what to remove and press Enter, or filter": "Wählen Sie aus, was entfernt werden soll, und drücken Sie die Eingabetaste, oder filtern Sie",
@@ -958,6 +959,7 @@
   "Remove {0} saved edit approval?": "{0} gespeicherte Freigabe für Änderungen entfernen?",
   "Remove {0} saved edit approvals?": "{0} gespeicherte Freigaben für Änderungen entfernen?",
   "OpenCode has more saved approvals than were read: more that allow edits may remain. Remove them again afterwards.": "OpenCode hat mehr gespeicherte Freigaben, als gelesen wurden: Weitere, die Änderungen erlauben, können bleiben. Entfernen Sie sie danach erneut.",
+  "None of the saved approvals read for this project allows edits, but OpenCode has more that were not read: some of them may allow edits.": "Keine der gelesenen gespeicherten Freigaben dieses Projekts erlaubt Änderungen, aber OpenCode hat weitere, die nicht gelesen wurden: Einige davon können Änderungen erlauben.",
   "The session did not arrive from OpenCode in time.": "Die Sitzung kam nicht rechtzeitig von OpenCode an.",
   "The new session is not in review mode \"Per change\": {0}": "Die neue Sitzung ist nicht im Prüfmodus „Pro Änderung“: {0}"
 }
