@@ -651,7 +651,8 @@ function configuration(theme: DiagramTheme) {
     startOnLoad: false,
     securityLevel: 'strict' as const,
     theme: 'base' as const,
-    themeVariables: theme.variables,
+    // No drop shadow (the neo look draws one in a grey of Mermaid's, not a colour of the theme).
+    themeVariables: { ...theme.variables, dropShadow: 'none' },
     darkMode: theme.dark,
     maxTextSize: MAX_DIAGRAM_SOURCE,
     maxEdges: MAX_DIAGRAM_EDGES,
