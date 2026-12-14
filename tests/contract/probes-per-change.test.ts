@@ -1230,26 +1230,52 @@ describe.each(TARGETS)('OpenCode $version', ({ binary }) => {
       ).toEqual(['allow', 'ask']);
     }, 120_000);
 
-    it('a change of the user config sends `config.updated` (with the location), then `agent.updated`; the next session asks by the new rules', async () => {
+    it('a change of the user config sends `config.updated` (with the location), then `agent.updated`, after which `GET /api/agent` has the new rules; the next session asks by them', async () => {
       const { mock, sandbox, instance, stream } = await start();
       files(sandbox, { 'a.txt': 'v\n' });
       const file = join(sandbox.config, 'opencode', 'opencode.json');
       const config = JSON.parse(readFileSync(file, 'utf8'));
+      /** The edit rules of the `build` agent, as `GET /api/agent` lists them. */
+      const buildRules = async () => {
+        const agents = (await instance.api('GET', '/api/agent')).body.data as any[];
+        return (agents.find((agent) => agent.id === 'build')?.permissions as any[]).filter(
+          (entry) => entry.action === 'edit' || entry.action === '*',
+        );
+      };
       await eventually('agents are listed', async () =>
         ((await instance.api('GET', '/api/agent')).body.data as unknown[]).length > 0
           ? true
           : undefined,
       );
+      // The catalog announces its load (`agent.updated` among others, no `config.updated`) about
+      // 100 ms after `GET /api/agent` first lists the agents (2.4.1–2.4.3, #388). The mark goes
+      // after that `agent.updated` has reached the stream, or the load's events count as the
+      // change's.
+      await stream.waitFor('the catalog has loaded', (e) => e.type === 'agent.updated');
+      expect(await buildRules()).toEqual([rule('*', '*', 'allow')]);
       const from = stream.mark();
       writeFileSync(file, JSON.stringify({ ...config, permissions: ASK_EDITS }, null, 2));
       const updated = await stream.waitFor('config.updated', (e) => e.type === 'config.updated', {
         from,
       });
       expect(updated).toMatchObject({ data: {}, location: { directory: sandbox.work } });
-      const agents = await stream.waitFor('agent.updated', (e) => e.type === 'agent.updated', {
-        from,
+      const documents = (await instance.api('GET', '/api/config')).body as any[];
+      expect(documents[0]).toMatchObject({
+        type: 'document',
+        path: file,
+        info: { permissions: ASK_EDITS },
       });
-      expect(stream.events.indexOf(agents)).toBeGreaterThan(stream.events.indexOf(updated));
+      // The agents' rules come from the config: OpenCode reloads them after it (about 100 ms
+      // later, after `provider.updated` and `model.updated`), and their `agent.updated` follows
+      // `config.updated`. The extension reads the agents' rules again on it (SPEC-PERM-06), so
+      // `GET /api/agent` must have the new rules by then.
+      const agents = await stream.waitFor(
+        'agent.updated after config.updated',
+        (e) => e.type === 'agent.updated',
+        { from: stream.events.indexOf(updated) + 1 },
+      );
+      expect(agents).toMatchObject({ data: {}, location: { directory: sandbox.work } });
+      expect(await buildRules()).toEqual([rule('*', '*', 'allow'), ...ASK_EDITS]);
       const session = await createSession(instance, sandbox.work);
       const turn = await step(instance, stream, mock, session.id, 'AFTER', [
         edit('a.txt', 'v', 'w'),
