@@ -35,12 +35,17 @@ export interface WriterDeps {
    * write succeeds again.
    */
   failed(detail: string): void;
+  /**
+   * Every write ended, written or not (SPEC-CFG-06): `text` of an `ok` result is the text now in
+   * the file. Called after the write and before the next one starts; the combined view follows it.
+   */
+  settled?(result: WriteResult): void;
   delayMs?: number;
 }
 
 /** The result of a write. */
 export type WriteResult =
-  { ok: true; written: boolean; bytes: number } | { ok: false; detail: string };
+  { ok: true; written: boolean; bytes: number; text: string } | { ok: false; detail: string };
 
 export class InstructionsWriter {
   /** Writes run one after another. */
@@ -59,7 +64,18 @@ export class InstructionsWriter {
   writeNow(): Promise<WriteResult> {
     clearTimeout(this.timer);
     this.timer = undefined;
-    const run = this.queue.then(() => this.write());
+    const run = this.queue.then(async () => {
+      const result = await this.write();
+      try {
+        this.deps.settled?.(result);
+      } catch (error) {
+        // A follower of the writes must never stop them.
+        this.deps.log.warn(
+          `A listener of the client instructions failed: ${error instanceof Error ? error.message : String(error)}`,
+        );
+      }
+      return result;
+    });
     this.queue = run.catch(() => undefined);
     return run;
   }
@@ -95,7 +111,7 @@ export class InstructionsWriter {
     if (text === current) {
       this.warned = false;
       log.debug(`Client instructions unchanged (${String(bytes)} bytes)`);
-      return { ok: true, written: false, bytes };
+      return { ok: true, written: false, bytes, text };
     }
     const temporary = `${path}.${randomBytes(6).toString('hex')}.tmp`;
     try {
@@ -108,7 +124,7 @@ export class InstructionsWriter {
     }
     this.warned = false;
     log.info(`Client instructions written (${String(bytes)} bytes)`);
-    return { ok: true, written: true, bytes };
+    return { ok: true, written: true, bytes, text };
   }
 
   private fail(error: unknown): WriteResult {

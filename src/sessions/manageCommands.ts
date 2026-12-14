@@ -72,6 +72,13 @@ export const SESSION_ACTIONS: readonly SessionAction[] = [
     label: () => t('Client instructions...'),
     global: true,
   },
+  // SPEC-CFG-06 (#394): the combined text, read-only; no session ID either.
+  {
+    command: COMMANDS.instructionsShowCombined,
+    icon: 'preview',
+    label: () => t('Show combined client instructions'),
+    global: true,
+  },
   { command: COMMANDS.sessionDelete, icon: 'trash', label: () => t('Delete...') },
 ];
 
