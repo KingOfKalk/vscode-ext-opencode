@@ -1146,10 +1146,6 @@ const mermaidRenderer: DiagramRenderer = async (source, theme) => {
   // type runs in the page and blocks it while it runs (SPEC-CHAT-10, the limits).
   let excludes = false;
   try {
-    // First as Mermaid renders it, with the diagram's settings applied: none may be left. Before
-    // `parseDiagram`, which counts Gantt entries as it parses.
-    await api.mermaidAPI.parse(source);
-    if (!settingsIgnored(api)) return { kind: 'invalid', message: SETTINGS_KEPT };
     const diagram = await parseDiagram(api, source);
     if (diagram.type === 'gantt') {
       if (!ganttWithin(diagram.db as GanttDb)) return { kind: 'too-large' };
@@ -1164,6 +1160,10 @@ const mermaidRenderer: DiagramRenderer = async (source, theme) => {
     if (diagram.type === 'gantt' && ganttTicks(diagram.db) > MAX_GANTT_TICKS) {
       return { kind: 'too-large' };
     }
+    // Then as Mermaid renders it, with the diagram's settings applied: none may be left. Within
+    // the limits only (a second parse); after the counts of the Gantt entries were read.
+    await api.mermaidAPI.parse(source);
+    if (!settingsIgnored(api)) return { kind: 'invalid', message: SETTINGS_KEPT };
   } catch (error) {
     const message = messageOf(error);
     return isTooLargeMessage(message) ? { kind: 'too-large' } : { kind: 'invalid', message };
