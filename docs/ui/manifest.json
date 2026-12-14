@@ -57,6 +57,27 @@
         "chat.unattended-badge"
       ]
     },
+    "todo.png": {
+      "state": "a working session whose agent keeps a todo list, the list open; a todowrite row with the items its call changed",
+      "ids": [
+        "chat.header",
+        "chat.todo",
+        "chat.todo-button",
+        "chat.todo-chevron",
+        "chat.todo-current",
+        "chat.todo-icon",
+        "chat.todo-item",
+        "chat.todo-item-icon",
+        "chat.todo-item-status",
+        "chat.todo-list",
+        "chat.todo-more",
+        "chat.todo-summary",
+        "chat.tool-todo-change",
+        "chat.tool-todo-change-note",
+        "chat.tool-todo-changes",
+        "chat.tool-todo-more"
+      ]
+    },
     "subagent.png": {
       "state": "a subagent three levels down that works, its input locked, a permission request to answer",
       "ids": [

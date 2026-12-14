@@ -187,6 +187,11 @@ export const COMMANDS = {
   /** FR-CHAT-22, SPEC-SES-06: pins the history of a chat editor to the newest content again. */
   chatJumpToLatest: 'opencode.chat.jumpToLatest',
   /**
+   * SPEC-CHAT-13, FR-CHAT-16.1 (#392): opens or closes the todo list under the header of a chat
+   * editor (argument: the session ID, else the active chat editor).
+   */
+  chatToggleTodo: 'opencode.chat.toggleTodo',
+  /**
    * SPEC-CHAT-12: opens the file of a file link (arguments: the session ID and `{path}`, the path
    * as the answer wrote it), if it is a file in a workspace folder; without them, the file link
    * that has the focus in the active chat editor.

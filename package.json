@@ -178,6 +178,12 @@
         "category": "OpenCode"
       },
       {
+        "command": "opencode.chat.toggleTodo",
+        "title": "%command.chat.toggleTodo.title%",
+        "category": "OpenCode",
+        "icon": "$(checklist)"
+      },
+      {
         "command": "opencode.chat.openFile",
         "title": "%command.chat.openFile.title%",
         "category": "OpenCode"
@@ -720,6 +726,10 @@
         },
         {
           "command": "opencode.chat.jumpToLatest",
+          "when": "activeWebviewPanelId == 'opencode.chat'"
+        },
+        {
+          "command": "opencode.chat.toggleTodo",
           "when": "activeWebviewPanelId == 'opencode.chat'"
         },
         {
