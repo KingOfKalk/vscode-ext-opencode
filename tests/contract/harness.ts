@@ -174,8 +174,9 @@ const READY_MS = 15_000;
  * The backstop against requests to real providers (#404): every OpenCode the tests start sends its
  * HTTP and HTTPS requests through this proxy, except those to the loopback names of `NO_PROXY` (the
  * mock LLM, the instance itself). Nothing listens on it, so a request to any other host fails with
- * a refused connection and never leaves the machine, even when a test misses the mock provider.
- * Port 2 is below 1024: no test server can get it (they listen on port 0, which takes a port of the
+ * a refused connection and does not leave the machine, even when a test misses the mock provider.
+ * Defence in depth on top of the mock pin: it covers clients that honour these variables (OpenCode's
+ * provider requests, tools that use them), not raw sockets. Port 2 is below 1024: no test server can get it (they listen on port 0, which takes a port of the
  * ephemeral range).
  */
 export const BACKSTOP: Readonly<Record<string, string>> = Object.freeze({
@@ -450,14 +451,7 @@ async function launch(
   });
   const authorization = `Basic ${Buffer.from(`opencode:${password}`).toString('base64')}`;
   const streams = new Set<EventStream>();
-  // A stream of its own that checks every step against the mock, also when the test opens none.
   const guard = new StepGuard(mock);
-  try {
-    streams.add(await connectEvents(url, authorization, guard, true));
-  } catch (error) {
-    child.kill('SIGKILL');
-    throw error;
-  }
 
   const instance: Instance = {
     url,
@@ -501,8 +495,16 @@ async function launch(
       return code;
     },
   };
+  // Registered before the guard connects, so `cleanUp` stops it also when that fails.
   instances.add(instance);
   if (mock) mockOfInstance.set(instance, mock);
+  // A stream of its own that checks every step against the mock, also when the test opens none.
+  try {
+    streams.add(await connectEvents(url, authorization, guard, true));
+  } catch (error) {
+    child.kill('SIGKILL');
+    throw error;
+  }
   return instance;
 }
 
@@ -572,10 +574,19 @@ async function connectEvents(
   guarding = false,
 ): Promise<EventStream> {
   const controller = new AbortController();
-  const response = await fetch(`${url}/api/event`, {
-    headers: { authorization, accept: 'text/event-stream' },
-    signal: controller.signal,
-  });
+  // Only the answer has a deadline; the stream itself stays open.
+  const timer = setTimeout(() => {
+    controller.abort(new Error(`GET /api/event: no answer within ${String(READY_MS)} ms`));
+  }, READY_MS);
+  let response: Response;
+  try {
+    response = await fetch(`${url}/api/event`, {
+      headers: { authorization, accept: 'text/event-stream' },
+      signal: controller.signal,
+    });
+  } finally {
+    clearTimeout(timer);
+  }
   if (!response.ok || !response.body) {
     throw new Error(`GET /api/event: HTTP ${String(response.status)}`);
   }

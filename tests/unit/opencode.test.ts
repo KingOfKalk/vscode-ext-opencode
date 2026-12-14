@@ -6,8 +6,11 @@ import {
   mkdirSync,
   mkdtempSync,
   readdirSync,
+  lutimesSync,
   readFileSync,
   rmSync,
+  statSync,
+  symlinkSync,
   utimesSync,
   writeFileSync,
 } from 'node:fs';
@@ -23,8 +26,16 @@ import {
   parseVersions,
   PLATFORMS,
   readVersions,
+  removeRunDir,
+  sealRunDir,
+  SRI_SHA512,
+  tarArguments,
   tarballUrl,
+  unpackMember,
 } from '../../scripts/opencode.mjs';
+
+/** Whether a file or folder has no write bit; Windows has no such bits for folders. */
+const readOnly = (path: string) => (statSync(path).mode & 0o222) === 0;
 
 const SCRIPT = join(import.meta.dirname, '..', '..', 'scripts', 'opencode.mjs');
 const VERSION = '2.4.1';
@@ -201,7 +212,7 @@ describe('ensureOpencode', () => {
   afterEach(() => {
     vi.unstubAllGlobals();
     vi.restoreAllMocks();
-    rmSync(dir, { recursive: true });
+    removeRunDir(dir);
   });
 
   it('downloads and checks the tarball into the cache and unpacks the binary into the run directory', async () => {
@@ -214,8 +225,20 @@ describe('ensureOpencode', () => {
     expect(fetched).toEqual([URL]);
   });
 
+  it.skipIf(process.platform === 'win32')(
+    'unpacks the binary and its folder read-only',
+    async () => {
+      const binary = await ensureOpencode(VERSION, cache, options());
+      expect(readOnly(binary)).toBe(true);
+      expect(readOnly(join(run, name))).toBe(true);
+      expect(statSync(binary).mode & 0o111).toBe(0o111);
+    },
+  );
+
   it('unpacks again in every run from the cached tarball, without a download: a binary changed in an earlier run is never used', async () => {
     const first = await ensureOpencode(VERSION, cache, options());
+    // Read-only does not stop its owner, who can write to the cache.
+    chmodSync(first, 0o755);
     writeFileSync(first, 'binarz');
     run = await createRunDir(cache);
     const second = await ensureOpencode(VERSION, cache, options());
@@ -329,6 +352,43 @@ describe('ensureOpencode', () => {
     expect(readdirSync(cache).sort()).toEqual([`${name}.tgz`, 'runs']);
   });
 
+  it('refuses a package whose binary is a symbolic link, wherever it points', async () => {
+    const source = join(dir, 'linked');
+    mkdirSync(join(source, 'package', 'bin'), { recursive: true });
+    writeFileSync(join(source, 'package', 'package.json'), '{}');
+    symlinkSync(process.execPath, join(source, 'package', 'bin', 'opencode'));
+    expect(
+      spawnSync('tar', ['-czf', join(dir, 'linked.tgz'), '-C', source, 'package']).status,
+    ).toBe(0);
+    tarball = readFileSync(join(dir, 'linked.tgz'));
+    await expect(
+      ensureOpencode(VERSION, cache, { ...options(), integrity: { [PLATFORM]: sri(tarball) } }),
+    ).rejects.toThrow(`package/bin/opencode in ${name}.tgz is no executable file`);
+    expect(readdirSync(run)).toEqual([]);
+  });
+
+  it('checks the digest in the read that unpacks: a tarball that differs from it removes the run directory and unpacks nothing', async () => {
+    await ensureOpencode(VERSION, cache, options());
+    const other = await createRunDir(cache);
+    // The cached tarball as it is read for the unpack, against another digest: a tarball swapped
+    // after its check.
+    await expect(
+      unpackMember({
+        tarball: join(cache, `${name}.tgz`),
+        digest: SRI_SHA512,
+        expected: SRI,
+        member: 'package/bin/opencode',
+        runDir: other,
+        folder: name,
+      }),
+    ).rejects.toThrow(
+      `${name}.tgz changed after its check: digest is ${sri(tarball)}, expected ${SRI}; removed the run directory (#404)`,
+    );
+    expect(existsSync(other)).toBe(false);
+    // The run directory of another run stays.
+    expect(readFileSync(join(run, name, 'opencode'), 'utf8')).toBe('binary');
+  });
+
   it('fails on an HTTP error without retrying below 500', async () => {
     const fetch = vi.fn(() => Promise.resolve(new Response('no', { status: 404 })));
     vi.stubGlobal('fetch', fetch);
@@ -415,6 +475,31 @@ describe('ensureOpencode', () => {
   });
 });
 
+describe('tarArguments', () => {
+  it('reads the tarball from stdin and unpacks only the member, its last path part, into the folder tar runs in', () => {
+    expect(tarArguments('package/bin/opencode.exe')).toEqual([
+      '-xzf',
+      '-',
+      '--strip-components=2',
+      'package/bin/opencode.exe',
+    ]);
+    expect(tarArguments('ripgrep-16.0.0-x86_64-unknown-linux-musl/rg')).toEqual([
+      '-xzf',
+      '-',
+      '--strip-components=1',
+      'ripgrep-16.0.0-x86_64-unknown-linux-musl/rg',
+    ]);
+  });
+
+  it('holds no path of the machine, which GNU tar of Git Bash on Windows would misread (a drive, backslashes)', () => {
+    for (const member of ['package/bin/opencode', 'package/bin/opencode.exe']) {
+      const args = tarArguments(member);
+      expect(args).not.toContain('-C');
+      expect(args.join(' ')).not.toMatch(/[\\:]/);
+    }
+  });
+});
+
 describe('createRunDir', () => {
   let cache: string;
 
@@ -423,7 +508,7 @@ describe('createRunDir', () => {
   });
 
   afterEach(() => {
-    rmSync(join(cache, '..'), { recursive: true });
+    removeRunDir(join(cache, '..'));
   });
 
   it('creates a new directory below runs/ each time', async () => {
@@ -454,9 +539,84 @@ describe('createRunDir', () => {
     for (const path of runs) expect(existsSync(path)).toBe(true);
     expect(readdirSync(join(cache, 'runs'))).toHaveLength(31);
   });
+
+  const day = 24 * 60 * 60 * 1000;
+  const old = () => new Date(Date.now() - day - 60_000);
+
+  it('removes a stale run that is read-only, as a run leaves it', async () => {
+    const stale = await createRunDir(cache);
+    mkdirSync(join(stale, 'opencode-x'));
+    writeFileSync(join(stale, 'opencode-x', 'opencode'), 'old');
+    chmodSync(join(stale, 'opencode-x', 'opencode'), 0o555);
+    chmodSync(join(stale, 'opencode-x'), 0o555);
+    sealRunDir(stale);
+    utimesSync(stale, old(), old());
+    await createRunDir(cache);
+    expect(existsSync(stale)).toBe(false);
+  });
+
+  // Symbolic links need extra rights on Windows; the unit tests run on Linux.
+  describe.skipIf(process.platform === 'win32')('symbolic links (#404)', () => {
+    let elsewhere: string;
+
+    beforeEach(() => {
+      elsewhere = join(cache, '..', 'elsewhere');
+      mkdirSync(join(elsewhere, 'run-old'), { recursive: true });
+      writeFileSync(join(elsewhere, 'run-old', 'keep'), 'keep');
+      utimesSync(join(elsewhere, 'run-old'), old(), old());
+      utimesSync(elsewhere, old(), old());
+    });
+
+    it('refuses a runs/ that is a symbolic link and removes nothing through it', async () => {
+      mkdirSync(cache, { recursive: true });
+      symlinkSync(elsewhere, join(cache, 'runs'));
+      await expect(createRunDir(cache)).rejects.toThrow(
+        `${join(cache, 'runs')} is a symbolic link: refusing to use it; remove it (#404)`,
+      );
+      expect(readFileSync(join(elsewhere, 'run-old', 'keep'), 'utf8')).toBe('keep');
+      expect(readdirSync(elsewhere)).toEqual(['run-old']);
+    });
+
+    it('refuses a runs/ that is a file', async () => {
+      mkdirSync(cache, { recursive: true });
+      writeFileSync(join(cache, 'runs'), '');
+      await expect(createRunDir(cache)).rejects.toThrow(
+        `${join(cache, 'runs')} is no directory: refusing to use it; remove it (#404)`,
+      );
+    });
+
+    it('never follows a stale entry of runs/ that is a symbolic link', async () => {
+      await createRunDir(cache);
+      symlinkSync(elsewhere, join(cache, 'runs', 'run-link'));
+      // The link itself is old, too: still never followed.
+      lutimesSync(join(cache, 'runs', 'run-link'), old(), old());
+      await createRunDir(cache);
+      expect(readFileSync(join(elsewhere, 'run-old', 'keep'), 'utf8')).toBe('keep');
+      expect(existsSync(join(cache, 'runs', 'run-link'))).toBe(true);
+    });
+
+    it('removeRunDir removes the read-only parts of a run and nothing a symbolic link in it points at', async () => {
+      const run = await createRunDir(cache);
+      chmodSync(join(elsewhere, 'run-old', 'keep'), 0o444);
+      symlinkSync(elsewhere, join(run, 'link'));
+      mkdirSync(join(run, 'opencode-x'));
+      writeFileSync(join(run, 'opencode-x', 'opencode'), 'binary');
+      chmodSync(join(run, 'opencode-x', 'opencode'), 0o555);
+      chmodSync(join(run, 'opencode-x'), 0o555);
+      sealRunDir(run);
+      expect(readOnly(run)).toBe(true);
+      removeRunDir(run);
+      expect(existsSync(run)).toBe(false);
+      expect(readFileSync(join(elsewhere, 'run-old', 'keep'), 'utf8')).toBe('keep');
+      expect(statSync(join(elsewhere, 'run-old', 'keep')).mode & 0o777).toBe(0o444);
+    });
+  });
 });
 
-/** Runs `body` as an ES module in a new Node process, with the functions of opencode.mjs. */
+/**
+ * Runs `body` as an ES module in a new Node process, with the functions of opencode.mjs; killed
+ * after 30 s, so a hung child does not outlive the test.
+ */
 function node(body: string): Promise<{ code: number | null; out: string; err: string }> {
   const script = [
     "globalThis.fetch = () => { throw new Error('no network in this test'); };",
@@ -464,7 +624,10 @@ function node(body: string): Promise<{ code: number | null; out: string; err: st
     body,
   ].join('\n');
   return new Promise((resolve) => {
-    const child = spawn(process.execPath, ['--input-type=module', '-e', script]);
+    const child = spawn(process.execPath, ['--input-type=module', '-e', script], {
+      timeout: 30_000,
+      killSignal: 'SIGKILL',
+    });
     let out = '';
     let err = '';
     child.stdout.on('data', (chunk: Buffer) => (out += chunk.toString()));

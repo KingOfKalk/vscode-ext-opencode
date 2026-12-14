@@ -7,12 +7,13 @@ import {
   readdirSync,
   readFileSync,
   rmSync,
+  statSync,
   writeFileSync,
 } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
-import { createRunDir } from '../../scripts/opencode.mjs';
+import { createRunDir, removeRunDir } from '../../scripts/opencode.mjs';
 import { ensureRipgrep, RIPGREP, ripgrepUrl } from '../../scripts/ripgrep.mjs';
 
 const TARGET = 'x86_64-unknown-linux-musl';
@@ -84,7 +85,7 @@ describe('ensureRipgrep', () => {
   afterEach(() => {
     vi.unstubAllGlobals();
     vi.restoreAllMocks();
-    rmSync(dir, { recursive: true });
+    removeRunDir(dir);
   });
 
   it('downloads and checks the asset into the cache (as .tgz) and unpacks only rg into the run directory', async () => {
@@ -94,10 +95,15 @@ describe('ensureRipgrep', () => {
     expect(readFileSync(join(found, 'rg'), 'utf8')).toBe('rg');
     expect(readdirSync(cache).sort()).toEqual([`${folder}.tgz`, 'runs']);
     expect(fetched).toEqual([URL]);
+    // Read-only for the run (#404).
+    expect(statSync(join(found, 'rg')).mode & 0o222).toBe(0);
+    expect(statSync(found).mode & 0o222).toBe(0);
   });
 
   it('checks the cached asset in the next run and unpacks it again without a download', async () => {
     const first = await ensureRipgrep(cache, run, options());
+    // Read-only does not stop its owner, who can write to the cache.
+    chmodSync(join(first, 'rg'), 0o755);
     writeFileSync(join(first, 'rg'), 'changed');
     run = await createRunDir(cache);
     const second = await ensureRipgrep(cache, run, options());

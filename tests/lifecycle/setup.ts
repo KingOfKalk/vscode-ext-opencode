@@ -1,17 +1,23 @@
 // Vitest global setup of the lifecycle tests: checks the tarball (downloads it if it is missing)
-// and unpacks the binary of this run into a run directory of its own (#404).
-import { rm } from 'node:fs/promises';
+// and unpacks the binary of this run into a run directory of its own, read-only for the run (#404).
 import type { TestProject } from 'vitest/node';
-import { cacheDir, createRunDir, ensureOpencode } from '../../scripts/opencode.mjs';
+import {
+  cacheDir,
+  createRunDir,
+  ensureOpencode,
+  removeRunDir,
+  sealRunDir,
+} from '../../scripts/opencode.mjs';
 import { targetVersion } from './target';
 
-export default async function setup(project: TestProject): Promise<() => Promise<void>> {
+export default async function setup(project: TestProject): Promise<() => void> {
   const run = await createRunDir(cacheDir());
-  const remove = () => rm(run, { recursive: true, force: true, maxRetries: 3, retryDelay: 100 });
+  const remove = () => removeRunDir(run);
   try {
     await ensureOpencode(targetVersion(), cacheDir(), { runDir: run });
+    sealRunDir(run);
   } catch (error) {
-    await remove();
+    remove();
     throw error;
   }
   project.provide('run', run);

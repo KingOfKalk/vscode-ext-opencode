@@ -1,13 +1,14 @@
 // ripgrep for the OpenCode of the contract tests (#404). OpenCode's file search, `glob` and `grep`
 // run `rg`; without one on PATH, OpenCode downloads it from GitHub, which the backstop of the
 // contract harness blocks. So the harness puts this pinned ripgrep first on OpenCode's PATH. The
-// release asset is checked against its pinned SHA-256 every time it is used, kept in the cache of
-// scripts/opencode.mjs and unpacked into the run directory of each test run. Linux x64 and arm64
-// only: the contract tests run there alone. The static musl builds need no system library.
+// release asset is checked against its pinned SHA-256 every time it is used (again in the read that
+// unpacks it), kept in the cache of scripts/opencode.mjs and unpacked read-only into the run
+// directory of each test run. Linux x64 and arm64 only: the contract tests run there alone. The
+// static musl builds need no system library.
 // Pinned by hand: Dependabot does not see it. A new version: the release notes, then the SHA-256 of
 // both assets, checked against the `.sha256` files of the release.
-import { join } from 'node:path';
-import { downloadChecked, sha256Of, unpackMember } from './opencode.mjs';
+import { dirname, join } from 'node:path';
+import { downloadChecked, SHA256, unpackMember } from './opencode.mjs';
 
 export const RIPGREP = Object.freeze({
   version: '16.0.0',
@@ -65,11 +66,18 @@ export async function ensureRipgrep(cacheDir, runDir, options = {}) {
   await downloadChecked(
     ripgrepUrl(version, asset.target),
     tarball,
-    sha256Of,
+    SHA256,
     asset.sha256,
     retryDelayMs,
   );
-  const dir = join(runDir, 'ripgrep');
-  await unpackMember(cacheDir, tarball, `ripgrep-${version}-${asset.target}/rg`, dir, 'rg');
-  return dir;
+  // Checked again in the read that unpacks it.
+  const rg = await unpackMember({
+    tarball,
+    digest: SHA256,
+    expected: asset.sha256,
+    member: `ripgrep-${version}-${asset.target}/rg`,
+    runDir,
+    folder: 'ripgrep',
+  });
+  return dirname(rg);
 }

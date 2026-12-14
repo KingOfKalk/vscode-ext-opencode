@@ -1,11 +1,18 @@
 // Vitest global setup of the contract tests: checks the tarballs (downloads what is missing) and
 // unpacks the binaries of this run, OpenCode's and ripgrep's, into a run directory of its own
-// before any test file starts an instance (#404). The tests find it with `inject('run')`.
+// before any test file starts an instance, read-only for the run (#404). The tests find it with
+// `inject('run')`.
 import { spawnSync } from 'node:child_process';
-import { rm } from 'node:fs/promises';
 import { join } from 'node:path';
 import type { TestProject } from 'vitest/node';
-import { cacheDir, createRunDir, ensureOpencode, readVersions } from '../../scripts/opencode.mjs';
+import {
+  cacheDir,
+  createRunDir,
+  ensureOpencode,
+  readVersions,
+  removeRunDir,
+  sealRunDir,
+} from '../../scripts/opencode.mjs';
 import { ensureRipgrep, RIPGREP } from '../../scripts/ripgrep.mjs';
 
 declare module 'vitest' {
@@ -17,10 +24,10 @@ declare module 'vitest' {
   }
 }
 
-export default async function setup(project: TestProject): Promise<() => Promise<void>> {
+export default async function setup(project: TestProject): Promise<() => void> {
   const cache = cacheDir();
   const run = await createRunDir(cache);
-  const remove = () => rm(run, { recursive: true, force: true, maxRetries: 3, retryDelay: 100 });
+  const remove = () => removeRunDir(run);
   try {
     for (const version of versionsUnderTest())
       await ensureOpencode(version, cache, { runDir: run });
@@ -42,10 +49,11 @@ export default async function setup(project: TestProject): Promise<() => Promise
           `${join(ripgrep, 'rg')} --version gave ${JSON.stringify(version.stdout || version.error?.message || version.stderr)}`,
       );
     }
+    sealRunDir(run);
     project.provide('run', run);
     project.provide('ripgrep', ripgrep);
   } catch (error) {
-    await remove();
+    remove();
     throw error;
   }
   return remove;

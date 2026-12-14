@@ -6,6 +6,7 @@ import { mkdirSync, readFileSync, writeFileSync } from 'node:fs';
 import { join } from 'node:path';
 import { afterEach, describe, expect, it } from 'vitest';
 import {
+  assertBackstop,
   cleanUp,
   cliEnvironment,
   createSession,
@@ -48,9 +49,12 @@ async function logLevels(
 
 /** Runs the OpenCode CLI against the sandbox. */
 function cli(binary: string, sandbox: Sandbox, args: string[], env: Record<string, string> = {}) {
+  const merged = { ...cliEnvironment(sandbox), ...env };
+  // These commands ask no model; the backstop stays on all the same (#404).
+  assertBackstop(merged);
   const run = spawnSync(binary, args, {
     cwd: sandbox.work,
-    env: { ...cliEnvironment(sandbox), ...env },
+    env: merged,
     encoding: 'utf8',
     input: '',
     timeout: 30_000,
@@ -327,6 +331,16 @@ describe.each(TARGETS)('OpenCode $version', ({ binary, version }) => {
       expect(help.stdout).toContain('opencode auth login [flags] [<target>]');
       expect(help.stdout).toContain('--server');
       expect(help.stdout).toContain('--standalone');
+    });
+
+    it('a CLI call that changes the backstop is refused before it runs (#404)', async () => {
+      const { sandbox } = await prepare();
+      expect(() => cli(binary, sandbox, ['auth', 'list'], { NO_PROXY: '*' })).toThrow(
+        'refusing to start OpenCode: NO_PROXY is "*", not the backstop 127.0.0.1,localhost (#404)',
+      );
+      expect(() =>
+        cli(binary, sandbox, ['auth', 'list'], { HTTPS_PROXY: 'http://127.0.0.1:3128' }),
+      ).toThrow('refusing to start OpenCode: HTTPS_PROXY is "http://127.0.0.1:3128"');
     });
   });
 

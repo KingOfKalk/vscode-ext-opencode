@@ -120,9 +120,9 @@ export interface MockLlm {
   /** Requests other than title requests. */
   turns: () => LoggedRequest[];
   /**
-   * How many model requests it took so far, title requests included; a count of its own, so it
-   * stays right if a test empties `requests`. The harness checks it against the steps OpenCode
-   * ends: a step the mock did not serve went to another provider (#404).
+   * How many model requests other than title requests it took so far (a title is no step); a count
+   * of its own, so it stays right if a test empties `requests`. The harness checks it against the
+   * steps OpenCode ends: a step the mock did not serve went to another provider (#404).
    */
   served: () => number;
   script: (...replies: Reply[]) => void;
@@ -178,7 +178,7 @@ export async function startMockLlm(): Promise<MockLlm> {
       aborted: false,
     };
     requests.push(logged);
-    served += 1;
+    if (!logged.title) served += 1;
     res.on('close', () => {
       open.delete(res);
       if (!res.writableFinished) logged.aborted = true;

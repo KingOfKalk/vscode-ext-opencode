@@ -9,10 +9,10 @@
 // leaves the hosts of NO_PROXY out, and makes no request at its start. A refused connection is a
 // `provider.transport` error that OpenCode retries without end, so the tests stop the turn.
 //
-// The proof never needs the network, also if the backstop fails: the provider of these starts is
-// on 127.0.0.2 (loopback, but not in NO_PROXY, so it stands in for any host of the internet), on a
-// port nothing listens on or on a local recorder that never answers. A broken backstop shows as a
-// connection to the recorder, or as a different error, never as a request that leaves the machine.
+// The proof never needs the network, also if the backstop fails: the provider of these starts is a
+// local recorder on 127.0.0.2 (loopback, but not in NO_PROXY, so it stands in for any host of the
+// internet) that never answers. A broken backstop shows as a connection to the recorder and a
+// different error, never as a request that leaves the machine.
 import { createServer } from 'node:net';
 import { afterEach, describe, expect, it } from 'vitest';
 import {
@@ -133,23 +133,7 @@ const REFUSED = {
 describe.each(TARGETS)(
   'OpenCode $version: no request reaches a real provider (#404)',
   ({ binary }) => {
-    it('a start without the mock provider reaches no network: its request to a host outside NO_PROXY, http or https, is refused at once and only retried, no step ends', async () => {
-      const sandbox = createSandbox();
-      const { instance, stream, id } = await startStrays(binary, sandbox, {
-        'stray-http': CLOSED,
-        'stray-https': CLOSED.replace('http:', 'https:'),
-      });
-      for (const provider of ['stray-http', 'stray-https']) {
-        const { first, ms, events } = await firstAttempt(instance, stream, id, provider);
-        expect(first, provider).toMatchObject(REFUSED);
-        // A refused connection, not a timeout: the first attempt fails within milliseconds (about
-        // 20 ms measured).
-        expect(ms, provider).toBeLessThan(5_000);
-        expect(events.map((event) => event.type)).not.toContain('session.step.ended');
-      }
-    });
-
-    it('the backstop takes the request, not the host: a recorder at the provider address gets no connection, the refusal is the closed proxy', async () => {
+    it('a start without the mock provider reaches no network: its request to a host outside NO_PROXY, http or https, goes to the closed proxy (a recorder at the host gets no connection), is refused at once and only retried, no step ends', async () => {
       const target = await recorder();
       try {
         const sandbox = createSandbox();
@@ -159,10 +143,14 @@ describe.each(TARGETS)(
           'watched-https': url.replace('http:', 'https:'),
         });
         for (const provider of ['watched-http', 'watched-https']) {
-          const { first } = await firstAttempt(instance, stream, id, provider);
+          const { first, ms, events } = await firstAttempt(instance, stream, id, provider);
           // A direct connection would reach the recorder, which closes it: ECONNRESET, not REFUSED.
           expect(first, provider).toMatchObject(REFUSED);
           expect(target.connections(), provider).toBe(0);
+          // A refused connection, not a timeout: the first attempt fails within milliseconds
+          // (about 20 ms measured).
+          expect(ms, provider).toBeLessThan(5_000);
+          expect(events.map((event) => event.type)).not.toContain('session.step.ended');
         }
       } finally {
         await target.close();
@@ -300,6 +288,32 @@ describe('the start checks of the harness (#404)', () => {
     expect(check({ ...one, model: 'a/x' }, { OPENCODE_CONFIG_DIR: box.root })).toThrow(
       'OPENCODE_CONFIG_DIR',
     );
+  });
+
+  it('the mock counts model requests, not title requests: a title is no step', async () => {
+    const mock = await startMockLlm();
+    try {
+      const post = (system: string) =>
+        fetch(`${mock.url}/chat/completions`, {
+          method: 'POST',
+          headers: { 'content-type': 'application/json' },
+          body: JSON.stringify({
+            model: MODEL,
+            stream: true,
+            messages: [
+              { role: 'system', content: system },
+              { role: 'user', content: 'hello' },
+            ],
+          }),
+        }).then((response) => response.text());
+      await post('You name conversations.');
+      expect(mock.served()).toBe(0);
+      await post('You are a coding agent.');
+      expect(mock.served()).toBe(1);
+      expect(mock.requests.map((request) => request.title)).toEqual([true, false]);
+    } finally {
+      await mock.close();
+    }
   });
 
   it('a start without the mock is refused while a user config could add a provider', async () => {
