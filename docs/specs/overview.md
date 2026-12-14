@@ -1,3 +1,4 @@
+| `opencode.instructions.defaultOverrideBase` (application scope; written by the extension with the override: the SHA-256 of the shipped default it was made from) | `""` | CFG (SPEC-CFG-03, #393, v0.8.0) |
 ---
 title: "Specs overview: OpenCode extension for VSCode"
 doc_type: spec
