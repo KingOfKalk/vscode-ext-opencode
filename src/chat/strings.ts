@@ -32,6 +32,7 @@ export function chatStrings(t: Translate): ChatStrings {
       invalid: t('Diagram could not be rendered: {0}', '{0}'),
       tooLarge: t('This diagram is too large to draw.'),
       excludes: t('Excluded days (excludes) are not shown.'),
+      settings: t('Diagram settings (init) are ignored.'),
     },
     toolStatus: {
       streaming: t('Preparing'),

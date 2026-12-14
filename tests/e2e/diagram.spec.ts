@@ -330,16 +330,20 @@ test.describe('Mermaid diagrams (SPEC-CHAT-10)', () => {
   });
 
   // The limits of every type (SPEC-CHAT-10): at most MAX_DIAGRAM_ELEMENTS nodes and edges are laid
-  // out, of a state diagram, a mind map and a flowchart laid out by ELK as of a flowchart. A Gantt
-  // chart is drawn without its excluded days, so Mermaid steps through none of them, whatever its
-  // tasks (`until`, `after`, a `;` in a name), and its date format is at most MAX_GANTT_FORMAT
-  // characters. At the limit a diagram is drawn, over it refused, and either way the page draws a
-  // frame at least every 5 s and the input box takes what is typed.
+  // out, of a state diagram, a mind map and a flowchart (one that asks for ELK in its settings gets
+  // Mermaid's default layout: its settings are ignored). A Gantt chart is drawn without its excluded
+  // days, so Mermaid steps through none of them, whatever its tasks (`until`, `after`, a `;` in a
+  // name), its date format is at most MAX_GANTT_FORMAT characters, its axis at most MAX_GANTT_TICKS
+  // ticks, and an axis format in its settings (`%%{init}%%`, front matter) is ignored. At the limit
+  // a diagram is drawn, over it refused, and either way the page draws a frame at least every 5 s
+  // and the input box takes what is typed.
   const steps = (count: number, line: (index: number) => string) =>
     Array.from({ length: count }, (_, index) => line(index)).join('\n');
   const GANTT = 'gantt\n  dateFormat YYYY-MM-DD\n';
   const tasks = (count: number, data: string) =>
     steps(count, (index) => `  t${String(index)} :x${String(index)}, ${data}`);
+  // Mermaid's own limit of ticks is 10,000: an axis format of 48,000 characters on each.
+  const LONG_FORMAT = '%Y'.repeat(24_000);
   const decades = steps(17, (index) =>
     index === 0
       ? '  a0 :a0, 2000-01-01, 3650d'
@@ -379,7 +383,7 @@ test.describe('Mermaid diagrams (SPEC-CHAT-10)', () => {
       ],
     ],
     [
-      'flowchart laid out by ELK (400 nodes; 401)',
+      'flowchart that asks for ELK in front matter `config` (400 nodes; 401)',
       '---\nconfig:\n  layout: elk\n---\nflowchart TD\n',
       [
         ['at the limit', steps(400, (index) => `  N${String(index)}`), 'rendered'],
@@ -424,6 +428,46 @@ test.describe('Mermaid diagrams (SPEC-CHAT-10)', () => {
         ],
       ],
     ],
+    [
+      'Gantt chart with a tick interval of a day',
+      'gantt\n  dateFormat YYYY-MM-DD\n  tickInterval 1day\n',
+      [
+        ['over 900 days (at most 940 ticks)', '  a :a, 2000-01-01, 900d', 'rendered'],
+        ['over 9,800 days', '  a :a, 2000-01-01, 9800d', 'too-large'],
+      ],
+    ],
+    [
+      'Gantt chart with an axis format of 48,000 characters in `%%{init}%%`',
+      `%%{init: {"gantt": {"axisFormat": "${LONG_FORMAT}"}}}%%\ngantt\n  dateFormat YYYY-MM-DD\n`,
+      [
+        [
+          'and a tick a day over 9,800 days',
+          '  tickInterval 1day\n  a :a, 2000-01-01, 9800d',
+          'too-large',
+        ],
+        [
+          'and a tick a month over 9,800 days',
+          '  tickInterval 1month\n  a :a, 2000-01-01, 9800d',
+          'rendered',
+        ],
+      ],
+    ],
+    [
+      'Gantt chart with an axis format of 48,000 characters in front matter `config`',
+      `---\nconfig:\n  gantt:\n    axisFormat: "${LONG_FORMAT}"\n---\ngantt\n  dateFormat YYYY-MM-DD\n`,
+      [
+        [
+          'and a tick a day over 9,800 days',
+          '  tickInterval 1day\n  a :a, 2000-01-01, 9800d',
+          'too-large',
+        ],
+        [
+          'and a tick a month over 9,800 days',
+          '  tickInterval 1month\n  a :a, 2000-01-01, 9800d',
+          'rendered',
+        ],
+      ],
+    ],
   ] as const) {
     for (const [where, body, state] of cases) {
       test(`a ${type}, ${where}: ${state}, the page keeps drawing`, async ({ page }) => {
@@ -443,9 +487,22 @@ test.describe('Mermaid diagrams (SPEC-CHAT-10)', () => {
         await show(chat, [answer('msg_a', fence(head + body))]);
         await drawAll(page, 1);
         expect(await states(page)).toEqual([state]);
-        if (state === 'rendered' && head.includes('excludes')) {
-          await expect(page.locator('[data-oc-id="chat.diagram-notice"]')).toHaveText(
-            'Excluded days (excludes) are not shown.',
+        if (state === 'rendered') {
+          // The notices of what is not shown, under the drawing; none without it.
+          const notes = [
+            ...(head.includes('excludes') ? ['Excluded days (excludes) are not shown.'] : []),
+            ...(/%%\{|config:/.test(head) ? ['Diagram settings (init) are ignored.'] : []),
+          ];
+          const notices = page.locator('[data-oc-id="chat.diagram-notice"]');
+          await (notes.length > 0
+            ? expect(notices).toHaveText(notes)
+            : expect(notices).toHaveCount(0));
+          // The axis in Mermaid's own format: no label of the format in the settings.
+          const ticks = await page
+            .locator('[data-oc-id="chat.diagram-svg"] .tick text')
+            .allTextContents();
+          expect(Math.max(0, ...ticks.map((tick) => tick.length)), 'the longest tick').toBeLessThan(
+            64,
           );
         }
         const input = page.locator('[data-oc-id="chat.input"]');
@@ -512,6 +569,84 @@ test.describe('Mermaid diagrams (SPEC-CHAT-10)', () => {
     await expect(diagrams(page).first().locator('[data-oc-id="chat.diagram-notice"]')).toHaveCount(
       0,
     );
+    await expectClean(chat);
+  });
+
+  test("a diagram's own settings are ignored, for every type: drawn as without them, with a note", async ({
+    page,
+  }) => {
+    const chat = await openChat(page, DARK_MODERN);
+    const BIG = 100_000;
+    const init = (config: unknown, ...lines: string[]) =>
+      [`%%{init: ${JSON.stringify(config)}}%%`, ...lines].join('\n');
+    // Each asks for a layout or sizes that would make it 100,000 pixels wide or high.
+    const sources = [
+      init(
+        { flowchart: { nodeSpacing: BIG, rankSpacing: BIG, padding: BIG, diagramPadding: BIG } },
+        'flowchart LR',
+        '  A --> B --> C',
+      ),
+      init(
+        { sequence: { actorMargin: BIG, width: BIG, height: BIG, messageMargin: BIG } },
+        'sequenceDiagram',
+        '  Alice->>John: Hello',
+      ),
+      init(
+        { class: { padding: BIG, nodeSpacing: BIG, rankSpacing: BIG, diagramPadding: BIG } },
+        'classDiagram',
+        '  Animal <|-- Duck',
+      ),
+      init(
+        { state: { padding: BIG, nodeSpacing: BIG, rankSpacing: BIG, diagramPadding: BIG } },
+        'stateDiagram-v2',
+        '  [*] --> Still',
+        '  Still --> Moving',
+      ),
+      init(
+        { gitGraph: { diagramPadding: BIG, parallelCommits: true }, fontSize: BIG },
+        'gitGraph',
+        '  commit',
+        '  commit',
+      ),
+      init({ mindmap: { padding: BIG, maxNodeWidth: BIG } }, 'mindmap', '  root', '    a', '    b'),
+      init(
+        { timeline: { padding: BIG, width: BIG, leftMargin: BIG, diagramMarginX: BIG } },
+        'timeline',
+        '  2000 : a',
+        '  2001 : b',
+      ),
+      [
+        '---',
+        'config:',
+        '  layout: elk',
+        '  look: handDrawn',
+        `  fontSize: ${String(BIG)}`,
+        '  flowchart:',
+        `    nodeSpacing: ${String(BIG)}`,
+        '---',
+        'flowchart TD',
+        '  A --> B',
+      ].join('\n'),
+    ];
+    await show(chat, [answer('msg_a', sources.map(fence).join('\n\n'))]);
+    await drawAll(page, sources.length);
+    expect(await states(page)).toEqual(sources.map(() => 'rendered'));
+    for (let index = 0; index < sources.length; index += 1) {
+      const block = diagrams(page).nth(index);
+      await expect(block.locator('[data-oc-id="chat.diagram-notice"]')).toHaveText(
+        'Diagram settings (init) are ignored.',
+      );
+      const size = await block.locator('[data-oc-id="chat.diagram-svg"] svg').evaluate((svg) => {
+        const box = (svg as SVGSVGElement).getBBox();
+        return { width: box.width, height: box.height };
+      });
+      expect(
+        Math.max(size.width, size.height),
+        `the size of diagram ${String(index)}`,
+      ).toBeLessThan(2000);
+    }
+    // The hand-drawn look is not taken either: no rough.js strokes.
+    await expect(diagrams(page).last().locator('[data-look="handDrawn"]')).toHaveCount(0);
     await expectClean(chat);
   });
 

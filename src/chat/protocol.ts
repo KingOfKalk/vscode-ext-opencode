@@ -1123,6 +1123,11 @@ export interface DiagramStrings {
   tooLarge: string;
   /** "Excluded days (excludes) are not shown.": under a Gantt chart with `excludes`. */
   excludes: string;
+  /**
+   * "Diagram settings (init) are ignored.": under a diagram with a `%%{init}%%` (or `wrap`)
+   * directive or a front matter `config`, which Mermaid draws without them.
+   */
+  settings: string;
 }
 
 /** The texts of the changed files under an answer and of their diffs (SPEC-CHG-02, -03). */

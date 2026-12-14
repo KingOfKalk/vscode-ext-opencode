@@ -94,6 +94,7 @@
   "Diagram could not be rendered: {0}": "Diagram could not be rendered: {0}",
   "This diagram is too large to draw.": "This diagram is too large to draw.",
   "Excluded days (excludes) are not shown.": "Excluded days (excludes) are not shown.",
+  "Diagram settings (init) are ignored.": "Diagram settings (init) are ignored.",
   "Text": "Text",
   "Preparing": "Preparing",
   "Running": "Running",

@@ -264,6 +264,11 @@ export function Diagram({
           {strings.excludes}
         </p>
       )}
+      {!sourceShown && drawn?.settings === true && (
+        <p {...elementProps('chat.diagram-notice')} class="oc-diagram-notice">
+          {strings.settings}
+        </p>
+      )}
     </div>
   );
 }

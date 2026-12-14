@@ -18,13 +18,17 @@ import {
 import {
   cachedDiagrams,
   cleanSvg,
+  configKeys,
+  configuration,
   contrast,
   DIAGRAM_CACHE_CHARACTERS,
   DIAGRAM_CACHE_SIZE,
   type DiagramResult,
   diagramTheme,
   elementsOf,
+  ganttTicks,
   ganttWithin,
+  hasSettings,
   type GanttDb,
   ID_TOKEN,
   isTooLargeMessage,
@@ -35,6 +39,7 @@ import {
   MAX_DIAGRAM_STATEMENTS,
   MAX_GANTT_ENTRIES,
   MAX_GANTT_FORMAT,
+  MAX_GANTT_TICKS,
   parseDiagram,
   placeSvg,
   RENDER_GIVE_UP_MS,
@@ -43,6 +48,7 @@ import {
   scopedCss,
   scopedSelector,
   setDiagramRenderer,
+  settingsIgnored,
   statementsOf,
 } from '../../src/webview/mermaid';
 
@@ -55,6 +61,7 @@ const STRINGS: DiagramStrings = {
   invalid: 'Diagram could not be rendered: {0}',
   tooLarge: 'This diagram is too large to draw.',
   excludes: 'Excluded days (excludes) are not shown.',
+  settings: 'Diagram settings (init) are ignored.',
 };
 
 const copied: string[] = [];
@@ -92,7 +99,13 @@ const standIn = async (source: string): Promise<DiagramResult> => {
   if (source.startsWith('huge')) return { kind: 'too-large' };
   const title = /accTitle: (.*)/.exec(source)?.[1] ?? '';
   const description = /accDescr: (.*)/.exec(source)?.[1] ?? '';
-  return { kind: 'svg', svg: svgOf(source.split('\n')[0] ?? ''), title, description };
+  const svg = svgOf(source.split('\n')[0] ?? '');
+  // A diagram with settings of its own, a Gantt chart with `excludes`: drawn with a notice.
+  if (source.startsWith('settings'))
+    return { kind: 'svg', svg, title, description, settings: true };
+  if (source.startsWith('excludes'))
+    return { kind: 'svg', svg, title, description, excludes: true };
+  return { kind: 'svg', svg, title, description };
 };
 
 beforeEach(() => {
@@ -279,6 +292,35 @@ describe('the states of a diagram (SPEC-CHAT-10)', () => {
       'This diagram is too large to draw.',
     );
   });
+
+  it.each([
+    ['settings of its own (init)', 'settings', 'Diagram settings (init) are ignored.'],
+    ['a Gantt chart with excluded days', 'excludes', 'Excluded days (excludes) are not shown.'],
+  ])(
+    'drawn without %s: a notice under the drawing, none while the source shows',
+    async (_, body, text) => {
+      const { container } = answer(`${fence(body)}\n\n${fence('graph TD; A')}`);
+      const [diagram, plain] = diagrams(container);
+      await waitFor(() => expect(plain?.dataset.ocState).toBe('rendered'));
+      expect(diagram?.dataset.ocState).toBe('rendered');
+      const notices = (root?: HTMLElement) => [
+        ...(root?.querySelectorAll('[data-oc-id="chat.diagram-notice"]') ?? []),
+      ];
+      expect(notices(diagram).map((notice) => notice.textContent)).toEqual([text]);
+      // After the drawing; none under a diagram without them.
+      expect(
+        diagram?.querySelector(
+          '[data-oc-id="chat.diagram-svg"] ~ [data-oc-id="chat.diagram-notice"]',
+        ),
+      ).not.toBeNull();
+      expect(notices(plain)).toEqual([]);
+      diagram?.querySelector<HTMLButtonElement>('[data-oc-id="chat.diagram-toggle"]')?.click();
+      await waitFor(() =>
+        expect(diagram?.querySelector('[data-oc-id="chat.diagram-source"]')).not.toBeNull(),
+      );
+      expect(notices(diagram)).toEqual([]);
+    },
+  );
 });
 
 describe('Copy source and Show source', () => {
@@ -621,6 +663,174 @@ describe('the limits of every diagram type (SPEC-CHAT-10)', () => {
   });
 });
 
+describe("a diagram's own settings are ignored (SPEC-CHAT-10, Mermaid itself)", () => {
+  const mermaid = async () => {
+    const api = (await import('mermaid')).default;
+    api.initialize(
+      configuration(
+        diagramTheme(() => '', true),
+        api.mermaidAPI.defaultConfig,
+      ),
+    );
+    return api;
+  };
+  const init = (config: unknown, ...lines: string[]) =>
+    [`%%{init: ${JSON.stringify(config)}}%%`, ...lines].join('\n');
+  const BIG = 100_000;
+  const LONG_FORMAT = '%Y'.repeat(24_000);
+  const GANTT = [
+    'gantt',
+    '  dateFormat YYYY-MM-DD',
+    '  tickInterval 1day',
+    '  a :a, 2000-01-01, 9800d',
+  ];
+
+  it.each([
+    [
+      'a Gantt chart: an axis format of 48,000 characters',
+      init({ gantt: { axisFormat: LONG_FORMAT } }, ...GANTT),
+    ],
+    [
+      'a Gantt chart: the same in front matter `config`',
+      ['---', 'config:', '  gantt:', `    axisFormat: "${LONG_FORMAT}"`, '---', ...GANTT].join(
+        '\n',
+      ),
+    ],
+    [
+      'a Gantt chart: front matter `displayMode`',
+      ['---', 'displayMode: compact', '---', ...GANTT].join('\n'),
+    ],
+    [
+      'a flowchart',
+      init(
+        { flowchart: { nodeSpacing: BIG, rankSpacing: BIG, padding: BIG, curve: 'step' } },
+        'flowchart TD',
+        '  A --> B',
+      ),
+    ],
+    [
+      'a sequence diagram',
+      init(
+        { sequence: { actorMargin: BIG, width: BIG, height: BIG, mirrorActors: true } },
+        'sequenceDiagram',
+        '  A->>B: hi',
+      ),
+    ],
+    [
+      'a class diagram',
+      init({ class: { padding: BIG, nodeSpacing: BIG } }, 'classDiagram', '  A <|-- B'),
+    ],
+    [
+      'a state diagram',
+      init(
+        { state: { padding: BIG, nodeSpacing: BIG, rankSpacing: BIG } },
+        'stateDiagram-v2',
+        '  [*] --> A',
+      ),
+    ],
+    [
+      'a git graph',
+      init(
+        { gitGraph: { diagramPadding: BIG, rotateCommitLabel: false } },
+        'gitGraph',
+        '  commit',
+        '  commit',
+      ),
+    ],
+    [
+      'a mind map',
+      init({ mindmap: { padding: BIG, maxNodeWidth: BIG } }, 'mindmap', '  root', '    a'),
+    ],
+    [
+      'a timeline',
+      init({ timeline: { padding: BIG, width: BIG, leftMargin: BIG } }, 'timeline', '  2000 : a'),
+    ],
+    [
+      'any type: the settings of every diagram',
+      init(
+        {
+          fontSize: BIG,
+          layout: 'elk',
+          look: 'handDrawn',
+          wrap: true,
+          theme: 'dark',
+          securityLevel: 'loose',
+          themeCSS: 'body{display:none}',
+          unknown: 1,
+        },
+        'flowchart TD',
+        '  A --> B',
+      ),
+    ],
+    [
+      '`%%{initialize}%%`',
+      `%%{initialize: {"flowchart": {"padding": ${String(BIG)}}}}%%\nflowchart TD\n  A --> B`,
+    ],
+    ['`%%{wrap}%%`', '%%{wrap}%%\nsequenceDiagram\n  A->>B: hi'],
+  ])(
+    '%s: parsed as Mermaid renders it, with nothing of its settings left',
+    async (_, source) => {
+      const api = await mermaid();
+      expect(hasSettings(source)).toBe(true);
+      await api.mermaidAPI.parse(source);
+      expect(settingsIgnored(api)).toBe(true);
+      expect(api.mermaidAPI.getConfig().gantt?.axisFormat).not.toBe(LONG_FORMAT);
+    },
+    30_000,
+  );
+
+  it('without every key `secure`, a setting gets through, and that is seen (fail closed)', async () => {
+    const api = (await import('mermaid')).default;
+    api.initialize({ startOnLoad: false, securityLevel: 'strict' });
+    await api.mermaidAPI.parse(init({ gantt: { axisFormat: LONG_FORMAT } }, ...GANTT));
+    expect(settingsIgnored(api)).toBe(false);
+    // Back to this module's configuration.
+    await mermaid();
+  }, 30_000);
+
+  it('a diagram without settings: no notice; a comment or a title is no setting', () => {
+    expect(hasSettings('flowchart TD\n  A --> B')).toBe(false);
+    expect(hasSettings('%% init: nothing\nflowchart TD\n  A --> B')).toBe(false);
+    expect(hasSettings('---\ntitle: Plan\n---\nflowchart TD\n  A --> B')).toBe(false);
+    expect(hasSettings('  %%{ init: {} }%%\nflowchart TD')).toBe(true);
+    expect(hasSettings('---\ntitle: Plan\nconfig:\n  look: neo\n---\nflowchart TD')).toBe(true);
+    // Indented, in flow style, quoted: the front matter as Mermaid reads it (YAML).
+    expect(hasSettings('  ---  \r\n  {"config": {"look": "neo"}}\r\n  ---\r\nflowchart TD')).toBe(
+      true,
+    );
+    expect(hasSettings('---\ntitle: config\n---\nflowchart TD\n  A --> B')).toBe(false);
+    // No closing line: no front matter.
+    expect(hasSettings('---\nconfig:\n  look: neo\nflowchart TD')).toBe(false);
+  });
+
+  it('every key of a configuration, at any depth, once', () => {
+    expect(configKeys({ a: 1, b: { c: 2, a: [{ d: 3 }] }, e: null })).toEqual(['a', 'b', 'c', 'e']);
+    expect(configKeys(undefined)).toEqual([]);
+  });
+
+  it('the ticks of a Gantt chart: its `tickInterval` over its dates; at the limit, over it', async () => {
+    const api = await mermaid();
+    const ticks = async (...lines: string[]) =>
+      ganttTicks(
+        (await parseDiagram(api, ['gantt', '  dateFormat YYYY-MM-DD HH:mm', ...lines].join('\n')))
+          .db,
+      );
+    const hours = (count: number) => `  a :a, 2000-01-01 00:00, ${String(count)}h`;
+    expect(await ticks('  tickInterval 1hour', hours(MAX_GANTT_TICKS - 1))).toBe(MAX_GANTT_TICKS);
+    expect(await ticks('  tickInterval 1hour', hours(MAX_GANTT_TICKS))).toBe(MAX_GANTT_TICKS + 1);
+    expect(await ticks('  tickInterval 2hour', hours(MAX_GANTT_TICKS))).toBe(
+      MAX_GANTT_TICKS / 2 + 1,
+    );
+    // No interval, or one Mermaid does not read: Mermaid chooses about 10.
+    expect(await ticks(hours(MAX_GANTT_TICKS * 10))).toBe(0);
+    expect(await ticks('  tickInterval 0day', hours(MAX_GANTT_TICKS * 10))).toBe(0);
+    // A day is counted as 23 hours, a month as 28 days: never fewer ticks than Mermaid draws.
+    expect(await ticks('  tickInterval 1day', '  a :a, 2000-01-01 00:00, 9800d')).toBeGreaterThan(
+      9800,
+    );
+  }, 30_000);
+});
+
 describe('the SVG is cleaned before it is placed (F11, SPEC-CHAT-10 AC-5)', () => {
   const dirty = (inner: string) =>
     `<svg xmlns="http://www.w3.org/2000/svg" xmlns:xlink="http://www.w3.org/1999/xlink" id="${ID_TOKEN}">${inner}</svg>`;
@@ -853,6 +1063,25 @@ describe("the diagram's CSS and IDs stay in the diagram (SPEC-CHAT-10, NFR-SEC-0
     const css = styleOf(svg).join('\n');
     expect(css).not.toContain('--x');
     expect(css).toContain('var(--oc-diagram-node)');
+  });
+
+  it('drops a style and a rule with an escape: a `url()` hidden in the fallback of a page variable', () => {
+    const hidden = 'var(--oc-diagram-node, u\\72 l(https://example.com/x.png))';
+    const svg = placeSvg(
+      withStyle(
+        `#${ID_TOKEN} .g { fill: ${hidden}; } #${ID_TOKEN} .h { content: "\\2014"; } #${ID_TOKEN} .k { fill: var(--oc-diagram-node, red); }`,
+        `<rect class="a" style="fill: ${hidden}"/><rect class="b" style="fill: var(--oc-diagram-node, red)"/>`,
+      ),
+      ID,
+    );
+    expect(svg?.querySelector('.a')?.getAttribute('style')).toBeNull();
+    expect(svg?.querySelector('.b')?.getAttribute('style')).toBe(
+      'fill: var(--oc-diagram-node, red)',
+    );
+    const css = styleOf(svg).join('\n');
+    expect(css).not.toContain('example.com');
+    expect(css).not.toContain('\\');
+    expect(css).toContain(`#${ID} .k`);
   });
 });
 

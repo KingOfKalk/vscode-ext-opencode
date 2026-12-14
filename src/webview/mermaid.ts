@@ -3,13 +3,15 @@
 // colours, and keeps the cleaned SVGs of the last 50 diagrams by source and theme.
 //
 // Security: Mermaid runs with `securityLevel: "strict"` and `startOnLoad: false`, within limits for
-// every diagram type (characters, statements, nodes and edges, Gantt formats, time; no excluded days
-// of a Gantt chart), and a diagram's own `%%{init}%%` cannot change them nor the theme, its CSS or the sanitizer
-// (`secure`). It is laid out off the page, in a box of its own (`contain: strict`). Its SVG is
-// foreign markup, the first in the chat editor: it is never set as HTML as it comes, but cleaned
-// again (`cleanSvg`, DOMPurify) and imported as nodes: no script, no `on*` attribute, no link but
-// to `#…` of the diagram itself, no CSS and no ID that reaches outside the diagram (`placeSvg`). The
-// page's content security policy (`script-src` by nonce, `connect-src 'none'`) is the line behind it.
+// every diagram type (characters, statements, nodes and edges, Gantt formats and ticks, time; no
+// excluded days of a Gantt chart), and a diagram changes none of Mermaid's settings: every key of its
+// configuration is `secure`, so its `%%{init}%%` directive and its front matter `config` are ignored,
+// and one that still changed a setting is not drawn (`settingsIgnored`). It is laid out off the
+// page, in a box of its own (`contain: strict`). Its SVG is foreign markup, the first in the chat
+// editor: it is never set as HTML as it comes, but cleaned again (`cleanSvg`, DOMPurify) and
+// imported as nodes: no script, no `on*` attribute, no link but to `#…` of the diagram itself, no
+// CSS and no ID that reaches outside the diagram (`placeSvg`). The page's content security policy
+// (`script-src` by nonce, `connect-src 'none'`) is the line behind it.
 import DOMPurify from 'dompurify';
 import { signal } from '@preact/signals';
 
@@ -38,6 +40,8 @@ export const RENDER_GIVE_UP_MS = 120_000;
 export const MAX_GANTT_FORMAT = 64;
 /** The most entries of `excludes` and `includes` of a Gantt chart (counted, not applied). */
 export const MAX_GANTT_ENTRIES = 100;
+/** The most ticks of a Gantt chart's axis (`tickInterval` over its dates); Mermaid's own is 10,000. */
+export const MAX_GANTT_TICKS = 1_000;
 /** How many rendered diagrams the cache keeps, by source and theme; the oldest goes first. */
 export const DIAGRAM_CACHE_SIZE = 50;
 /** The most characters of SVG the cache holds in all; the oldest go first. */
@@ -58,6 +62,8 @@ export type DiagramResult =
       description: string;
       /** A Gantt chart with `excludes`: drawn without its excluded days (`plainGantt`). */
       excludes?: true;
+      /** A diagram with settings of its own (`hasSettings`): drawn without them. */
+      settings?: true;
     }
   | { kind: 'invalid'; message: string }
   | {
@@ -342,8 +348,9 @@ const LOADS = /url\(\s*(?!['"]?\s*#)|image-set\(|@import/i;
 
 /**
  * CSS that sets a custom property, or reads one that is not the page's (`--oc-…`, `--vscode-…`) or
- * Mermaid's own (`--mermaid-…`, which nothing sets): `--x: u\72 l(…)` keeps a `url()` hidden in
- * its text, and `var(--x)` puts it back.
+ * Mermaid's own (`--mermaid-…`): `--x: u\72 l(…)` keeps a `url()` hidden in its text, and `var(--x)`
+ * puts it back. Mermaid sets `--mermaid-font-family` in a rule of `:root`, which is not kept (it is
+ * not the diagram's): its rules that read it fall back to the font the diagram inherits, the theme's.
  */
 const CUSTOM = /(?:^|[\s;{])--[^\s:;{}]*\s*:|var\(\s*(?!--(?:oc|vscode|mermaid)-)/i;
 
@@ -375,15 +382,21 @@ const ID_REFERENCES = [
 let hooked = false;
 
 /**
- * Whether an element's style attribute loads something, or could (a custom property): its text, and
- * the browser's own reading of it (escapes decoded: `u\72 l(…)` is a `url(…)` there).
+ * CSS that loads something, or could: a custom property, or an escape (`\`), which a value the
+ * browser keeps as it is (`var(--oc-x, u\72 l(…))`) does not decode. Mermaid writes none.
+ */
+const mayLoad = (text: string): boolean =>
+  LOADS.test(text) || CUSTOM.test(text) || text.includes('\\');
+
+/**
+ * Whether an element's style attribute loads something, or could (`mayLoad`): its text, and the
+ * browser's own reading of it (escapes decoded: `u\72 l(…)` is a `url(…)` there).
  */
 function styleLoads(element: Element, value: string): boolean {
-  const loads = (text: string) => LOADS.test(text) || CUSTOM.test(text);
-  if (loads(value)) return true;
+  if (mayLoad(value)) return true;
   // Read, never set: the browser's reading of the attribute.
   const { style } = element as Partial<ElementCSSInlineStyle>;
-  return typeof style?.cssText === 'string' && loads(style.cssText);
+  return typeof style?.cssText === 'string' && mayLoad(style.cssText);
 }
 
 /** Removes from an element what may run or load: `on*`, links out of the diagram, CSS that loads. */
@@ -552,8 +565,8 @@ function rulesOf(text: string): CSSRule[] {
 /** Whether a rule of a diagram's style sheet stays: only within the diagram, loading nothing. */
 function ruleKept(rule: CSSRule, id: string): boolean {
   const text = rule.cssText;
-  // No custom property of the diagram's own: one could hide a `url()` (`--x: u\72 l(…)`).
-  if (LOADS.test(text) || CUSTOM.test(text)) return false;
+  // No custom property of the diagram's own and no escape: one could hide a `url()` (`u\72 l(…)`).
+  if (mayLoad(text)) return false;
   if ('selectorText' in rule) {
     // A nested rule is relative to its parent; Mermaid writes none (its CSS is flat).
     const nested = 'cssRules' in rule && (rule.cssRules as CSSRuleList).length > 0;
@@ -716,8 +729,68 @@ const TOO_LARGE = /^(maximum text size in diagram exceeded|edge limit exceeded\b
 /** Whether an error message is one of Mermaid's own for a diagram over its limits. */
 export const isTooLargeMessage = (message: string): boolean => TOO_LARGE.test(message.trim());
 
-/** The configuration of Mermaid for a theme (SPEC-CHAT-10). */
-function configuration(theme: DiagramTheme) {
+/**
+ * Every key of a configuration, at any depth (a list's own, not its entries'). Mermaid drops a key of
+ * a directive that is not one of its configuration's (at any depth), and a key that is `secure`
+ * (at any depth): with all of them `secure`, nothing of a directive is left.
+ */
+export function configKeys(config: unknown): string[] {
+  const keys = new Set<string>();
+  const walk = (value: unknown): void => {
+    if (typeof value !== 'object' || value === null || Array.isArray(value)) return;
+    for (const [key, inner] of Object.entries(value)) {
+      keys.add(key);
+      walk(inner);
+    }
+  };
+  walk(config);
+  return [...keys];
+}
+
+/** Whether two values of a configuration are the same: their keys and values, in any order. */
+function sameConfig(a: unknown, b: unknown): boolean {
+  if (a === b) return true;
+  if (typeof a !== 'object' || typeof b !== 'object' || a === null || b === null) {
+    return Number.isNaN(a) && Number.isNaN(b);
+  }
+  if (Array.isArray(a) !== Array.isArray(b)) return false;
+  const left = a as Record<string, unknown>;
+  const right = b as Record<string, unknown>;
+  const keys = Object.keys(left);
+  return (
+    keys.length === Object.keys(right).length &&
+    keys.every((key) => Object.hasOwn(right, key) && sameConfig(left[key], right[key]))
+  );
+}
+
+/**
+ * Whether the configuration Mermaid applies now is its site's, the one of `initialize`: after it
+ * parsed or rendered a diagram, nothing of the diagram's own settings is left in it.
+ */
+export function settingsIgnored(api: Pick<MermaidApi, 'mermaidAPI'>): boolean {
+  return sameConfig(api.mermaidAPI.getConfig(), api.mermaidAPI.getSiteConfig());
+}
+
+/** A diagram's settings, as Mermaid finds them: a directive anywhere, a front matter `config`. */
+const DIRECTIVE = /%%\{\s*(?:init|initialize|wrap)\b/i;
+const FRONT_MATTER_SETTINGS = /(?:^|[\s{,])["']?(?:config|displayMode)["']?\s*:/m;
+
+/**
+ * Whether a diagram has settings of its own, which are ignored: a `%%{init}%%`, `%%{initialize}%%`
+ * or `%%{wrap}%%` directive, or a front matter `config` (or `displayMode`): the lines from a first
+ * line `---` to the last line `---`, as Mermaid reads it. For the notice only; that they are
+ * ignored is `secure`'s, and `settingsIgnored` checks it.
+ */
+export function hasSettings(source: string): boolean {
+  if (DIRECTIVE.test(source)) return true;
+  const lines = source.split(/\r\n|\r|\n/);
+  if (lines[0]?.trim() !== '---') return false;
+  const end = lines.findLastIndex((line, index) => index > 0 && line.trim() === '---');
+  return end > 0 && FRONT_MATTER_SETTINGS.test(lines.slice(1, end).join('\n'));
+}
+
+/** The configuration of Mermaid for a theme (SPEC-CHAT-10); `defaults`: Mermaid's own. */
+export function configuration(theme: DiagramTheme, defaults: unknown) {
   return {
     startOnLoad: false,
     securityLevel: 'strict' as const,
@@ -740,9 +813,11 @@ function configuration(theme: DiagramTheme) {
       '.labelBkg, [data-look=neo].labelBkg { background-color: var(--oc-diagram-background); }',
     // Fatal only: a parse error is shown in the diagram's block, not on the console.
     logLevel: 'fatal' as const,
-    // What a diagram's `%%{init}%%` may not change: the security settings, the theme and its CSS,
-    // the sanitizer's configuration.
+    // What a diagram's `%%{init}%%` or front matter `config` may change: nothing. Every key of
+    // Mermaid's configuration (its layout and sizes too: `gantt.axisFormat` bounds nothing), and
+    // these by name.
     secure: [
+      ...configKeys(defaults),
       'secure',
       'securityLevel',
       'startOnLoad',
@@ -964,6 +1039,9 @@ function plainGantt(db: GanttDb): boolean {
 export const GANTT_UNRESOLVED =
   'A task has no start or end date (an `after` or `until` that never resolves, such as a task after itself).';
 
+/** A diagram whose settings Mermaid applied all the same: not drawn (`settingsIgnored`). */
+export const SETTINGS_KEPT = 'The settings of the diagram (init) could not be ignored.';
+
 /** Whether every task of a parsed Gantt chart has its dates (compiled once, as the count did). */
 function ganttResolved(db: unknown): boolean {
   const tasks = (db as { getTasks?: () => unknown }).getTasks?.();
@@ -1006,6 +1084,40 @@ export function ganttWithin(db: GanttDb): boolean {
   );
 }
 
+/** The shortest length of each unit of a `tickInterval` (a month: 28 days; a day: 23 hours). */
+const TICK_UNITS: Record<string, number> = {
+  millisecond: 1,
+  second: 1_000,
+  minute: 60_000,
+  hour: 3_600_000,
+  day: 23 * 3_600_000,
+  week: 7 * 23 * 3_600_000,
+  month: 28 * 24 * 3_600_000,
+};
+
+/**
+ * The ticks of a parsed Gantt chart's axis, at most (0: Mermaid chooses about 10): its
+ * `tickInterval`, as Mermaid reads it, over its dates, from the first start to the last end.
+ */
+export function ganttTicks(db: unknown): number {
+  const data = db as { getTickInterval?: () => unknown; getTasks?: () => unknown };
+  const text = data.getTickInterval?.();
+  const interval = /^([1-9]\d*)(millisecond|second|minute|hour|day|week|month)$/.exec(
+    typeof text === 'string' ? text.trim() : '',
+  );
+  if (!interval) return 0;
+  const tasks = data.getTasks?.();
+  if (!Array.isArray(tasks) || tasks.length === 0) return 0;
+  const times = (tasks as { startTime?: unknown; endTime?: unknown }[]).flatMap((task) =>
+    [task.startTime, task.endTime].map((time) =>
+      time instanceof Date ? time.getTime() : Number.NaN,
+    ),
+  );
+  const span = Math.max(...times) - Math.min(...times);
+  const step = Number(interval[1]) * (TICK_UNITS[interval[2] ?? ''] ?? 1);
+  return Number.isFinite(span) ? Math.floor(span / step) + 1 : Number.POSITIVE_INFINITY;
+}
+
 /**
  * Where Mermaid lays a diagram out (`.oc-diagram-stage`, styles/diagram.css): off the page, clipped
  * (`contain: strict`), hidden, and the containing block of anything `fixed` in a label, so nothing of
@@ -1028,11 +1140,16 @@ const mermaidRenderer: DiagramRenderer = async (source, theme) => {
   }
   hookStrip();
   const api = await mermaid();
-  api.initialize(configuration(theme));
+  api.initialize(configuration(theme, api.mermaidAPI.defaultConfig));
+  const settings = hasSettings(source);
   // Parsed once to count what Mermaid would lay out, before it lays it out: the layout of every
   // type runs in the page and blocks it while it runs (SPEC-CHAT-10, the limits).
   let excludes = false;
   try {
+    // First as Mermaid renders it, with the diagram's settings applied: none may be left. Before
+    // `parseDiagram`, which counts Gantt entries as it parses.
+    await api.mermaidAPI.parse(source);
+    if (!settingsIgnored(api)) return { kind: 'invalid', message: SETTINGS_KEPT };
     const diagram = await parseDiagram(api, source);
     if (diagram.type === 'gantt') {
       if (!ganttWithin(diagram.db as GanttDb)) return { kind: 'too-large' };
@@ -1043,6 +1160,9 @@ const mermaidRenderer: DiagramRenderer = async (source, theme) => {
     if (elements > MAX_DIAGRAM_ELEMENTS) return { kind: 'too-large' };
     if (diagram.type === 'gantt' && !ganttResolved(diagram.db)) {
       return { kind: 'invalid', message: GANTT_UNRESOLVED };
+    }
+    if (diagram.type === 'gantt' && ganttTicks(diagram.db) > MAX_GANTT_TICKS) {
+      return { kind: 'too-large' };
     }
   } catch (error) {
     const message = messageOf(error);
@@ -1056,6 +1176,8 @@ const mermaidRenderer: DiagramRenderer = async (source, theme) => {
   // Mermaid's render without its own queue: this module's queue waits for it.
   try {
     const { svg } = await api.mermaidAPI.render(id, source, container);
+    // Drawn with the site's settings only, or not at all.
+    if (!settingsIgnored(api)) return { kind: 'invalid', message: SETTINGS_KEPT };
     // One token for every render: the IDs are made unique when the SVG is placed.
     const tokenised = svg.replaceAll(id, ID_TOKEN);
     return {
@@ -1064,6 +1186,7 @@ const mermaidRenderer: DiagramRenderer = async (source, theme) => {
       title: firstText(tokenised, 'title'),
       description: firstText(tokenised, 'desc'),
       ...(excludes ? { excludes: true as const } : {}),
+      ...(settings ? { settings: true as const } : {}),
     };
   } catch (error) {
     const message = messageOf(error);
