@@ -186,15 +186,21 @@ jobs:
       - name: Set up
         id: setup
         uses: ./.github/actions/setup
-      # Only the tarball: scripts/opencode.mjs checks its integrity before every use.
+      # Only the tarballs, OpenCode's and the pinned ripgrep's (#404): scripts/opencode.mjs and
+      # scripts/ripgrep.mjs check them before every use. The key has the ripgrep pin, so a new pin
+      # saves a cache with its asset; `Contract API types` restores this key, Lifecycle and
+      # Integration use a key of their own without ripgrep.
       - name: Cache OpenCode
         uses: actions/cache@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
         with:
           path: .opencode-test/*.tgz
-          key: opencode-${{ matrix.version }}-${{ hashFiles('opencode-versions.json') }}-${{ runner.os }}-${{ runner.arch }}
+          key: opencode-${{ matrix.version }}-${{ hashFiles('opencode-versions.json') }}-${{ hashFiles('scripts/ripgrep.mjs') }}-${{ runner.os }}-${{ runner.arch }}
+      # Both before the tests, so the cache this job saves has them and the tests download nothing.
       - name: Download OpenCode
         id: download
-        run: node scripts/opencode.mjs "$OPENCODE_VERSION"
+        run: |
+          node scripts/opencode.mjs "$OPENCODE_VERSION"
+          node scripts/ripgrep.mjs
       - name: Contract tests
         id: contract
         run: >-
@@ -241,12 +247,14 @@ jobs:
       - name: Set up
         uses: ./.github/actions/setup
       # OpenCode 2.4.1 (SOURCE_VERSION of scripts/api-types.mjs): the cache the `Contract (2.4.1)`
-      # leg saves. Only the tarball: scripts/opencode.mjs checks its integrity before every use.
-      - name: Cache OpenCode
-        uses: actions/cache@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+      # leg saves (the same key). Restore only: a cache saved here would lack the ripgrep of the
+      # contract tests (#404); a miss downloads the tarball. scripts/opencode.mjs checks its
+      # integrity before every use.
+      - name: Restore OpenCode
+        uses: actions/cache/restore@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
         with:
           path: .opencode-test/*.tgz
-          key: opencode-2.4.1-${{ hashFiles('opencode-versions.json') }}-${{ runner.os }}-${{ runner.arch }}
+          key: opencode-2.4.1-${{ hashFiles('opencode-versions.json') }}-${{ hashFiles('scripts/ripgrep.mjs') }}-${{ runner.os }}-${{ runner.arch }}
       - name: Check the API types
         run: node scripts/api-types.mjs --check
 
@@ -314,7 +322,9 @@ jobs:
         run: |
           version="$(node -p "require('./opencode-versions.json').tested.at(-1).version")"
           echo "version=$version" >> "$GITHUB_OUTPUT"
-      # Only the tarball: scripts/opencode.mjs checks its integrity before every use.
+      # Only the tarball: scripts/opencode.mjs checks its integrity before every use. No ripgrep
+      # part in the key: the lifecycle tests need none, and the contract legs save a key of their
+      # own with it (#404).
       - name: Cache OpenCode
         uses: actions/cache@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
         with:
@@ -613,9 +623,9 @@ jobs:
         run: |
           version="$(node -p "require('./opencode-versions.json').tested.at(-1).version")"
           echo "version=$version" >> "$GITHUB_OUTPUT"
-      # Restore only: the `Contract (X.Y.Z)` leg and `Lifecycle (linux)` of that version save this
-      # cache (the same key), this job never writes one. Only the tarball: scripts/opencode.mjs
-      # checks its integrity before every use; a miss downloads it.
+      # Restore only: `Lifecycle (linux)` saves this cache (the same key; the contract legs save one
+      # with the ripgrep pin in the key, #404), this job never writes one. Only the tarball:
+      # scripts/opencode.mjs checks its integrity before every use; a miss downloads it.
       - name: Restore OpenCode
         uses: actions/cache/restore@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
         with:

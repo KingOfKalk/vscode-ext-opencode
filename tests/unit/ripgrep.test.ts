@@ -14,7 +14,12 @@ import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { createRunDir, removeRunDir } from '../../scripts/opencode.mjs';
-import { ensureRipgrep, RIPGREP, ripgrepUrl } from '../../scripts/ripgrep.mjs';
+import {
+  ensureRipgrep,
+  ensureRipgrepTarball,
+  RIPGREP,
+  ripgrepUrl,
+} from '../../scripts/ripgrep.mjs';
 
 const TARGET = 'x86_64-unknown-linux-musl';
 const URL = `https://github.com/BurntSushi/ripgrep/releases/download/9.9.9/ripgrep-9.9.9-${TARGET}.tar.gz`;
@@ -98,6 +103,16 @@ describe('ensureRipgrep', () => {
     // Read-only for the run (#404).
     expect(statSync(join(found, 'rg')).mode & 0o222).toBe(0);
     expect(statSync(found).mode & 0o222).toBe(0);
+  });
+
+  it('ensureRipgrepTarball (the download step of CI) downloads and checks the asset into a new cache and unpacks nothing', async () => {
+    const fresh = join(dir, 'fresh');
+    expect(await ensureRipgrepTarball(fresh, options())).toBe(join(fresh, `${folder}.tgz`));
+    expect(readdirSync(fresh)).toEqual([`${folder}.tgz`]);
+    expect(readFileSync(join(fresh, `${folder}.tgz`))).toEqual(tarball);
+    // Checked again, not downloaded again.
+    await ensureRipgrepTarball(fresh, options());
+    expect(fetched).toEqual([URL]);
   });
 
   it('checks the cached asset in the next run and unpacks it again without a download', async () => {
