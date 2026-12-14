@@ -306,6 +306,8 @@ const MESSAGES: ViewMessage[] = [
     cancelled: true,
     parts: [{ kind: 'text', text: 't', state: 'done' }],
   }),
+  // The client instructions changed (SPEC-CFG-04, issue 391): one quiet line.
+  { id: 'msg_notice', role: 'notice', notice: 'instructions' },
 ];
 const init = (extra: Partial<InitMessage>): InitMessage => ({
   type: 'init',

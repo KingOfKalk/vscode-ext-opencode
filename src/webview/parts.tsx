@@ -686,6 +686,7 @@ export class MessageView extends Component<MessageViewProps> {
 
   override render() {
     const { message, context } = this.props;
+    if (message.role === 'notice') return <NoticeLine message={message} context={context} />;
     const continued = message.role === 'assistant' ? continuedBy(this.props.next) : undefined;
     const { strings } = context;
     const heading = `oc-heading-${message.id}`;
@@ -792,6 +793,28 @@ export class MessageView extends Component<MessageViewProps> {
       </article>
     );
   }
+}
+
+/**
+ * A notice between the messages (issue 391): "The agent got updated instructions" (SPEC-CFG-04,
+ * F3 of #19), one quiet line, never the text the agent got. An article of the history, so the
+ * virtualizer measures it like a message; its line is its name. A host without the string, or a
+ * notice of a kind this page does not know, draws nothing.
+ */
+function NoticeLine({ message, context }: MessageProps) {
+  const text = message.notice === 'instructions' ? context.strings.instructionsUpdated : undefined;
+  if (text === undefined) return null;
+  // Its line is its text and its name: one element, as the line has nothing else.
+  return (
+    <article
+      {...elementProps('chat.instructions-notice')}
+      class="oc-message oc-message-notice oc-text"
+      data-message-id={message.id}
+      aria-label={text}
+    >
+      {text}
+    </article>
+  );
 }
 
 /**

@@ -76,6 +76,11 @@ export interface SpawnOptions {
   /** The extension host environment; the variables of SPEC-INST-03 are added. */
   env: NodeJS.ProcessEnv;
   logLevel: OpencodeLogLevel;
+  /**
+   * `OPENCODE_CONFIG_CONTENT`: the extension's layer (SPEC-CFG-01, `configContent.ts`), already
+   * merged with a user's own value. Undefined leaves the variable as `env` has it.
+   */
+  configContent?: string | undefined;
   /** Default: a new random one (`newPassword`). */
   password?: string;
   /** Each stderr line, and each stdout line after the URL line, as received. */
@@ -119,7 +124,12 @@ export function basicAuthorization(password: string): string {
 /** The environment of the spawn: the extension host environment plus SPEC-INST-03. */
 export function instanceEnvironment(
   base: NodeJS.ProcessEnv,
-  values: { password: string; db: string; logLevel: OpencodeLogLevel },
+  values: {
+    password: string;
+    db: string;
+    logLevel: OpencodeLogLevel;
+    configContent?: string | undefined;
+  },
 ): NodeJS.ProcessEnv {
   return {
     ...base,
@@ -127,6 +137,9 @@ export function instanceEnvironment(
     OPENCODE_DB: values.db,
     OPENCODE_DISABLE_AUTOUPDATE: '1',
     OPENCODE_LOG_LEVEL: values.logLevel,
+    ...(values.configContent === undefined
+      ? {}
+      : { OPENCODE_CONFIG_CONTENT: values.configContent }),
   };
 }
 
@@ -263,6 +276,7 @@ export async function spawnInstance(options: SpawnOptions): Promise<RunningInsta
       password,
       db: options.db,
       logLevel: options.logLevel,
+      configContent: options.configContent,
     });
     const launch = launchCommand(options.binary, SERVE_ARGS, env);
     child = spawn(launch.file, launch.args, {

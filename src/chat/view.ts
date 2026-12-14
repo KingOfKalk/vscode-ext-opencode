@@ -12,6 +12,7 @@ import {
   type AssistantMessage,
   type FormRequest,
   type InboxItem,
+  isInstructionsNotice,
   type Message,
   type ModelRef,
   type Part,
@@ -1035,6 +1036,10 @@ export function viewMessage(
     if (message.time.created > 0) user.at = message.time.created;
     return user;
   }
+  // SPEC-CFG-04 (F3): an update of the client instructions is one quiet line, never its text.
+  if (isInstructionsNotice(message)) {
+    return { id: message.id, role: 'notice', notice: 'instructions' };
+  }
   if (message.kind !== 'assistant') return undefined;
   const view: ViewMessage = {
     id: message.id,
@@ -1224,7 +1229,7 @@ export class PatchTracker {
       }
     } else {
       for (const message of source.messages) {
-        if (message.kind === 'other') continue;
+        if (message.kind === 'other' && !isInstructionsNotice(message)) continue;
         order.push(message.id);
         const version = source.version(message.id);
         if (this.versions.get(message.id) === version && this.sent.has(message.id)) continue;

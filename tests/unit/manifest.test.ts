@@ -144,6 +144,7 @@ describe('package.json manifest', () => {
       '!dist/webview/codicon.ttf',
       '!dist/icons/*.svg',
       '!dist/THIRD-PARTY-NOTICES.txt',
+      '!dist/instructions/default.md',
     ]);
     expect(pkg).not.toHaveProperty('files');
   });

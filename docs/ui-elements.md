@@ -457,9 +457,9 @@ The session's changes, below the header (SPEC-CHG-02 per session, FR-CHG-01; #25
 
 ### Unknown content and notes
 
-What ends or interrupts a step.
+What ends or interrupts a step, and what OpenCode adds between the messages.
 
-![An interrupted answer, a stopped one and an unknown part open](ui/notes.png)
+![An interrupted answer, the notice of updated instructions, a stopped answer and an unknown part open](ui/notes.png)
 
 | ID | Name | Where | What for | States |
 | --- | --- | --- | --- | --- |
@@ -468,6 +468,7 @@ What ends or interrupts a step.
 | `chat.unknown-json` | Unknown part data | expanded unknown part | the part as JSON (SPEC-API-08) | – |
 | `chat.incomplete-note` | Incomplete note | end of a message | "Incomplete: OpenCode stopped before this was saved." (SPEC-API-09) | – |
 | `chat.cancelled-note` | Cancelled note | end of a stopped step | "Cancelled": the user stopped it (SPEC-CHAT-07) | – |
+| `chat.instructions-notice` | Instructions notice | history, between the messages | "The agent got updated instructions": one quiet line on the timeline where OpenCode gave the agent changed client instructions (a `system` message of the history, SPEC-CFG-04, F3 of #19); never the text the agent got | – |
 
 ### Errors
 
@@ -1228,6 +1229,12 @@ Rendered by VS Code: Command Palette, menus and buttons (SPEC-SES-06).
 | `setting.opencode.binaryPath` | OpenCode: Binary Path | user or remote settings | the `opencode` program to run | – |
 | `setting.opencode.reviewMode.default` | OpenCode › Review Mode: Default | user, workspace or folder settings | the review mode new sessions start with, `perChange`, `perTask` (the default) or `none`; sessions without a mode of their own follow it, but follow `perTask` while it is `perChange` (only a switch writes the rules that hold edits); a new session is switched to `perChange` before its chat editor opens; not set by an untrusted workspace; any other value is `perTask` (SPEC-CHG-11, FR-CHG-17.1) | – |
 | `setting.opencode.diff.maxTextSizeKB` | OpenCode: Diff: Max Text Size KB | user, remote or workspace settings | the largest changed file, in KB, that the change lists show as a text diff; a larger one is listed with its kind and size only (FR-CHG-18, SPEC-CHG-01) | 1 to 10,240, default 512 |
+| `setting.opencode.instructions.default.enabled` | OpenCode › Instructions › Default: Enabled | user or remote settings | the default client instructions on or off; first in the combined file (SPEC-CFG-03, SPEC-CFG-05) | default on |
+| `setting.opencode.instructions.user.enabled` | OpenCode › Instructions › User: Enabled | user or remote settings | the user client instructions on or off (SPEC-CFG-03) | default on |
+| `setting.opencode.instructions.workspace.enabled` | OpenCode › Instructions › Workspace: Enabled | user, remote, workspace or folder settings | the workspace client instructions (`instructions/workspace.md` in the workspace storage) on or off (SPEC-CFG-03) | default on |
+| `setting.opencode.instructions.project.enabled` | OpenCode › Instructions › Project: Enabled | user, remote, workspace or folder settings | the project instructions (`.opencode/vscode-instructions.md` of the session folder) on or off; read only while trusted (SPEC-CFG-03, FR-CFG-16) | default on |
+| `setting.opencode.instructions.user` | OpenCode › Instructions: User | user or remote settings | the user client instructions, Markdown, after the default and before the workspace and project levels (SPEC-CFG-03, owner decision 2a on #19) | multi-line text, default empty |
+| `setting.opencode.instructions.defaultOverride` | OpenCode › Instructions: Default Override | user or remote settings | a text in place of the shipped default; empty or only white space: the shipped default applies (SPEC-CFG-03) | multi-line text, default empty |
 
 ## Context keys
 

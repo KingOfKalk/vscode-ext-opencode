@@ -61,7 +61,7 @@ describe('expected vsix contents', () => {
     });
   });
 
-  it('requires the manifest, its l10n files, the icons, the user guide, the bundles, the notices, readme, license and vsce metadata', () => {
+  it('requires the manifest, its l10n files, the icons, the user guide, the bundles, the notices, the shipped default client instructions, readme, license and vsce metadata', () => {
     expect([...REQUIRED_FILES].sort()).toEqual(
       [
         '[Content_Types].xml',
@@ -72,6 +72,7 @@ describe('expected vsix contents', () => {
         'extension/dist/webview/main.css',
         'extension/dist/webview/codicon.ttf',
         'extension/dist/THIRD-PARTY-NOTICES.txt',
+        'extension/dist/instructions/default.md',
         ...TAB_ICONS,
         'extension/package.json',
         'extension/package.nls.json',

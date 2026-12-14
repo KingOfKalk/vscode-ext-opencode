@@ -338,6 +338,12 @@ export type ViewConnectionState = ConnectionState | 'restricted';
  * and no warning; the host takes `reviewMode` `perChange` only with the picker's action, and the
  * warning's actions take no argument but the chat's session: the host reads the project from its
  * own store and the approval IDs from OpenCode. Saved state is unchanged.
+ * Still 6 (v0.8.0, #391; F3, F17 of #19): `ViewMessage.role` `notice` with `ViewMessage.notice`
+ * `instructions` and `ChatStrings.instructionsUpdated` (SPEC-CFG-04): an update of the client
+ * instructions is one quiet line of the history. A webview of 6 before #391 would draw such a
+ * message as an empty answer (no parts, no text): harmless, and the page and the host ship in one
+ * `.vsix`. A host before #391 sends none. It carries no text and has no action. Saved state is
+ * unchanged.
  */
 export const PROTOCOL = 6;
 
@@ -1043,6 +1049,11 @@ export interface ChatStrings {
    * the webview never posts their commands to a host that has none.
    */
   revert?: RevertStrings;
+  /**
+   * "The agent got updated instructions": the line of a `notice` `instructions` (SPEC-CFG-04, F3
+   * of #19; #391). Never set (an older host): such a line is not drawn.
+   */
+  instructionsUpdated?: string;
 }
 
 /** The texts of the changed files under an answer and of their diffs (SPEC-CHG-02, -03). */
@@ -2568,7 +2579,16 @@ export const MAX_VIEW_CHIPS = 200;
 
 export interface ViewMessage {
   id: string;
-  role: 'user' | 'assistant';
+  /**
+   * `notice`: a line of the history that is neither the user's nor the agent's (v0.8.0, #391):
+   * what it says is `notice`. It ends no answer and starts no turn.
+   */
+  role: 'user' | 'assistant' | 'notice';
+  /**
+   * The kind of a `notice` (SPEC-CFG-04, F3 of #19): `instructions`, the agent got updated client
+   * instructions; the page shows `ChatStrings.instructionsUpdated`, never the text the agent got.
+   */
+  notice?: 'instructions';
   /** The text of a user message. */
   text?: string;
   /**
