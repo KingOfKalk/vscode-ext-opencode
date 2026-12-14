@@ -12,6 +12,7 @@ import {
   describeLevels,
   ENABLED_SETTINGS,
   type FileRead,
+  type LevelSources,
   PROJECT_FOLDER_GLOB,
   PROJECT_GLOB,
   readLevels,
@@ -117,6 +118,11 @@ export class ClientInstructions implements vscode.Disposable {
     return this.writer.path;
   }
 
+  /** The session root folder of the project level (SPEC-INST-12); none in a window without one. */
+  root(): string | undefined {
+    return this.deps.root();
+  }
+
   /**
    * Before the spawn (SPEC-CFG-04): writes the file now, with the todo tool `todo` on or off, and
    * resolves its path; undefined if the write failed, took longer than `PREPARE_MS` (warned once,
@@ -151,7 +157,8 @@ export class ClientInstructions implements vscode.Disposable {
     for (const disposable of this.disposables.splice(0)) disposable.dispose();
   }
 
-  private shippedDefault(): Promise<string> {
+  /** The shipped default text, read once; empty if it cannot be read (logged). */
+  shippedDefault(): Promise<string> {
     this.shipped ??= readFile(
       vscode.Uri.joinPath(this.deps.context.extensionUri, ...SHIPPED_DEFAULT).fsPath,
       'utf8',
@@ -164,8 +171,11 @@ export class ClientInstructions implements vscode.Disposable {
     return this.shipped;
   }
 
-  /** The text of the combined file now. Logs the level states, never a text. */
-  private async compute(): Promise<string> {
+  /**
+   * What the levels are read from now: the settings, the workspace file, the session root folder
+   * and trust. The combined file and the commands that edit the levels (#393) read the same.
+   */
+  async sources(): Promise<LevelSources> {
     const config = vscode.workspace.getConfiguration();
     const enabled = Object.fromEntries(
       LEVELS.map((level) => [level, config.get<boolean>(ENABLED_SETTINGS[level], true) !== false]),
@@ -175,7 +185,7 @@ export class ClientInstructions implements vscode.Disposable {
       return typeof value === 'string' ? value : '';
     };
     const { context } = this.deps;
-    const { levels, files } = await readLevels({
+    return {
       enabled,
       shippedDefault: await this.shippedDefault(),
       defaultOverride: setting(TEXT_SETTINGS.defaultOverride),
@@ -184,7 +194,12 @@ export class ClientInstructions implements vscode.Disposable {
       root: this.deps.root(),
       trusted: vscode.workspace.isTrusted,
       readTimeoutMs: this.deps.readTimeoutMs,
-    });
+    };
+  }
+
+  /** The text of the combined file now. Logs the level states, never a text. */
+  private async compute(): Promise<string> {
+    const { levels, files } = await readLevels(await this.sources());
     for (const level of levels) {
       if (level.level === 'default' && level.text !== undefined) {
         level.text = defaultBody(level.text, KNOWN_CAPABILITIES, this.off);
