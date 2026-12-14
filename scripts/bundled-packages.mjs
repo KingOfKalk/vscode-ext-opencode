@@ -36,6 +36,17 @@ export function isLicenseFile(file) {
 }
 
 /**
+ * Whether a file of a package is a notice that goes with its license: `NOTICE` (Apache-2.0) or
+ * `THIRD_PARTY_NOTICES` (code of others in the package, as mermaid's), in any case, with `-`, `_`
+ * or nothing between the words and an optional `.txt` or `.md`.
+ * @param {string} file
+ * @returns {boolean}
+ */
+export function isNoticeFile(file) {
+  return /^(notice|third[-_]?party[-_]?notices?)(\.(txt|md|markdown))?$/i.test(file);
+}
+
+/**
  * The license texts of packages that ship no license file, by name. Empty: every package bundled
  * today has one (esbuild.mjs fails on one that has neither).
  * @type {Record<string, string>}

@@ -5,6 +5,7 @@ import {
   bundledPackages,
   DECLARED_LICENSES,
   isLicenseFile,
+  isNoticeFile,
   licenseOf,
   sourceOf,
 } from '../../scripts/bundled-packages.mjs';
@@ -53,6 +54,24 @@ describe('license notices', () => {
     'does not take %s',
     (file) => {
       expect(isLicenseFile(file)).toBe(false);
+    },
+  );
+
+  it.each([
+    'NOTICE',
+    'NOTICE.txt',
+    'notice.md',
+    'THIRD_PARTY_NOTICES',
+    'THIRD-PARTY-NOTICES.md',
+    'ThirdPartyNotices.txt',
+  ])('takes %s as a notice that goes with the license (mermaid: THIRD_PARTY_NOTICES)', (file) => {
+    expect(isNoticeFile(file)).toBe(true);
+  });
+
+  it.each(['LICENSE', 'README.md', 'notice.js', 'NOTICES.json', 'third_party', 'package.json'])(
+    'does not take %s as a notice',
+    (file) => {
+      expect(isNoticeFile(file)).toBe(false);
     },
   );
 

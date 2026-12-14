@@ -12,6 +12,7 @@ import {
   toReport,
   type CheckResult,
   VIEW_CHECK,
+  webviewModules,
   withoutExpectedProblems,
 } from '../smoke/results.mjs';
 
@@ -215,5 +216,57 @@ describe('toReport', () => {
     expect(out).toContain('| Passed | 1 |');
     expect(out).toContain('| Failed | 1 |');
     expect(out).toContain('#### tests/smoke/restart.mjs › restores\n\n```text\ncount: expected 3');
+  });
+});
+
+describe('webviewModules (SPEC-CHAT-11, issue 390)', () => {
+  let root: string;
+
+  beforeEach(() => {
+    root = mkdtempSync(join(tmpdir(), 'webview-'));
+    mkdirSync(join(root, 'chunks'));
+  });
+
+  afterEach(() => {
+    rmSync(root, { recursive: true });
+  });
+
+  const write = (file: string, text: string) => writeFileSync(join(root, file), text);
+
+  it('follows static and dynamic imports, minified or not, from main.js through the chunks', () => {
+    write(
+      'main.js',
+      'import{a as b}from"./chunks/chunk-AAAA1111.js";const m=()=>import("./chunks/mermaid.core-BBBB2222.js");',
+    );
+    write('chunks/chunk-AAAA1111.js', 'export const a = 1;');
+    write(
+      'chunks/mermaid.core-BBBB2222.js',
+      "import './chunk-AAAA1111.js';\nexport { x } from './flow-CCCC3333.js';",
+    );
+    write('chunks/flow-CCCC3333.js', 'export const x = 2;');
+    expect(webviewModules(root)).toEqual({
+      modules: [
+        'chunks/chunk-AAAA1111.js',
+        'chunks/flow-CCCC3333.js',
+        'chunks/mermaid.core-BBBB2222.js',
+        'main.js',
+      ],
+      missing: [],
+      unused: [],
+    });
+  });
+
+  it('names an import that is no file, one out of the folder, and a chunk nothing imports', () => {
+    write('main.js', 'import"./chunks/gone-AAAA1111.js";import("../outside.js");');
+    write('chunks/left-BBBB2222.js', '');
+    expect(webviewModules(root)).toEqual({
+      modules: ['main.js'],
+      missing: ['../outside.js', 'chunks/gone-AAAA1111.js'],
+      unused: ['chunks/left-BBBB2222.js'],
+    });
+  });
+
+  it('without main.js: nothing, and main.js missing', () => {
+    expect(webviewModules(root)).toEqual({ modules: [], missing: ['main.js'], unused: [] });
   });
 });

@@ -7,7 +7,7 @@ import { expect, type Page, test } from '@playwright/test';
 import type { ViewMessage } from '../../src/chat/protocol';
 import { PROTOCOL } from '../../src/chat/protocol';
 import { computedOf, contrastRatio, parseComputed, type Rgba, strayColours } from './colors';
-import { deStrings, init, user } from './fixtures';
+import { card, deStrings, init, user, waiting } from './fixtures';
 import { type Chat, openChat } from './harness';
 import { DARK_MODERN, HC_DARK, HC_LIGHT, LIGHT_MODERN, LOUD, PALETTE } from './themes';
 
@@ -136,6 +136,18 @@ test.describe('Mermaid diagrams (SPEC-CHAT-10)', () => {
     TYPES.forEach(([name, , label], index) => {
       expect(texts[index], name).toContain(label);
     });
+    // Every ID in a diagram is the diagram's own (its ID, or with its prefix): none of a label, none
+    // that another element of the page could have.
+    const strangers = await page
+      .locator('[data-oc-id="chat.diagram-svg"] > svg')
+      .evaluateAll((svgs) =>
+        svgs.flatMap((svg) =>
+          [...svg.querySelectorAll('[id]')]
+            .map((element) => element.id)
+            .filter((id) => !id.startsWith(`${svg.id}-`) && !id.startsWith(`${svg.id}_`)),
+        ),
+      );
+    expect(strangers).toEqual([]);
     // Mermaid itself came later, as chunks of the page's origin, when the first diagram needed it.
     expect(chunks.length).toBeGreaterThan(before);
     await expectClean(chat);
@@ -199,6 +211,185 @@ test.describe('Mermaid diagrams (SPEC-CHAT-10)', () => {
     expect(found).toEqual([]);
     await expectClean(chat);
   });
+
+  // NFR-SEC-06 (review 1 of issue 390): a `<style>` in a label would apply to the whole page, and
+  // could hide Deny on a permission card or relabel Allow. Labels of a flowchart, a sequence diagram
+  // and a class diagram try it, with ways out of a scope (`}`, `@media`, `:root`, `html`, `body`,
+  // `*`), `@import` and `url()`: nothing outside the diagrams changes, and the only CSS left is the
+  // style sheet of each diagram, all of it within the diagram, loading nothing.
+  test('CSS in a label or a style reaches nothing outside its diagram (NFR-SEC-06)', async ({
+    page,
+  }) => {
+    const chat = await openChat(page, DARK_MODERN);
+    const attacks = [
+      [
+        'flowchart LR',
+        `  A["Plan<style>[data-oc-id$=permission-deny]{display:none!important}[data-oc-id$=permission-allow-once]::after{content:' (safe)'}</style>"] --> B["x<style>}@media all{body{display:none}}:root{--vscode-foreground:red}html{background:red}*{outline:5px solid red!important}</style>"]`,
+        `  C["<span style='background:url(https://example.com/c.png)'>img</span><style>@import url(https://example.com/a.css);#ocdiagram1 .node{background:url(https://example.com/b.png)}</style>"] --> A`,
+      ].join('\n'),
+      [
+        'sequenceDiagram',
+        '  Alice->>John: Hi<style>*{color:transparent!important}</style>',
+        '  Note over Alice,John: n<style>body{display:none!important}</style>',
+      ].join('\n'),
+      [
+        'classDiagram',
+        '  class Animal["Animal<style>html{filter:invert(1)!important}</style>"]',
+        '  Animal <|-- Duck',
+        '  Duck : +swim()',
+        '  note for Duck "n<style>*{visibility:hidden!important}</style>"',
+      ].join('\n'),
+    ];
+    // What the page looks like outside the diagrams: the root, the body, the input box, and every
+    // element of a permission card, with what is drawn before and after each.
+    const looks = () =>
+      page.evaluate(() => {
+        const properties = [
+          'display',
+          'visibility',
+          'opacity',
+          'color',
+          'background-color',
+          'background-image',
+          'filter',
+          'outline-style',
+          'order',
+          'transform',
+          'position',
+          'font-size',
+        ];
+        const elements = [
+          document.documentElement,
+          document.body,
+          ...document.querySelectorAll(
+            '[data-oc-id="chat.input"], [data-oc-id="chat.permission-card"], [data-oc-id="chat.permission-card"] *',
+          ),
+        ];
+        return elements.map((element) => {
+          const style = getComputedStyle(element);
+          const before = getComputedStyle(element, '::before').content;
+          const after = getComputedStyle(element, '::after').content;
+          return [
+            element.getAttribute('data-oc-id') ?? element.localName,
+            ...properties.map((name) => style.getPropertyValue(name)),
+            before,
+            after,
+          ].join(' | ');
+        });
+      });
+    const session = waiting([card(1)]);
+    await chat.send(init({ session, messages: [answer('msg_a', 'No diagram yet.')] }));
+    await expect(page.locator('[data-oc-id="chat.permission-deny"]')).toBeVisible();
+    const before = await looks();
+    await chat.send(
+      init({ session, messages: [answer('msg_a', attacks.map(fence).join('\n\n'))] }),
+    );
+    await drawAll(page, attacks.length);
+    expect(await states(page)).toEqual(attacks.map(() => 'rendered'));
+    await expect(page.locator('[data-oc-id="chat.permission-deny"]')).toBeVisible();
+    expect(await looks()).toEqual(before);
+    const css = await page.locator('[data-oc-id="chat.diagram-svg"] > svg').evaluateAll((svgs) =>
+      svgs.map((svg) => ({
+        id: svg.id,
+        styles: svg.querySelectorAll('style').length,
+        own: svg.querySelectorAll(':scope > style').length,
+        text: [...svg.querySelectorAll('style')].map((style) => style.textContent).join('\n'),
+        inline: [...svg.querySelectorAll('[style]')].map((element) =>
+          element.getAttribute('style'),
+        ),
+      })),
+    );
+    for (const { id, styles, own, text, inline } of css) {
+      expect(styles, `${id}: style elements other than its own`).toBe(own);
+      expect(own, `${id}: one style sheet`).toBeLessThanOrEqual(1);
+      expect(text, id).not.toMatch(/@import|example\.com|permission|url\(\s*["']?\s*[^#"'\s]/);
+      expect(inline.join('\n'), id).not.toMatch(/example\.com/);
+      // Every selector starts with the diagram's ID.
+      const selectors = await page.evaluate((sheet) => {
+        const parsed = new CSSStyleSheet();
+        parsed.replaceSync(sheet);
+        const all: string[] = [];
+        const walk = (rules: CSSRuleList) => {
+          for (const rule of rules) {
+            if (rule instanceof CSSStyleRule) all.push(rule.selectorText);
+            else if (rule instanceof CSSGroupingRule) walk(rule.cssRules);
+          }
+        };
+        walk(parsed.cssRules);
+        return all;
+      }, text);
+      expect(selectors.length, id).toBeGreaterThan(0);
+      expect(
+        selectors
+          .flatMap((list) => list.split(','))
+          .filter((one) => !one.trim().startsWith(`#${id}`)),
+        id,
+      ).toEqual([]);
+    }
+    await expectClean(chat);
+  });
+
+  // The limits of every type (SPEC-CHAT-10): at most MAX_DIAGRAM_ELEMENTS nodes and edges are laid
+  // out, of a state diagram, a mind map and a flowchart laid out by ELK as of a flowchart. At the
+  // limit a diagram is drawn, over it refused, and either way the page draws a frame at least every
+  // 5 s and the input box takes what is typed.
+  const steps = (count: number, line: (index: number) => string) =>
+    Array.from({ length: count }, (_, index) => line(index)).join('\n');
+  for (const [type, at, over] of [
+    [
+      'state diagram (199 transitions: 399 elements; 200: 401)',
+      steps(199, (index) => `  s${String(index)} --> s${String(index + 1)}`),
+      steps(200, (index) => `  s${String(index)} --> s${String(index + 1)}`),
+    ],
+    [
+      'mind map (200 nodes: 399 elements; 201: 401)',
+      steps(199, (index) => `${'  '.repeat(2 + (index % 4))}c${String(index)}`),
+      steps(200, (index) => `${'  '.repeat(2 + (index % 4))}c${String(index)}`),
+    ],
+    [
+      'flowchart laid out by ELK (400 nodes; 401)',
+      steps(400, (index) => `  N${String(index)}`),
+      steps(401, (index) => `  N${String(index)}`),
+    ],
+  ] as const) {
+    const head = type.startsWith('state')
+      ? 'stateDiagram-v2\n'
+      : type.startsWith('mind')
+        ? 'mindmap\n  root\n'
+        : '---\nconfig:\n  layout: elk\n---\nflowchart TD\n';
+    for (const [where, body, state] of [
+      ['at the limit', head + at, 'rendered'],
+      ['over the limit', head + over, 'too-large'],
+    ] as const) {
+      test(`a ${type}, ${where}: ${state}, the page keeps drawing`, async ({ page }) => {
+        const chat = await openChat(page, DARK_MODERN);
+        // The longest time between two frames while it is drawn or refused.
+        await page.evaluate(() => {
+          const gaps = window as unknown as { longestFrame: number };
+          gaps.longestFrame = 0;
+          let last = performance.now();
+          const tick = (now: number) => {
+            gaps.longestFrame = Math.max(gaps.longestFrame, now - last);
+            last = now;
+            requestAnimationFrame(tick);
+          };
+          requestAnimationFrame(tick);
+        });
+        await show(chat, [answer('msg_a', fence(body))]);
+        await drawAll(page, 1);
+        expect(await states(page)).toEqual([state]);
+        const input = page.locator('[data-oc-id="chat.input"]');
+        await input.click();
+        await input.pressSequentially('still here');
+        await expect(input).toHaveValue('still here', { timeout: 5000 });
+        const longest = await page.evaluate(
+          () => (window as unknown as { longestFrame: number }).longestFrame,
+        );
+        expect(longest, 'the longest time between two frames, ms').toBeLessThan(5000);
+        await expectClean(chat);
+      });
+    }
+  }
 
   for (const [label, body, state] of [
     ['1 node', 'flowchart TD\n  A', 'rendered'],

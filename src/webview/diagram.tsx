@@ -7,7 +7,8 @@
 //   `accTitle` and `accDescr`, else "Diagram"; as wide as drawn up to the answer's width, then it
 //   scrolls sideways; its box as high as drawn, rounded up to the grid unit (issue 132);
 // - invalid: the source and "Diagram could not be rendered: <message>";
-// - over Mermaid's limits: the source and "This diagram is too large to draw.".
+// - over the limits (mermaid.ts: characters, statements, nodes and edges, time): the source and
+//   "This diagram is too large to draw.".
 // The buttons run commands through the host (FR-UI-01): Copy source `opencode.chat.copyCode` with
 // exactly the fenced content, Show source `opencode.chat.toggleDiagramSource` with the diagram's key.
 import { useSignalEffect } from '@preact/signals';
@@ -149,10 +150,15 @@ export function Diagram({
   const root = useRef<HTMLDivElement>(null);
   const [key] = useState(newDiagramId);
   const [inView, setInView] = useState(typeof IntersectionObserver === 'undefined');
-  // Drawn before (the history renders it again): at once, at its height (`cachedDiagram`).
-  const [result, setResult] = useState<DiagramResult | undefined>(() =>
-    closed ? cachedDiagram(source) : undefined,
+  // Drawn before (the history renders it again): at once, at its height (`cachedDiagram`). Kept
+  // with its source: a result of another source (the answer changed it) is never shown.
+  const [rendered, setRendered] = useState<{ source: string; result: DiagramResult } | undefined>(
+    () => {
+      const cached = closed ? cachedDiagram(source) : undefined;
+      return cached && { source, result: cached };
+    },
   );
+  const result = rendered?.source === source ? rendered.result : undefined;
   const [showSource, setShowSource] = useState(false);
   const [generation, setGeneration] = useState(themeGeneration.peek());
 
@@ -170,25 +176,27 @@ export function Diagram({
   useEffect(() => {
     const element = root.current;
     if (!element || typeof IntersectionObserver === 'undefined') return undefined;
+    // In view as the latest entry says: a theme change draws again only the diagrams in view.
     const observer = new IntersectionObserver((entries) => {
-      if (entries.some((entry) => entry.isIntersecting)) setInView(true);
+      const latest = entries.at(-1);
+      if (latest) setInView(latest.isIntersecting);
     });
     observer.observe(element);
     return () => observer.disconnect();
   }, []);
 
+  // The latest render asked for: only its result is shown (an earlier one, of another source or
+  // theme, is not). Leaving the view asks for nothing, so a render on its way still lands.
+  const asked = useRef(0);
   useEffect(() => {
-    if (!closed || !inView) return undefined;
-    let current = true;
+    if (!closed || !inView) return;
+    asked.current++;
+    const ticket = asked.current;
     void renderDiagram(source).then((done) => {
-      if (current) setResult(done);
+      if (asked.current === ticket) setRendered({ source, result: done });
     });
-    return () => {
-      current = false;
-    };
   }, [source, closed, inView, generation]);
 
-  // A result of another source (the answer changed it) is not shown.
   const shown: Shown = !closed
     ? 'writing'
     : result === undefined

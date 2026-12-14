@@ -192,14 +192,14 @@ A Mermaid diagram (SPEC-CHAT-10): a fenced block with the language `mermaid`, dr
 
 | ID | Name | Where | What for | States |
 | --- | --- | --- | --- | --- |
-| `chat.diagram` | Diagram | text or reasoning | the block of a `mermaid` fence: the header, a notice, and the drawn diagram or its source. `writing`: the fence is still open; `rendering`: closed, not drawn yet (drawn when it comes into view), its source shows; `rendered`: drawn; `invalid`: Mermaid could not parse it; `too-large`: over Mermaid's limits (50,000 characters, 500 edges) | `writing`, `rendering`, `rendered`, `invalid`, `too-large` |
+| `chat.diagram` | Diagram | text or reasoning | the block of a `mermaid` fence: the header, a notice, and the drawn diagram or its source. `writing`: the fence is still open; `rendering`: closed, not drawn yet (drawn when it comes into view), its source shows; `rendered`: drawn; `invalid`: Mermaid could not parse it; `too-large`: over the limits (50,000 characters, 2,000 statements, 400 nodes and edges of any type, a render of 20 s) | `writing`, `rendering`, `rendered`, `invalid`, `too-large` |
 | `chat.diagram-header` | Diagram header | top of a diagram | the language, "Copied", Copy source and Show source | – |
 | `chat.diagram-language` | Language | diagram header | "Mermaid" | – |
 | `chat.diagram-copy` | Copy source | diagram header | an icon button named "Copy source": runs `opencode.chat.copyCode` with exactly the fenced content. Shown as Copy of a code block (`chat.copy-code`), with "Copied" (`chat.copy-status`) and the check mark (`chat.copy-icon`) | `copied` |
 | `chat.diagram-toggle` | Show source | diagram header, drawn diagrams only | an icon button named "Show source", a toggle (`aria-pressed`): runs `opencode.chat.toggleDiagramSource`; pressed, the source shows instead of the diagram | `pressed` |
 | `chat.diagram-toggle-icon` | Show source icon | Show source | the codicon `code` | – |
 | `chat.diagram-notice` | Diagram notice | below the header | "Diagram is still being written.", "Diagram could not be rendered: <message>" (the parser's message as text, cut after 500 characters) or "This diagram is too large to draw." | – |
-| `chat.diagram-svg` | Drawn diagram | diagram | the SVG, cleaned before it is placed (no script, no `on*`, no link out of it), an image (`role="img"`) named by the diagram's `accTitle` and `accDescr`, else "Diagram". As wide as drawn up to the answer's width, then it scrolls sideways; as high as drawn, rounded up to the grid unit | – |
+| `chat.diagram-svg` | Drawn diagram | diagram | the SVG, cleaned before it is placed (no script, no `on*`, no link out of it, no CSS or ID that reaches outside it), an image (`role="img"`) named by the diagram's `accTitle` and `accDescr`, else "Diagram". As wide as drawn up to the answer's width, then it scrolls sideways; as high as drawn, rounded up to the grid unit | – |
 | `chat.diagram-source` | Diagram source | diagram | the source (`pre`; scrolls sideways): while the fence is open, until it is drawn, when it is invalid or too large, and while Show source is pressed | – |
 
 ### Thinking

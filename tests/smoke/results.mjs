@@ -1,6 +1,6 @@
 // What the smoke suite (in the extension host) and the runner (outside) share.
-import { globSync, readFileSync } from 'node:fs';
-import { join } from 'node:path';
+import { globSync, readdirSync, readFileSync } from 'node:fs';
+import { join, posix } from 'node:path';
 
 /**
  * @typedef {{ name: string, status: 'pending' | 'running' | 'passed' | 'failed', error?: string }} CheckResult
@@ -141,5 +141,54 @@ export function toReport(stages, startTime, endTime) {
         failureMessages: status === 'running' ? ['did not finish'] : error ? [error] : [],
       })),
     })),
+  };
+}
+
+/**
+ * The modules of the chat editor's bundle (SPEC-CHAT-11, issue 390): from `main.js` in `root`
+ * (dist/webview), every file it imports, statically or with `import()`, and every file those
+ * import, as paths relative to `root`. `missing`: an import that is no file there (or leaves the
+ * folder); `unused`: a file of `chunks/` nothing imports.
+ * @param {string} root
+ * @returns {{ modules: string[], missing: string[], unused: string[] }}
+ */
+export function webviewModules(root) {
+  /** @type {Set<string>} */
+  const modules = new Set();
+  /** @type {Set<string>} */
+  const missing = new Set();
+  const queue = ['main.js'];
+  while (queue.length > 0) {
+    const file = /** @type {string} */ (queue.shift());
+    if (modules.has(file) || missing.has(file)) continue;
+    /** @type {string} */
+    let text;
+    try {
+      if (file.startsWith('../') || file.startsWith('/')) throw new Error('outside');
+      text = readFileSync(join(root, file), 'utf8');
+    } catch {
+      missing.add(file);
+      continue;
+    }
+    modules.add(file);
+    for (const match of text.matchAll(
+      /(?:\bfrom|\bimport)\s*\(?\s*["'](\.{1,2}\/[^"']+\.js)["']/g,
+    )) {
+      queue.push(posix.normalize(posix.join(posix.dirname(file), match[1] ?? '')));
+    }
+  }
+  // `readdirSync`, not `globSync`: the suite runs in the extension host of VS Code 1.95.0 (Node 20).
+  /** @type {string[]} */
+  let names = [];
+  try {
+    names = readdirSync(join(root, 'chunks'));
+  } catch {
+    // No chunks folder: every chunk an import names is missing.
+  }
+  const chunks = names.filter((name) => name.endsWith('.js')).map((name) => `chunks/${name}`);
+  return {
+    modules: [...modules].sort(),
+    missing: [...missing].sort(),
+    unused: chunks.filter((file) => !modules.has(file)).sort(),
   };
 }

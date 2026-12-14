@@ -49,6 +49,8 @@
   overflow-x: auto;
   overflow-y: hidden;
   color: var(--vscode-foreground);
+  /* Nothing of the diagram is drawn outside its box, also not a label placed `fixed` (NFR-SEC-06). */
+  contain: paint;
 
   & > svg {
     display: block;

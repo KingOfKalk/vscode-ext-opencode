@@ -19,15 +19,24 @@ import {
   cachedDiagrams,
   cleanSvg,
   contrast,
+  DIAGRAM_CACHE_CHARACTERS,
   DIAGRAM_CACHE_SIZE,
   type DiagramResult,
   diagramTheme,
+  elementsOf,
   ID_TOKEN,
+  isTooLargeMessage,
   labelOn,
+  MAX_CACHED_SVG,
+  MAX_DIAGRAM_ELEMENTS,
   MAX_DIAGRAM_SOURCE,
+  MAX_DIAGRAM_STATEMENTS,
   placeSvg,
   renderDiagram,
+  scopedCss,
+  scopedSelector,
   setDiagramRenderer,
+  statementsOf,
 } from '../../src/webview/mermaid';
 
 const STRINGS: DiagramStrings = {
@@ -389,6 +398,83 @@ describe('the cache and the queue', () => {
   it('the limit of Mermaid is the limit of the real renderer', () => {
     expect(MAX_DIAGRAM_SOURCE).toBe(50_000);
   });
+
+  it('keeps no result with an SVG over its limit, and at most its characters in all (oldest out)', async () => {
+    const big = (fill: number): Promise<DiagramResult> =>
+      Promise.resolve({ kind: 'svg', svg: 'x'.repeat(fill), title: '', description: '' });
+    setDiagramRenderer((source) => big(source === 'huge' ? MAX_CACHED_SVG + 1 : MAX_CACHED_SVG));
+    await renderDiagram('huge');
+    expect(cachedDiagrams()).toBe(0);
+    const fits = Math.floor(DIAGRAM_CACHE_CHARACTERS / MAX_CACHED_SVG);
+    for (let index = 0; index <= fits; index++) await renderDiagram(`big ${String(index)}`);
+    expect(cachedDiagrams()).toBe(fits);
+  });
+
+  it('a render given up after the time limit is not kept: the diagram is tried again', async () => {
+    setDiagramRenderer(() => Promise.resolve({ kind: 'too-large', late: true }));
+    expect((await renderDiagram('slow')).kind).toBe('too-large');
+    expect(cachedDiagrams()).toBe(0);
+  });
+
+  it('a result of an earlier source is not shown while the new source renders', async () => {
+    let release: (() => void) | undefined;
+    setDiagramRenderer(async (source) => {
+      if (source.includes('second')) await new Promise<void>((resolve) => (release = resolve));
+      return { kind: 'svg', svg: svgOf(source), title: '', description: '' };
+    });
+    const view = answer(fence('graph TD; first'));
+    await waitFor(() => expect(diagrams(view.container)[0]?.dataset.ocState).toBe('rendered'));
+    view.rerender(
+      <div class="oc-markdown">
+        <Markdown source={fence('graph TD; second')} context={CONTEXT} streaming={false} />
+      </div>,
+    );
+    await waitFor(() => expect(release).toBeDefined());
+    expect(diagrams(view.container)[0]?.dataset.ocState).toBe('rendering');
+    expect(view.container.querySelector('[data-oc-id="chat.diagram-svg"]')).toBeNull();
+    release?.();
+    await waitFor(() => expect(diagrams(view.container)[0]?.dataset.ocState).toBe('rendered'));
+    expect(view.container.querySelector('[data-oc-id="chat.diagram-svg"] text')?.textContent).toBe(
+      'graph TD; second',
+    );
+  });
+});
+
+describe('the limits of every diagram type (SPEC-CHAT-10)', () => {
+  it('counts the statements of a source: lines and `;` parts, no blank ones, no comments', () => {
+    expect(statementsOf('')).toBe(0);
+    expect(statementsOf('flowchart TD')).toBe(1);
+    expect(statementsOf('flowchart TD\n  A --> B; B --> C\n\n  %% a comment\n  C')).toBe(4);
+    const many = `stateDiagram-v2\n${'  a --> b\n'.repeat(MAX_DIAGRAM_STATEMENTS)}`;
+    expect(statementsOf(many)).toBe(MAX_DIAGRAM_STATEMENTS + 1);
+  });
+
+  it("counts a parsed diagram's nodes and edges: from getData, else its own lists", () => {
+    const list = (count: number) => Array.from({ length: count }, (_, index) => index);
+    expect(elementsOf({ getData: () => ({ nodes: list(3), edges: list(2) }) })).toBe(5);
+    expect(elementsOf({ getData: () => ({ nodes: [] }) })).toBe(0);
+    // Sequence: actors (a map) and messages.
+    expect(
+      elementsOf({
+        getActors: () => new Map(list(4).map((index) => [String(index), index])),
+        getMessages: () => list(MAX_DIAGRAM_ELEMENTS),
+      }),
+    ).toBe(MAX_DIAGRAM_ELEMENTS + 4);
+    // A type without either: undefined (its statements stand in).
+    expect(elementsOf({ getQuadrantData: () => ({}) })).toBeUndefined();
+    expect(elementsOf(undefined)).toBeUndefined();
+  });
+
+  it("takes only Mermaid's own messages as too large, not a parser message that quotes the source", () => {
+    expect(isTooLargeMessage('Edge limit exceeded. 501 edges found, but the limit is 500.')).toBe(
+      true,
+    );
+    expect(isTooLargeMessage('Maximum text size in diagram exceeded')).toBe(true);
+    expect(
+      isTooLargeMessage("Parse error on line 2:\n A --> exceed[\n---^\nExpecting 'SQE', got 'EOF'"),
+    ).toBe(false);
+    expect(isTooLargeMessage('too many cooks')).toBe(false);
+  });
 });
 
 describe('the SVG is cleaned before it is placed (F11, SPEC-CHAT-10 AC-5)', () => {
@@ -497,6 +583,99 @@ describe('the SVG is cleaned before it is placed (F11, SPEC-CHAT-10 AC-5)', () =
     expect(cleanSvg('<div>no svg</div>')).toBeUndefined();
     expect(cleanSvg('')).toBeUndefined();
     expect(placeSvg('<script>1</script>', 'x')).toBeUndefined();
+  });
+});
+
+describe("the diagram's CSS and IDs stay in the diagram (SPEC-CHAT-10, NFR-SEC-06)", () => {
+  const ID = 'ocdiagram7';
+  const withStyle = (css: string, inner = '') =>
+    `<svg xmlns="http://www.w3.org/2000/svg" id="${ID_TOKEN}"><style>${css}</style><g>${inner}</g></svg>`;
+  const styleOf = (svg: SVGSVGElement | undefined) =>
+    [...(svg?.querySelectorAll('style') ?? [])].map((style) => style.textContent);
+
+  it.each([
+    ['the diagram itself', `#${ID}`, true],
+    ['an element in it', `#${ID} .node rect`, true],
+    ['a child, a state of the root', `#${ID} > g, #${ID}:hover .a`, true],
+    ['a sibling within it', `#${ID} .a + .b, #${ID} .a ~ .b`, true],
+    ['a string with a comma', `#${ID} [title="a, b"]`, true],
+    ['the page', 'body', false],
+    ['the root', ':root', false],
+    ['everything', '*', false],
+    ['the page around it', `html #${ID} .a`, false],
+    ['another diagram', '#ocdiagram70 .a', false],
+    ['the elements next to it', `#${ID} ~ div`, false],
+    ['the element after it', `#${ID}+div`, false],
+    ['one of a list outside', `#${ID} .a, [data-oc-id$=permission-deny]`, false],
+  ])('a selector of %s: kept %s', (_, selector, kept) => {
+    expect(scopedSelector(selector, ID)).toBe(kept);
+  });
+
+  it("keeps the diagram's own rules and drops every other one", () => {
+    const css = [
+      `#${ID} .node{fill:red}`,
+      `#${ID} .marker{marker-end:url(#${ID}_end)}`,
+      'body{display:none}',
+      '[data-oc-id$=permission-deny]{display:none!important}',
+      `#${ID} .a{background:url(https://example.com/x.png)}`,
+      `@import url("https://example.com/a.css");`,
+      `@media all{body{display:none}}`,
+      `@media all{#${ID} .b{fill:blue}}`,
+      `@font-face{font-family:x;src:url(https://example.com/f.woff)}`,
+      `@keyframes oc-pulse{from{opacity:0}}`,
+      `@keyframes dash{to{stroke-dashoffset:0}}`,
+    ].join('\n');
+    const kept = scopedCss(css, ID);
+    expect(kept).toContain(`#${ID} .node`);
+    expect(kept).toContain(`#${ID}_end`);
+    expect(kept).toContain(`#${ID} .b`);
+    expect(kept).toContain('dash');
+    expect(kept).not.toMatch(/body|permission|example\.com|@import|font-face|oc-pulse/);
+    expect(scopedCss('', ID)).toBe('');
+  });
+
+  it("removes a style element in a label, anywhere but the root's, and an empty one", () => {
+    const label = `<foreignObject><div xmlns="http://www.w3.org/1999/xhtml"><span>Plan</span><style>[data-oc-id$=permission-deny]{display:none!important}</style></div></foreignObject><g><style>*{color:red}</style></g>`;
+    const svg = placeSvg(withStyle(`#${ID_TOKEN} .node{fill:red}`, label), ID);
+    expect(styleOf(svg)).toHaveLength(1);
+    expect(svg?.querySelector(':scope > style')?.textContent).toContain(`#${ID} .node`);
+    expect(svg?.querySelector('foreignObject span')?.textContent).toBe('Plan');
+    // Nothing of it scoped: no style element at all.
+    expect(styleOf(placeSvg(withStyle('body{display:none}'), ID))).toEqual([]);
+  });
+
+  it('drops a style attribute that loads something, keeps one that does not', () => {
+    const svg = placeSvg(
+      withStyle(
+        '',
+        `<rect class="a" style="fill: url(https://example.com/x.png)"/><rect class="b" style="fill: url(#${ID_TOKEN}_g)"/><rect class="c" style="fill: red"/>`,
+      ),
+      ID,
+    );
+    expect(svg?.querySelector('.a')?.getAttribute('style')).toBeNull();
+    expect(svg?.querySelector('.b')?.getAttribute('style')).toContain(`#${ID}_g`);
+    expect(svg?.querySelector('.c')?.getAttribute('style')).toBe('fill: red');
+  });
+
+  it("gives a label's HTML no ID, every other ID the diagram's prefix, and its references", () => {
+    const inner =
+      '<g id="actor0"><rect id="root-0"/></g><use href="#actor0"/><path marker-end="url(#root-0)"/>' +
+      `<g id="${ID_TOKEN}-flowchart-A-0" aria-labelledby="actor0 other"></g>` +
+      '<foreignObject><div xmlns="http://www.w3.org/1999/xhtml"><span id="oc-deny-hint-1" class="nodeLabel oc-card-warning-text" data-oc-id="chat.permission-deny" data-look="neo" for="x">x</span></div></foreignObject>';
+    const svg = placeSvg(withStyle('', inner), ID);
+    const ids = [...(svg?.querySelectorAll('[id]') ?? [])].map((element) => element.id);
+    expect(ids).toEqual([`${ID}-actor0`, `${ID}-root-0`, `${ID}-flowchart-A-0`]);
+    expect(svg?.querySelector('use')?.getAttribute('href')).toBe(`#${ID}-actor0`);
+    expect(svg?.querySelector('path')?.getAttribute('marker-end')).toBe(`url(#${ID}-root-0)`);
+    expect(svg?.querySelector('[aria-labelledby]')?.getAttribute('aria-labelledby')).toBe(
+      `${ID}-actor0 other`,
+    );
+    const label = svg?.querySelector('foreignObject span');
+    expect(label?.getAttribute('class')).toBe('nodeLabel');
+    expect(label?.getAttribute('data-oc-id')).toBeNull();
+    expect(label?.getAttribute('for')).toBeNull();
+    // Mermaid's own data attribute stays: its style selects by it.
+    expect(label?.getAttribute('data-look')).toBe('neo');
   });
 });
 

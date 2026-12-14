@@ -341,7 +341,7 @@ export const QUESTION: ViewPending = {
   ],
 };
 
-const waiting = (pending: ViewPending[]): ViewSession =>
+export const waiting = (pending: ViewPending[]): ViewSession =>
   session({
     status: 'waiting-permission',
     statusText: 'Waiting for permission',
@@ -364,7 +364,7 @@ export const hostCommand = (
   );
 
 /** The n-th permission request of a list: its own tool, target and patterns. */
-const card = (n: number): ViewPending => ({
+export const card = (n: number): ViewPending => ({
   id: `per_${String(n)}`,
   kind: 'permission',
   text: `shell npm run task-${String(n)}`,

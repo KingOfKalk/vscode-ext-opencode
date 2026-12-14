@@ -4,6 +4,7 @@ import { join, relative } from 'node:path';
 import {
   bundledPackages,
   isLicenseFile,
+  isNoticeFile,
   LICENSE_TEXTS,
   licenseOf,
   sourceOf,
@@ -40,12 +41,17 @@ const notices = bundledPackages(Object.keys(webview.metafile.inputs))
         : LICENSE_TEXTS[name];
     if (text === undefined)
       throw new Error(`${name} has no license file and no text in LICENSE_TEXTS`);
+    // Its notices go with it (mermaid's THIRD_PARTY_NOTICES: code of others that its build bundles).
+    const notes = readdirSync(dir)
+      .filter((file) => isNoticeFile(file))
+      .sort()
+      .map((file) => readFileSync(join(dir, file), 'utf8').trim());
     const source = sourceOf(manifest);
     return [
       `${name} ${manifest.version} (${licenseOf(name, manifest)})`,
       ...(source === undefined ? [] : [`Source: ${source}`]),
       '',
-      `${text.trim()}\n`,
+      `${[text.trim(), ...notes].join('\n\n')}\n`,
     ].join('\n');
   });
 writeFileSync(

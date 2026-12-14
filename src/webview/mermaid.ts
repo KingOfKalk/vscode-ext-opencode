@@ -2,21 +2,37 @@
 // (`import()`: a chunk of dist/webview/chunks, SPEC-CHAT-11), renders one diagram at a time in theme
 // colours, and keeps the cleaned SVGs of the last 50 diagrams by source and theme.
 //
-// Security: Mermaid runs with `securityLevel: "strict"` and `startOnLoad: false`, its own limits on
-// (`maxTextSize`, `maxEdges`), and a diagram's own `%%{init}%%` cannot change them nor the theme,
-// its CSS or the sanitizer (`secure`). Its SVG is foreign markup, the first in the chat editor: it
-// is never set as HTML as it comes, but cleaned again (`cleanSvg`, DOMPurify) and imported as
-// nodes: no script, no `on*` attribute, no link but to `#…` of the diagram itself. The page's
-// content security policy (`script-src` by nonce, `connect-src 'none'`) is the line behind it.
+// Security: Mermaid runs with `securityLevel: "strict"` and `startOnLoad: false`, within limits for
+// every diagram type (characters, statements, nodes and edges, time), and a diagram's own
+// `%%{init}%%` cannot change them nor the theme, its CSS or the sanitizer (`secure`). Its SVG is
+// foreign markup, the first in the chat editor: it is never set as HTML as it comes, but cleaned
+// again (`cleanSvg`, DOMPurify) and imported as nodes: no script, no `on*` attribute, no link but
+// to `#…` of the diagram itself, no CSS and no ID that reaches outside the diagram (`placeSvg`). The
+// page's content security policy (`script-src` by nonce, `connect-src 'none'`) is the line behind it.
 import DOMPurify from 'dompurify';
 import { signal } from '@preact/signals';
 
 /** The longest source Mermaid draws (`maxTextSize`); a longer one is "too large to draw". */
 export const MAX_DIAGRAM_SOURCE = 50_000;
-/** The most edges Mermaid draws (`maxEdges`); more is "too large to draw". */
+/** The most statements (lines, `;` parts) of a source Mermaid parses; more is "too large to draw". */
+export const MAX_DIAGRAM_STATEMENTS = 2_000;
+/**
+ * The most elements (nodes and edges) of a diagram Mermaid lays out, of every type; more is "too
+ * large to draw". The layout runs in the page: at 400 the slowest types (a mind map, an
+ * architecture diagram) block it for well under a second on a fast machine, under the 5 s of a
+ * frame on a slow one.
+ */
+export const MAX_DIAGRAM_ELEMENTS = 400;
+/** The most edges Mermaid draws (`maxEdges`, flowcharts only); more is "too large to draw". */
 export const MAX_DIAGRAM_EDGES = 500;
+/** A render that has not ended after this is given up as too large; later diagrams go on. */
+export const RENDER_TIMEOUT_MS = 20_000;
 /** How many rendered diagrams the cache keeps, by source and theme; the oldest goes first. */
 export const DIAGRAM_CACHE_SIZE = 50;
+/** The most characters of SVG the cache holds in all; the oldest go first. */
+export const DIAGRAM_CACHE_CHARACTERS = 20_000_000;
+/** A result with a longer SVG is not kept in the cache. */
+export const MAX_CACHED_SVG = 4_000_000;
 /** The parser's message in "Diagram could not be rendered: <message>" is cut after this. */
 export const MAX_DIAGRAM_ERROR = 500;
 
@@ -31,7 +47,11 @@ export type DiagramResult =
       description: string;
     }
   | { kind: 'invalid'; message: string }
-  | { kind: 'too-large' };
+  | {
+      kind: 'too-large';
+      /** Given up after `RENDER_TIMEOUT_MS`: not kept, so the diagram is tried again later. */
+      late?: boolean;
+    };
 
 /** Renders one diagram; tests replace it (`setDiagramRenderer`). */
 export type DiagramRenderer = (source: string, theme: DiagramTheme) => Promise<DiagramResult>;
@@ -279,45 +299,101 @@ function pageTheme(): DiagramTheme {
 }
 
 // The SVG, cleaned again (F11 of the plan on #19). Mermaid's own DOMPurify pass in strict mode
-// covers the labels; this pass covers the whole SVG, whatever Mermaid let through.
+// covers the labels; this pass covers the whole SVG, whatever Mermaid let through. Its labels are
+// HTML in `foreignObject` (Mermaid lays them out as HTML), so the SVG is cleaned as HTML with
+// DOMPurify's SVG, HTML and MathML profiles, not parsed as XML (the plan's F11 assumed XML).
 
 /** An attribute that may hold a link: only `#…`, a part of the diagram itself, stays. */
 const LINK_ATTRIBUTES = ['href', 'xlink:href', 'src', 'action', 'formaction', 'srcset', 'ping'];
 
+/** CSS that loads something: a `url()` that is not `#…` of the diagram, an image set, an import. */
+const LOADS = /url\(\s*(?!['"]?\s*#)|image-set\(|@import/i;
+
+/** The ARIA attributes that name other elements by ID. */
+const ID_REFERENCES = [
+  'aria-activedescendant',
+  'aria-controls',
+  'aria-describedby',
+  'aria-details',
+  'aria-errormessage',
+  'aria-flowto',
+  'aria-labelledby',
+  'aria-owns',
+];
+
 let hooked = false;
 
-/** Removes from an element what may run or load: `on*`, links out of the diagram. */
+/** Removes from an element what may run or load: `on*`, links out of the diagram, CSS that loads. */
 function strip(element: Element): void {
   for (const attribute of [...element.attributes]) {
     const name = attribute.name.toLowerCase();
     if (name.startsWith('on')) element.removeAttribute(attribute.name);
     else if (LINK_ATTRIBUTES.includes(name) && !attribute.value.trim().startsWith('#')) {
       element.removeAttribute(attribute.name);
+    } else if (name === 'style' && LOADS.test(attribute.value)) {
+      element.removeAttribute(attribute.name);
     }
   }
 }
 
 /**
+ * `strip` in every pass of DOMPurify, once: this module's and Mermaid's own, which cleans each label
+ * before Mermaid lays it out in the page (the bundle has one DOMPurify, so both share its hooks): a
+ * label's style that would load an image is gone before it is laid out.
+ */
+function hookStrip(): void {
+  if (hooked) return;
+  hooked = true;
+  DOMPurify.addHook('afterSanitizeAttributes', (node) => {
+    if (node instanceof Element) strip(node);
+  });
+}
+
+/**
  * The cleaned SVG of Mermaid's output, as a fragment of nodes: DOMPurify with the SVG, HTML and
- * MathML profiles (HTML for the labels in `foreignObject`, MathML for their math), no `script`, no `on*`, no link but `#…`, no
- * `foreignObject` content outside DOMPurify's HTML profile; then every element checked once more.
- * Undefined if nothing of it is an SVG.
+ * MathML profiles (HTML for the labels in `foreignObject`, MathML for their math), no `script`, no
+ * `on*`, no link but `#…`, no style attribute that loads, no `foreignObject` content outside
+ * DOMPurify's HTML profile; then every element checked once more. Its `style` elements are left to
+ * `placeSvg`, which knows the diagram's ID. Undefined if nothing of it is an SVG.
  */
 export function cleanSvg(svg: string): DocumentFragment | undefined {
-  if (!hooked) {
-    hooked = true;
-    DOMPurify.addHook('afterSanitizeAttributes', (node) => {
-      if (node instanceof Element) strip(node);
-    });
-  }
+  hookStrip();
   const fragment = DOMPurify.sanitize(svg, {
     USE_PROFILES: { svg: true, svgFilters: true, html: true, mathMl: true },
     ADD_TAGS: ['foreignObject', 'style', 'use'],
-    ADD_ATTR: ['dominant-baseline'],
+    // Mermaid's own data attributes (the look of a node, element types, a node's ID): its style
+    // selects by them; no other `data-*` (the page's own `data-oc-*` least of all).
+    ADD_ATTR: ['dominant-baseline', 'data-look', 'data-et', 'data-id'],
     // The labels: HTML inside `foreignObject`, kept as HTML (as Mermaid's own pass does).
     HTML_INTEGRATION_POINTS: { foreignobject: true },
-    FORBID_TAGS: ['script', 'iframe', 'object', 'embed', 'form', 'input', 'button', 'textarea'],
-    FORBID_ATTR: ['formaction', 'action', 'ping'],
+    FORBID_TAGS: [
+      'script',
+      'iframe',
+      'object',
+      'embed',
+      'form',
+      'input',
+      'button',
+      'textarea',
+      'select',
+      'dialog',
+    ],
+    // Nothing of a label reaches an element of the page (`for`, `form`, popovers) or the focus.
+    FORBID_ATTR: [
+      'formaction',
+      'action',
+      'ping',
+      'for',
+      'form',
+      'autofocus',
+      'contenteditable',
+      'popover',
+      'popovertarget',
+      'popovertargetaction',
+      'commandfor',
+      'command',
+      'anchor',
+    ],
     ALLOW_DATA_ATTR: false,
     RETURN_DOM_FRAGMENT: true,
   });
@@ -328,6 +404,111 @@ export function cleanSvg(svg: string): DocumentFragment | undefined {
   return fragment.querySelector('svg') ? fragment : undefined;
 }
 
+/** Splits a selector list at its top-level commas (not in `()`, `[]` or a string). */
+function selectorsOf(list: string): string[] {
+  const parts: string[] = [];
+  let depth = 0;
+  let quote: string | undefined;
+  let start = 0;
+  for (let at = 0; at < list.length; at++) {
+    const char = list[at];
+    if (quote !== undefined) {
+      if (char === '\\') at++;
+      else if (char === quote) quote = undefined;
+    } else if (char === '\\') at++;
+    else if (char === '"' || char === "'") quote = char;
+    else if (char === '(' || char === '[') depth++;
+    else if (char === ')' || char === ']') depth--;
+    else if (char === ',' && depth === 0) {
+      parts.push(list.slice(start, at));
+      start = at + 1;
+    }
+  }
+  parts.push(list.slice(start));
+  return parts.map((part) => part.trim());
+}
+
+/**
+ * Whether every selector of a list selects only within the diagram `id`: it starts with `#id`, and
+ * no sibling combinator (`~`, `+`) follows the diagram's own compound selector, which would reach
+ * the elements next to the diagram.
+ */
+export function scopedSelector(list: string, id: string): boolean {
+  const head = `#${id}`;
+  return selectorsOf(list).every((selector) => {
+    if (!selector.startsWith(head)) return false;
+    let at = head.length;
+    // `#ocdiagram7x` is another ID.
+    if (/[\w\-\\]/.test(selector[at] ?? '')) return false;
+    let depth = 0;
+    let quote: string | undefined;
+    for (; at < selector.length; at++) {
+      const char = selector[at] ?? '';
+      if (quote !== undefined) {
+        if (char === '\\') at++;
+        else if (char === quote) quote = undefined;
+      } else if (char === '\\') at++;
+      else if (char === '"' || char === "'") quote = char;
+      else if (char === '(' || char === '[') depth++;
+      else if (char === ')' || char === ']') depth--;
+      else if (depth === 0 && /[\s>~+]/.test(char)) break;
+    }
+    const rest = selector.slice(at).trimStart();
+    return !rest.startsWith('~') && !rest.startsWith('+');
+  });
+}
+
+/** The rules of a style sheet's text, parsed by the browser without applying them; none if it cannot. */
+function rulesOf(text: string): CSSRule[] {
+  try {
+    // A constructed sheet: never in the page, and it ignores `@import`.
+    const sheet = new CSSStyleSheet();
+    sheet.replaceSync(text);
+    return [...sheet.cssRules];
+  } catch {
+    // Where there is no constructed sheet (jsdom): a style element of a document of its own.
+    try {
+      const document = window.document.implementation.createHTMLDocument('');
+      const style = document.createElement('style');
+      style.textContent = text;
+      document.head.append(style);
+      return [...(style.sheet?.cssRules ?? [])];
+    } catch {
+      return [];
+    }
+  }
+}
+
+/** Whether a rule of a diagram's style sheet stays: only within the diagram, loading nothing. */
+function ruleKept(rule: CSSRule, id: string): boolean {
+  const text = rule.cssText;
+  if (LOADS.test(text)) return false;
+  if ('selectorText' in rule) {
+    // A nested rule is relative to its parent; Mermaid writes none (its CSS is flat).
+    const nested = 'cssRules' in rule && (rule.cssRules as CSSRuleList).length > 0;
+    return !nested && scopedSelector(String(rule.selectorText), id);
+  }
+  if (/^@(media|supports)\b/i.test(text)) {
+    return [...(rule as CSSGroupingRule).cssRules].every((inner) => ruleKept(inner, id));
+  }
+  // Mermaid's animations (a dashed edge): a name of the page's own is not taken over.
+  const keyframes = /^@(?:-webkit-)?keyframes\s+([^\s{]+)/i.exec(text);
+  if (keyframes) return !/^(oc-|codicon)/i.test(keyframes[1] ?? '');
+  // `@import`, `@font-face`, `@property`, `@layer`, `@namespace`, `@page` and anything else.
+  return false;
+}
+
+/**
+ * The CSS of a diagram's style sheet that stays: the rules that select only within the diagram
+ * `id` (`#id …`) and load nothing; the rest is dropped. Mermaid namespaces its own rules so.
+ */
+export function scopedCss(text: string, id: string): string {
+  return rulesOf(text)
+    .filter((rule) => ruleKept(rule, id))
+    .map((rule) => rule.cssText)
+    .join('\n');
+}
+
 let nextId = 0;
 
 /** A new ID for a diagram on the page, for its SVG's IDs. */
@@ -336,14 +517,82 @@ export function newDiagramId(): string {
   return `ocdiagram${String(nextId)}`;
 }
 
+/** Whether an ID is one of the diagram `id`'s: the diagram's own, or with its prefix. */
+const ownId = (value: string, id: string) =>
+  value === id || value.startsWith(`${id}-`) || value.startsWith(`${id}_`);
+
 /**
- * The SVG of a result for one diagram: its IDs prefixed with `id`, cleaned (`cleanSvg`), its links
- * inert, its size as drawn. Undefined if nothing of it is left.
+ * The diagram's CSS and IDs kept to the diagram (SPEC-CHAT-10, NFR-SEC-06): its one style sheet,
+ * Mermaid's, directly in the root, scoped (`scopedCss`), any other `style` element (one in a label)
+ * removed; no ID of a label's HTML; every other ID with the diagram's prefix (Mermaid writes a few
+ * without), the links and references to it too; no class of the page's own (`oc-…`).
+ */
+function keepToDiagram(element: SVGSVGElement, id: string): void {
+  for (const style of element.querySelectorAll('style')) {
+    const css = style.parentNode === element ? scopedCss(style.textContent ?? '', id) : '';
+    if (css === '') style.remove();
+    else style.textContent = css;
+  }
+  for (const labelled of element.querySelectorAll('foreignObject [id]')) {
+    labelled.removeAttribute('id');
+  }
+  const renamed = new Map<string, string>();
+  for (const named of element.querySelectorAll('[id]')) {
+    if (ownId(named.id, id)) continue;
+    const next = `${id}-${named.id}`;
+    renamed.set(named.id, next);
+    named.id = next;
+  }
+  const all = [element, ...element.querySelectorAll('*')];
+  for (const each of all) {
+    const classes = each.getAttribute('class');
+    if (classes !== null && /(^|\s)oc-/i.test(classes)) {
+      each.setAttribute(
+        'class',
+        classes
+          .split(/\s+/)
+          .filter((name) => name !== '' && !/^oc-/i.test(name))
+          .join(' '),
+      );
+    }
+    if (renamed.size === 0) continue;
+    for (const attribute of [...each.attributes]) {
+      const name = attribute.name.toLowerCase();
+      if (ID_REFERENCES.includes(name)) {
+        each.setAttribute(
+          attribute.name,
+          attribute.value
+            .split(/\s+/)
+            .map((ref) => renamed.get(ref) ?? ref)
+            .join(' '),
+        );
+      } else if (attribute.value.includes('#')) {
+        const value = attribute.value
+          .replace(/url\(\s*(['"]?)#([^'")\s]+)\1\s*\)/g, (whole, quote: string, ref: string) => {
+            const next = renamed.get(ref);
+            return next === undefined ? whole : `url(${quote}#${next}${quote})`;
+          })
+          .replace(/^#(.+)$/, (whole, ref: string) => {
+            const next = renamed.get(ref);
+            return next === undefined ? whole : `#${next}`;
+          });
+        if (value !== attribute.value) each.setAttribute(attribute.name, value);
+      }
+    }
+  }
+}
+
+/**
+ * The SVG of a result for one diagram: its IDs prefixed with `id`, cleaned (`cleanSvg`), its CSS
+ * and IDs kept to the diagram (`keepToDiagram`), its links inert, its size as drawn. Undefined if
+ * nothing of it is left.
  */
 export function placeSvg(svg: string, id: string): SVGSVGElement | undefined {
   const fragment = cleanSvg(svg.replaceAll(ID_TOKEN, id));
   const element = fragment?.querySelector('svg');
   if (!element) return undefined;
+  element.id = id;
+  keepToDiagram(element, id);
   // Links that are left (`#…`) still never navigate: the app intercepts every click of a link.
   for (const link of element.querySelectorAll('a')) link.setAttribute('tabindex', '-1');
   // Mermaid draws a few markers in black whatever the theme: in the theme's foreground instead.
@@ -390,8 +639,11 @@ function mermaid(): Promise<MermaidApi> {
   return loading;
 }
 
-/** Mermaid's messages for a diagram over its limits. */
-const TOO_LARGE = /maximum text size|edge limit exceeded|too many|exceed/i;
+/** Mermaid's own messages for a diagram over its limits, as they start (never text of the source). */
+const TOO_LARGE = /^(maximum text size in diagram exceeded|edge limit exceeded\b)/i;
+
+/** Whether an error message is one of Mermaid's own for a diagram over its limits. */
+export const isTooLargeMessage = (message: string): boolean => TOO_LARGE.test(message.trim());
 
 /** The configuration of Mermaid for a theme (SPEC-CHAT-10). */
 function configuration(theme: DiagramTheme) {
@@ -404,9 +656,21 @@ function configuration(theme: DiagramTheme) {
     maxTextSize: MAX_DIAGRAM_SOURCE,
     maxEdges: MAX_DIAGRAM_EDGES,
     suppressErrorRendering: true,
-    // No media in a label: Mermaid lays labels out in the page, where an image would load.
+    // No style and no media in a label: a `<style>` there would apply to the whole page (only the
+    // style sheet Mermaid builds is scoped to the diagram), and Mermaid lays labels out in the page,
+    // where an image would load. `style` is Mermaid's own default, which a configuration replaces.
     dompurifyConfig: {
-      FORBID_TAGS: ['img', 'image', 'picture', 'source', 'video', 'audio', 'track', 'iframe'],
+      FORBID_TAGS: [
+        'style',
+        'img',
+        'image',
+        'picture',
+        'source',
+        'video',
+        'audio',
+        'track',
+        'iframe',
+      ],
     },
     // Mermaid draws the background of an HTML label half transparent, a colour no theme has: the
     // diagram's background instead (its own rules come first; these, scoped to the diagram, win).
@@ -509,35 +773,132 @@ function watchLeftovers(): void {
   sweeper.observe(document.body, { childList: true });
 }
 
+/**
+ * The statements of a source: its lines and `;`-separated parts, without blank ones and comments
+ * (`%%`). Counted before Mermaid parses it: cheap, and the same for every diagram type.
+ */
+export function statementsOf(source: string): number {
+  let count = 0;
+  for (const line of source.split(/[\n;]/)) {
+    const text = line.trim();
+    if (text !== '' && !text.startsWith('%%')) count++;
+  }
+  return count;
+}
+
+/** How many entries a value of a diagram's data holds: a list's, a map's or a set's. */
+function sizeOf(value: unknown): number {
+  if (Array.isArray(value)) return value.length;
+  if (value instanceof Map || value instanceof Set) return value.size;
+  return 0;
+}
+
+/** The lists of the diagram types that have no `getData` (sequence, gantt, pie, architecture, …). */
+const ELEMENT_LISTS = [
+  'getActors',
+  'getMessages',
+  'getBoxes',
+  'getTasks',
+  'getSections',
+  'getNodes',
+  'getGroups',
+  'getEdges',
+  'getBlocksFlat',
+  'getCommits',
+  'getBranches',
+  'getAxes',
+  'getCurves',
+  'getC4ShapeArray',
+  'getRels',
+  'getBoundaries',
+  'getPacket',
+];
+
+/**
+ * The elements of a parsed diagram that Mermaid lays out: its nodes and edges. Most types give
+ * them as `getData()` (flowchart, state, class, ER, mind map, kanban); the others as lists of their
+ * own (actors and messages, tasks, services and edges, …), which are added up. Undefined for a type
+ * that has neither: its statements stand in for them.
+ */
+export function elementsOf(db: unknown): number | undefined {
+  if (typeof db !== 'object' || db === null) return undefined;
+  const lists = db as Record<string, unknown>;
+  const call = (name: string): unknown => {
+    const method = lists[name];
+    return typeof method === 'function' ? (method as () => unknown).call(db) : undefined;
+  };
+  const data = call('getData');
+  if (
+    typeof data === 'object' &&
+    data !== null &&
+    Array.isArray((data as { nodes?: unknown }).nodes)
+  ) {
+    const { nodes, edges } = data as { nodes: unknown[]; edges?: unknown };
+    return nodes.length + sizeOf(edges);
+  }
+  let count = 0;
+  let found = false;
+  for (const name of ELEMENT_LISTS) {
+    if (typeof lists[name] !== 'function') continue;
+    found = true;
+    count += sizeOf(call(name));
+  }
+  return found ? count : undefined;
+}
+
+/** A promise that gives `fallback` after `ms`, unless `work` settles first. */
+function within<T>(work: Promise<T>, ms: number, fallback: T): Promise<T> {
+  let timer: ReturnType<typeof setTimeout> | undefined;
+  const late = new Promise<T>((resolve) => {
+    timer = setTimeout(() => resolve(fallback), ms);
+  });
+  return Promise.race([work, late]).finally(() => clearTimeout(timer));
+}
+
 let renders = 0;
 
 /** Renders with Mermaid: the real renderer. */
 const mermaidRenderer: DiagramRenderer = async (source, theme) => {
-  if (source.length > MAX_DIAGRAM_SOURCE) return { kind: 'too-large' };
+  if (source.length > MAX_DIAGRAM_SOURCE || statementsOf(source) > MAX_DIAGRAM_STATEMENTS) {
+    return { kind: 'too-large' };
+  }
+  hookStrip();
   const api = await mermaid();
   api.initialize(configuration(theme));
+  // Parsed once to count what Mermaid would lay out, before it lays it out: the layout of every
+  // type runs in the page and blocks it while it runs (SPEC-CHAT-10, the limits).
   try {
-    await api.parse(source);
+    const diagram = await api.mermaidAPI.getDiagramFromText(source);
+    const elements = elementsOf(diagram.db) ?? statementsOf(source);
+    if (elements > MAX_DIAGRAM_ELEMENTS) return { kind: 'too-large' };
   } catch (error) {
     const message = messageOf(error);
-    return TOO_LARGE.test(message) ? { kind: 'too-large' } : { kind: 'invalid', message };
+    return isTooLargeMessage(message) ? { kind: 'too-large' } : { kind: 'invalid', message };
   }
   renders++;
+  const id = `${ID_TOKEN}${String(renders)}`;
   watchLeftovers();
   drawing = true;
+  // Mermaid's render without its own queue (this module has one): a render that never ends
+  // (`RENDER_TIMEOUT_MS`) then holds up no later diagram.
+  const rendering = (async (): Promise<DiagramResult> => {
+    try {
+      const { svg } = await api.mermaidAPI.render(id, source);
+      // One token for every render: the IDs are made unique when the SVG is placed.
+      const tokenised = svg.replaceAll(id, ID_TOKEN);
+      return {
+        kind: 'svg',
+        svg: tokenised,
+        title: firstText(tokenised, 'title'),
+        description: firstText(tokenised, 'desc'),
+      };
+    } catch (error) {
+      const message = messageOf(error);
+      return isTooLargeMessage(message) ? { kind: 'too-large' } : { kind: 'invalid', message };
+    }
+  })();
   try {
-    const { svg } = await api.render(`${ID_TOKEN}${String(renders)}`, source);
-    // One token for every render: the IDs are made unique when the SVG is placed.
-    const tokenised = svg.replaceAll(`${ID_TOKEN}${String(renders)}`, ID_TOKEN);
-    return {
-      kind: 'svg',
-      svg: tokenised,
-      title: firstText(tokenised, 'title'),
-      description: firstText(tokenised, 'desc'),
-    };
-  } catch (error) {
-    const message = messageOf(error);
-    return TOO_LARGE.test(message) ? { kind: 'too-large' } : { kind: 'invalid', message };
+    return await within(rendering, RENDER_TIMEOUT_MS, { kind: 'too-large', late: true });
   } finally {
     // What Mermaid leaves in the page: its measuring element, after a failed render too, and
     // what it adds later (the observer).
@@ -551,13 +912,48 @@ let renderer: DiagramRenderer = mermaidRenderer;
 /** Tests render with a stand-in; `undefined`: Mermaid again. Empties the cache. */
 export function setDiagramRenderer(next: DiagramRenderer | undefined): void {
   renderer = next ?? mermaidRenderer;
-  cache.clear();
+  clearCache();
 }
 
 // The cache and the queue.
 
 const cache = new Map<string, DiagramResult>();
+let cachedCharacters = 0;
 let queue: Promise<unknown> = Promise.resolve();
+
+const charactersOf = (result: DiagramResult) => (result.kind === 'svg' ? result.svg.length : 0);
+
+/** Drops a result from the cache. */
+function forget(key: string): void {
+  const result = cache.get(key);
+  if (result === undefined) return;
+  cache.delete(key);
+  cachedCharacters -= charactersOf(result);
+}
+
+/**
+ * Keeps a result, as the newest: not one given up after the time limit, nor one with an SVG over
+ * `MAX_CACHED_SVG`; then the oldest go until at most `DIAGRAM_CACHE_SIZE` results and
+ * `DIAGRAM_CACHE_CHARACTERS` characters of SVG are kept.
+ */
+function remember(key: string, result: DiagramResult): void {
+  forget(key);
+  if (result.kind === 'too-large' && result.late === true) return;
+  if (charactersOf(result) > MAX_CACHED_SVG) return;
+  cache.set(key, result);
+  cachedCharacters += charactersOf(result);
+  while (cache.size > DIAGRAM_CACHE_SIZE || cachedCharacters > DIAGRAM_CACHE_CHARACTERS) {
+    const oldest = cache.keys().next().value;
+    if (oldest === undefined) break;
+    forget(oldest);
+  }
+}
+
+/** Empties the cache. */
+function clearCache(): void {
+  cache.clear();
+  cachedCharacters = 0;
+}
 
 /** How many results the cache holds (tests). */
 export function cachedDiagrams(): number {
@@ -591,7 +987,7 @@ function watchTheme(): void {
     const now = pageTheme().key;
     if (now === last) return;
     last = now;
-    cache.clear();
+    clearCache();
     themeGeneration.value++;
   };
   const observer = new MutationObserver(changed);
@@ -622,12 +1018,7 @@ export function renderDiagram(source: string): Promise<DiagramResult> {
     } catch (error) {
       done = { kind: 'invalid', message: messageOf(error) };
     }
-    cache.set(key, done);
-    while (cache.size > DIAGRAM_CACHE_SIZE) {
-      const oldest = cache.keys().next().value;
-      if (oldest === undefined) break;
-      cache.delete(oldest);
-    }
+    remember(key, done);
     return done;
   });
   queue = result.catch(() => undefined);

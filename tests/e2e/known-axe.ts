@@ -58,9 +58,17 @@ export const KNOWN_FINDINGS: KnownFinding[] = [];
 export interface IncompleteDecision extends Scope {
   /** axe's message key. */
   reason: string;
-  /** The `data-oc-id` of the element, or of the element it is drawn in (with `target`). */
+  /**
+   * The `data-oc-id` of the element; with `target`, of the element it is in (the catalogue's
+   * name for it, which the test of known-axe.ts checks).
+   */
   id: string;
-  /** For an element without an ID of its own (a label Mermaid drew): matches axe's selector. */
+  /**
+   * For an element without a `data-oc-id` of its own (a label Mermaid drew): axe's selector, which
+   * must start with an ID only the element `id` holds (every ID in a diagram starts with the
+   * diagram's `ocdiagram<n>-`, diagram.spec.ts; nothing else in the page has one). Matches only an
+   * element without a `data-oc-id`.
+   */
   target?: RegExp;
   /** The colours axe measured, if it got that far. */
   fg?: string;
