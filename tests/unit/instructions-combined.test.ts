@@ -273,9 +273,14 @@ describe('the shipped default.md (SPEC-CFG-05)', () => {
     expect(body).toContain('tool calls');
     expect(body).toContain('review mode');
     expect(body).not.toContain('<!--');
-    // Mermaid (#390) and the todo list (#392) add their statements with their capability.
+    // Mermaid (#390) adds its statement with its capability.
     expect(body.toLowerCase()).not.toContain('mermaid');
-    expect(body.toLowerCase()).not.toContain('todo');
-    expect(CAPABILITIES).not.toContain(TODO_CAPABILITY);
+    // The todo list (#392): its statement while the tool runs, none while it is off (F15).
+    expect(CAPABILITIES).toContain(TODO_CAPABILITY);
+    expect(body).toContain('todo list');
+    expect(body.match(/todo/gi)).toHaveLength(2);
+    const off = defaultBody(DEFAULT_MD, KNOWN_CAPABILITIES, new Set([TODO_CAPABILITY]));
+    expect(off.toLowerCase()).not.toContain('todo');
+    expect(off.split('\n')).toHaveLength(body.split('\n').length - 1);
   });
 });
