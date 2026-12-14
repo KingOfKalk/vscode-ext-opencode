@@ -106,6 +106,11 @@
         "category": "OpenCode"
       },
       {
+        "command": "opencode.chat.toggleDiagramSource",
+        "title": "%command.chat.toggleDiagramSource.title%",
+        "category": "OpenCode"
+      },
+      {
         "command": "opencode.chat.toggleBlock",
         "title": "%command.chat.toggleBlock.title%",
         "category": "OpenCode"
@@ -633,6 +638,10 @@
           "when": "activeWebviewPanelId == 'opencode.chat'"
         },
         {
+          "command": "opencode.chat.toggleDiagramSource",
+          "when": "activeWebviewPanelId == 'opencode.chat'"
+        },
+        {
           "command": "opencode.chat.toggleBlock",
           "when": "activeWebviewPanelId == 'opencode.chat'"
         },
@@ -955,12 +964,14 @@
     "@types/vscode": "1.95.0",
     "@vscode/codicons": "0.0.45",
     "@vscode/vsce": "4.1.1",
+    "dompurify": "3.5.1",
     "esbuild": "0.28.2",
     "eslint": "10.16.0",
     "globals": "17.15.0",
     "highlight.js": "11.12.0",
     "jsdom": "31.0.1",
     "markdown-it": "15.0.3",
+    "mermaid": "12.4.1",
     "openapi-typescript": "7.13.0",
     "preact": "11.2.0",
     "prettier": "3.10.1",

@@ -904,6 +904,11 @@ export class ChatEditors implements vscode.Disposable {
         COMMANDS.chatCopyCode,
         (sessionID?: unknown, args?: unknown) => this.copyCode(sessionID, args),
       ),
+      // SPEC-CHAT-10 (#390): the diagram named in `{block}`, else the focused one, shows its source.
+      vscode.commands.registerCommand(
+        COMMANDS.chatToggleDiagramSource,
+        (sessionID?: unknown, args?: unknown) => this.run('toggleDiagramSource', sessionID, args),
+      ),
       vscode.commands.registerCommand(
         COMMANDS.chatToggleBlock,
         (sessionID?: unknown, args?: unknown) => this.run('toggleBlock', sessionID, args),

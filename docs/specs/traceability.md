@@ -85,9 +85,9 @@ Status: "specified" = covered by spec items with acceptance criteria; "extension
 | FR-CHAT-09 | Could | - | extension point (chat-editor) |
 | FR-CHAT-10 | Must | SPEC-CHAT-02 | specified |
 | FR-CHAT-22 | Must | SPEC-CHAT-03 | specified |
-| FR-CHAT-11 | Must | SPEC-CHAT-10 | specified |
-| FR-CHAT-12 | Must | SPEC-CHAT-10 | specified |
-| FR-CHAT-13 | Must | SPEC-CHAT-10 | specified |
+| FR-CHAT-11 | Must | SPEC-CHAT-10 | specified; built in v0.8.0 (issue 390; `tests/webview/diagram.test.tsx`, `tests/e2e/diagram.spec.ts`, the `diagram` E2E fixture) |
+| FR-CHAT-12 | Must | SPEC-CHAT-10 | specified; built in v0.8.0 (issue 390; `tests/webview/diagram.test.tsx`, `tests/e2e/diagram.spec.ts`) |
+| FR-CHAT-13 | Must | SPEC-CHAT-10 | specified; Show source and Copy source built in v0.8.0 (issue 390; `tests/webview/diagram.test.tsx`, `tests/e2e/diagram.spec.ts`) |
 | FR-CHAT-14 | Rejected | - | rejected |
 | FR-CHAT-15 | Could | - | extension point (chat-editor) |
 | FR-CHAT-16 | Must | SPEC-CHAT-02 (FR-CHAT-16.1), SPEC-CHAT-13 (FR-CHAT-16.1), SPEC-CFG-01 (FR-CHAT-16.2), SPEC-CFG-02 (FR-CHAT-16.3, N/A in v1) | specified |
@@ -197,7 +197,7 @@ Status: "specified" = covered by spec items with acceptance criteria; "extension
 | NFR-SEC-03 | Must | SPEC-PLAT-05 | specified |
 | NFR-SEC-04 | Must | SPEC-PLAT-05 | specified |
 | NFR-SEC-05 | Must | SPEC-INST-10 | specified |
-| NFR-SEC-06 | Must | SPEC-CHAT-10, SPEC-CHAT-11 | specified |
+| NFR-SEC-06 | Must | SPEC-CHAT-10, SPEC-CHAT-11 | specified; Mermaid in strict mode, its SVG cleaned again, its chunks under the nonce-only policy, built in v0.8.0 (issue 390; `tests/e2e/diagram.spec.ts`) |
 | NFR-ENV-01 | Must | SPEC-INST-15 | specified |
 | NFR-ENV-02 | Must | SPEC-INST-01, SPEC-INST-15 | specified |
 | NFR-ENV-03 | Must | SPEC-INST-03, SPEC-INST-15 | specified |

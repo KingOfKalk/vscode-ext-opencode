@@ -178,6 +178,10 @@ const PLACES: Place[] = [
   { id: 'chat.code-header', left: { content: 'grid' }, right: { content: 'grid' } },
   { id: 'chat.code-gutter', left: { content: 'grid' } },
   { id: 'chat.copy-code', right: { box: 'grid' } },
+  // A Mermaid diagram (SPEC-CHAT-10, issue 390): on the grid as a code block, its header too.
+  { id: 'chat.diagram', left: { box: 'grid' }, right: { box: 'grid' } },
+  { id: 'chat.diagram', parent: 'chat.text-part', left: { box: 'text' }, right: { box: 'text' } },
+  { id: 'chat.diagram-header', left: { content: 'grid' }, right: { content: 'grid' } },
   { id: 'chat.md-list-item', left: { content: 'grid' } },
   { id: 'chat.md-table', left: { box: 'grid' } },
   // The input area: the boxes on the edge column, their text on the text column.
@@ -297,6 +301,7 @@ const STACKS: { id: string; ends?: false }[] = [
   { id: 'chat.reasoning-text' },
   { id: 'chat.md-blockquote' },
   { id: 'chat.code-block' },
+  { id: 'chat.diagram' },
   { id: 'chat.tool-part' },
   { id: 'chat.subagent' },
   { id: 'chat.tool-details' },
@@ -336,6 +341,7 @@ const PADDINGS: { outer: string; inner?: string; sides: Side[] }[] = [
   { outer: 'chat.unknown-json', sides: ALL_SIDES },
   { outer: 'chat.code-block', inner: 'chat.code-header', sides: ['left', 'top', 'right'] },
   { outer: 'chat.code-block', inner: 'chat.code-gutter', sides: ['left', 'bottom'] },
+  { outer: 'chat.diagram', inner: 'chat.diagram-header', sides: ['left', 'top', 'right'] },
   // The context chips (#168) above the text, when there are any: the input box's top is theirs.
   // Not the right side: past four rows of chips the row scrolls, its scroll bar on the right.
   { outer: 'chat.input-row', inner: 'chat.context-chips', sides: ['left', 'top'] },
@@ -811,6 +817,12 @@ const CASES: Case[] = [
     'chat.md-blockquote > itself (padding)',
     'chat.md-list-item',
   ]),
+  fixture('diagram', [
+    'chat.diagram',
+    'chat.diagram (stack)',
+    'chat.diagram > chat.diagram-header (padding)',
+    'chat.diagram-header',
+  ]),
   fixture('steps', ['chat.assistant-message (stack)', 'chat.tool-part', 'chat.error-block'], 9000),
   fixture('history', ['chat.assistant-message', 'chat.error-block']),
   fixture('subagent-block', [
@@ -1001,6 +1013,8 @@ const WIDE = [
   'the history scrolled up over a quote, a code block and a tool panel',
   'the turn fixture',
   'the quotes fixture',
+  // A diagram scrolls sideways in its box, and its box lies on the grid at 320 and 1600 px (issue 390).
+  'the diagram fixture',
   'steps, tools and a subagent mixed',
   'the forms fixture',
   'the completion fixture',

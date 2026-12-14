@@ -1,0 +1,571 @@
+// @vitest-environment jsdom
+// SPEC-CHAT-10 (FR-CHAT-11 to -13, NFR-SEC-06, issue 390): Mermaid diagrams in an answer. jsdom
+// has no layout, so Mermaid itself does not run here: a stand-in renderer gives its results, and
+// the real rendering is in tests/e2e/diagram.spec.ts. What is tested here: which fence is a diagram
+// and when it is closed, the states and texts of the block, Copy source and Show source, the
+// cache and the queue, and the cleaning of the SVG (`cleanSvg`, `placeSvg`), which needs no layout.
+import { cleanup, render, waitFor } from '@testing-library/preact';
+import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
+import type { DiagramStrings } from '../../src/chat/protocol';
+import { focusedDiagram, toggleDiagram } from '../../src/webview/diagram';
+import {
+  CODE_OF,
+  fenceClosed,
+  Markdown,
+  type MarkdownContext,
+  parse,
+} from '../../src/webview/markdown';
+import {
+  cachedDiagrams,
+  cleanSvg,
+  contrast,
+  DIAGRAM_CACHE_SIZE,
+  type DiagramResult,
+  diagramTheme,
+  ID_TOKEN,
+  labelOn,
+  MAX_DIAGRAM_SOURCE,
+  placeSvg,
+  renderDiagram,
+  setDiagramRenderer,
+} from '../../src/webview/mermaid';
+
+const STRINGS: DiagramStrings = {
+  language: 'Mermaid',
+  name: 'Diagram',
+  showSource: 'Show source',
+  copySource: 'Copy source',
+  writing: 'Diagram is still being written.',
+  invalid: 'Diagram could not be rendered: {0}',
+  tooLarge: 'This diagram is too large to draw.',
+};
+
+const copied: string[] = [];
+const toggled: string[] = [];
+
+const CONTEXT: MarkdownContext = {
+  task: 'Task',
+  plainText: 'Text',
+  copy: 'Copy code',
+  copied: 'Copied',
+  copyCode: (code) => copied.push(code),
+  diagram: {
+    strings: STRINGS,
+    copied: 'Copied',
+    copy: (code) => copied.push(code),
+    // The host runs the command back in the page (FR-UI-01): the stand-in does it at once.
+    toggle: (key) => {
+      toggled.push(key);
+      toggleDiagram(key);
+    },
+  },
+};
+
+/** An SVG as Mermaid draws it, with the token for its IDs. */
+function svgOf(text: string, extra = ''): string {
+  return `<svg id="${ID_TOKEN}" width="120" height="47" xmlns="http://www.w3.org/2000/svg" aria-roledescription="flowchart-v2" role="graphics-document document">${extra}<style>#${ID_TOKEN} .node{fill:red}</style><defs><marker id="${ID_TOKEN}_flowchart-pointEnd"></marker></defs><g><text>${text}</text><path marker-end="url(#${ID_TOKEN}_flowchart-pointEnd)"></path></g></svg>`;
+}
+
+/** The stand-in renderer: draws `graph` sources, fails on `broken`, is too large on `huge`. */
+const calls: string[] = [];
+const standIn = async (source: string): Promise<DiagramResult> => {
+  calls.push(source);
+  await Promise.resolve();
+  if (source.startsWith('broken')) return { kind: 'invalid', message: 'Parse error on line 1' };
+  if (source.startsWith('huge')) return { kind: 'too-large' };
+  const title = /accTitle: (.*)/.exec(source)?.[1] ?? '';
+  const description = /accDescr: (.*)/.exec(source)?.[1] ?? '';
+  return { kind: 'svg', svg: svgOf(source.split('\n')[0] ?? ''), title, description };
+};
+
+beforeEach(() => {
+  copied.length = 0;
+  toggled.length = 0;
+  calls.length = 0;
+  setDiagramRenderer(standIn);
+});
+afterEach(() => {
+  cleanup();
+  setDiagramRenderer(undefined);
+});
+
+function answer(source: string, streaming = false) {
+  return render(
+    <div class="oc-markdown">
+      <Markdown source={source} context={CONTEXT} streaming={streaming} />
+    </div>,
+  );
+}
+
+const fence = (body: string, info = 'mermaid') => `\`\`\`${info}\n${body}\n\`\`\``;
+const diagrams = (root: ParentNode) => [
+  ...root.querySelectorAll<HTMLElement>('[data-oc-id="chat.diagram"]'),
+];
+
+describe('which fence is a diagram, and when it is closed', () => {
+  it('a `mermaid` fence (any case, with more info) is a diagram; other fences stay code blocks', () => {
+    const { container } = answer(
+      [
+        fence('graph TD; A'),
+        fence('graph TD; B', 'Mermaid title'),
+        fence('x', 'js'),
+        fence('y', ''),
+      ].join('\n\n'),
+    );
+    expect(diagrams(container)).toHaveLength(2);
+    expect(container.querySelectorAll('[data-oc-id="chat.code-block"]')).toHaveLength(2);
+  });
+
+  it('without the diagram texts (an older host) a mermaid fence is a code block', () => {
+    const { container } = render(
+      <Markdown source={fence('graph TD; A')} context={{ ...CONTEXT, diagram: undefined }} />,
+    );
+    expect(diagrams(container)).toHaveLength(0);
+    expect(container.querySelector('[data-oc-id="chat.code-language"]')?.textContent).toBe(
+      'mermaid',
+    );
+  });
+
+  it('checks the fence own last line, streaming or not', () => {
+    const closed = (source: string) => {
+      const lines = source.split('\n');
+      const token = parse(source).find((item) => item.type === 'fence');
+      return token ? fenceClosed(token, lines) : undefined;
+    };
+    expect(closed('```mermaid\ngraph TD\n```')).toBe(true);
+    expect(closed('```mermaid\ngraph TD\n```\n\nmore')).toBe(true);
+    expect(closed('```mermaid\ngraph TD')).toBe(false);
+    expect(closed('```mermaid\n')).toBe(false);
+    expect(closed('```mermaid')).toBe(false);
+    // A shorter or other closing fence does not close it.
+    expect(closed('````mermaid\ngraph TD\n```')).toBe(false);
+    expect(closed('~~~mermaid\ngraph TD\n```')).toBe(false);
+    expect(closed('~~~mermaid\ngraph TD\n~~~~')).toBe(true);
+    // In a quote and in a list.
+    expect(closed('> ```mermaid\n> graph TD\n> ```')).toBe(true);
+    expect(closed('- item\n\n  ```mermaid\n  graph TD\n  ```')).toBe(true);
+    expect(closed('> ```mermaid\n> graph TD')).toBe(false);
+  });
+});
+
+describe('the states of a diagram (SPEC-CHAT-10)', () => {
+  it('0 diagrams: an answer without one renders nothing and asks nothing', () => {
+    const { container } = answer('Just text.');
+    expect(diagrams(container)).toHaveLength(0);
+    expect(calls).toEqual([]);
+  });
+
+  it('1 diagram: drawn, named "Diagram", with its header (AC-1)', async () => {
+    const { container } = answer(fence('graph TD; A-->B'));
+    const [diagram] = diagrams(container);
+    expect(diagram?.dataset.ocState).toBe('rendering');
+    // The source shows until the SVG is there.
+    expect(diagram?.querySelector('[data-oc-id="chat.diagram-source"]')?.textContent).toBe(
+      'graph TD; A-->B',
+    );
+    await waitFor(() => expect(diagram?.dataset.ocState).toBe('rendered'));
+    const image = diagram?.querySelector('[data-oc-id="chat.diagram-svg"]');
+    expect(image?.getAttribute('role')).toBe('img');
+    expect(image?.getAttribute('aria-label')).toBe('Diagram');
+    expect(image?.querySelector('svg')).not.toBeNull();
+    expect(diagram?.querySelector('[data-oc-id="chat.diagram-source"]')).toBeNull();
+    expect(diagram?.querySelector('[data-oc-id="chat.diagram-language"]')?.textContent).toBe(
+      'Mermaid',
+    );
+    expect(diagram?.querySelector('[data-oc-id="chat.diagram-notice"]')).toBeNull();
+  });
+
+  it('10 diagrams in one answer: each drawn, one at a time, with IDs of its own', async () => {
+    const source = Array.from({ length: 10 }, (_, index) =>
+      fence(`graph TD; N${String(index)}`),
+    ).join('\n\n');
+    const { container } = answer(source);
+    await waitFor(() =>
+      expect(diagrams(container).every((item) => item.dataset.ocState === 'rendered')).toBe(true),
+    );
+    expect(calls).toHaveLength(10);
+    const ids = [...container.querySelectorAll('svg')].map((svg) => svg.id);
+    expect(new Set(ids).size).toBe(10);
+    for (const id of ids) expect(id).not.toContain(ID_TOKEN);
+  });
+
+  it('two diagrams of the same source: rendered once (the cache), markers of their own', async () => {
+    const { container } = answer(`${fence('graph TD; same')}\n\n${fence('graph TD; same')}`);
+    await waitFor(() =>
+      expect(diagrams(container).every((item) => item.dataset.ocState === 'rendered')).toBe(true),
+    );
+    expect(calls).toEqual(['graph TD; same']);
+    const markers = [...container.querySelectorAll('marker')].map((marker) => marker.id);
+    expect(new Set(markers).size).toBe(2);
+    const ends = [...container.querySelectorAll('path')].map((path) =>
+      path.getAttribute('marker-end'),
+    );
+    expect(ends).toEqual(markers.map((id) => `url(#${id})`));
+  });
+
+  it('named by accTitle and accDescr', async () => {
+    const { container } = answer(
+      fence('graph TD; A\naccTitle: Build flow\naccDescr: From commit to release'),
+    );
+    await waitFor(() =>
+      expect(
+        container.querySelector('[data-oc-id="chat.diagram-svg"]')?.getAttribute('aria-label'),
+      ).toBe('Build flow. From commit to release'),
+    );
+  });
+
+  it('still being written: the source and the notice, nothing rendered (AC-2)', () => {
+    const { container } = answer('```mermaid\ngraph TD; A-->', true);
+    const [diagram] = diagrams(container);
+    expect(diagram?.dataset.ocState).toBe('writing');
+    expect(diagram?.querySelector('[data-oc-id="chat.diagram-notice"]')?.textContent).toBe(
+      'Diagram is still being written.',
+    );
+    expect(diagram?.querySelector('[data-oc-id="chat.diagram-source"]')?.textContent).toBe(
+      'graph TD; A-->',
+    );
+    expect(calls).toEqual([]);
+  });
+
+  it('streaming, then closed: drawn once the closing fence is there (AC-2)', async () => {
+    const view = answer('```mermaid\ngraph TD; A-->B', true);
+    expect(diagrams(view.container)[0]?.dataset.ocState).toBe('writing');
+    view.rerender(
+      <div class="oc-markdown">
+        <Markdown source={'```mermaid\ngraph TD; A-->B\n```'} context={CONTEXT} streaming />
+      </div>,
+    );
+    // A closed fence at the end of a part that still streams is drawn.
+    await waitFor(() => expect(diagrams(view.container)[0]?.dataset.ocState).toBe('rendered'));
+    expect(calls).toEqual(['graph TD; A-->B']);
+  });
+
+  it('invalid: the source and the message as text (AC-3)', async () => {
+    const { container } = answer(fence('broken <b>x</b>'));
+    const [diagram] = diagrams(container);
+    await waitFor(() => expect(diagram?.dataset.ocState).toBe('invalid'));
+    expect(diagram?.querySelector('[data-oc-id="chat.diagram-notice"]')?.textContent).toBe(
+      'Diagram could not be rendered: Parse error on line 1',
+    );
+    expect(diagram?.querySelector('[data-oc-id="chat.diagram-source"]')?.textContent).toBe(
+      'broken <b>x</b>',
+    );
+    expect(diagram?.querySelector('b')).toBeNull();
+    expect(diagram?.querySelector('[data-oc-id="chat.diagram-toggle"]')).toBeNull();
+  });
+
+  it('too large: the source and the notice', async () => {
+    const { container } = answer(fence('huge'));
+    const [diagram] = diagrams(container);
+    await waitFor(() => expect(diagram?.dataset.ocState).toBe('too-large'));
+    expect(diagram?.querySelector('[data-oc-id="chat.diagram-notice"]')?.textContent).toBe(
+      'This diagram is too large to draw.',
+    );
+  });
+});
+
+describe('Copy source and Show source', () => {
+  it('Copy source copies exactly the fenced content (AC-4)', async () => {
+    const body = 'graph TD\n  A["a <b>&amp;</b>"] --> B\n\n  %% comment  ';
+    const { container } = answer(fence(body));
+    const button = container.querySelector<HTMLButtonElement>('[data-oc-id="chat.diagram-copy"]');
+    expect(button?.getAttribute('aria-label')).toBe('Copy source');
+    button?.click();
+    expect(copied).toEqual([body]);
+    await waitFor(() => expect(button?.dataset.ocState).toBe('copied'));
+    // "OpenCode: Copy Code" on the focused block takes the same text.
+    const [diagram] = diagrams(container);
+    expect(diagram && CODE_OF.get(diagram)).toBe(body);
+  });
+
+  it('Show source runs its command; pressed, the source shows instead of the diagram', async () => {
+    const { container } = answer(fence('graph TD; A'));
+    const [diagram] = diagrams(container);
+    await waitFor(() => expect(diagram?.dataset.ocState).toBe('rendered'));
+    const toggle = () =>
+      container.querySelector<HTMLButtonElement>('[data-oc-id="chat.diagram-toggle"]');
+    expect(toggle()?.getAttribute('aria-pressed')).toBe('false');
+    expect(toggle()?.getAttribute('aria-label')).toBe('Show source');
+    toggle()?.click();
+    expect(toggled).toEqual([diagram?.dataset.diagram]);
+    await waitFor(() => expect(toggle()?.getAttribute('aria-pressed')).toBe('true'));
+    expect(toggle()?.dataset.ocState).toBe('pressed');
+    expect(diagram?.querySelector('[data-oc-id="chat.diagram-source"]')?.textContent).toBe(
+      'graph TD; A',
+    );
+    expect(diagram?.querySelector('[data-oc-id="chat.diagram-svg"]')).toBeNull();
+    toggle()?.click();
+    await waitFor(() => expect(toggle()?.getAttribute('aria-pressed')).toBe('false'));
+    expect(diagram?.querySelector('[data-oc-id="chat.diagram-svg"]')).not.toBeNull();
+  });
+
+  it('the command without a key toggles the focused diagram; none focused, nothing', async () => {
+    const { container } = answer(`${fence('graph TD; A')}\n\n${fence('graph TD; B')}`);
+    await waitFor(() =>
+      expect(diagrams(container).every((item) => item.dataset.ocState === 'rendered')).toBe(true),
+    );
+    expect(focusedDiagram()).toBeUndefined();
+    toggleDiagram(focusedDiagram());
+    toggleDiagram('no-such-diagram');
+    expect(container.querySelectorAll('[aria-pressed="true"]')).toHaveLength(0);
+    const second = diagrams(container)[1];
+    second?.querySelector<HTMLButtonElement>('[data-oc-id="chat.diagram-copy"]')?.focus();
+    expect(focusedDiagram()).toBe(second?.dataset.diagram);
+    toggleDiagram(focusedDiagram());
+    await waitFor(() =>
+      expect(
+        second?.querySelector('[data-oc-id="chat.diagram-toggle"]')?.getAttribute('aria-pressed'),
+      ).toBe('true'),
+    );
+    expect(
+      diagrams(container)[0]
+        ?.querySelector('[data-oc-id="chat.diagram-toggle"]')
+        ?.getAttribute('aria-pressed'),
+    ).toBe('false');
+  });
+});
+
+describe('the cache and the queue', () => {
+  it('renders one diagram at a time, in order', async () => {
+    let running = 0;
+    let most = 0;
+    setDiagramRenderer(async (source) => {
+      running++;
+      most = Math.max(most, running);
+      await new Promise((resolve) => setTimeout(resolve, 1));
+      running--;
+      return { kind: 'invalid', message: source };
+    });
+    const results = await Promise.all(
+      Array.from({ length: 5 }, (_, index) => renderDiagram(`q${String(index)}`)),
+    );
+    expect(most).toBe(1);
+    expect(results.map((result) => (result.kind === 'invalid' ? result.message : ''))).toEqual([
+      'q0',
+      'q1',
+      'q2',
+      'q3',
+      'q4',
+    ]);
+  });
+
+  it('keeps at most 50 results; the oldest goes first', async () => {
+    for (let index = 0; index < DIAGRAM_CACHE_SIZE + 10; index++) {
+      await renderDiagram(`graph TD; C${String(index)}`);
+    }
+    expect(cachedDiagrams()).toBe(DIAGRAM_CACHE_SIZE);
+    calls.length = 0;
+    await renderDiagram(`graph TD; C${String(DIAGRAM_CACHE_SIZE + 9)}`);
+    expect(calls).toEqual([]);
+    await renderDiagram('graph TD; C0');
+    expect(calls).toEqual(['graph TD; C0']);
+  });
+
+  it('a renderer that throws gives an invalid diagram, and the queue goes on', async () => {
+    setDiagramRenderer((source) => {
+      if (source === 'throw') return Promise.reject(new Error('x'.repeat(2000)));
+      return Promise.resolve({ kind: 'too-large' });
+    });
+    const failed = await renderDiagram('throw');
+    expect(failed.kind).toBe('invalid');
+    expect(failed.kind === 'invalid' && failed.message.length).toBe(501);
+    expect((await renderDiagram('next')).kind).toBe('too-large');
+  });
+
+  it('a diagram drawn before shows its drawing in its first render, at its height (the history renders it again)', async () => {
+    await renderDiagram('graph TD; again');
+    const { container } = answer(fence('graph TD; again'));
+    // No task in between: the first render already has the SVG.
+    expect(diagrams(container).map((each) => each.dataset.ocState)).toEqual(['rendered']);
+    expect(container.querySelector('[data-oc-id="chat.diagram-svg"] svg')).not.toBeNull();
+    // Not drawn before, or still being written: its source first.
+    const other = answer(`${fence('graph TD; new')}\n\n\`\`\`mermaid\ngraph TD; again`);
+    expect(diagrams(other.container).map((each) => each.dataset.ocState)).toEqual([
+      'rendering',
+      'writing',
+    ]);
+  });
+
+  it('the limit of Mermaid is the limit of the real renderer', () => {
+    expect(MAX_DIAGRAM_SOURCE).toBe(50_000);
+  });
+});
+
+describe('the SVG is cleaned before it is placed (F11, SPEC-CHAT-10 AC-5)', () => {
+  const dirty = (inner: string) =>
+    `<svg xmlns="http://www.w3.org/2000/svg" xmlns:xlink="http://www.w3.org/1999/xlink" id="${ID_TOKEN}">${inner}</svg>`;
+
+  it.each([
+    ['a script', '<script>window.__ran = 1</script><g></g>'],
+    ['an on* attribute', '<g onclick="window.__ran = 1" onload="window.__ran = 1"><rect/></g>'],
+    ['an image with onerror', '<image href="x" onerror="window.__ran = 1"/>'],
+    ['a javascript: link', '<a href="javascript:alert(1)"><text>x</text></a>'],
+    ['an xlink:href out', '<a xlink:href="https://example.com"><text>x</text></a>'],
+    ['a web link', '<a href="https://example.com"><text>x</text></a>'],
+    ['a data: link', '<a href="data:text/html,<script>1</script>"><text>x</text></a>'],
+    [
+      'HTML in a foreignObject',
+      '<foreignObject><div xmlns="http://www.w3.org/1999/xhtml"><img src="x" onerror="window.__ran = 1"/><iframe src="https://example.com"></iframe><span>label</span></div></foreignObject>',
+    ],
+    ['a use of another document', '<use href="https://example.com/a.svg#x"/>'],
+  ])('%s: nothing that runs or loads stays', (_, inner) => {
+    const svg = placeSvg(dirty(inner), 'ocdiagram1');
+    expect(svg).toBeDefined();
+    const all = [svg as Element, ...(svg?.querySelectorAll('*') ?? [])];
+    for (const element of all) {
+      expect(element.localName).not.toBe('script');
+      expect(element.localName).not.toBe('iframe');
+      for (const attribute of element.attributes) {
+        expect(attribute.name.toLowerCase().startsWith('on'), attribute.name).toBe(false);
+        if (/href|src/i.test(attribute.name)) expect(attribute.value.startsWith('#')).toBe(true);
+      }
+    }
+    expect((window as unknown as { __ran?: number }).__ran).toBeUndefined();
+  });
+
+  it('keeps what the drawing needs: shapes, text, its style, links within it, and its IDs', () => {
+    const svg = placeSvg(svgOf('Label', '<use href="#ocdiagramtoken_a"/>'), 'ocdiagram7');
+    expect(svg?.id).toBe('ocdiagram7');
+    expect(svg?.querySelector('text')?.textContent).toBe('Label');
+    expect(svg?.querySelector('style')?.textContent).toContain('#ocdiagram7 .node');
+    expect(svg?.querySelector('marker')?.id).toBe('ocdiagram7_flowchart-pointEnd');
+    expect(svg?.querySelector('use')?.getAttribute('href')).toBe('#ocdiagram7_a');
+    // The wrapper is the image: the SVG itself is not read.
+    expect(svg?.getAttribute('aria-hidden')).toBe('true');
+    expect(svg?.getAttribute('role')).toBeNull();
+  });
+
+  it('keeps the HTML labels in foreignObject, their text and classes (cleaned like the rest)', () => {
+    const label =
+      '<g class="node"><foreignObject width="60" height="24"><div xmlns="http://www.w3.org/1999/xhtml" style="display: table-cell;">' +
+      '<span class="nodeLabel"><p>Is it?</p></span><img src="x" onerror="window.__ran=5"></div></foreignObject></g>';
+    const svg = placeSvg(svgOf('Label', label), 'ocdiagram10');
+    const kept = svg?.querySelector('foreignObject .nodeLabel');
+    expect(kept?.textContent).toBe('Is it?');
+    expect(kept?.namespaceURI).toBe('http://www.w3.org/1999/xhtml');
+    const image = svg?.querySelector('foreignObject img');
+    expect(image?.getAttribute('onerror') ?? null).toBeNull();
+    expect(image?.getAttribute('src') ?? null).toBeNull();
+  });
+
+  it('keeps the math of a label (MathML), without its links', () => {
+    const label =
+      '<g class="node"><foreignObject width="60" height="24"><div xmlns="http://www.w3.org/1999/xhtml">' +
+      '<span class="nodeLabel"><math xmlns="http://www.w3.org/1998/Math/MathML"><msup><mi href="javascript:alert(1)">x</mi><mn>2</mn></msup></math></span></div></foreignObject></g>';
+    const svg = placeSvg(svgOf('Math', label), 'ocdiagram11');
+    const math = svg?.querySelector('foreignObject math');
+    expect(math?.textContent).toBe('x2');
+    expect(math?.namespaceURI).toBe('http://www.w3.org/1998/Math/MathML');
+    expect(math?.querySelector('mi')?.getAttribute('href') ?? null).toBeNull();
+  });
+
+  it("draws Mermaid's black markers in the theme's foreground, other colours as they are", () => {
+    const svg = placeSvg(
+      svgOf(
+        'Label',
+        '<marker><path stroke="black" fill="none"/><path fill="BLACK"/><path fill="red"/></marker>',
+      ),
+      'ocdiagram8',
+    );
+    const paths = [...(svg?.querySelectorAll('marker path') ?? [])].slice(-3);
+    expect(paths.map((path) => [path.getAttribute('stroke'), path.getAttribute('fill')])).toEqual([
+      ['currentColor', 'none'],
+      [null, 'currentColor'],
+      [null, 'red'],
+    ]);
+  });
+
+  it("draws Mermaid's architecture icons in the theme: the square in the accent, the pictogram in the node colour", () => {
+    const icon =
+      '<g class="architecture-service"><svg viewBox="0 0 80 80"><g>' +
+      '<rect width="80" height="80" style="fill: blue; stroke-width: 0px;"/>' +
+      '<path d="m0,0" style="fill: none; stroke: white; stroke-width: 2px;"/>' +
+      '<text style="fill: white; font-size: 67px;">?</text>' +
+      '</g></svg></g>';
+    const svg = placeSvg(svgOf('Label', icon), 'ocdiagram9');
+    const styles = [...(svg?.querySelectorAll('svg svg [style]') ?? [])].map((each) =>
+      each.getAttribute('style'),
+    );
+    expect(styles).toEqual([
+      'fill: var(--oc-diagram-accent); stroke-width: 0px;',
+      'fill: none; stroke: var(--oc-diagram-node); stroke-width: 2px;',
+      'fill: var(--oc-diagram-node); font-size: 67px;',
+    ]);
+  });
+
+  it('nothing of it an SVG: nothing placed', () => {
+    expect(cleanSvg('<div>no svg</div>')).toBeUndefined();
+    expect(cleanSvg('')).toBeUndefined();
+    expect(placeSvg('<script>1</script>', 'x')).toBeUndefined();
+  });
+});
+
+describe('the theme of the diagrams', () => {
+  const variables: Record<string, string> = {
+    '--oc-diagram-background': '#2b2b2b',
+    '--oc-diagram-foreground': '#cccccc',
+    '--oc-diagram-node': '#1f1f1f',
+    '--oc-diagram-border': '#0078d4',
+    '--oc-diagram-accent': '#0078d4',
+    '--oc-diagram-muted': '#2b2b2b',
+    '--oc-diagram-error': '#f14c4c',
+    '--oc-diagram-scale-0': '#59a4f9',
+    '--oc-diagram-scale-1': '#89d185',
+    '--oc-diagram-scale-2': '#cca700',
+    '--oc-diagram-scale-3': '#d18616',
+    '--oc-diagram-scale-4': '#b180d7',
+    '--oc-diagram-scale-5': '#f14c4c',
+    '--vscode-font-family': 'system-ui',
+    '--vscode-font-size': '13px',
+  };
+
+  it('sets the colours of every diagram type from the variables, and the font', () => {
+    const theme = diagramTheme((name) => variables[name] ?? '', true);
+    expect(theme.variables).toMatchObject({
+      darkMode: true,
+      fontFamily: 'system-ui',
+      fontSize: '13px',
+      background: '#2b2b2b',
+      primaryColor: '#1f1f1f',
+      primaryTextColor: '#cccccc',
+      primaryBorderColor: '#0078d4',
+      lineColor: '#cccccc',
+      cScale0: '#59a4f9',
+      cScale6: '#59a4f9',
+      pie1: '#59a4f9',
+      pie12: '#f14c4c',
+      git7: '#89d185',
+    });
+    // Every colour the theme sets is one of the variables' values.
+    const values = new Set(Object.values(variables));
+    for (const [name, value] of Object.entries(theme.variables)) {
+      if (typeof value === 'string' && name !== 'fontFamily' && name !== 'fontSize') {
+        expect(values.has(value), `${name}: ${value}`).toBe(true);
+      }
+    }
+  });
+
+  it('a label on a colour of the scale is the background or foreground that reads better', () => {
+    expect(labelOn('#ffffff', '#000000', '#eeeeee')).toBe('#000000');
+    expect(labelOn('#000000', '#000000', '#ffffff')).toBe('#ffffff');
+    expect(contrast('#000000', '#ffffff')).toBeCloseTo(21);
+    expect(contrast('not a colour', '#ffffff')).toBe(1);
+    expect(contrast('rgb(0, 0, 0)', '#fff')).toBeCloseTo(21);
+  });
+
+  it('leaves to Mermaid what the theme leaves empty; another theme is another key', () => {
+    const empty = diagramTheme(() => '', false);
+    expect(empty.variables).toEqual({ darkMode: false });
+    expect(diagramTheme((name) => variables[name] ?? '', true).key).not.toBe(empty.key);
+  });
+});
+
+describe('logs nothing', () => {
+  it('a diagram writes nothing to the console', async () => {
+    const spy = vi.spyOn(console, 'log');
+    const { container } = answer(fence('broken'));
+    await waitFor(() => expect(diagrams(container)[0]?.dataset.ocState).toBe('invalid'));
+    expect(spy).not.toHaveBeenCalled();
+    spy.mockRestore();
+  });
+});

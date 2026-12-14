@@ -1,7 +1,13 @@
 import { build } from 'esbuild';
 import { mkdirSync, readdirSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
 import { join, relative } from 'node:path';
-import { bundledPackages } from './scripts/bundled-packages.mjs';
+import {
+  bundledPackages,
+  isLicenseFile,
+  LICENSE_TEXTS,
+  licenseOf,
+  sourceOf,
+} from './scripts/bundled-packages.mjs';
 import { hostOptions, webviewOptions } from './scripts/build-options.mjs';
 
 const ROOT = import.meta.dirname;
@@ -19,17 +25,28 @@ await build(hostOptions(dev));
 rmSync(join(ROOT, 'dist/webview'), { recursive: true, force: true });
 const webview = await build(webviewOptions(dev));
 
-// The licenses of the packages in the webview bundle, from esbuild's list of its inputs; a nested
-// package (`markdown-it/node_modules/entities`) is its own.
+// The licenses of the packages in the webview bundle and its chunks, from esbuild's list of its
+// inputs; a nested package (`markdown-it/node_modules/entities`) is its own. Each names its source
+// (`repository`): EPL-2.0 (elkjs) and MPL-2.0 (dompurify) ask to say where it is.
 const notices = bundledPackages(Object.keys(webview.metafile.inputs))
   .map(({ name, dir: relativeDir }) => ({ name, dir: join(ROOT, relativeDir) }))
   .map(({ name, dir }) => {
-    const { version, license } = JSON.parse(readFileSync(join(dir, 'package.json'), 'utf8'));
+    const manifest = JSON.parse(readFileSync(join(dir, 'package.json'), 'utf8'));
     // The codicons have two: CC-BY-4.0 for the icons (the font) and MIT for the code (the CSS).
-    const files = readdirSync(dir).filter((file) => /^LICENSE(-[A-Z]+)?(\.(txt|md))?$/.test(file));
-    if (files.length === 0) throw new Error(`${name} has no LICENSE file`);
-    const text = files.map((file) => readFileSync(join(dir, file), 'utf8').trim()).join('\n\n');
-    return `${name} ${version} (${license})\n\n${text}\n`;
+    const files = readdirSync(dir).filter((file) => isLicenseFile(file));
+    const text =
+      files.length > 0
+        ? files.map((file) => readFileSync(join(dir, file), 'utf8').trim()).join('\n\n')
+        : LICENSE_TEXTS[name];
+    if (text === undefined)
+      throw new Error(`${name} has no license file and no text in LICENSE_TEXTS`);
+    const source = sourceOf(manifest);
+    return [
+      `${name} ${manifest.version} (${licenseOf(name, manifest)})`,
+      ...(source === undefined ? [] : [`Source: ${source}`]),
+      '',
+      `${text.trim()}\n`,
+    ].join('\n');
   });
 writeFileSync(
   join(ROOT, 'dist/THIRD-PARTY-NOTICES.txt'),

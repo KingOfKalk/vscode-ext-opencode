@@ -338,6 +338,11 @@ export type ViewConnectionState = ConnectionState | 'restricted';
  * and no warning; the host takes `reviewMode` `perChange` only with the picker's action, and the
  * warning's actions take no argument but the chat's session: the host reads the project from its
  * own store and the approval IDs from OpenCode. Saved state is unchanged.
+ * Still 6 (v0.8.0, #390; F17 of #19): `ChatStrings.diagram` (`DiagramStrings`) and the action
+ * `toggleDiagramSource` (SPEC-CHAT-10): optional and new. A webview of 6 before #390 shows a
+ * Mermaid block as a code block, as before; an older host sends no diagram strings, and the
+ * webview then does the same. The action's `block` is a key of the page itself, which the host
+ * passes back to the same chat editor only. Saved state is unchanged.
  */
 export const PROTOCOL = 6;
 
@@ -1043,6 +1048,29 @@ export interface ChatStrings {
    * the webview never posts their commands to a host that has none.
    */
   revert?: RevertStrings;
+  /**
+   * The Mermaid diagrams (SPEC-CHAT-10, #390). Never set (an older host): a `mermaid` block is a
+   * code block, as before.
+   */
+  diagram?: DiagramStrings;
+}
+
+/** The texts of a Mermaid diagram's block (SPEC-CHAT-10). */
+export interface DiagramStrings {
+  /** "Mermaid": the language in the block's header. */
+  language: string;
+  /** "Diagram": the accessible name of a diagram without `accTitle` or `accDescr`. */
+  name: string;
+  /** "Show source": the toggle between the diagram and its source (`aria-pressed`). */
+  showSource: string;
+  /** "Copy source": the Copy button, exactly the fenced content. */
+  copySource: string;
+  /** "Diagram is still being written.": the fence is still open. */
+  writing: string;
+  /** "Diagram could not be rendered: {0}": the parser's message, as text. */
+  invalid: string;
+  /** "This diagram is too large to draw.": over Mermaid's limits. */
+  tooLarge: string;
 }
 
 /** The texts of the changed files under an answer and of their diffs (SPEC-CHG-02, -03). */
@@ -2989,6 +3017,7 @@ export interface AddDraftMessage {
  */
 export type WebviewRunAction =
   | 'copyCode'
+  | 'toggleDiagramSource'
   | 'toggleBlock'
   | 'jumpToLatest'
   | 'showAll'
@@ -3725,10 +3754,21 @@ export const WEBVIEW_ACTIONS = {
   /** Copies the code of a code block (SPEC-CHAT-03 AC-1). */
   copyCode: {
     command: COMMANDS.chatCopyCode,
-    elements: ['chat.copy-code'],
+    elements: ['chat.copy-code', 'chat.diagram-copy'],
     needsSession: false,
     arg: 'text',
     run: 'copyCode',
+  },
+  /**
+   * Shows the source of a Mermaid diagram instead of the diagram, or the diagram again
+   * (SPEC-CHAT-10): the diagram `block` names (a key of the page), else the focused one.
+   */
+  toggleDiagramSource: {
+    command: COMMANDS.chatToggleDiagramSource,
+    elements: ['chat.diagram-toggle'],
+    needsSession: false,
+    arg: 'block',
+    run: 'toggleDiagramSource',
   },
   /** Expands or collapses a thinking, tool or generic block (SPEC-CHAT-04). */
   toggleBlock: {

@@ -24,6 +24,8 @@ import { chatStrings } from '../../src/chat/strings';
 import { CONTEXT } from '../../src/ids';
 import { WELCOME_STATES } from '../../src/ui/sessionsWelcome';
 import { start } from '../../src/webview/app';
+import { toggleDiagram } from '../../src/webview/diagram';
+import { type DiagramResult, setDiagramRenderer } from '../../src/webview/mermaid';
 import { fakeSources } from './fixtures/completion-sources';
 import { ELEMENT_STATES, type ElementId } from '../../src/webview/elements';
 import { layOut, scrollTo } from './layout';
@@ -118,6 +120,46 @@ const MARKDOWN = [
   'const a = 1;',
   '```',
 ].join('\n');
+/**
+ * Mermaid diagrams (SPEC-CHAT-10): drawn, invalid, too large, waiting for its turn, and one still
+ * being written (no closing fence, at the end).
+ */
+const DIAGRAMS = [
+  '```mermaid',
+  'graph TD; drawn',
+  '```',
+  '',
+  '```mermaid',
+  'broken',
+  '```',
+  '',
+  '```mermaid',
+  'huge',
+  '```',
+  '',
+  '```mermaid',
+  'graph TD; waiting',
+  '```',
+  '',
+  '```mermaid',
+  'graph TD; A-->',
+].join('\n');
+/** Releases the diagram that waits for its turn (the stand-in holds it until the test ends). */
+let releaseDiagram: () => void = () => undefined;
+const diagramStandIn = (source: string): Promise<DiagramResult> => {
+  if (source === 'broken') return Promise.resolve({ kind: 'invalid', message: 'Parse error' });
+  if (source === 'huge') return Promise.resolve({ kind: 'too-large' });
+  const drawn: DiagramResult = {
+    kind: 'svg',
+    svg: '<svg xmlns="http://www.w3.org/2000/svg" class="flowchart" width="10" height="10"><g class="node"><text>A</text></g></svg>',
+    title: '',
+    description: '',
+  };
+  if (source !== 'graph TD; waiting') return Promise.resolve(drawn);
+  return new Promise((resolve) => {
+    releaseDiagram = () => resolve(drawn);
+  });
+};
 const LONG = Array.from({ length: 201 }, () => 'line').join('\n');
 /** A form of a subagent with every type of field (SPEC-PERM-05), cut after its fields. */
 const FORM: ViewPending = {
@@ -663,7 +705,7 @@ const DIFF_PATCH = [
 ].join('\n');
 const CHANGE = (path: string) => `msg_ch2/change/${path}`;
 
-const FIXTURES: (HostMessage | (() => void))[] = [
+const FIXTURES: (HostMessage | (() => unknown))[] = [
   // The chips of a sent message (issue 195): every kind, read-only.
   init({
     messages: [
@@ -714,6 +756,15 @@ const FIXTURES: (HostMessage | (() => void))[] = [
     if (log)
       scrollTo(layOut(log, { scrollHeight: 3000, clientHeight: 500, scrollTop: 0 }) && log, 100);
   },
+  // Mermaid diagrams in every state (SPEC-CHAT-10, issue 390), drawn by a stand-in; then Show
+  // source of the drawn one (the command the host runs back) and its Copy source.
+  init({
+    messages: [assistant('msg_d', { parts: [{ kind: 'text', text: DIAGRAMS, state: 'done' }] })],
+  }),
+  // The stand-in's results arrive one after the other (one diagram at a time): a task each.
+  ...Array.from({ length: 6 }, () => () => new Promise<void>((resolve) => setTimeout(resolve, 0))),
+  () => document.querySelector<HTMLElement>('button[aria-label="Copy source"]')?.click(),
+  () => toggleDiagram(document.querySelector<HTMLElement>('[data-diagram]')?.dataset.diagram),
   // A long history with the focus in its first message, scrolled to the end: the focused message
   // stays rendered, a spacer between.
   init({
@@ -1251,6 +1302,7 @@ describe('UI element IDs (docs/ui-elements.md)', () => {
   const tokenClasses = new Set<string>();
 
   beforeEach(async () => {
+    setDiagramRenderer(diagramStandIn);
     root = document.createElement('div');
     document.body.append(root);
     stop = start(
@@ -1269,11 +1321,14 @@ describe('UI element IDs (docs/ui-elements.md)', () => {
     classes.clear();
     tokenClasses.clear();
     for (const step of FIXTURES) {
-      await act(() => {
-        if (typeof step === 'function') step();
+      await act(async () => {
+        if (typeof step === 'function') await step();
         else window.dispatchEvent(new MessageEvent('message', { data: step }));
       });
       for (const element of root.querySelectorAll('*')) {
+        // Mermaid's SVG is foreign markup (SPEC-CHAT-10): its elements have classes of its own and
+        // no ID; the drawn diagram (`chat.diagram-svg`) around it is the element.
+        if (element.parentElement?.closest('[data-oc-id="chat.diagram-svg"]')) continue;
         for (const name of element.classList) {
           // The token classes of highlight.js, on code tokens only (docs/ui-elements.md).
           if (name.startsWith('hljs-')) {
@@ -1298,6 +1353,8 @@ describe('UI element IDs (docs/ui-elements.md)', () => {
   afterEach(() => {
     stop();
     root.remove();
+    releaseDiagram();
+    setDiagramRenderer(undefined);
   });
 
   it('parses every row of the catalog: ID and five cells', () => {

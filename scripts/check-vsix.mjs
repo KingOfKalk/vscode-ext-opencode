@@ -69,6 +69,37 @@ export const REQUIRED_FILES = [
 export const OPTIONAL_FILES = ['extension/changelog.md'];
 
 /**
+ * The chunks of the webview (SPEC-CHAT-10, -11, issue 390): Mermaid and its diagram types, loaded
+ * with the first diagram. esbuild names them `chunks/<name>-<hash>.js` (scripts/build-options.mjs),
+ * so they are matched by this pattern, not listed; no other file may be in chunks/.
+ */
+export const CHUNK = /^extension\/dist\/webview\/chunks\/[A-Za-z0-9_.-]+-[A-Z0-9]{8}\.js$/;
+
+/**
+ * The chunks of a listing, and what is wrong with them: none at all (a build without code
+ * splitting, or without Mermaid), or a file in chunks/ that is not one.
+ * @param {readonly string[]} listing
+ * @returns {{ chunks: string[], rest: string[], problems: string[] }}
+ */
+export function splitChunks(listing) {
+  const files = listing.filter((name) => !name.endsWith('/'));
+  const chunks = files.filter((name) => CHUNK.test(name));
+  const problems = [
+    ...(chunks.length === 0 ? ['missing: extension/dist/webview/chunks/*.js'] : []),
+    ...files
+      .filter((name) => name.startsWith('extension/dist/webview/chunks/') && !CHUNK.test(name))
+      .map((name) => `unexpected: ${name}`),
+  ];
+  return {
+    chunks,
+    rest: listing.filter(
+      (name) => !CHUNK.test(name) && !name.startsWith('extension/dist/webview/chunks/'),
+    ),
+    problems,
+  };
+}
+
+/**
  * Compares an archive listing with the expected one.
  * Directory entries (trailing slash) are ignored; duplicates collapse.
  * @param {readonly string[]} actual
@@ -256,14 +287,18 @@ function main() {
   }
   const { vsixPath, commit, dev } = parsed;
   const listing = listArchive(vsixPath);
-  const { missing, unexpected } = compareListing(listing, REQUIRED_FILES, OPTIONAL_FILES);
+  const { chunks, rest, problems: chunkProblems } = splitChunks(listing);
+  const { missing, unexpected } = compareListing(rest, REQUIRED_FILES, OPTIONAL_FILES);
   for (const name of missing) console.error(`missing: ${name}`);
   for (const name of unexpected) console.error(`unexpected: ${name}`);
-  if (missing.length > 0 || unexpected.length > 0) {
+  for (const problem of chunkProblems) console.error(problem);
+  if (missing.length > 0 || unexpected.length > 0 || chunkProblems.length > 0) {
     console.error(`${vsixPath}: contents differ from the expected list`);
     return 1;
   }
-  console.log(`${vsixPath}: contents match the expected list`);
+  console.log(
+    `${vsixPath}: contents match the expected list, with ${String(chunks.length)} webview chunks`,
+  );
   const problem = buildCommitProblem(
     JSON.parse(unzip(['-p', vsixPath, 'extension/package.json'])),
     commit,

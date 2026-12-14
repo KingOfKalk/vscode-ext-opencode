@@ -22,3 +22,76 @@ export function bundledPackages(inputs) {
     (a, b) => a.name.localeCompare(b.name) || a.dir.localeCompare(b.dir),
   );
 }
+
+/**
+ * Whether a file of a package is its license text: `LICENSE`, `LICENCE`, `COPYING`, in any case,
+ * with a suffix (`LICENSE-MIT`) or an extension (`.txt`, `.md`, `.BSD`); not `NOTICE`, no code.
+ * @param {string} file
+ * @returns {boolean}
+ */
+export function isLicenseFile(file) {
+  return /^(licen[cs]e|copying)(-[a-z0-9]+)?(\.(txt|md|markdown|bsd|mit|apache|libcxx))?$/i.test(
+    file,
+  );
+}
+
+/**
+ * The license texts of packages that ship no license file, by name. Empty: every package bundled
+ * today has one (esbuild.mjs fails on one that has neither).
+ * @type {Record<string, string>}
+ */
+export const LICENSE_TEXTS = {};
+
+/**
+ * The licenses of packages whose package.json declares none, by name: what their license file
+ * says (khroma 2.1.0: the MIT license).
+ * @type {Record<string, string>}
+ */
+export const DECLARED_LICENSES = { khroma: 'MIT' };
+
+/**
+ * The license of a package: its package.json's `license` (or the old `licenses` list), else the
+ * one of `DECLARED_LICENSES`; throws for a package with neither.
+ * @param {string} name
+ * @param {{ license?: unknown, licenses?: unknown }} manifest
+ * @returns {string}
+ */
+export function licenseOf(name, manifest) {
+  if (typeof manifest.license === 'string' && manifest.license !== '') return manifest.license;
+  if (Array.isArray(manifest.licenses)) {
+    const types = manifest.licenses
+      .map((/** @type {unknown} */ item) =>
+        typeof item === 'object' && item !== null && 'type' in item ? String(item.type) : '',
+      )
+      .filter((type) => type !== '');
+    if (types.length > 0) return types.join(' OR ');
+  }
+  const declared = DECLARED_LICENSES[name];
+  if (declared === undefined) throw new Error(`${name} declares no license`);
+  return declared;
+}
+
+/**
+ * Where the source of a package is: its `repository` as a web URL (`git+https://…/x.git` →
+ * `https://…/x`, `github:owner/name` and `owner/name` → GitHub); undefined without one.
+ * @param {{ repository?: unknown }} manifest
+ * @returns {string | undefined}
+ */
+export function sourceOf(manifest) {
+  const repository = manifest.repository;
+  const raw =
+    typeof repository === 'string'
+      ? repository
+      : typeof repository === 'object' && repository !== null && 'url' in repository
+        ? String(repository.url)
+        : undefined;
+  if (raw === undefined || raw === '') return undefined;
+  const shorthand = /^(?:github:)?([\w.-]+\/[\w.-]+)$/.exec(raw);
+  if (shorthand) return `https://github.com/${shorthand[1]}`;
+  return raw
+    .replace(/^git\+/, '')
+    .replace(/^git:\/\//, 'https://')
+    .replace(/^ssh:\/\/git@/, 'https://')
+    .replace(/^git@([^:]+):/, 'https://$1/')
+    .replace(/\.git$/, '');
+}
