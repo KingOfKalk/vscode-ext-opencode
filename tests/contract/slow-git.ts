@@ -7,7 +7,7 @@
 import { execFileSync } from 'node:child_process';
 import { chmodSync, existsSync, mkdirSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
 import { join } from 'node:path';
-import type { Sandbox } from './harness';
+import { openCodePath, type Sandbox } from './harness';
 
 export interface SlowGit {
   /** The `env` to start OpenCode with (`StartOptions.env`): the shim's directory first on PATH. */
@@ -71,7 +71,8 @@ export function slowGit(sandbox: Sandbox): SlowGit {
   );
   chmodSync(script, 0o755);
   return {
-    env: { PATH: `${dir}:${process.env.PATH ?? ''}` },
+    // The PATH of the harness keeps the ripgrep of the run (#404).
+    env: { PATH: `${dir}:${openCodePath() ?? ''}` },
     hold: (pattern) => {
       writeFileSync(hold, pattern);
     },

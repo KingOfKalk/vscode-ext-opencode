@@ -8,20 +8,21 @@ import {
   readdirSync,
   readFileSync,
   rmSync,
+  utimesSync,
   writeFileSync,
 } from 'node:fs';
 import { tmpdir } from 'node:os';
-import { join } from 'node:path';
+import { basename, join } from 'node:path';
 import { pathToFileURL } from 'node:url';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import {
   binaryName,
+  createRunDir,
   ensureOpencode,
   opencodePlatform,
   parseVersions,
   PLATFORMS,
   readVersions,
-  recordOf,
   tarballUrl,
 } from '../../scripts/opencode.mjs';
 
@@ -161,6 +162,7 @@ describe('ensureOpencode', () => {
   const name = `opencode-${VERSION}-${PLATFORM}`;
   let dir: string;
   let cache: string;
+  let run: string;
   let tarball: Buffer;
   let integrity: Record<string, string>;
   let fetched: string[];
@@ -179,17 +181,17 @@ describe('ensureOpencode', () => {
     return readFileSync(join(dir, 'cli.tgz'));
   }
 
-  const sha256 = (text: string) => createHash('sha256').update(text).digest('hex');
   const sri = (data: Buffer) => `sha512-${createHash('sha512').update(data).digest('base64')}`;
+  const options = () => ({ ...TARGET, integrity, runDir: run });
 
-  beforeEach(() => {
+  beforeEach(async () => {
     dir = mkdtempSync(join(tmpdir(), 'opencode-test-'));
     cache = join(dir, 'cache');
+    run = await createRunDir(cache);
     tarball = pack({ 'package/package.json': '{}', 'package/bin/opencode': 'binary' });
     integrity = { [PLATFORM]: sri(tarball) };
     fetched = [];
     vi.spyOn(console, 'log').mockReturnValue(undefined);
-    vi.spyOn(console, 'warn').mockReturnValue(undefined);
     vi.stubGlobal('fetch', (url: string) => {
       fetched.push(url);
       return Promise.resolve(new Response(new Uint8Array(tarball)));
@@ -202,208 +204,135 @@ describe('ensureOpencode', () => {
     rmSync(dir, { recursive: true });
   });
 
-  it('downloads, checks and unpacks the binary and records its SHA-256', async () => {
-    const binary = await ensureOpencode(VERSION, cache, { ...TARGET, integrity });
-    expect(binary).toBe(join(cache, name, 'opencode'));
+  it('downloads and checks the tarball into the cache and unpacks the binary into the run directory', async () => {
+    const binary = await ensureOpencode(VERSION, cache, options());
+    expect(binary).toBe(join(run, name, 'opencode'));
     expect(readFileSync(binary, 'utf8')).toBe('binary');
-    expect(readdirSync(join(cache, name)).sort()).toEqual(['opencode', 'opencode.sha256']);
-    expect(readFileSync(recordOf(binary), 'utf8')).toBe(`${sha256('binary')}\n`);
-    expect(readdirSync(cache).sort()).toEqual([name, `${name}.tgz`]);
+    expect(readdirSync(join(run, name))).toEqual(['opencode']);
+    // The cache keeps the tarball and the run directories, never a binary.
+    expect(readdirSync(cache).sort()).toEqual([`${name}.tgz`, 'runs']);
     expect(fetched).toEqual([URL]);
   });
 
-  it('reuses a binary with its recorded SHA-256 without the tarball and the network', async () => {
-    const binary = await ensureOpencode(VERSION, cache, { ...TARGET, integrity });
-    rmSync(join(cache, `${name}.tgz`));
-    expect(await ensureOpencode(VERSION, cache, { ...TARGET, integrity })).toBe(binary);
+  it('unpacks again in every run from the cached tarball, without a download: a binary changed in an earlier run is never used', async () => {
+    const first = await ensureOpencode(VERSION, cache, options());
+    writeFileSync(first, 'binarz');
+    run = await createRunDir(cache);
+    const second = await ensureOpencode(VERSION, cache, options());
+    expect(second).not.toBe(first);
+    expect(readFileSync(second, 'utf8')).toBe('binary');
     expect(fetched).toEqual([URL]);
-    expect(console.warn).not.toHaveBeenCalled();
   });
 
-  it('unpacks a binary changed by one byte again from the cached tarball, without a download', async () => {
-    const binary = await ensureOpencode(VERSION, cache, { ...TARGET, integrity });
-    writeFileSync(binary, 'binarz');
-    expect(await ensureOpencode(VERSION, cache, { ...TARGET, integrity })).toBe(binary);
-    expect(readFileSync(binary, 'utf8')).toBe('binary');
-    expect(fetched).toEqual([URL]);
-    expect(console.warn).toHaveBeenCalledWith(
-      `${binary} has the SHA-256 ${sha256('binarz')}, recorded ${sha256('binary')}: unpacking it again from the checked tarball`,
-    );
-    expect(readdirSync(cache).sort()).toEqual([name, `${name}.tgz`]);
-  });
-
-  it('downloads the tarball again for a changed binary whose tarball is gone', async () => {
-    const binary = await ensureOpencode(VERSION, cache, { ...TARGET, integrity });
-    writeFileSync(binary, 'changed');
-    rmSync(join(cache, `${name}.tgz`));
-    await ensureOpencode(VERSION, cache, { ...TARGET, integrity });
+  it('checks the cached tarball in every run: one changed by one byte is downloaded again', async () => {
+    await ensureOpencode(VERSION, cache, options());
+    const cached = readFileSync(join(cache, `${name}.tgz`));
+    cached[cached.length - 1] = (cached.at(-1) ?? 0) ^ 1;
+    writeFileSync(join(cache, `${name}.tgz`), cached);
+    run = await createRunDir(cache);
+    const binary = await ensureOpencode(VERSION, cache, options());
     expect(fetched).toEqual([URL, URL]);
     expect(readFileSync(binary, 'utf8')).toBe('binary');
     expect(readFileSync(join(cache, `${name}.tgz`))).toEqual(tarball);
   });
 
-  it('downloads the tarball again for a changed binary and a changed tarball', async () => {
-    const binary = await ensureOpencode(VERSION, cache, { ...TARGET, integrity });
-    writeFileSync(binary, 'changed');
-    writeFileSync(join(cache, `${name}.tgz`), 'changed');
-    await ensureOpencode(VERSION, cache, { ...TARGET, integrity });
-    expect(fetched).toEqual([URL, URL]);
-    expect(readFileSync(binary, 'utf8')).toBe('binary');
-  });
-
-  it('fails for a changed binary if the download has another integrity, and keeps nothing of it', async () => {
-    const binary = await ensureOpencode(VERSION, cache, { ...TARGET, integrity });
-    writeFileSync(binary, 'changed');
+  it('downloads a tarball that is gone again', async () => {
+    await ensureOpencode(VERSION, cache, options());
     rmSync(join(cache, `${name}.tgz`));
-    tarball = pack({ 'package/package.json': '{}', 'package/bin/opencode': 'other' });
-    await expect(ensureOpencode(VERSION, cache, { ...TARGET, integrity })).rejects.toThrow(
-      `${URL}: integrity is ${sri(tarball)}, expected ${integrity[PLATFORM] ?? ''}`,
-    );
-    expect(readdirSync(cache)).toEqual([name]);
-    // Still refused on the next call: the changed binary is never handed out.
-    await expect(ensureOpencode(VERSION, cache, { ...TARGET, integrity })).rejects.toThrow(
-      'integrity is',
-    );
+    run = await createRunDir(cache);
+    await ensureOpencode(VERSION, cache, options());
+    expect(fetched).toEqual([URL, URL]);
   });
 
-  it.each([
-    ['without a record (a cache of an older version of this script)', undefined],
-    ['with a record that is no SHA-256', 'not a hash'],
-    ['with an empty record', ''],
-  ])('unpacks a binary %s again', async (_name, record) => {
-    mkdirSync(join(cache, name), { recursive: true });
-    writeFileSync(join(cache, `${name}.tgz`), tarball);
-    const binary = join(cache, name, 'opencode');
-    writeFileSync(binary, 'cached');
-    if (record !== undefined) writeFileSync(recordOf(binary), record);
-    expect(await ensureOpencode(VERSION, cache, { ...TARGET, integrity })).toBe(binary);
-    expect(readFileSync(binary, 'utf8')).toBe('binary');
-    expect(readFileSync(recordOf(binary), 'utf8')).toBe(`${sha256('binary')}\n`);
-    expect(fetched).toEqual([]);
+  it('uses the binary of the same run again without a second check or unpack', async () => {
+    const first = await ensureOpencode(VERSION, cache, options());
+    rmSync(join(cache, `${name}.tgz`));
+    expect(await ensureOpencode(VERSION, cache, options())).toBe(first);
+    expect(fetched).toEqual([URL]);
   });
 
-  it('unpacks into an existing directory without the binary', async () => {
-    mkdirSync(join(cache, name), { recursive: true });
-    writeFileSync(join(cache, name, 'leftover'), '');
-    const binary = await ensureOpencode(VERSION, cache, { ...TARGET, integrity });
-    expect(readFileSync(binary, 'utf8')).toBe('binary');
-    expect(readFileSync(recordOf(binary), 'utf8')).toBe(`${sha256('binary')}\n`);
-  });
-
-  it('checks each of three versions in one cache on its own', async () => {
+  it('unpacks each of three versions into the run directory', async () => {
     const versions = ['2.4.1', '2.4.2', '2.4.3'];
-    const binaries: string[] = [];
-    for (const version of versions) {
-      binaries.push(await ensureOpencode(version, cache, { ...TARGET, integrity }));
-    }
+    for (const version of versions) await ensureOpencode(version, cache, options());
     expect(fetched).toEqual(versions.map((version) => tarballUrl(version, PLATFORM)));
-    writeFileSync(binaries[1]!, 'changed');
-    for (const version of versions) await ensureOpencode(version, cache, { ...TARGET, integrity });
-    expect(console.warn).toHaveBeenCalledTimes(1);
-    expect(console.warn).toHaveBeenCalledWith(expect.stringContaining(binaries[1]!));
-    for (const binary of binaries) expect(readFileSync(binary, 'utf8')).toBe('binary');
-    expect(fetched).toHaveLength(3);
-  });
-  it.each([
-    ['an empty cache', false],
-    ['a changed binary', true],
-  ])('leaves one complete binary when five parallel jobs share %s', async (_name, changed) => {
-    const binary = join(cache, name, 'opencode');
-    if (changed) {
-      await ensureOpencode(VERSION, cache, { ...TARGET, integrity });
-      writeFileSync(binary, 'changed');
-    }
-    const results = await Promise.all(
-      Array.from({ length: 5 }, () => ensureOpencode(VERSION, cache, { ...TARGET, integrity })),
+    expect(readdirSync(run).sort()).toEqual(
+      versions.map((version) => `opencode-${version}-${PLATFORM}`),
     );
-    expect(new Set(results)).toEqual(new Set([binary]));
-    expect(readFileSync(binary, 'utf8')).toBe('binary');
-    expect(readFileSync(recordOf(binary), 'utf8')).toBe(`${sha256('binary')}\n`);
-    // No temporary directory or partial download is left.
-    expect(readdirSync(cache).sort()).toEqual([name, `${name}.tgz`]);
-    expect(readdirSync(join(cache, name)).sort()).toEqual(['opencode', 'opencode.sha256']);
   });
 
-  it.each([
-    ['an empty directory', false],
-    ['a changed binary', true],
-  ])(
-    'leaves one complete binary when four processes unpack the cached tarball into %s at once',
-    async (_name, changed) => {
-      mkdirSync(join(cache, name), { recursive: true });
-      writeFileSync(join(cache, `${name}.tgz`), tarball);
-      const binary = join(cache, name, 'opencode');
-      if (changed) writeFileSync(binary, 'changed');
-      // Separate processes, as parallel CI jobs on one cache; without a network.
-      const script = [
-        "globalThis.fetch = () => { throw new Error('no network in this test'); };",
-        `const { ensureOpencode } = await import(${JSON.stringify(pathToFileURL(SCRIPT).href)});`,
-        `const options = ${JSON.stringify({ ...TARGET, integrity })};`,
-        `console.log(await ensureOpencode(${JSON.stringify(VERSION)}, ${JSON.stringify(cache)}, options));`,
-      ].join('\n');
-      const runs = await Promise.all(
-        Array.from(
-          { length: 4 },
-          () =>
-            new Promise<{ code: number | null; out: string; err: string }>((resolve) => {
-              const child = spawn(process.execPath, ['--input-type=module', '-e', script]);
-              let out = '';
-              child.stdout.on('data', (chunk: Buffer) => (out += chunk.toString()));
-              let err = '';
-              child.stderr.on('data', (chunk: Buffer) => (err += chunk.toString()));
-              child.on('close', (code) => resolve({ code, out, err }));
-            }),
-        ),
+  it('unpacks into a run directory of this process without one, removed when the process exits', async () => {
+    mkdirSync(cache, { recursive: true });
+    writeFileSync(join(cache, `${name}.tgz`), tarball);
+    const out = await node(
+      `console.log(await ensureOpencode(${JSON.stringify(VERSION)}, ${JSON.stringify(cache)}, ${JSON.stringify({ ...TARGET, integrity })}));`,
+    );
+    expect(out.code, out.err).toBe(0);
+    const binary = out.out.trim().split('\n').at(-1) ?? '';
+    expect(binary.startsWith(join(cache, 'runs', 'run-'))).toBe(true);
+    expect(existsSync(binary)).toBe(false);
+  });
+
+  it.each([1, 5])(
+    'gives each of %i parallel runs on an empty cache its own complete binary',
+    async (count) => {
+      const runs = await Promise.all(Array.from({ length: count }, () => createRunDir(cache)));
+      const binaries = await Promise.all(
+        runs.map((runDir) => ensureOpencode(VERSION, cache, { ...TARGET, integrity, runDir })),
       );
-      for (const run of runs) {
-        expect(run.code, run.out + run.err).toBe(0);
-        expect(run.out.trim().split('\n').at(-1)).toBe(binary);
-      }
-      expect(readFileSync(binary, 'utf8')).toBe('binary');
-      expect(readFileSync(recordOf(binary), 'utf8')).toBe(`${sha256('binary')}\n`);
-      expect(readdirSync(cache).sort()).toEqual([name, `${name}.tgz`]);
-      expect(readdirSync(join(cache, name)).sort()).toEqual(['opencode', 'opencode.sha256']);
+      expect(new Set(binaries).size).toBe(count);
+      for (const binary of binaries) expect(readFileSync(binary, 'utf8')).toBe('binary');
+      // One tarball, no partial download left.
+      expect(readdirSync(cache).sort()).toEqual([`${name}.tgz`, 'runs']);
+      expect(readFileSync(join(cache, `${name}.tgz`))).toEqual(tarball);
     },
   );
 
-  it('unpacks a cached tarball with the pinned integrity without a download', async () => {
-    mkdirSync(cache);
+  it('gives each of four processes at once its own complete binary from the cached tarball', async () => {
+    mkdirSync(cache, { recursive: true });
     writeFileSync(join(cache, `${name}.tgz`), tarball);
-    await ensureOpencode(VERSION, cache, { ...TARGET, integrity });
-    expect(fetched).toEqual([]);
-    expect(readFileSync(join(cache, name, 'opencode'), 'utf8')).toBe('binary');
+    const script = [
+      `const runDir = await createRunDir(${JSON.stringify(cache)});`,
+      `console.log(await ensureOpencode(${JSON.stringify(VERSION)}, ${JSON.stringify(cache)}, { ...${JSON.stringify({ ...TARGET, integrity })}, runDir }));`,
+    ].join('\n');
+    const results = await Promise.all(Array.from({ length: 4 }, () => node(script)));
+    const binaries = results.map((result) => {
+      expect(result.code, result.err).toBe(0);
+      return result.out.trim().split('\n').at(-1) ?? '';
+    });
+    expect(new Set(binaries).size).toBe(4);
+    for (const binary of binaries) expect(readFileSync(binary, 'utf8')).toBe('binary');
+    expect(readdirSync(cache).sort()).toEqual([`${name}.tgz`, 'runs']);
   });
 
   it('downloads again if the cached tarball has another integrity', async () => {
-    mkdirSync(cache);
+    mkdirSync(cache, { recursive: true });
     writeFileSync(join(cache, `${name}.tgz`), 'changed');
-    await ensureOpencode(VERSION, cache, { ...TARGET, integrity });
+    await ensureOpencode(VERSION, cache, options());
     expect(fetched).toEqual([URL]);
     expect(readFileSync(join(cache, `${name}.tgz`))).toEqual(tarball);
   });
 
   it('refuses a download with another integrity and keeps nothing of it', async () => {
     await expect(
-      ensureOpencode(VERSION, cache, { ...TARGET, integrity: { [PLATFORM]: SRI } }),
-    ).rejects.toThrow(`${URL}: integrity is ${sri(tarball)}, expected ${SRI}`);
-    expect(readdirSync(cache)).toEqual([]);
+      ensureOpencode(VERSION, cache, { ...options(), integrity: { [PLATFORM]: SRI } }),
+    ).rejects.toThrow(`${URL}: digest is ${sri(tarball)}, expected ${SRI}`);
+    expect(readdirSync(cache)).toEqual(['runs']);
+    expect(readdirSync(run)).toEqual([]);
   });
 
   it('fails loudly if the package has no package/bin/opencode', async () => {
     tarball = pack({ 'package/package.json': '{}', 'package/bin/other': 'binary' });
     await expect(
-      ensureOpencode(VERSION, cache, { ...TARGET, integrity: { [PLATFORM]: sri(tarball) } }),
-    ).rejects.toThrow('expected the binary at package/bin/opencode');
-    expect(existsSync(join(cache, name))).toBe(false);
-    expect(readdirSync(cache)).toEqual([`${name}.tgz`]);
+      ensureOpencode(VERSION, cache, { ...options(), integrity: { [PLATFORM]: sri(tarball) } }),
+    ).rejects.toThrow('expected package/bin/opencode');
+    expect(readdirSync(run)).toEqual([]);
+    expect(readdirSync(cache).sort()).toEqual([`${name}.tgz`, 'runs']);
   });
 
   it('fails on an HTTP error without retrying below 500', async () => {
     const fetch = vi.fn(() => Promise.resolve(new Response('no', { status: 404 })));
     vi.stubGlobal('fetch', fetch);
-    await expect(ensureOpencode(VERSION, cache, { ...TARGET, integrity })).rejects.toThrow(
-      `GET ${URL}: HTTP 404`,
-    );
+    await expect(ensureOpencode(VERSION, cache, options())).rejects.toThrow(`GET ${URL}: HTTP 404`);
     expect(fetch).toHaveBeenCalledTimes(1);
   });
 
@@ -415,19 +344,19 @@ describe('ensureOpencode', () => {
         calls === 1 ? new Response('busy', { status: 503 }) : new Response(new Uint8Array(tarball)),
       );
     });
-    await ensureOpencode(VERSION, cache, { ...TARGET, integrity });
+    await ensureOpencode(VERSION, cache, options());
     expect(calls).toBe(2);
   });
 
   it('refuses a platform without a pinned integrity', async () => {
     await expect(
-      ensureOpencode(VERSION, cache, { platform: 'linux', arch: 'arm64', integrity }),
+      ensureOpencode(VERSION, cache, { platform: 'linux', arch: 'arm64', integrity, runDir: run }),
     ).rejects.toThrow(`no integrity of OpenCode ${VERSION} for linux-arm64`);
     expect(fetched).toEqual([]);
   });
 
   it('refuses a version that is not in opencode-versions.json', async () => {
-    await expect(ensureOpencode('9.9.9', cache, TARGET)).rejects.toThrow(
+    await expect(ensureOpencode('9.9.9', cache, { ...TARGET, runDir: run })).rejects.toThrow(
       'OpenCode 9.9.9 is not in opencode-versions.json',
     );
     expect(fetched).toEqual([]);
@@ -435,7 +364,7 @@ describe('ensureOpencode', () => {
 
   it('refuses a platform without a binary', async () => {
     await expect(
-      ensureOpencode(VERSION, cache, { platform: 'darwin', arch: 'x64', integrity }),
+      ensureOpencode(VERSION, cache, { platform: 'darwin', arch: 'x64', integrity, runDir: run }),
     ).rejects.toThrow('darwin-x64');
     expect(fetched).toEqual([]);
   });
@@ -448,8 +377,9 @@ describe('ensureOpencode', () => {
       arch: 'x64',
       retryDelayMs: 0,
       integrity: { [windows]: sri(tarball) },
+      runDir: run,
     });
-    expect(binary).toBe(join(cache, `opencode-${VERSION}-${windows}`, 'opencode.exe'));
+    expect(binary).toBe(join(run, `opencode-${VERSION}-${windows}`, 'opencode.exe'));
     expect(readFileSync(binary, 'utf8')).toBe('exe');
     expect(fetched).toEqual([tarballUrl(VERSION, windows)]);
   });
@@ -462,20 +392,83 @@ describe('ensureOpencode', () => {
         arch: 'x64',
         retryDelayMs: 0,
         integrity: { 'windows-x64': sri(tarball) },
+        runDir: run,
       }),
-    ).rejects.toThrow('expected the binary at package/bin/opencode.exe');
+    ).rejects.toThrow('expected package/bin/opencode.exe');
   });
 
   it('unpacks into a cache directory with spaces and non-ASCII characters', async () => {
     const odd = join(dir, 'Cache mit Ümläut 日本');
-    const binary = await ensureOpencode(VERSION, odd, { ...TARGET, integrity });
+    const binary = await ensureOpencode(VERSION, odd, {
+      ...TARGET,
+      integrity,
+      runDir: await createRunDir(odd),
+    });
     expect(readFileSync(binary, 'utf8')).toBe('binary');
   });
 
   it('takes the integrity of opencode-versions.json by default', async () => {
     // The fake tarball cannot have the real integrity: the default is checked, and refused.
-    await expect(ensureOpencode(VERSION, cache, TARGET)).rejects.toThrow(
+    await expect(ensureOpencode(VERSION, cache, { ...TARGET, runDir: run })).rejects.toThrow(
       readVersions().tested[0]?.integrity[PLATFORM] ?? 'missing',
     );
   });
 });
+
+describe('createRunDir', () => {
+  let cache: string;
+
+  beforeEach(() => {
+    cache = join(mkdtempSync(join(tmpdir(), 'opencode-runs-')), 'cache');
+  });
+
+  afterEach(() => {
+    rmSync(join(cache, '..'), { recursive: true });
+  });
+
+  it('creates a new directory below runs/ each time', async () => {
+    const first = await createRunDir(cache);
+    const second = await createRunDir(cache);
+    expect(first).not.toBe(second);
+    expect(readdirSync(join(cache, 'runs')).sort()).toEqual(
+      [first, second].map((path) => basename(path)).sort(),
+    );
+  });
+
+  it('removes run directories older than a day (a run that was killed) and keeps newer ones', async () => {
+    const stale = await createRunDir(cache);
+    writeFileSync(join(stale, 'opencode'), 'old');
+    const day = 24 * 60 * 60 * 1000;
+    const old = new Date(Date.now() - day - 60_000);
+    utimesSync(stale, old, old);
+    const parallel = await createRunDir(cache);
+    const fresh = await createRunDir(cache);
+    expect(existsSync(stale)).toBe(false);
+    expect(existsSync(parallel)).toBe(true);
+    expect(existsSync(fresh)).toBe(true);
+  });
+
+  it('keeps 30 runs that are less than a day old', async () => {
+    const runs = await Promise.all(Array.from({ length: 30 }, () => createRunDir(cache)));
+    await createRunDir(cache);
+    for (const path of runs) expect(existsSync(path)).toBe(true);
+    expect(readdirSync(join(cache, 'runs'))).toHaveLength(31);
+  });
+});
+
+/** Runs `body` as an ES module in a new Node process, with the functions of opencode.mjs. */
+function node(body: string): Promise<{ code: number | null; out: string; err: string }> {
+  const script = [
+    "globalThis.fetch = () => { throw new Error('no network in this test'); };",
+    `const { createRunDir, ensureOpencode } = await import(${JSON.stringify(pathToFileURL(SCRIPT).href)});`,
+    body,
+  ].join('\n');
+  return new Promise((resolve) => {
+    const child = spawn(process.execPath, ['--input-type=module', '-e', script]);
+    let out = '';
+    let err = '';
+    child.stdout.on('data', (chunk: Buffer) => (out += chunk.toString()));
+    child.stderr.on('data', (chunk: Buffer) => (err += chunk.toString()));
+    child.on('close', (code) => resolve({ code, out, err }));
+  });
+}

@@ -5,7 +5,8 @@
 // No test reaches a real provider (#404). Three layers: `assertMockOnly` refuses a start whose
 // config does not pin the mock; the backstop (`BACKSTOP`) sends every request to a host other
 // than the loopback names to a closed local port; a guard (`StepGuard`) fails the test when a
-// step ended that the mock LLM did not serve.
+// step ended that the mock LLM did not serve. The pinned ripgrep of the run comes first on
+// OpenCode's PATH (`openCodePath`), so OpenCode never needs to download one.
 import { type ChildProcessWithoutNullStreams, spawn } from 'node:child_process';
 import { randomBytes } from 'node:crypto';
 import {
@@ -18,8 +19,9 @@ import {
   writeFileSync,
 } from 'node:fs';
 import { tmpdir } from 'node:os';
-import { join } from 'node:path';
+import { delimiter, join } from 'node:path';
 import { createInterface } from 'node:readline';
+import { inject } from 'vitest';
 import { type MockLlm, startMockLlm } from './mock-llm';
 
 export const PROVIDER = 'mock';
@@ -196,10 +198,21 @@ export function assertBackstop(env: Record<string, string | undefined>): void {
   }
 }
 
+/**
+ * OpenCode's PATH: the ripgrep of this run first (contract tests, `setup.ts`), so OpenCode does not
+ * download one, which the backstop would block (#404); then the PATH of the test process.
+ */
+export function openCodePath(): string | undefined {
+  const ripgrep: string | undefined = inject('ripgrep');
+  const path = process.env.PATH;
+  if (ripgrep === undefined) return path;
+  return path ? `${ripgrep}${delimiter}${path}` : ripgrep;
+}
+
 /** The environment of the extension's spawn (SPEC-INST-03), isolated to the sandbox. */
 function environment(sandbox: Sandbox, password: string, db: string | null) {
   const env: Record<string, string | undefined> = {
-    PATH: process.env.PATH,
+    PATH: openCodePath(),
     HOME: sandbox.home,
     XDG_CONFIG_HOME: sandbox.config,
     XDG_DATA_HOME: sandbox.data,
