@@ -6,7 +6,14 @@ import { join } from 'node:path';
 import * as vscode from 'vscode';
 import type { Logger } from '../log/logger';
 import { KNOWN_CAPABILITIES, TODO_CAPABILITY } from './capabilities';
-import { combinedText, defaultBody, type Level, LEVELS } from './combined';
+import {
+  combinedText,
+  defaultBody,
+  type Level,
+  LEVELS,
+  type LevelState,
+  type LevelText,
+} from './combined';
 import { TIMED_OUT } from '../instance/boundedRead';
 import {
   describeLevels,
@@ -18,7 +25,7 @@ import {
   TEXT_SETTINGS,
   WORKSPACE_FILE,
 } from './levels';
-import { InstructionsWriter } from './writer';
+import { InstructionsWriter, type WriteResult } from './writer';
 
 const t = vscode.l10n.t;
 
@@ -49,6 +56,39 @@ export function workspaceLevelPath(storage: string | undefined): string | undefi
   return storage === undefined ? undefined : join(storage, 'instructions', WORKSPACE_FILE);
 }
 
+/** The states of the four levels (SPEC-CFG-06). */
+export type LevelStates = Readonly<Record<Level, LevelState>>;
+
+/**
+ * What the combined view shows (SPEC-CFG-06): the combined file as it is on disk (`text`, the text
+ * the last write left there, not a second computation) and the state of each level as that text
+ * was made. `failed`: the last write failed, `text` and `states` are those of the write before.
+ */
+export interface InstructionsSnapshot {
+  states: LevelStates;
+  text: string;
+  failed?: string;
+}
+
+/** No level read yet: what a snapshot says until a write succeeded. */
+const UNKNOWN_STATES: LevelStates = {
+  default: 'empty',
+  user: 'empty',
+  workspace: 'empty',
+  project: 'empty',
+};
+
+const statesOf = (levels: readonly LevelText[]): LevelStates => {
+  const states = { ...UNKNOWN_STATES } as Record<Level, LevelState>;
+  for (const each of levels) states[each.level] = each.state;
+  return states;
+};
+
+const sameSnapshot = (a: InstructionsSnapshot, b: InstructionsSnapshot): boolean =>
+  a.text === b.text &&
+  a.failed === b.failed &&
+  LEVELS.every((level) => a.states[level] === b.states[level]);
+
 export interface ClientInstructionsDeps {
   context: Pick<vscode.ExtensionContext, 'storageUri' | 'globalStorageUri' | 'extensionUri'>;
   /** The session root folder, if the window has a folder on disk (SPEC-INST-12). */
@@ -71,6 +111,15 @@ export class ClientInstructions implements vscode.Disposable {
   private readonly warnedSlowLevel = new Set<Level>();
   /** A start already went on without the file because the write took too long. */
   private warnedSlow = false;
+  /** The levels of the last compute and the snapshot of the last write (SPEC-CFG-06). */
+  private lastStates: LevelStates | undefined;
+  private view: InstructionsSnapshot | undefined;
+  private readonly changed = new vscode.EventEmitter<void>();
+  /**
+   * The combined view follows this (SPEC-CFG-06): fired after a write that changed the file or a
+   * level state, never for the first one (nobody has read a snapshot before it).
+   */
+  readonly onDidChange = this.changed.event;
   private readonly disposables: vscode.Disposable[] = [];
 
   constructor(private readonly deps: ClientInstructionsDeps) {
@@ -84,6 +133,7 @@ export class ClientInstructions implements vscode.Disposable {
           t('Client instructions could not be written: {0}', detail),
         );
       },
+      settled: (result) => this.settled(result),
       ...(deps.delayMs === undefined ? {} : { delayMs: deps.delayMs }),
     });
     const workspaceFile = workspaceLevelPath(context.storageUri?.fsPath);
@@ -94,6 +144,7 @@ export class ClientInstructions implements vscode.Disposable {
     const folders = vscode.workspace.createFileSystemWatcher(PROJECT_FOLDER_GLOB);
     this.disposables.push(
       this.writer,
+      this.changed,
       watcher,
       watcher.onDidCreate(trigger),
       watcher.onDidChange(trigger),
@@ -147,6 +198,30 @@ export class ClientInstructions implements vscode.Disposable {
     }
   }
 
+  /**
+   * The combined file and the state of each level for the combined view (SPEC-CFG-06). The text is
+   * the one the writer left in the file (its result, not a second computation), so the view
+   * equals the file byte for byte. Before any write it writes now.
+   */
+  async snapshot(): Promise<InstructionsSnapshot> {
+    if (this.view === undefined) await this.writer.writeNow();
+    return this.view ?? { states: this.lastStates ?? UNKNOWN_STATES, text: '' };
+  }
+
+  /** A write ended: the snapshot of the view, and a change event if it differs from the last. */
+  private settled(result: WriteResult): void {
+    const before = this.view;
+    const next: InstructionsSnapshot = result.ok
+      ? { states: this.lastStates ?? UNKNOWN_STATES, text: result.text }
+      : {
+          states: before?.states ?? this.lastStates ?? UNKNOWN_STATES,
+          text: before?.text ?? '',
+          failed: result.detail,
+        };
+    this.view = next;
+    if (before !== undefined && !sameSnapshot(before, next)) this.changed.fire();
+  }
+
   dispose(): void {
     for (const disposable of this.disposables.splice(0)) disposable.dispose();
   }
@@ -190,6 +265,7 @@ export class ClientInstructions implements vscode.Disposable {
         level.text = defaultBody(level.text, KNOWN_CAPABILITIES, this.off);
       }
     }
+    this.lastStates = statesOf(levels);
     this.report('workspace', files.workspace);
     this.report('project', files.project);
     this.deps.logger.debug(`Client instruction levels: ${describeLevels(levels)}`);

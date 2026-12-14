@@ -16,6 +16,7 @@ import { slashCommandSetup } from './chat/slashCommands';
 import { createProtocolLog, registerDevCommands } from './dev/commands';
 import { COMMANDS, SETTINGS, WORKSPACE_STATE } from './ids';
 import { InstanceHost } from './instance/host';
+import { registerCombinedView } from './instructions/combinedView';
 import type { Logger } from './log/logger';
 import { registerApprovalsCommand } from './permissions/approvalsCommand';
 import { PermissionBroker } from './permissions/broker';
@@ -845,6 +846,12 @@ export function activate(context: vscode.ExtensionContext): void {
       language: () => vscode.env.language,
       // #360: a removal of saved approvals reads the project's saved edit approvals again.
       savedChanged: (projectID) => savedEdits.reload(projectID),
+    }),
+    // The combined client instructions as a read-only document (SPEC-CFG-06, #394); logs name no text.
+    ...registerCombinedView({
+      source: instance.instructions,
+      language: () => vscode.env.language,
+      logger: instance.logger,
     }),
     vscode.commands.registerCommand(COMMANDS.showVersion, () => {
       const message = versionMessage(

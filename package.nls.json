@@ -101,5 +101,6 @@
   "command.review.openHeldDiff.title": "Open Held Change in Diff Editor",
   "command.subagent.openCall.title": "Open Chat of the Subagent of a Call",
   "command.subagent.openChild.title": "Open Chat of a Running Subagent",
-  "command.subagents.show.title": "Show Running Subagents"
+  "command.subagents.show.title": "Show Running Subagents",
+  "command.instructions.showCombined.title": "Show Combined Client Instructions"
 }

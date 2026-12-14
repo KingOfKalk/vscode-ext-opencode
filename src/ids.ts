@@ -394,6 +394,20 @@ export const COMMANDS = {
    * in this workspace, so each asks again before it runs.
    */
   resetAllowedCommands: 'opencode.slashCommands.resetAllowed',
+  /**
+   * SPEC-CFG-06, FR-CFG-17 (#394): opens the combined client instructions as a read-only document,
+   * a header with each level and its state, and below it exactly the text OpenCode reads.
+   */
+  instructionsShowCombined: 'opencode.instructions.showCombined',
+} as const;
+
+/**
+ * The commands of the levels (#393) that the combined view's CodeLens runs by ID (the contract of
+ * W3, #394). Not in `COMMANDS` until #393 contributes them; then these two move there.
+ */
+export const INSTRUCTIONS_LENS_COMMANDS = {
+  edit: 'opencode.instructions.edit',
+  setEnabled: 'opencode.instructions.setEnabled',
 } as const;
 
 /** The webview panels (SPEC-CHAT-01). */

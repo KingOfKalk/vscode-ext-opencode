@@ -313,6 +313,16 @@ export const mock = {
   /** The files `workspace.openTextDocument` opened by URI (#168: lines of a file not open). */
   openedFiles: [] as string[],
   codeActionProviders: [] as { selector: unknown; provider: unknown; metadata: unknown }[],
+  /** `workspace.registerTextDocumentContentProvider` by scheme (#394). */
+  contentProviders: new Map<
+    string,
+    {
+      provideTextDocumentContent(uri: Uri): string | Promise<string>;
+      onDidChange?: (listener: (uri: Uri) => void) => { dispose(): void };
+    }
+  >(),
+  /** `languages.registerCodeLensProvider` (#394). */
+  codeLensProviders: [] as { selector: unknown; provider: unknown }[],
   /** Listeners of `window.onDidChangeActiveTextEditor`. */
   activeEditorChanged: new EventEmitter<{ viewColumn?: number } | undefined>(),
   /** A text editor in this column becomes the active one (undefined: none is). */
@@ -350,6 +360,8 @@ export const mock = {
     gitStateListeners.clear();
     mock.openedFiles = [];
     mock.codeActionProviders.length = 0;
+    mock.contentProviders.clear();
+    mock.codeLensProviders.length = 0;
     mock.groups = [1];
     mock.activeEditorChanged.dispose();
     mock.panels.length = 0;
@@ -599,6 +611,16 @@ export const workspace = {
   }),
   openTextDocument: (options: { language?: string; content?: string } | Uri) => {
     if (options instanceof Uri) {
+      // A document of a scheme with a content provider: its text comes from the provider (#394).
+      const provider = mock.contentProviders.get(options.scheme);
+      if (provider) {
+        return Promise.resolve(provider.provideTextDocumentContent(options)).then((text) => ({
+          uri: options,
+          isDirty: false,
+          isClosed: false,
+          getText: () => text,
+        }));
+      }
       // A file by its URI: read from disk, as VS Code does; one that is missing fails.
       mock.openedFiles.push(options.fsPath);
       try {
@@ -615,6 +637,16 @@ export const workspace = {
     }
     mock.documents.push(options);
     return Promise.resolve(options);
+  },
+  registerTextDocumentContentProvider: (
+    scheme: string,
+    provider: {
+      provideTextDocumentContent(uri: Uri): string | Promise<string>;
+      onDidChange?: (listener: (uri: Uri) => void) => { dispose(): void };
+    },
+  ) => {
+    mock.contentProviders.set(scheme, provider);
+    return { dispose: () => mock.contentProviders.delete(scheme) };
   },
   onDidGrantWorkspaceTrust: mock.trustGranted.event,
   onDidChangeWorkspaceFolders: mock.foldersChanged.event,
@@ -660,6 +692,13 @@ export const workspace = {
 };
 
 export const languages = {
+  registerCodeLensProvider: (selector: unknown, provider: unknown) => {
+    const entry = { selector, provider };
+    mock.codeLensProviders.push(entry);
+    return {
+      dispose: () => mock.codeLensProviders.splice(mock.codeLensProviders.indexOf(entry), 1),
+    };
+  },
   getDiagnostics: (uri: Uri) => mock.diagnostics.get(uri.fsPath) ?? [],
   registerCodeActionsProvider: (selector: unknown, provider: unknown, metadata: unknown) => {
     const entry = { selector, provider, metadata };
@@ -882,6 +921,14 @@ export class Range {
     readonly startCharacter: number,
     readonly endLine: number,
     readonly endCharacter: number,
+  ) {}
+}
+
+/** A CodeLens of the stand-in: its range and command, as given. */
+export class CodeLens {
+  constructor(
+    readonly range: Range,
+    readonly command?: { title: string; command: string; arguments?: unknown[] },
   ) {}
 }
 

@@ -442,6 +442,11 @@
         "command": "opencode.subagents.show",
         "title": "%command.subagents.show.title%",
         "category": "OpenCode"
+      },
+      {
+        "command": "opencode.instructions.showCombined",
+        "title": "%command.instructions.showCombined.title%",
+        "category": "OpenCode"
       }
     ],
     "keybindings": [

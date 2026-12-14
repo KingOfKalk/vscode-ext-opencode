@@ -258,6 +258,7 @@ describe('commands', () => {
       ['opencode.subagent.openCall', 'Open Chat of the Subagent of a Call', 'OpenCode'],
       ['opencode.subagent.openChild', 'Open Chat of a Running Subagent', 'OpenCode'],
       ['opencode.subagents.show', 'Show Running Subagents', 'OpenCode'],
+      ['opencode.instructions.showCombined', 'Show Combined Client Instructions', 'OpenCode'],
     ]);
   });
 
