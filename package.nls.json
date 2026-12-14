@@ -102,5 +102,11 @@
   "command.review.openHeldDiff.title": "Open Held Change in Diff Editor",
   "command.subagent.openCall.title": "Open Chat of the Subagent of a Call",
   "command.subagent.openChild.title": "Open Chat of a Running Subagent",
-  "command.subagents.show.title": "Show Running Subagents"
+  "command.subagents.show.title": "Show Running Subagents",
+  "command.instructions.edit.title": "Edit Client Instructions...",
+  "command.instructions.setEnabled.title": "Turn Client Instruction Level On or Off",
+  "command.instructions.reset.title": "Reset Default Client Instructions",
+  "command.instructions.compareDefault.title": "Compare Default Client Instructions with the Shipped Default",
+  "command.instructions.dismissNewerDefault.title": "Dismiss the Notice of a Newer Default",
+  "config.instructions.defaultOverrideBase.markdownDescription": "Set by the extension when you change the default client instructions: the SHA-256 of the shipped default your version was made from, so its editor can say when a newer default is available. Leave it as it is."
 }

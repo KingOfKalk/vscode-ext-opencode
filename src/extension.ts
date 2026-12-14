@@ -16,6 +16,7 @@ import { slashCommandSetup } from './chat/slashCommands';
 import { createProtocolLog, registerDevCommands } from './dev/commands';
 import { COMMANDS, SETTINGS, WORKSPACE_STATE } from './ids';
 import { InstanceHost } from './instance/host';
+import { registerInstructionCommands, vscodeSettings } from './instructions/commands';
 import type { Logger } from './log/logger';
 import { registerApprovalsCommand } from './permissions/approvalsCommand';
 import { PermissionBroker } from './permissions/broker';
@@ -845,6 +846,18 @@ export function activate(context: vscode.ExtensionContext): void {
       language: () => vscode.env.language,
       // #360: a removal of saved approvals reads the project's saved edit approvals again.
       savedChanged: (projectID) => savedEdits.reload(projectID),
+    }),
+    // Edit, turn on and off and reset the client instruction levels (SPEC-CFG-03, #393).
+    ...registerInstructionCommands({
+      instructions: instance.instructions,
+      storage: context.storageUri?.fsPath,
+      settings: vscodeSettings(),
+      logger: instance.logger,
+      folders: () =>
+        (vscode.workspace.workspaceFolders ?? []).map((folder) => ({
+          name: folder.name,
+          fsPath: folder.uri.fsPath,
+        })),
     }),
     vscode.commands.registerCommand(COMMANDS.showVersion, () => {
       const message = versionMessage(

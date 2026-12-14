@@ -313,6 +313,10 @@ export const mock = {
   /** The files `workspace.openTextDocument` opened by URI (#168: lines of a file not open). */
   openedFiles: [] as string[],
   codeActionProviders: [] as { selector: unknown; provider: unknown; metadata: unknown }[],
+  /** `workspace.registerFileSystemProvider` (#393): the providers by scheme. */
+  fileSystems: new Map<string, unknown>(),
+  /** `languages.registerCodeLensProvider` (#393). */
+  codeLensProviders: [] as { selector: unknown; provider: unknown }[],
   /** Listeners of `window.onDidChangeActiveTextEditor`. */
   activeEditorChanged: new EventEmitter<{ viewColumn?: number } | undefined>(),
   /** A text editor in this column becomes the active one (undefined: none is). */
@@ -350,6 +354,8 @@ export const mock = {
     gitStateListeners.clear();
     mock.openedFiles = [];
     mock.codeActionProviders.length = 0;
+    mock.fileSystems.clear();
+    mock.codeLensProviders.length = 0;
     mock.groups = [1];
     mock.activeEditorChanged.dispose();
     mock.panels.length = 0;
@@ -620,6 +626,10 @@ export const workspace = {
   onDidChangeWorkspaceFolders: mock.foldersChanged.event,
   onDidSaveTextDocument: mock.documentSaved.event,
   onDidChangeConfiguration: mock.configurationChanged.event,
+  registerFileSystemProvider: (scheme: string, provider: unknown) => {
+    mock.fileSystems.set(scheme, provider);
+    return { dispose: () => mock.fileSystems.delete(scheme) };
+  },
   createFileSystemWatcher: (glob: string) => {
     const watcher: FakeWatcher = {
       glob,
@@ -660,6 +670,13 @@ export const workspace = {
 };
 
 export const languages = {
+  registerCodeLensProvider: (selector: unknown, provider: unknown) => {
+    const entry = { selector, provider };
+    mock.codeLensProviders.push(entry);
+    return {
+      dispose: () => mock.codeLensProviders.splice(mock.codeLensProviders.indexOf(entry), 1),
+    };
+  },
   getDiagnostics: (uri: Uri) => mock.diagnostics.get(uri.fsPath) ?? [],
   registerCodeActionsProvider: (selector: unknown, provider: unknown, metadata: unknown) => {
     const entry = { selector, provider, metadata };
@@ -744,6 +761,37 @@ export const extensions = {
 };
 
 export const FileType = { Unknown: 0, File: 1, Directory: 2, SymbolicLink: 64 } as const;
+
+export const FileChangeType = { Changed: 1, Created: 2, Deleted: 3 } as const;
+
+export const FilePermission = { Readonly: 1 } as const;
+
+/** `vscode.FileSystemError` (#393): its code, and the message or URI it was made with. */
+export class FileSystemError extends Error {
+  constructor(
+    messageOrUri: string | Uri | undefined,
+    readonly code = 'Unknown',
+  ) {
+    super(typeof messageOrUri === 'string' ? messageOrUri : (messageOrUri?.toString() ?? ''));
+  }
+  static NoPermissions(messageOrUri?: string | Uri): FileSystemError {
+    return new FileSystemError(messageOrUri, 'NoPermissions');
+  }
+  static FileNotFound(messageOrUri?: string | Uri): FileSystemError {
+    return new FileSystemError(messageOrUri, 'FileNotFound');
+  }
+  static Unavailable(messageOrUri?: string | Uri): FileSystemError {
+    return new FileSystemError(messageOrUri, 'Unavailable');
+  }
+}
+
+/** `vscode.CodeLens` (#393). */
+export class CodeLens {
+  constructor(
+    readonly range: Range,
+    readonly command?: { title: string; command: string; arguments?: unknown[]; tooltip?: string },
+  ) {}
+}
 
 export class TabInputText {
   constructor(readonly uri: Uri) {}

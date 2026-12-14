@@ -317,7 +317,7 @@ export const COMMANDS = {
   sessionUndoRevert: 'opencode.session.undoRevert',
   /**
    * SPEC-SES-02, SPEC-CHAT-02: the `...` button of the chat editor's header: a Quick Pick of the
-   * session actions (Rename, Compact, Saved approvals, Delete) for the session of a chat editor (argument: its ID),
+   * session actions (Rename, Compact, Saved approvals, Client instructions, Delete) for the session of a chat editor (argument: its ID),
    * else the active one.
    */
   sessionActions: 'opencode.session.actions',
@@ -400,6 +400,33 @@ export const COMMANDS = {
    * in this workspace, so each asks again before it runs.
    */
   resetAllowedCommands: 'opencode.slashCommands.resetAllowed',
+  /**
+   * SPEC-CFG-03, FR-CFG-07 (#393, decision 4a of #19): edits a client instruction level (argument:
+   * `level`, one of `LEVELS`; it opens that level's editor at once); without it, a Quick Pick of the
+   * four levels with their state, On/Off and, on the default, Reset. Any other argument does nothing.
+   */
+  instructionsEdit: 'opencode.instructions.edit',
+  /**
+   * SPEC-CFG-03 (#393): turns a level on or off (arguments: `level` and `enabled`, a boolean), in
+   * the scope of its enable setting (`ENABLED_SETTINGS`). Anything else does nothing: a CodeLens or
+   * a menu is no trusted source.
+   */
+  instructionsSetEnabled: 'opencode.instructions.setEnabled',
+  /**
+   * SPEC-CFG-03, FR-CFG-08 (#393): after a modal, removes the override of the default client
+   * instructions: the shipped default applies again.
+   */
+  instructionsReset: 'opencode.instructions.reset',
+  /**
+   * SPEC-CFG-03, FR-CFG-08 (#393): "Compare" of "A newer default is available": the shipped default
+   * against the override in a diff editor.
+   */
+  instructionsCompareDefault: 'opencode.instructions.compareDefault',
+  /**
+   * SPEC-CFG-03 (#393): "Dismiss" of "A newer default is available": the override counts as made
+   * from the shipped default of now, until it changes again.
+   */
+  instructionsDismissNewerDefault: 'opencode.instructions.dismissNewerDefault',
 } as const;
 
 /** The webview panels (SPEC-CHAT-01). */
@@ -461,6 +488,12 @@ export const SETTINGS = {
   instructionsUser: 'opencode.instructions.user',
   /** SPEC-CFG-03, decision 2a of #19: the user's override of the default (application scope). */
   instructionsDefaultOverride: 'opencode.instructions.defaultOverride',
+  /**
+   * SPEC-CFG-03 (#393): the SHA-256 of the shipped default the override was made from, written by
+   * the extension with the override, so its editor says "A newer default is available" (application
+   * scope, like the override, so it travels with it).
+   */
+  instructionsDefaultOverrideBase: 'opencode.instructions.defaultOverrideBase',
 } as const;
 
 /** Keys in `globalState`. */
