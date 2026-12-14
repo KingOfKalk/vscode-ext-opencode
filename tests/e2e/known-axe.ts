@@ -389,6 +389,9 @@ export const EXPECTED_ICONS: Record<string, string[]> = {
     'chat.status-icon',
     'chat.unattended-icon',
   ],
+  // The todo line under the header (SPEC-CHAT-13, issue 392): its icon, the status icons of the
+  // items and of the changed items under the todowrite rows.
+  todo: ['chat.status-icon', 'chat.todo-icon', 'chat.todo-item-icon', 'chat.tool-icon'],
   // A staged revert (SPEC-CHG-07): the reverted messages dimmed, the banner.
   revert: ['chat.session-actions-icon', 'chat.status-icon', 'chat.tool-icon'],
   history: ['chat.jump-icon', 'chat.session-actions-icon', 'chat.status-icon'],

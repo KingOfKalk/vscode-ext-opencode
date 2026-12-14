@@ -144,6 +144,7 @@ describe('package.json manifest', () => {
       '!dist/webview/codicon.ttf',
       '!dist/icons/*.svg',
       '!dist/THIRD-PARTY-NOTICES.txt',
+      '!dist/instructions/default.md',
     ]);
     expect(pkg).not.toHaveProperty('files');
   });
@@ -205,6 +206,7 @@ describe('commands', () => {
       ['opencode.review.showChanges', "Show or Hide the Session's Changes", 'OpenCode'],
       ['opencode.chat.loadOlder', 'Load Earlier Messages', 'OpenCode'],
       ['opencode.chat.jumpToLatest', 'Jump to Latest', 'OpenCode'],
+      ['opencode.chat.toggleTodo', 'Show or Hide the Todo List', 'OpenCode'],
       ['opencode.chat.openFile', 'Open File Link', 'OpenCode'],
       ['opencode.chat.send', 'Send Message', 'OpenCode'],
       ['opencode.chat.cancel', 'Stop', 'OpenCode'],
@@ -279,6 +281,7 @@ describe('commands', () => {
       { command: COMMANDS.reviewShowChanges, when: inChat },
       { command: COMMANDS.chatLoadOlder, when: inChat },
       { command: COMMANDS.chatJumpToLatest, when: inChat },
+      { command: COMMANDS.chatToggleTodo, when: inChat },
       { command: COMMANDS.chatOpenFile, when: inChat },
       { command: COMMANDS.chatSend, when: inChat },
       { command: COMMANDS.chatCancel, when: inChat },

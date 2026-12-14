@@ -6,7 +6,7 @@ version: "0.1"
 status: draft
 author: KingOfKalk
 created: 2026-11-29
-updated: 2026-12-07
+updated: 2026-12-14
 language: en
 derived_from:
   prd: ../prd/prd-opencode-vscode-extension.md
@@ -178,7 +178,8 @@ Not used in v1: per-session instruction entries (not inherited by subagents, spi
 | `opencode.binaryPath` | `""` (search `PATH`) | INST |
 | `opencode.reviewMode.default` | `perTask` | CHG (FR-CHG-17; per model/agent = FR-CHG-13 Should) |
 | `opencode.diff.maxTextSizeKB` | `512` | CHG (FR-CHG-18) |
-| `opencode.instructions.user.enabled`, `.workspace.enabled`, `.project.enabled` | `true` | CFG |
+| `opencode.instructions.default.enabled`, `.user.enabled` (application scope), `.workspace.enabled`, `.project.enabled` (window scope) | `true` | CFG (SPEC-CFG-03, v0.8.0) |
+| `opencode.instructions.user`, `opencode.instructions.defaultOverride` (application scope, multi-line text) | `""` | CFG (SPEC-CFG-03, owner decision 2a on #19, v0.8.0) |
 
 ## 6. Cross-cutting rules
 

@@ -178,6 +178,12 @@
         "category": "OpenCode"
       },
       {
+        "command": "opencode.chat.toggleTodo",
+        "title": "%command.chat.toggleTodo.title%",
+        "category": "OpenCode",
+        "icon": "$(checklist)"
+      },
+      {
         "command": "opencode.chat.openFile",
         "title": "%command.chat.openFile.title%",
         "category": "OpenCode"
@@ -540,6 +546,44 @@
           "minimum": 1,
           "maximum": 10240,
           "markdownDescription": "%config.diff.maxTextSizeKB.markdownDescription%"
+        },
+        "opencode.instructions.default.enabled": {
+          "type": "boolean",
+          "default": true,
+          "scope": "application",
+          "markdownDescription": "%config.instructions.default.enabled.markdownDescription%"
+        },
+        "opencode.instructions.user.enabled": {
+          "type": "boolean",
+          "default": true,
+          "scope": "application",
+          "markdownDescription": "%config.instructions.user.enabled.markdownDescription%"
+        },
+        "opencode.instructions.workspace.enabled": {
+          "type": "boolean",
+          "default": true,
+          "scope": "window",
+          "markdownDescription": "%config.instructions.workspace.enabled.markdownDescription%"
+        },
+        "opencode.instructions.project.enabled": {
+          "type": "boolean",
+          "default": true,
+          "scope": "window",
+          "markdownDescription": "%config.instructions.project.enabled.markdownDescription%"
+        },
+        "opencode.instructions.user": {
+          "type": "string",
+          "default": "",
+          "scope": "application",
+          "editPresentation": "multilineText",
+          "markdownDescription": "%config.instructions.user.markdownDescription%"
+        },
+        "opencode.instructions.defaultOverride": {
+          "type": "string",
+          "default": "",
+          "scope": "application",
+          "editPresentation": "multilineText",
+          "markdownDescription": "%config.instructions.defaultOverride.markdownDescription%"
         }
       }
     },
@@ -682,6 +726,10 @@
         },
         {
           "command": "opencode.chat.jumpToLatest",
+          "when": "activeWebviewPanelId == 'opencode.chat'"
+        },
+        {
+          "command": "opencode.chat.toggleTodo",
           "when": "activeWebviewPanelId == 'opencode.chat'"
         },
         {

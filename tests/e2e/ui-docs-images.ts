@@ -80,6 +80,33 @@ export const IMAGES: Shot[] = [
     ],
   },
   {
+    name: 'todo',
+    state:
+      'a working session whose agent keeps a todo list, the list open; a todowrite row with the items its call changed',
+    steps: states.TODO,
+    scope: 'chat.app',
+    height: 640,
+    // The todo line and the changed items only: the rest of the page is labelled elsewhere.
+    only: [
+      'chat.header',
+      'chat.todo',
+      'chat.todo-button',
+      'chat.todo-icon',
+      'chat.todo-summary',
+      'chat.todo-current',
+      'chat.todo-chevron',
+      'chat.todo-list',
+      'chat.todo-item',
+      'chat.todo-item-icon',
+      'chat.todo-item-status',
+      'chat.todo-more',
+      'chat.tool-todo-changes',
+      'chat.tool-todo-change',
+      'chat.tool-todo-change-note',
+      'chat.tool-todo-more',
+    ],
+  },
+  {
     name: 'subagent',
     state:
       'a subagent three levels down that works, its input locked, a permission request to answer',
@@ -603,10 +630,11 @@ export const IMAGES: Shot[] = [
   },
   {
     name: 'notes',
-    state: 'an interrupted answer, a stopped one, an unknown part open',
+    state:
+      'an interrupted answer, the notice of updated instructions, a stopped one, an unknown part open',
     steps: states.NOTES,
     scope: 'chat.history-area',
-    height: 640,
+    height: 680,
   },
   {
     name: 'activity',

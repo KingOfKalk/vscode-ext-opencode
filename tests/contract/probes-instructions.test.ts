@@ -300,6 +300,52 @@ describe.each(TARGETS)('OpenCode $version', ({ binary }) => {
     }
   });
 
+  it('P1 (SPEC-CFG-01, a relative OPENCODE_CONFIG, #407 review): a relative path is read against the working directory of the instance, not the session folder; `~` is not expanded', async () => {
+    const { mock, sandbox } = await prepare();
+    const session = join(sandbox.work, 'sub');
+    const places = {
+      cwd: join(sandbox.work, 'custom-rel.jsonc'),
+      session: join(session, 'custom-rel.jsonc'),
+      root: join(sandbox.root, 'custom-rel.jsonc'),
+      home: join(sandbox.home, 'custom-rel.jsonc'),
+    };
+    for (const [name, path] of Object.entries(places)) {
+      mkdirSync(join(path, '..'), { recursive: true });
+      writeFileSync(join(sandbox.root, `${name}.md`), `MARK-${name}\n`);
+      writeFileSync(path, JSON.stringify({ instructions: [join(sandbox.root, `${name}.md`)] }));
+    }
+    const listed = async (value: string) => {
+      const env: Record<string, string> = {
+        ...configContent(mockLayer(sandbox)),
+        OPENCODE_CONFIG: value,
+      };
+      const instance = await startOpencode({ binary, sandbox, env });
+      const stream = await instance.events();
+      const id = (await createSession(instance, session)).id as string;
+      await runTurn(instance, stream, id, 'HELLO');
+      const config = await instance.api(
+        'GET',
+        `/api/config?location[directory]=${encodeURIComponent(session)}`,
+      );
+      await instance.stop(2000);
+      const system = systemOf(mock.turns().at(-1));
+      return {
+        documents: (config.body as any[])
+          .map((entry) => String(entry.path))
+          .filter((path) => path.endsWith('custom-rel.jsonc'))
+          .map((path) => path.replace(sandbox.root, '<root>').replaceAll('\\', '/')),
+        read: Object.keys(places).filter((name) => system.includes(`MARK-${name}\n`)),
+      };
+    };
+    expect(await listed('custom-rel.jsonc')).toEqual({
+      documents: ['<root>/work/custom-rel.jsonc'],
+      read: ['cwd'],
+    });
+    expect(await listed('~/custom-rel.jsonc')).toEqual({ documents: [], read: [] });
+    // The mock answered both turns.
+    expect(mock.turns()).toHaveLength(2);
+  });
+
   it.each([
     {
       layout: 'no Git, three folders above',

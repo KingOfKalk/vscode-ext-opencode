@@ -5,7 +5,7 @@ version: "0.1"
 status: draft
 author: KingOfKalk
 created: 2026-11-29
-updated: 2026-12-07
+updated: 2026-12-14
 language: en
 derived_from:
   prd: ../prd/prd-opencode-vscode-extension.md
@@ -90,7 +90,7 @@ Status: "specified" = covered by spec items with acceptance criteria; "extension
 | FR-CHAT-13 | Must | SPEC-CHAT-10 | specified |
 | FR-CHAT-14 | Rejected | - | rejected |
 | FR-CHAT-15 | Could | - | extension point (chat-editor) |
-| FR-CHAT-16 | Must | SPEC-CHAT-02 (FR-CHAT-16.1), SPEC-CHAT-13 (FR-CHAT-16.1), SPEC-CFG-01 (FR-CHAT-16.2), SPEC-CFG-02 (FR-CHAT-16.3, N/A in v1) | specified |
+| FR-CHAT-16 | Must | SPEC-CHAT-02 (FR-CHAT-16.1), SPEC-CHAT-13 (FR-CHAT-16.1), SPEC-CFG-01 (FR-CHAT-16.2), SPEC-CFG-02 (FR-CHAT-16.3, N/A in v1) | specified; the todo tool turned on in the own instance unless a layer of the user sets `experimental.todo` (FR-CHAT-16.2), built in v0.8.0 (#391; `tests/unit/instance-config-content.test.ts`, `tests/unit/instance-config-host.test.ts`, `tests/contract/instructions.test.ts`); the todo list shown live under the header with each item's status (FR-CHAT-16.1), built in v0.8.0 (#392; `tests/unit/chat-todo.test.ts`, `tests/unit/chat-todo-host.test.ts`, `tests/webview/todo.test.tsx`, E2E `todo` fixture, `tests/contract/todo.test.ts`) |
 | FR-CHAT-17 | Must | SPEC-CHAT-15 | specified |
 | FR-CHAT-18 | Should | - | extension point (chat-editor) |
 | FR-CHAT-19 | Could | - | extension point (chat-editor) |
@@ -155,18 +155,18 @@ Status: "specified" = covered by spec items with acceptance criteria; "extension
 | FR-CFG-03 | Must | SPEC-CFG-01 | specified |
 | FR-CFG-04 | Must | SPEC-CFG-08 | specified |
 | FR-CFG-05 | Could | SPEC-CFG-09 | specified (pulled in: done by the guided login `opencode.auth.login`) |
-| FR-CFG-06 | Must | SPEC-CFG-01 (FR-CFG-06.2), SPEC-CFG-04 (FR-CFG-06.2), SPEC-CFG-05 (FR-CFG-06.1) | specified |
-| FR-CFG-07 | Must | SPEC-CFG-03 | specified |
+| FR-CFG-06 | Must | SPEC-CFG-01 (FR-CFG-06.2), SPEC-CFG-04 (FR-CFG-06.2), SPEC-CFG-05 (FR-CFG-06.1) | specified; the shipped default with capability tags and the combined file in `instructions` built in v0.8.0 (#391; `tests/unit/instructions-combined.test.ts`, `tests/contract/instructions.test.ts`, `tests/lifecycle/lifecycle.test.ts`) |
+| FR-CFG-07 | Must | SPEC-CFG-03 | specified; the four levels and their enable settings built in v0.8.0 (#391; the user level and the default override as settings, owner decision 2a on #19; `tests/unit/instructions-levels.test.ts`); editing commands with #393 |
 | FR-CFG-17 | Must | SPEC-CFG-06 | specified |
-| FR-CFG-08 | Must | SPEC-CFG-03 | specified |
-| FR-CFG-09 | Must | SPEC-CFG-01, SPEC-CFG-04 | specified |
+| FR-CFG-08 | Must | SPEC-CFG-03 | specified; the shipped default in `dist/instructions/default.md`, the user's levels outside the extension's files, built in v0.8.0 (#391); reset with #393 |
+| FR-CFG-09 | Must | SPEC-CFG-01, SPEC-CFG-04 | specified; merged into a user's `OPENCODE_CONFIG_CONTENT`, the user config untouched, built in v0.8.0 (#391; `tests/unit/instance-config-content.test.ts`, `tests/contract/instructions.test.ts`) |
 | FR-CFG-10 | Should | - | extension point (client-instructions-config) |
 | FR-CFG-11 | Must | SPEC-CFG-07 | specified |
 | FR-CFG-12 | Must | SPEC-CFG-07 | specified |
 | FR-CFG-13 | Must | SPEC-CFG-09 | specified |
-| FR-CFG-14 | Must | SPEC-CFG-04 | specified |
-| FR-CFG-15 | Must | SPEC-CFG-05 | specified |
-| FR-CFG-16 | Must | SPEC-CFG-04, SPEC-INST-10 | specified |
+| FR-CFG-14 | Must | SPEC-CFG-04 | specified; the writer (500 ms, atomic, only on change) and the notice in the chat built in v0.8.0 (#391; `tests/unit/instructions-writer.test.ts`, `tests/unit/instructions-notice.test.ts`, `tests/contract/instructions.test.ts`) |
+| FR-CFG-15 | Must | SPEC-CFG-05 | specified; the capability registry and its test built in v0.8.0 (#391; `tests/unit/instructions-combined.test.ts`) |
+| FR-CFG-16 | Must | SPEC-CFG-04, SPEC-INST-10 | specified; the project file read only while trusted, inside the session folder, a regular file of at most 1 MB, built in v0.8.0 (#391; `tests/unit/instructions-levels.test.ts`, `tests/contract/instructions.test.ts`) |
 | FR-UI-01 | Must | SPEC-PLAT-02, SPEC-SES-06, SPEC-SUB-04 | specified |
 | FR-UI-02 | Must | SPEC-CHAT-17, SPEC-PLAT-01 | specified |
 | FR-UI-03 | Should | SPEC-CHAT-19 | specified |

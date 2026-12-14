@@ -38,6 +38,7 @@ import { SentChips } from './input/chips';
 import { Visible } from './permission';
 import { type DiffEntry, format } from './state';
 import { lineCounts, ToolDiffs } from './toolDiffs';
+import { TodoChanges } from './todo';
 
 /** SPEC-CHAT-04: the output of a tool call is cut after this many lines, with "Show all". */
 export const OUTPUT_LINES = 200;
@@ -398,6 +399,14 @@ function ToolBlock({
       {part.questions !== undefined && (
         <QuestionList questions={part.questions} more={part.moreQuestions} strings={strings} />
       )}
+      {/* SPEC-CHAT-13 (issue 392): the items a `todowrite` call changed, below its row. */}
+      {part.todoChanges !== undefined && strings.todo !== undefined && (
+        <TodoChanges
+          changes={part.todoChanges}
+          strings={strings.todo}
+          language={context.language}
+        />
+      )}
       {open && <ToolDiffs part={part} messageID={messageID} context={context} />}
       {open && (
         <div {...elementProps('chat.tool-details')} class="oc-tool-details" id={domId(block)}>
@@ -686,6 +695,7 @@ export class MessageView extends Component<MessageViewProps> {
 
   override render() {
     const { message, context } = this.props;
+    if (message.role === 'notice') return <NoticeLine message={message} context={context} />;
     const continued = message.role === 'assistant' ? continuedBy(this.props.next) : undefined;
     const { strings } = context;
     const heading = `oc-heading-${message.id}`;
@@ -792,6 +802,27 @@ export class MessageView extends Component<MessageViewProps> {
       </article>
     );
   }
+}
+
+/**
+ * A notice between the messages (issue 391): "The agent got updated instructions" (SPEC-CFG-04,
+ * F3 of #19), one quiet line, never the text the agent got. An article of the history, so the
+ * virtualizer measures it like a message; its line is its name. A host without the string, or a
+ * notice of a kind this page does not know, draws nothing.
+ */
+function NoticeLine({ message, context }: MessageProps) {
+  const text = message.notice === 'instructions' ? context.strings.instructionsUpdated : undefined;
+  if (text === undefined) return null;
+  // One element: the line is its text, which also names it (no label, read once).
+  return (
+    <article
+      {...elementProps('chat.instructions-notice')}
+      class="oc-message oc-message-notice oc-text"
+      data-message-id={message.id}
+    >
+      {text}
+    </article>
+  );
 }
 
 /**

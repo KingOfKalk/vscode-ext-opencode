@@ -162,6 +162,9 @@
   --oc-changes-panel-max-share: 50vh;
   --oc-changes-button-label-display: inline;
 
+  /* The list of the todo line (issue 392): at most this share of the window high, then it scrolls. */
+  --oc-todo-list-max-share: 40vh;
+
   /*
    * The least room the path of a changed-file row keeps (about 12 characters of the editor font, a
    * unit that follows the font size, not a breakpoint): where it would get less, the meta wraps

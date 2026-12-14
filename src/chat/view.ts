@@ -12,6 +12,7 @@ import {
   type AssistantMessage,
   type FormRequest,
   type InboxItem,
+  isInstructionsNotice,
   type Message,
   type ModelRef,
   type Part,
@@ -79,6 +80,7 @@ import { formText, isQuestion, viewFormFields } from './forms';
 import { limitSubagentText } from './subagents';
 import { displayJson, type SubagentSource, viewTool } from './tools';
 import { runningAgents } from './runningAgents';
+import { sessionTodo, type TodoList, viewTodo } from './todo';
 
 /** SPEC-CHAT-01: the tab title is cut at 40 characters. */
 export const TITLE_LENGTH = 40;
@@ -707,6 +709,13 @@ export interface SessionInput {
    * the session and its subagent sessions. None: no button (SPEC-PERM-09, #177).
    */
   grants?: (sessionID: string) => number;
+  /**
+   * The latest todo list the chat editor read back from older pages than its history (#392,
+   * `findTodo`): the line shows it while the loaded messages have none.
+   */
+  foundTodo?: TodoList;
+  /** When the chat editor opened (epoch ms): a todo list written since is announced (`live`). */
+  todoSince?: number;
 }
 
 /** The tokens of the store as the webview gets them: `cache` flattened. */
@@ -915,6 +924,9 @@ export function viewSession(source: ViewSource, input: SessionInput): ViewSessio
       );
       if (count > 0) view.grants = count;
     }
+    // SPEC-CHAT-13 (#392): the latest todo list, before a staged revert.
+    const todo = sessionTodo(source.messages(sessionID), record.revert?.messageID, input.foundTodo);
+    if (todo) view.todo = viewTodo(todo, input.todoSince);
   }
   return view;
 }
@@ -1034,6 +1046,10 @@ export function viewMessage(
     // FR-CHAT-23: when it was sent; 0 is unknown.
     if (message.time.created > 0) user.at = message.time.created;
     return user;
+  }
+  // SPEC-CFG-04 (F3): an update of the client instructions is one quiet line, never its text.
+  if (isInstructionsNotice(message)) {
+    return { id: message.id, role: 'notice', notice: 'instructions' };
   }
   if (message.kind !== 'assistant') return undefined;
   const view: ViewMessage = {
@@ -1224,7 +1240,7 @@ export class PatchTracker {
       }
     } else {
       for (const message of source.messages) {
-        if (message.kind === 'other') continue;
+        if (message.kind === 'other' && !isInstructionsNotice(message)) continue;
         order.push(message.id);
         const version = source.version(message.id);
         if (this.versions.get(message.id) === version && this.sent.has(message.id)) continue;

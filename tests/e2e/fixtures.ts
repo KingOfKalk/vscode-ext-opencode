@@ -35,6 +35,7 @@ import {
 } from '../../src/chat/protocol';
 import type { Bundle } from './harness';
 import { chatStrings } from '../../src/chat/strings';
+import { todoChanges, type TodoEntry, viewTodo } from '../../src/chat/todo';
 import { viewCommand } from '../../src/chat/view';
 import { shellInputOfCall } from '../../src/permissions/command';
 import type { ToolPart } from '../../src/store/model';
@@ -1049,6 +1050,8 @@ const interrupted: Fixture = {
               { kind: 'text', text: 'I changed the store and', state: 'incomplete', gap: true },
             ],
           },
+          // #391: the client instructions changed before the next message (SPEC-CFG-04).
+          { id: 'msg_notice', role: 'notice', notice: 'instructions' },
           user('msg_3', 'Stop, that is the wrong file'),
           { id: 'msg_4', role: 'assistant', cancelled: true, parts: [] },
         ],
@@ -2017,6 +2020,120 @@ const savedEdits: Fixture = {
       label: 'the saved approvals could not be read',
       message: patch({ session: savedEditsSession({ savedEdits: { state: 'failed' } }) }),
       act: savedEditsShown,
+    },
+  ],
+};
+
+/** SPEC-CHAT-13 (#392): the items of a todo list, `count` of them, the first `done` completed. */
+const todoEntries = (count: number, done = 0, current = done): TodoEntry[] =>
+  Array.from({ length: count }, (_, index) => ({
+    content: `Step ${String(index + 1)} of the plan`,
+    status: index < done ? 'completed' : index === current ? 'in_progress' : 'pending',
+  }));
+const TODO_SEVEN: TodoEntry[] = [
+  { content: 'Read the build script', status: 'completed' },
+  { content: 'Find the failing step', status: 'completed' },
+  { content: 'Write a test for the failing step', status: 'completed' },
+  { content: 'Fix the esbuild configuration', status: 'in_progress' },
+  { content: 'Run the whole test suite', status: 'pending' },
+  { content: 'Update the changelog', status: 'pending' },
+  { content: 'Drop the old build flag', status: 'cancelled' },
+];
+const TODO_BEFORE: TodoEntry[] = [
+  { content: 'Read the build script', status: 'completed' },
+  { content: 'Find the failing step', status: 'in_progress' },
+  { content: 'Write a test for the failing step', status: 'pending' },
+  { content: 'Ask about the flag', status: 'pending' },
+];
+const TODO_LONG = `Fix the esbuild configuration so that the bundle ${'keeps working in every narrow editor '.repeat(40)}`;
+const todoOf = (todos: TodoEntry[], call = 'call_todo2') =>
+  viewTodo({ message: 'msg_2', call, todos });
+const todoTool = (id: string, before: TodoEntry[], after: TodoEntry[]): ViewTool =>
+  tool({
+    id,
+    name: 'todowrite',
+    status: 'completed',
+    icon: 'checklist',
+    target: 'Todo list updated',
+    input: '{}',
+    todoChanges: todoChanges(before, after),
+  });
+const todoTurn: ViewMessage[] = [
+  user('msg_1', 'Fix the build and run the tests'),
+  {
+    id: 'msg_2',
+    role: 'assistant',
+    parts: [
+      todoTool('call_todo1', [], TODO_BEFORE),
+      todoTool('call_todo2', TODO_BEFORE, TODO_SEVEN),
+      todoTool('call_todo3', TODO_SEVEN, TODO_SEVEN),
+    ],
+  },
+];
+const todoShown = (summary: string) => async (page: Page) => {
+  await expect(page.locator('[data-oc-id="chat.todo-summary"]')).toHaveText(summary);
+};
+const todoOpen = async (page: Page) => {
+  await expect(page.locator('[data-oc-id="chat.todo-list"]')).toBeVisible();
+};
+
+/**
+ * The todo line under the header (SPEC-CHAT-13, #392): 7 items collapsed and open, the changed
+ * items under the `todowrite` rows (added, a status changed, removed, none); 1 item; 501 items with
+ * a long item in progress, the saved-edit warning, Changes and a long title (the list scrolls at 40 %
+ * of the window); an emptied list (no line).
+ */
+const todoFixture: Fixture = {
+  name: 'todo',
+  steps: [
+    {
+      label: '7 items, 3 done, collapsed; the changed items under the todowrite rows',
+      message: init({ session: session({ todo: todoOf(TODO_SEVEN) }), messages: todoTurn }),
+      shows: todoShown('Todo 3/7'),
+    },
+    {
+      label: 'the list open',
+      message: { type: 'run', protocol: PROTOCOL, action: 'toggleTodo' },
+      shows: todoOpen,
+    },
+    {
+      label: 'one item, in progress, open',
+      message: patch({ session: session({ todo: todoOf(todoEntries(1)) }) }),
+      shows: todoShown('Todo 0/1'),
+    },
+    {
+      label:
+        '501 items, a long one in progress, beside the saved-edit warning, Changes, a long title',
+      message: patch({
+        session: savedEditsSession({
+          title: SAVED_EDITS_TITLE,
+          savedEdits: { state: 'found', count: 30 },
+          changes: 7,
+          todo: todoOf(
+            todoEntries(501, 250).map((entry, index) =>
+              index === 250 ? { ...entry, content: TODO_LONG } : entry,
+            ),
+            'call_todo4',
+          ),
+        }),
+      }),
+      shows: async (page) => {
+        await todoOpen(page);
+        await expect(page.locator('[data-oc-id="chat.todo-more"]')).toHaveText('1 more item');
+        await expect(page.locator('[data-oc-id="chat.saved-edit-warning"]')).toBeVisible();
+      },
+    },
+    {
+      label: 'the list collapsed again, the long item cut on the line',
+      message: { type: 'run', protocol: PROTOCOL, action: 'toggleTodo' },
+      shows: todoShown('Todo 250/501'),
+    },
+    {
+      label: 'the list emptied: no line',
+      message: patch({ session: session({ todo: todoOf([], 'call_todo5') }) }),
+      shows: async (page) => {
+        await expect(page.locator('[data-oc-id="chat.todo"]')).toHaveCount(0);
+      },
     },
   ],
 };
@@ -5423,6 +5540,7 @@ export const FIXTURES: Fixture[] = [
   stepSpacing,
   approval,
   savedEdits,
+  todoFixture,
   completion,
   queue,
   pickers,

@@ -9,6 +9,8 @@ import {
   errorOf,
   INVALID_REQUEST,
   type InboxItem,
+  instructionsNotice,
+  LIVE_NOTICE_PREFIX,
   type Message,
   modelOf,
   NO_TOKENS,
@@ -434,6 +436,19 @@ const REDUCERS: Record<string, Reducer> = {
   // the reason `shutdown` while the instance runs on (probes-permissions). That is a cancel, never
   // an instance end: only instance/recovery.ts marks a session interrupted, after a new instance.
   'session.execution.interrupted': endExecution('interrupted'),
+  // SPEC-CFG-04 (F3 of #19; 2.4.1–2.4.3, `probes-instructions` P1, P2): the first turn of every
+  // session lists its prompt sections without a `text` and adds no message; a changed instruction
+  // file has the `text` the model gets, and the history has it as a `system` message. The event
+  // names no message ID: the chat shows the notice under an ID of its own until a reload of the
+  // history brings the durable one. A replayed event (a resync) adds none: the history it follows
+  // has it. The text is never kept.
+  'session.instructions.updated': ofSession((context, _session, sessionID) => {
+    const { state, event, now } = context;
+    if (str(context.data.text) === undefined || !state.isOpen(sessionID) || state.replaying) return;
+    const id = `${LIVE_NOTICE_PREFIX}${event.id ?? String(now)}`;
+    state.messageLog(sessionID).set(instructionsNotice(id, now));
+    state.touch('messages', sessionID);
+  }),
   // `attempt` is the next attempt, `at` when it starts (2.4.1–2.4.3, `probes-errors`
   // "SPEC-CHAT-16: a rate limit schedules a retry ..."); the chat editor counts down (SPEC-CHAT-16).
   'session.retry.scheduled': ofSession((context, _session, sessionID) => {

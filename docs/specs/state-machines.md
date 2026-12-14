@@ -765,6 +765,28 @@ An IME composition changes nothing until it ends. Moving the caret into an old t
 | `open` | "Loading suggestions..." or "No matches" above the input box; the text area is a combobox that is not expanded; Escape closes; Enter and Tab as when `closed`, but Enter does nothing while loading (#169) |
 | `active` | up to 10 rows (at most 100 entries, then "N more. Type on to narrow the list."), the active one marked; the text area is an expanded combobox; Enter or Tab accepts, Escape closes, and none of them reaches VS Code; while newer entries load, Enter does nothing (#169) |
 
+### The todo line
+
+`src/webview/todo.tsx`, `src/chat/todo.ts` (SPEC-CHAT-13, v0.8.0, #392). The last row of the header while the session's latest todo list has items. Open or closed is `ChatState.todoOpen`, kept for the page only: a page that (re)loads starts closed. Each chat editor shows its own session's list.
+
+```mermaid
+stateDiagram-v2
+  [*] --> none
+  none --> closed: a list with items (a call, or read back from older pages)
+  closed --> open: its button, or opencode.chat.toggleTodo
+  open --> closed: its button, opencode.chat.toggleTodo, or Escape (the focus goes to the button)
+  closed --> none: the list emptied, or a staged revert hides every call
+  open --> none: the list emptied, or a staged revert hides every call
+```
+
+The page keeps the open state while there is no line: a list that comes back shows open if it was open.
+
+| State | What the user sees |
+| --- | --- |
+| `none` | no line; the header ends with what is above it |
+| `closed` | "Todo 3/7 · <item in progress>" and a chevron down |
+| `open` | the line with a chevron up, and below it every item (at most 500, then "N more items") with its status icon, at most 40 % of the window high, then it scrolls |
+
 ## 16. Sessions view welcome content
 
 `src/ui/sessionsWelcome.ts`, `sessionsView.ts` (SPEC-SES-01, SPEC-INST-01, -10, SPEC-CFG-09). The empty Sessions view says why it is empty and offers the fix. The state (context key `opencode.sessions.welcome`) is chosen anew on every change of the connection, the instance, the provider check and the rows; the diagram shows the usual moves.

@@ -308,6 +308,35 @@ export interface OtherMessage {
 export type Message = AssistantMessage | UserMessage | OtherMessage;
 
 /**
+ * The ID of the notice of an instructions update that the store made from the event: the event
+ * names no message ID. A reload of the history replaces it with the durable message (`msg_…`).
+ */
+export const LIVE_NOTICE_PREFIX = 'instructions-update-';
+
+/**
+ * An update of the client instructions (SPEC-CFG-04, F3 of #19; 2.4.1–2.4.3, `probes-instructions`
+ * P2): a durable message `{type: "system", description: "Instructions updated: …", metadata:
+ * {notice: "instructions", …}}`, whose `text` is what the model got. The chat shows it as one quiet
+ * line, never its text.
+ */
+export function isInstructionsNotice(message: Message): boolean {
+  if (message.kind !== 'other' || message.type !== 'system') return false;
+  const { metadata } = message.raw;
+  return isRecord(metadata) && metadata.notice === 'instructions';
+}
+
+/** The notice of `session.instructions.updated` with a `text`, live; without the text. */
+export function instructionsNotice(id: string, created: number): OtherMessage {
+  return {
+    kind: 'other',
+    id,
+    type: 'system',
+    time: { created },
+    raw: { id, type: 'system', metadata: { notice: 'instructions' }, time: { created } },
+  };
+}
+
+/**
  * How a subagent ended, as a result's `metadata.state` says: it finished (`completed`), failed
  * (`error`) or was stopped (`cancelled`); 2.4.1–2.4.3, contract test `probes-subagents-results`.
  */

@@ -17,6 +17,7 @@ import {
   launchCommand,
   terminalLaunch,
 } from '../../src/instance/binary';
+import { configContent, userContentOf } from '../../src/instance/configContent';
 import { InstanceManager } from '../../src/instance/manager';
 import {
   type RunningInstance,
@@ -24,6 +25,8 @@ import {
   spawnInstance,
   StartError,
 } from '../../src/instance/process';
+import { combinedText } from '../../src/instructions/combined';
+import { InstructionsWriter } from '../../src/instructions/writer';
 import {
   assertBackstop,
   assertMockOnly,
@@ -450,6 +453,45 @@ describe(`OpenCode ${version} on ${process.platform}-${process.arch}`, () => {
     expect(instance.version).toBe(version);
     expect((await fetch(`${instance.url}/api/info`)).status).toBe(401);
     expect((await api(instance, 'GET', '/api/info')).status).toBe(200);
+  });
+
+  it('SPEC-CFG-04 (#391): the combined client instructions under a storage path with spaces and non-ASCII characters reach the model request', async () => {
+    const { mock, sandbox } = await prepare();
+    const storage = join(sandbox.root, 'Workspace Störage – 日本語 ✓');
+    const writer = new InstructionsWriter({
+      path: join(storage, 'instructions', 'combined.md'),
+      compute: () =>
+        Promise.resolve(
+          combinedText([{ level: 'user', state: 'enabled', text: 'MARK-LIFECYCLE' }]),
+        ),
+      log: { debug: () => undefined, info: () => undefined, warn: () => undefined },
+      failed: (detail) => {
+        throw new Error(detail);
+      },
+    });
+    expect((await writer.writeNow()).ok).toBe(true);
+    const built = configContent(
+      { instructions: writer.path, todo: true },
+      userContentOf(undefined),
+    );
+    if (built.value === undefined) throw new Error('no config layer');
+    const options = { ...spawnOptions(sandbox), configContent: built.value };
+    // The layer keeps the sandbox's mock provider and model: the guard of the contract tests.
+    assertMockOnly(sandbox, { ...options.env, OPENCODE_CONFIG_CONTENT: built.value });
+    const instance = await start(options);
+    const created = await api(instance, 'POST', '/api/session', {
+      location: { directory: sandbox.work },
+    });
+    expect(created.status).toBe(200);
+    const id = (created.body as { data: { id: string } }).data.id;
+    expect(
+      (await api(instance, 'POST', `/api/session/${id}/prompt`, { text: 'HELLO' })).status,
+    ).toBe(200);
+    const request = await eventually('the mock got the prompt', () =>
+      mock.turns().find(fromUser('HELLO')),
+    );
+    expect(request.text).toContain(`Instructions from: ${writer.path}`);
+    expect(request.text).toContain('MARK-LIFECYCLE');
   });
 
   it('SPEC-INST-05: the lease: runs while stdin stays open, ends on stdin EOF alone, without a signal', async () => {

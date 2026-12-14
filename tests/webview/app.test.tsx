@@ -971,6 +971,23 @@ describe('chat editor webview', () => {
       }),
     );
     check();
+    // The todo line (SPEC-CHAT-13, issue 392): its button opens the list.
+    await host(
+      init({
+        session: {
+          ...init().session,
+          todo: {
+            message: 'msg_todo',
+            call: 'call_todo',
+            items: [{ content: 'Fix', status: 'in_progress' }],
+            total: 1,
+            counts: { pending: 0, in_progress: 1, completed: 0, cancelled: 0 },
+            current: 'Fix',
+          },
+        },
+      }),
+    );
+    check();
     await host(init({ session: { ...init().session, presence: 'deleted' } }));
     check();
     expect([...seen].sort()).toEqual(actions.map((action) => action.command).sort());
