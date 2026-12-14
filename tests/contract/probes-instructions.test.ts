@@ -476,9 +476,8 @@ describe.each(TARGETS)('OpenCode $version', ({ binary }) => {
       'V3-MARK',
       changedText(section(ours, 'V3-MARK\n')),
     );
-    // Two writes with no message between: one update with the last text; the first text never
-    // reaches the model.
-    const beforeTwo = mock.turns().length;
+    // Two writes with no message between: the last text wins. Whether the first text reaches the
+    // model depends on when the watcher sees each write (often one update, not always, #409).
     await change(
       () => {
         writeAtomic(ours, 'V4-FIRST\n');
@@ -487,7 +486,6 @@ describe.each(TARGETS)('OpenCode $version', ({ binary }) => {
       'V4-MARK',
       changedText(section(ours, 'V4-MARK\n')),
     );
-    expect(mock.turns().slice(beforeTwo).filter(carrying('V4-FIRST'))).toEqual([]);
     // 1: one line without a line break.
     await change(
       () => writeAtomic(ours, 'V5-LINE'),
