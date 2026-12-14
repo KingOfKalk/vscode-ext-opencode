@@ -154,6 +154,8 @@ describe('package.json manifest', () => {
       'onStartupFinished',
       'onView:opencode.sessions',
       'onWebviewPanel:opencode.chat',
+      // The virtual files of the user level and the default override (#393): a restored editor tab.
+      'onFileSystem:opencode-instruction-settings',
     ]);
     expect(pkg.activationEvents).toContain(`onWebviewPanel:${VIEW_TYPES.chat}`);
     expect(pkg.activationEvents).toContain(`onView:${VIEWS.sessions}`);
@@ -258,6 +260,19 @@ describe('commands', () => {
       ['opencode.subagent.openCall', 'Open Chat of the Subagent of a Call', 'OpenCode'],
       ['opencode.subagent.openChild', 'Open Chat of a Running Subagent', 'OpenCode'],
       ['opencode.subagents.show', 'Show Running Subagents', 'OpenCode'],
+      ['opencode.instructions.edit', 'Edit Client Instructions...', 'OpenCode'],
+      ['opencode.instructions.setEnabled', 'Turn Client Instruction Level On or Off', 'OpenCode'],
+      ['opencode.instructions.reset', 'Reset Default Client Instructions', 'OpenCode'],
+      [
+        'opencode.instructions.compareDefault',
+        'Compare Default Client Instructions with the Shipped Default',
+        'OpenCode',
+      ],
+      [
+        'opencode.instructions.dismissNewerDefault',
+        'Dismiss the Notice of a Newer Default',
+        'OpenCode',
+      ],
     ]);
   });
 
@@ -334,6 +349,11 @@ describe('commands', () => {
       // A row of the running subagents' list (issue 301) names its child; the Quick Pick of them is for a chat editor.
       { command: COMMANDS.subagentOpenChild, when: 'false' },
       { command: COMMANDS.subagentsShow, when: inChat },
+      // The client instructions (#393): Turn on or off names a level and a state, Compare and Dismiss are
+      // the CodeLens of the default's editor, so no Palette entry; Edit and Reset are in it.
+      { command: COMMANDS.instructionsSetEnabled, when: 'false' },
+      { command: COMMANDS.instructionsCompareDefault, when: 'false' },
+      { command: COMMANDS.instructionsDismissNewerDefault, when: 'false' },
     ]);
   });
 
@@ -523,9 +543,14 @@ describe('Sessions view (SPEC-SES-01)', () => {
     expect(nlsDe['view.sessions.name']).toBe('Sitzungen');
   });
 
-  it('puts `+` (New Session) in the title bar of the view', () => {
+  it('puts `+` (New Session) in the title bar of the view, and Client Instructions in its `...` menu (#393)', () => {
     expect(contributes.menus['view/title']).toEqual([
       { command: COMMANDS.sessionNew, when: `view == ${VIEWS.sessions}`, group: 'navigation' },
+      {
+        command: COMMANDS.instructionsEdit,
+        when: `view == ${VIEWS.sessions}`,
+        group: 'instructions@1',
+      },
     ]);
     const command = contributes.commands.find((c) => c.command === COMMANDS.sessionNew);
     expect(command?.icon).toBe('$(add)');

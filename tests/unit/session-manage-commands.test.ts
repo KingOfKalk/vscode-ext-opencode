@@ -540,8 +540,8 @@ describe('session management commands', () => {
   describe('opencode.session.actions: the menu of the `...` button (decision 7.1)', () => {
     beforeEach(() => add('a', 'A'));
 
-    it('lists Rename, Compact, Saved approvals and Delete, and runs the one chosen with the session ID', async () => {
-      mock.pick = (items) => items[3];
+    it('lists Rename, Compact, Saved approvals, Client instructions and Delete, and runs the one chosen with the session ID', async () => {
+      mock.pick = (items) => items[4];
       await run('opencode.session.actions', 'a');
       expect(mock.quickPicks).toHaveLength(1);
       expect(mock.quickPicks[0]?.options).toEqual({ placeHolder: 'Session actions' });
@@ -553,6 +553,12 @@ describe('session management commands', () => {
           description: undefined,
           command: 'opencode.approvals.show',
         },
+        {
+          label: '$(book) Client instructions...',
+          description: undefined,
+          command: 'opencode.instructions.edit',
+          global: true,
+        },
         { label: '$(trash) Delete...', description: undefined, command: 'opencode.session.delete' },
       ]);
       expect(mock.executed).toEqual([['opencode.session.delete', 'a']]);
@@ -563,8 +569,15 @@ describe('session management commands', () => {
         'opencode.session.rename',
         'opencode.session.compact',
         'opencode.approvals.show',
+        'opencode.instructions.edit',
         'opencode.session.delete',
       ]);
+    });
+
+    it('runs Client instructions without the session ID: the levels belong to no session (#393)', async () => {
+      mock.pick = (items) => items[3];
+      await run('opencode.session.actions', 'a');
+      expect(mock.executed).toEqual([['opencode.instructions.edit']]);
     });
 
     it('says why Compact does not work now, while the session works, but still lists it', async () => {
