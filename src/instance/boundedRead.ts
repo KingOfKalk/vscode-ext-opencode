@@ -8,6 +8,8 @@
 // - a file swapped between the checks and the read (a symbolic link, a rename): after the open, the
 //   open file's device and inode must be those the `stat` saw, and the path must still resolve to
 //   the same real path, inside the folder when one is given; anything else is refused;
+// - a hard link inside the folder, which may be a file from outside it: refused when a folder is
+//   given;
 // - a large or growing file: at most `max + 1` bytes are read from the open file;
 // - a read that does not end (a stuck network drive): after `timeoutMs` the read is given up and
 //   reported as `timed out`; the caller goes on without the file.
@@ -76,6 +78,8 @@ async function read(path: string, options: BoundedReadOptions): Promise<BoundedR
     return missingOrUnreadable(error);
   }
   if (!before.isFile()) return { kind: 'unreadable', reason: 'not a regular file' };
+  // A hard link inside the folder may be a file from outside it (r2-n2 of the #407 review).
+  if (inside !== undefined && before.nlink > 1) return { kind: 'unreadable', reason: 'hard link' };
   if (before.size > max) return { kind: 'too-large', size: before.size };
   let handle: FileHandle | undefined;
   try {

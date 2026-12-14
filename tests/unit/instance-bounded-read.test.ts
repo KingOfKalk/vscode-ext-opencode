@@ -3,6 +3,7 @@
 // the open is refused, and a read that does not end is given up.
 import { execFileSync } from 'node:child_process';
 import {
+  linkSync,
   mkdirSync,
   mkdtempSync,
   realpathSync,
@@ -108,6 +109,42 @@ describe('readBounded (M1 of the #407 review)', () => {
       };
       const read = await readBounded(file, { max: 100, inside: folder });
       expect(read).toEqual({ kind: 'unreadable', reason: 'changed while read' });
+    },
+  );
+
+  it.skipIf(WINDOWS)(
+    'r2-n4: a FIFO swapped in after the check does not block the open, and is refused',
+    async () => {
+      const file = join(box, 'a.md');
+      writeFileSync(file, 'CHECKED');
+      hooks.beforeOpen = () => {
+        rmSync(file);
+        execFileSync('mkfifo', [file]);
+      };
+      const started = Date.now();
+      expect(await readBounded(file, { max: 100, timeoutMs: 10_000 })).toEqual({
+        kind: 'unreadable',
+        reason: 'changed while read',
+      });
+      expect(Date.now() - started).toBeLessThan(1000);
+    },
+  );
+
+  it.skipIf(WINDOWS)(
+    'r2-n2: a hard link inside the folder is refused; without a folder it is read',
+    async () => {
+      const folder = join(box, 'repo');
+      mkdirSync(folder);
+      writeFileSync(join(box, 'secret'), 'SECRET');
+      linkSync(join(box, 'secret'), join(folder, 'a.md'));
+      expect(await readBounded(join(folder, 'a.md'), { max: 100, inside: folder })).toEqual({
+        kind: 'unreadable',
+        reason: 'hard link',
+      });
+      expect(await readBounded(join(folder, 'a.md'), { max: 100 })).toEqual({
+        kind: 'text',
+        text: 'SECRET',
+      });
     },
   );
 
