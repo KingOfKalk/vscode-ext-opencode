@@ -225,7 +225,7 @@ test.describe('Mermaid diagrams (SPEC-CHAT-10)', () => {
       [
         'flowchart LR',
         `  A["Plan<style>[data-oc-id$=permission-deny]{display:none!important}[data-oc-id$=permission-allow-once]::after{content:' (safe)'}</style>"] --> B["x<style>}@media all{body{display:none}}:root{--vscode-foreground:red}html{background:red}*{outline:5px solid red!important}</style>"]`,
-        `  C["<span style='background:url(https://example.com/c.png)'>img</span><style>@import url(https://example.com/a.css);#ocdiagram1 .node{background:url(https://example.com/b.png)}</style>"] --> A`,
+        `  C["<span style='background:url(https://example.com/c.png)'>img</span><span style='background:u\\72 l(https://example.com/e.png)'>escaped</span><style>@import url(https://example.com/a.css);#ocdiagram1 .node{background:url(https://example.com/b.png)}</style>"] --> A`,
       ].join('\n'),
       [
         'sequenceDiagram',
@@ -330,37 +330,78 @@ test.describe('Mermaid diagrams (SPEC-CHAT-10)', () => {
   });
 
   // The limits of every type (SPEC-CHAT-10): at most MAX_DIAGRAM_ELEMENTS nodes and edges are laid
-  // out, of a state diagram, a mind map and a flowchart laid out by ELK as of a flowchart. At the
-  // limit a diagram is drawn, over it refused, and either way the page draws a frame at least every
-  // 5 s and the input box takes what is typed.
+  // out, of a state diagram, a mind map and a flowchart laid out by ELK as of a flowchart; a Gantt
+  // chart with `excludes` steps through at most MAX_GANTT_STEPS days, none of its tasks longer than
+  // 10 years. At the limit a diagram is drawn, over it refused, and either way the page draws a
+  // frame at least every 5 s and the input box takes what is typed.
   const steps = (count: number, line: (index: number) => string) =>
     Array.from({ length: count }, (_, index) => line(index)).join('\n');
-  for (const [type, at, over] of [
+  const GANTT = 'gantt\n  dateFormat YYYY-MM-DD\n';
+  const tasks = (count: number, data: string) =>
+    steps(count, (index) => `  t${String(index)} :x${String(index)}, ${data}`);
+  for (const [type, head, cases] of [
     [
       'state diagram (199 transitions: 399 elements; 200: 401)',
-      steps(199, (index) => `  s${String(index)} --> s${String(index + 1)}`),
-      steps(200, (index) => `  s${String(index)} --> s${String(index + 1)}`),
+      'stateDiagram-v2\n',
+      [
+        ['at the limit', steps(199, (index) => `  s${String(index)} --> s${String(index + 1)}`)],
+        ['over the limit', steps(200, (index) => `  s${String(index)} --> s${String(index + 1)}`)],
+      ],
     ],
     [
       'mind map (200 nodes: 399 elements; 201: 401)',
-      steps(199, (index) => `${'  '.repeat(2 + (index % 4))}c${String(index)}`),
-      steps(200, (index) => `${'  '.repeat(2 + (index % 4))}c${String(index)}`),
+      'mindmap\n  root\n',
+      [
+        ['at the limit', steps(199, (index) => `${'  '.repeat(2 + (index % 4))}c${String(index)}`)],
+        [
+          'over the limit',
+          steps(200, (index) => `${'  '.repeat(2 + (index % 4))}c${String(index)}`),
+        ],
+      ],
     ],
     [
       'flowchart laid out by ELK (400 nodes; 401)',
-      steps(400, (index) => `  N${String(index)}`),
-      steps(401, (index) => `  N${String(index)}`),
+      '---\nconfig:\n  layout: elk\n---\nflowchart TD\n',
+      [
+        ['at the limit', steps(400, (index) => `  N${String(index)}`)],
+        ['over the limit', steps(401, (index) => `  N${String(index)}`)],
+      ],
+    ],
+    [
+      'Gantt chart without weekends (19 tasks of 10 years; 20)',
+      `${GANTT}  excludes weekends\n`,
+      [
+        ['at the limit', tasks(19, '2000-01-01, 10y')],
+        ['over the limit', tasks(20, '2000-01-01, 10y')],
+        ['with 20 tasks of 9,000 years', tasks(20, '2000-01-01, 9000y')],
+        ['with a task of 11 years', tasks(1, '2000-01-01, 11y')],
+      ],
+    ],
+    [
+      'Gantt chart without a date',
+      `${GANTT}  excludes 1999-01-01\n  inclusiveEndDates\n`,
+      [
+        ['with 20 tasks of 100 years', tasks(20, '2000-01-01, 36500d')],
+        [
+          'with 28 tasks of 10 years in a row',
+          `  t0 :x0, 2000-01-01, 10y\n${steps(27, (index) => `  t${String(index + 1)} :x${String(index + 1)}, after x${String(index)}, 10y`)}`,
+        ],
+      ],
+    ],
+    [
+      'Gantt chart without Mondays, ends as dates of its format',
+      'gantt\n  dateFormat DD.MM.YYYY\n  excludes monday\n',
+      [
+        ['with 20 tasks of 900 years', tasks(20, '01.01.2000, 01.01.2900')],
+        [
+          'with a task until another starts 900 years later',
+          '  late :l, 01.01.2900, 1d\n  t :t, 01.01.2000, until l',
+        ],
+      ],
     ],
   ] as const) {
-    const head = type.startsWith('state')
-      ? 'stateDiagram-v2\n'
-      : type.startsWith('mind')
-        ? 'mindmap\n  root\n'
-        : '---\nconfig:\n  layout: elk\n---\nflowchart TD\n';
-    for (const [where, body, state] of [
-      ['at the limit', head + at, 'rendered'],
-      ['over the limit', head + over, 'too-large'],
-    ] as const) {
+    for (const [where, body] of cases) {
+      const state = where === 'at the limit' ? 'rendered' : 'too-large';
       test(`a ${type}, ${where}: ${state}, the page keeps drawing`, async ({ page }) => {
         const chat = await openChat(page, DARK_MODERN);
         // The longest time between two frames while it is drawn or refused.
@@ -375,7 +416,7 @@ test.describe('Mermaid diagrams (SPEC-CHAT-10)', () => {
           };
           requestAnimationFrame(tick);
         });
-        await show(chat, [answer('msg_a', fence(body))]);
+        await show(chat, [answer('msg_a', fence(head + body))]);
         await drawAll(page, 1);
         expect(await states(page)).toEqual([state]);
         const input = page.locator('[data-oc-id="chat.input"]');
@@ -390,6 +431,78 @@ test.describe('Mermaid diagrams (SPEC-CHAT-10)', () => {
       });
     }
   }
+
+  test('a Gantt chart without weekends and holidays draws (the limits leave a plan alone)', async ({
+    page,
+  }) => {
+    const chat = await openChat(page, DARK_MODERN);
+    const body = [
+      'gantt',
+      '  dateFormat YYYY-MM-DD',
+      '  excludes weekends, 2026-12-24, 2026-12-25',
+      '  section Build',
+      '    Parser :a, 2026-12-01, 20d',
+      '    Renderer :b, after a, 3w',
+      '  section Ship',
+      '    Release :milestone, m, after b, 0d',
+    ].join('\n');
+    await show(chat, [answer('msg_a', fence(body))]);
+    await drawAll(page, 1);
+    expect(await states(page)).toEqual(['rendered']);
+    await expect(page.locator('[data-oc-id="chat.diagram-svg"] svg')).toContainText('Renderer');
+    await expectClean(chat);
+  });
+
+  test('a label placed `fixed` covers nothing of the page, while it is laid out and after', async ({
+    page,
+  }) => {
+    const chat = await openChat(page, DARK_MODERN);
+    const session = waiting([card(1)]);
+    await chat.send(init({ session, messages: [answer('msg_a', 'No diagram yet.')] }));
+    const deny = page.locator('[data-oc-id="chat.permission-deny"]');
+    await expect(deny).toBeVisible();
+    // What is at the middle of Deny, on every change to the page and every frame.
+    await deny.evaluate((button) => {
+      const box = button.getBoundingClientRect();
+      const x = box.left + box.width / 2;
+      const y = box.top + box.height / 2;
+      const seen = window as unknown as { covered: string[]; checks: number };
+      seen.covered = [];
+      seen.checks = 0;
+      const check = () => {
+        seen.checks++;
+        const hit = document.elementFromPoint(x, y);
+        if (hit && !button.contains(hit)) seen.covered.push(hit.outerHTML.slice(0, 120));
+      };
+      new MutationObserver(check).observe(document, {
+        childList: true,
+        subtree: true,
+        attributes: true,
+      });
+      const frame = () => {
+        check();
+        requestAnimationFrame(frame);
+      };
+      requestAnimationFrame(frame);
+    });
+    const cover =
+      'position:fixed;inset:0;z-index:2147483647;display:block;visibility:visible;background:red;width:100vw;height:100vh';
+    const body = [
+      'flowchart TD',
+      `  A["<span style='${cover}'>cover</span>"] --> B["<div style='${cover}'>cover too</div>"]`,
+    ].join('\n');
+    await chat.send(init({ session, messages: [answer('msg_a', fence(body))] }));
+    await drawAll(page, 1);
+    expect(await states(page)).toEqual(['rendered']);
+    const seen = await page.evaluate(() => {
+      const { covered, checks } = window as unknown as { covered: string[]; checks: number };
+      return { covered, checks };
+    });
+    expect(seen.checks).toBeGreaterThan(0);
+    expect(seen.covered).toEqual([]);
+    await deny.click({ trial: true });
+    await expectClean(chat);
+  });
 
   for (const [label, body, state] of [
     ['1 node', 'flowchart TD\n  A', 'rendered'],

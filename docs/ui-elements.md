@@ -205,7 +205,7 @@ A Mermaid diagram (SPEC-CHAT-10): a fenced block with the language `mermaid`, dr
 
 | ID | Name | Where | What for | States |
 | --- | --- | --- | --- | --- |
-| `chat.diagram` | Diagram | text or reasoning | the block of a `mermaid` fence: the header, a notice, and the drawn diagram or its source. `writing`: the fence is still open; `rendering`: closed, not drawn yet (drawn when it comes into view), its source shows; `rendered`: drawn; `invalid`: Mermaid could not parse it; `too-large`: over the limits (50,000 characters, 2,000 statements, 400 nodes and edges of any type, a render of 20 s) | `writing`, `rendering`, `rendered`, `invalid`, `too-large` |
+| `chat.diagram` | Diagram | text or reasoning | the block of a `mermaid` fence: the header, a notice, and the drawn diagram or its source. `writing`: the fence is still open; `rendering`: closed, not drawn yet (drawn when it comes into view), its source shows; `rendered`: drawn; `invalid`: Mermaid could not parse it; `too-large`: over the limits (50,000 characters, 2,000 statements, 400 nodes and edges of any type, a Gantt chart with `excludes` stepping through more than 10 years in a task or 100,000 days in all, a render still on its way after 20 s) | `writing`, `rendering`, `rendered`, `invalid`, `too-large` |
 | `chat.diagram-header` | Diagram header | top of a diagram | the language, "Copied", Copy source and Show source | – |
 | `chat.diagram-language` | Language | diagram header | "Mermaid" | – |
 | `chat.diagram-copy` | Copy source | diagram header | an icon button named "Copy source": runs `opencode.chat.copyCode` with exactly the fenced content. Shown as Copy of a code block (`chat.copy-code`), with "Copied" (`chat.copy-status`) and the check mark (`chat.copy-icon`) | `copied` |

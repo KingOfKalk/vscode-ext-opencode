@@ -57,3 +57,17 @@
     max-width: none;
   }
 }
+
+/* Where Mermaid lays a diagram out (mermaid.ts, `stage`): off the page, hidden, clipped, and the
+   containing block of anything `fixed` in a label, so nothing of it covers the page (NFR-SEC-06). */
+.oc-diagram-stage {
+  position: fixed;
+  top: 0;
+  left: -200%;
+  width: 100%;
+  height: 100%;
+  overflow: hidden;
+  contain: strict;
+  pointer-events: none;
+  visibility: hidden;
+}

@@ -3,8 +3,9 @@
 // colours, and keeps the cleaned SVGs of the last 50 diagrams by source and theme.
 //
 // Security: Mermaid runs with `securityLevel: "strict"` and `startOnLoad: false`, within limits for
-// every diagram type (characters, statements, nodes and edges, time), and a diagram's own
-// `%%{init}%%` cannot change them nor the theme, its CSS or the sanitizer (`secure`). Its SVG is
+// every diagram type (characters, statements, nodes and edges, the days of a Gantt chart, time),
+// and a diagram's own `%%{init}%%` cannot change them nor the theme, its CSS or the sanitizer
+// (`secure`). It is laid out off the page, in a box of its own (`contain: strict`). Its SVG is
 // foreign markup, the first in the chat editor: it is never set as HTML as it comes, but cleaned
 // again (`cleanSvg`, DOMPurify) and imported as nodes: no script, no `on*` attribute, no link but
 // to `#…` of the diagram itself, no CSS and no ID that reaches outside the diagram (`placeSvg`). The
@@ -25,8 +26,24 @@ export const MAX_DIAGRAM_STATEMENTS = 2_000;
 export const MAX_DIAGRAM_ELEMENTS = 400;
 /** The most edges Mermaid draws (`maxEdges`, flowcharts only); more is "too large to draw". */
 export const MAX_DIAGRAM_EDGES = 500;
-/** A render that has not ended after this is given up as too large; later diagrams go on. */
+/**
+ * A render that has not ended after this shows as too large; it is not given up: its result is kept
+ * when it ends, and the next diagram waits for it (Mermaid draws one at a time), at most
+ * `RENDER_GIVE_UP_MS`. A timer cannot cut into a layout that blocks the page: the limits do that.
+ */
 export const RENDER_TIMEOUT_MS = 20_000;
+/** A render that has not ended after this holds up the next diagram no longer. */
+export const RENDER_GIVE_UP_MS = 120_000;
+/**
+ * The longest task of a Gantt chart with `excludes`, in days (10 years): Mermaid steps through
+ * every day of such a task, in the page, while it compiles the chart.
+ */
+export const MAX_GANTT_TASK_DAYS = 3_653;
+/**
+ * The most days Mermaid may step through in all the tasks of a Gantt chart with `excludes`,
+ * estimated: each task's days, more for each weekday excluded, and one more for each date excluded.
+ */
+export const MAX_GANTT_STEPS = 100_000;
 /** How many rendered diagrams the cache keeps, by source and theme; the oldest goes first. */
 export const DIAGRAM_CACHE_SIZE = 50;
 /** The most characters of SVG the cache holds in all; the oldest go first. */
@@ -49,7 +66,10 @@ export type DiagramResult =
   | { kind: 'invalid'; message: string }
   | {
       kind: 'too-large';
-      /** Given up after `RENDER_TIMEOUT_MS`: not kept, so the diagram is tried again later. */
+      /**
+       * Not ended after `RENDER_TIMEOUT_MS`: not kept; the render's own result is, once it ends, so
+       * the diagram draws when it is shown again.
+       */
       late?: boolean;
     };
 
@@ -304,7 +324,22 @@ function pageTheme(): DiagramTheme {
 // DOMPurify's SVG, HTML and MathML profiles, not parsed as XML (the plan's F11 assumed XML).
 
 /** An attribute that may hold a link: only `#…`, a part of the diagram itself, stays. */
-const LINK_ATTRIBUTES = ['href', 'xlink:href', 'src', 'action', 'formaction', 'srcset', 'ping'];
+const LINK_ATTRIBUTES = [
+  'href',
+  'xlink:href',
+  'src',
+  'action',
+  'formaction',
+  'srcset',
+  'ping',
+  'poster',
+  'background',
+  'cite',
+  'data',
+];
+
+/** The elements that show media: none in a label, none in a diagram. */
+const MEDIA_TAGS = ['img', 'image', 'picture', 'source', 'video', 'audio', 'track'];
 
 /** CSS that loads something: a `url()` that is not `#…` of the diagram, an image set, an import. */
 const LOADS = /url\(\s*(?!['"]?\s*#)|image-set\(|@import/i;
@@ -323,6 +358,17 @@ const ID_REFERENCES = [
 
 let hooked = false;
 
+/**
+ * Whether an element's style attribute loads something: its text, and the browser's own reading of
+ * it (escapes decoded: `u\72 l(…)` is a `url(…)` there).
+ */
+function styleLoads(element: Element, value: string): boolean {
+  if (LOADS.test(value)) return true;
+  // Read, never set: the browser's reading of the attribute.
+  const { style } = element as Partial<ElementCSSInlineStyle>;
+  return typeof style?.cssText === 'string' && LOADS.test(style.cssText);
+}
+
 /** Removes from an element what may run or load: `on*`, links out of the diagram, CSS that loads. */
 function strip(element: Element): void {
   for (const attribute of [...element.attributes]) {
@@ -330,7 +376,7 @@ function strip(element: Element): void {
     if (name.startsWith('on')) element.removeAttribute(attribute.name);
     else if (LINK_ATTRIBUTES.includes(name) && !attribute.value.trim().startsWith('#')) {
       element.removeAttribute(attribute.name);
-    } else if (name === 'style' && LOADS.test(attribute.value)) {
+    } else if (name === 'style' && styleLoads(element, attribute.value)) {
       element.removeAttribute(attribute.name);
     }
   }
@@ -377,6 +423,8 @@ export function cleanSvg(svg: string): DocumentFragment | undefined {
       'textarea',
       'select',
       'dialog',
+      // Media, as in Mermaid's pass over the labels: nothing of a diagram loads.
+      ...MEDIA_TAGS,
     ],
     // Nothing of a label reaches an element of the page (`for`, `form`, popovers) or the focus.
     FORBID_ATTR: [
@@ -661,17 +709,7 @@ function configuration(theme: DiagramTheme) {
     // style sheet Mermaid builds is scoped to the diagram), and Mermaid lays labels out in the page,
     // where an image would load. `style` is Mermaid's own default, which a configuration replaces.
     dompurifyConfig: {
-      FORBID_TAGS: [
-        'style',
-        'img',
-        'image',
-        'picture',
-        'source',
-        'video',
-        'audio',
-        'track',
-        'iframe',
-      ],
+      FORBID_TAGS: ['style', ...MEDIA_TAGS, 'iframe'],
     },
     // Mermaid draws the background of an HTML label half transparent, a colour no theme has: the
     // diagram's background instead (its own rules come first; these, scoped to the diagram, win).
@@ -856,6 +894,86 @@ function within<T>(work: Promise<T>, ms: number, fallback: T): Promise<T> {
   return Promise.race([work, late]).finally(() => clearTimeout(timer));
 }
 
+const DAY_MS = 86_400_000;
+const WEEKDAYS = ['monday', 'tuesday', 'wednesday', 'thursday', 'friday', 'saturday', 'sunday'];
+
+/**
+ * A Gantt source without its `excludes` statements (as Mermaid's lexer reads them: at the start of
+ * a statement, up to `#`, `;` or the line's end).
+ */
+export function withoutExcludes(source: string): string {
+  return source.replace(/(^|[\n;])(\s*)excludes\s[^#\n;]*/gi, '$1$2');
+}
+
+/** A task of a compiled Gantt chart, as far as its dates go. */
+interface GanttTask {
+  startTime?: unknown;
+  endTime?: unknown;
+  /** The end is a date `YYYY-MM-DD`: Mermaid does not step through the task's days. */
+  manualEndTime?: unknown;
+}
+
+/**
+ * The days Mermaid steps through in a Gantt chart with `excludes` (`fixTaskDates`: every day of a
+ * task whose end is not a `YYYY-MM-DD` date, and one more for each excluded day), estimated from
+ * the tasks compiled without `excludes` (cheap): each task's days, times 7 / (the weekdays left),
+ * plus the excluded entries (dates). Infinity for a task of more than `MAX_GANTT_TASK_DAYS`.
+ */
+export function ganttSteps(tasks: readonly GanttTask[], excludes: readonly string[]): number {
+  const names = new Set(excludes.map((entry) => entry.toLowerCase()));
+  const weekdays =
+    (names.has('weekends') ? 2 : 0) + WEEKDAYS.filter((day) => names.has(day)).length;
+  // All seven: Mermaid gives up after 10,000 days of the first task (an invalid chart).
+  const factor = 7 / (7 - Math.min(weekdays, 6));
+  let steps = 0;
+  for (const task of tasks) {
+    if (task.manualEndTime === true) continue;
+    if (!(task.startTime instanceof Date) || !(task.endTime instanceof Date)) continue;
+    const days = Math.max(0, (task.endTime.getTime() - task.startTime.getTime()) / DAY_MS);
+    if (!Number.isFinite(days) || days > MAX_GANTT_TASK_DAYS) return Infinity;
+    steps += Math.ceil(days * factor) + names.size;
+  }
+  return steps;
+}
+
+/** The parts of a Gantt chart's data the check reads. */
+interface GanttDb {
+  getExcludes?: () => unknown;
+  getTasks?: () => unknown;
+}
+
+/**
+ * Whether a Gantt chart is within the limits: with `excludes`, Mermaid steps through the days of
+ * its tasks while it compiles the chart, in the page, before anything is laid out. Parsed again
+ * without them to read the tasks' dates (this resets the chart's data, which Mermaid keeps once);
+ * the render parses the chart itself again.
+ */
+async function ganttWithin(api: MermaidApi, db: GanttDb, source: string): Promise<boolean> {
+  const excludes = db.getExcludes?.();
+  if (!Array.isArray(excludes) || excludes.length === 0) return true;
+  const plain = await api.mermaidAPI.getDiagramFromText(withoutExcludes(source));
+  const data = plain.db as GanttDb;
+  const left = data.getExcludes?.();
+  // An `excludes` the check did not find: not counted, so not drawn.
+  if (!Array.isArray(left) || left.length > 0) return false;
+  const tasks = data.getTasks?.();
+  if (!Array.isArray(tasks)) return false;
+  return ganttSteps(tasks as GanttTask[], excludes.map(String)) <= MAX_GANTT_STEPS;
+}
+
+/**
+ * Where Mermaid lays a diagram out (`.oc-diagram-stage`, styles/diagram.css): off the page, clipped
+ * (`contain: strict`), hidden, and the containing block of anything `fixed` in a label, so nothing of
+ * a diagram covers the page while it is laid out, as after (`contain: paint` of the diagram's box).
+ */
+function stage(): HTMLDivElement {
+  const element = document.createElement('div');
+  element.className = 'oc-diagram-stage';
+  element.setAttribute('aria-hidden', 'true');
+  document.body.append(element);
+  return element;
+}
+
 let renders = 0;
 
 /** Renders with Mermaid: the real renderer. */
@@ -870,6 +988,10 @@ const mermaidRenderer: DiagramRenderer = async (source, theme) => {
   // type runs in the page and blocks it while it runs (SPEC-CHAT-10, the limits).
   try {
     const diagram = await api.mermaidAPI.getDiagramFromText(source);
+    if (diagram.type === 'gantt' && !(await ganttWithin(api, diagram.db as GanttDb, source))) {
+      return { kind: 'too-large' };
+    }
+    // A type without lists of its elements: its statements, against the same limit.
     const elements = elementsOf(diagram.db) ?? statementsOf(source);
     if (elements > MAX_DIAGRAM_ELEMENTS) return { kind: 'too-large' };
   } catch (error) {
@@ -880,29 +1002,25 @@ const mermaidRenderer: DiagramRenderer = async (source, theme) => {
   const id = `${ID_TOKEN}${String(renders)}`;
   watchLeftovers();
   drawing = true;
-  // Mermaid's render without its own queue (this module has one): a render that never ends
-  // (`RENDER_TIMEOUT_MS`) then holds up no later diagram.
-  const rendering = (async (): Promise<DiagramResult> => {
-    try {
-      const { svg } = await api.mermaidAPI.render(id, source);
-      // One token for every render: the IDs are made unique when the SVG is placed.
-      const tokenised = svg.replaceAll(id, ID_TOKEN);
-      return {
-        kind: 'svg',
-        svg: tokenised,
-        title: firstText(tokenised, 'title'),
-        description: firstText(tokenised, 'desc'),
-      };
-    } catch (error) {
-      const message = messageOf(error);
-      return isTooLargeMessage(message) ? { kind: 'too-large' } : { kind: 'invalid', message };
-    }
-  })();
+  const container = stage();
+  // Mermaid's render without its own queue: this module's queue waits for it.
   try {
-    return await within(rendering, RENDER_TIMEOUT_MS, { kind: 'too-large', late: true });
+    const { svg } = await api.mermaidAPI.render(id, source, container);
+    // One token for every render: the IDs are made unique when the SVG is placed.
+    const tokenised = svg.replaceAll(id, ID_TOKEN);
+    return {
+      kind: 'svg',
+      svg: tokenised,
+      title: firstText(tokenised, 'title'),
+      description: firstText(tokenised, 'desc'),
+    };
+  } catch (error) {
+    const message = messageOf(error);
+    return isTooLargeMessage(message) ? { kind: 'too-large' } : { kind: 'invalid', message };
   } finally {
     // What Mermaid leaves in the page: its measuring element, after a failed render too, and
     // what it adds later (the observer).
+    container.remove();
     drawing = false;
     sweep();
   }
@@ -933,9 +1051,9 @@ function forget(key: string): void {
 }
 
 /**
- * Keeps a result, as the newest: not one given up after the time limit, nor one with an SVG over
- * `MAX_CACHED_SVG`; then the oldest go until at most `DIAGRAM_CACHE_SIZE` results and
- * `DIAGRAM_CACHE_CHARACTERS` characters of SVG are kept.
+ * Keeps a result, as the newest: not one with an SVG over `MAX_CACHED_SVG` (nor a `late` one,
+ * which only stands in for a render still on its way); then the oldest go until at most
+ * `DIAGRAM_CACHE_SIZE` results and `DIAGRAM_CACHE_CHARACTERS` characters of SVG are kept.
  */
 function remember(key: string, result: DiagramResult): void {
   forget(key);
@@ -998,7 +1116,9 @@ function watchTheme(): void {
 
 /**
  * The result of a diagram in the theme of the page now: from the cache, else rendered after the
- * diagrams asked before it (one at a time: Mermaid measures in the page).
+ * diagrams asked before it (one at a time: Mermaid measures in the page, and its state is one).
+ * A render that has not ended after `RENDER_TIMEOUT_MS` gives "too large" (`late`) at once; the
+ * next diagram still waits for its end, at most `RENDER_GIVE_UP_MS`, and its result is kept then.
  */
 export function renderDiagram(source: string): Promise<DiagramResult> {
   watchTheme();
@@ -1010,18 +1130,26 @@ export function renderDiagram(source: string): Promise<DiagramResult> {
     cache.set(key, cached);
     return Promise.resolve(cached);
   }
-  const result = queue.then(async () => {
+  let ended: Promise<unknown> = Promise.resolve();
+  const result = queue.then(() => {
     const again = cache.get(key);
     if (again) return again;
-    let done: DiagramResult;
-    try {
-      done = await renderer(source, theme);
-    } catch (error) {
-      done = { kind: 'invalid', message: messageOf(error) };
-    }
-    remember(key, done);
-    return done;
+    const rendering = (async (): Promise<DiagramResult> => {
+      let done: DiagramResult;
+      try {
+        done = await renderer(source, theme);
+      } catch (error) {
+        done = { kind: 'invalid', message: messageOf(error) };
+      }
+      remember(key, done);
+      return done;
+    })();
+    ended = within(rendering, RENDER_GIVE_UP_MS, undefined);
+    return within<DiagramResult>(rendering, RENDER_TIMEOUT_MS, { kind: 'too-large', late: true });
   });
-  queue = result.catch(() => undefined);
+  queue = result.then(
+    () => ended,
+    () => undefined,
+  );
   return result;
 }

@@ -5,8 +5,8 @@
 // statement with such a tag is left out of the combined file. The tags themselves never reach the
 // model (combined.ts strips them).
 //
-// Mermaid diagrams (#390) land in their own pull request, which adds its capability and its
-// statement (F15 of the plan on #19); the todo list came with #392.
+// Mermaid diagrams came with #390 and the todo list with #392, each with its capability and its
+// statement (F15 of the plan on #19).
 
 /** The capabilities the extension has built. */
 export const CAPABILITIES = [
@@ -25,6 +25,8 @@ export const CAPABILITIES = [
    * while the todo tool is off (`TODO_CAPABILITY`).
    */
   'todo',
+  /** Fenced `mermaid` blocks are drawn as diagrams (SPEC-CHAT-10, #390). */
+  'mermaid',
 ] as const;
 
 export type Capability = (typeof CAPABILITIES)[number];

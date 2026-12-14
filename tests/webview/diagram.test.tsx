@@ -24,6 +24,7 @@ import {
   type DiagramResult,
   diagramTheme,
   elementsOf,
+  ganttSteps,
   ID_TOKEN,
   isTooLargeMessage,
   labelOn,
@@ -31,12 +32,17 @@ import {
   MAX_DIAGRAM_ELEMENTS,
   MAX_DIAGRAM_SOURCE,
   MAX_DIAGRAM_STATEMENTS,
+  MAX_GANTT_STEPS,
+  MAX_GANTT_TASK_DAYS,
   placeSvg,
+  RENDER_GIVE_UP_MS,
+  RENDER_TIMEOUT_MS,
   renderDiagram,
   scopedCss,
   scopedSelector,
   setDiagramRenderer,
   statementsOf,
+  withoutExcludes,
 } from '../../src/webview/mermaid';
 
 const STRINGS: DiagramStrings = {
@@ -416,6 +422,57 @@ describe('the cache and the queue', () => {
     expect(cachedDiagrams()).toBe(0);
   });
 
+  it('a render on its way after the time limit: "too large" at once, the next waits for its end, its result is kept', async () => {
+    vi.useFakeTimers({ toFake: ['setTimeout', 'clearTimeout'] });
+    try {
+      const releases = new Map<string, () => void>();
+      setDiagramRenderer(async (source) => {
+        calls.push(source);
+        await new Promise<void>((resolve) => releases.set(source, resolve));
+        return { kind: 'svg', svg: svgOf(source), title: '', description: '' };
+      });
+      const slow = renderDiagram('graph TD; slow');
+      const next = renderDiagram('graph TD; next');
+      await vi.advanceTimersByTimeAsync(RENDER_TIMEOUT_MS);
+      expect(await slow).toEqual({ kind: 'too-large', late: true });
+      // Mermaid draws one at a time: the next has not started.
+      expect(calls).toEqual(['graph TD; slow']);
+      releases.get('graph TD; slow')?.();
+      await vi.advanceTimersByTimeAsync(0);
+      expect(calls).toEqual(['graph TD; slow', 'graph TD; next']);
+      releases.get('graph TD; next')?.();
+      expect((await next).kind).toBe('svg');
+      // Shown again (back in view): the slow one draws from the cache.
+      expect((await renderDiagram('graph TD; slow')).kind).toBe('svg');
+      expect(calls).toHaveLength(2);
+    } finally {
+      vi.useRealTimers();
+    }
+  });
+
+  it('a render that never ends holds up the next one for at most RENDER_GIVE_UP_MS', async () => {
+    vi.useFakeTimers({ toFake: ['setTimeout', 'clearTimeout'] });
+    try {
+      setDiagramRenderer(async (source) => {
+        calls.push(source);
+        if (source === 'stuck') await new Promise<void>(() => undefined);
+        return { kind: 'too-large' };
+      });
+      const stuck = renderDiagram('stuck');
+      const next = renderDiagram('next');
+      await vi.advanceTimersByTimeAsync(RENDER_TIMEOUT_MS);
+      expect((await stuck).kind).toBe('too-large');
+      await vi.advanceTimersByTimeAsync(RENDER_GIVE_UP_MS - RENDER_TIMEOUT_MS - 1);
+      expect(calls).toEqual(['stuck']);
+      await vi.advanceTimersByTimeAsync(1);
+      expect(await next).toEqual({ kind: 'too-large' });
+      expect(calls).toEqual(['stuck', 'next']);
+      expect(cachedDiagrams()).toBe(1);
+    } finally {
+      vi.useRealTimers();
+    }
+  });
+
   it('a result of an earlier source is not shown while the new source renders', async () => {
     let release: (() => void) | undefined;
     setDiagramRenderer(async (source) => {
@@ -475,6 +532,52 @@ describe('the limits of every diagram type (SPEC-CHAT-10)', () => {
     ).toBe(false);
     expect(isTooLargeMessage('too many cooks')).toBe(false);
   });
+
+  it('a Gantt chart without its `excludes` statements, as Mermaid reads them', () => {
+    expect(withoutExcludes('gantt\n  dateFormat YYYY-MM-DD\n  excludes weekends\n  a :x, 1d')).toBe(
+      'gantt\n  dateFormat YYYY-MM-DD\n  \n  a :x, 1d',
+    );
+    expect(withoutExcludes('gantt\nEXCLUDES 2026-01-01, monday # note\n')).toBe('gantt\n# note\n');
+    expect(withoutExcludes('gantt; excludes sunday; a :x, 1d')).toBe('gantt; ; a :x, 1d');
+    // Not a statement of its own: left as it is.
+    expect(withoutExcludes('gantt\n  title Plan excludes weekends')).toBe(
+      'gantt\n  title Plan excludes weekends',
+    );
+  });
+
+  it('estimates the days Mermaid steps through in a Gantt chart with `excludes`: 0, 1, n, too long', () => {
+    const day = 86_400_000;
+    const task = (days: number, manual = false) => ({
+      startTime: new Date(0),
+      endTime: new Date(days * day),
+      manualEndTime: manual,
+    });
+    expect(ganttSteps([], ['weekends'])).toBe(0);
+    // A task of 10 days without excluded weekdays: 10 days and one per entry.
+    expect(ganttSteps([task(10)], ['2026-01-01'])).toBe(11);
+    // Weekends: 7 / 5 as many days; every weekday but one: 7 times.
+    expect(ganttSteps([task(10)], ['weekends'])).toBe(15);
+    expect(ganttSteps([task(10)], ['weekends', 'monday', 'tuesday', 'wednesday', 'thursday'])).toBe(
+      75,
+    );
+    // All seven: still a number (Mermaid gives up itself after 10,000 days).
+    expect(
+      Number.isFinite(
+        ganttSteps(
+          [task(10)],
+          ['weekends', 'monday', 'tuesday', 'wednesday', 'thursday', 'friday'],
+        ),
+      ),
+    ).toBe(true);
+    // An end given as a date: Mermaid does not step through it.
+    expect(ganttSteps([task(MAX_GANTT_TASK_DAYS + 1, true)], ['weekends'])).toBe(0);
+    expect(ganttSteps([task(MAX_GANTT_TASK_DAYS)], ['2026-01-01'])).toBe(MAX_GANTT_TASK_DAYS + 1);
+    expect(ganttSteps([task(MAX_GANTT_TASK_DAYS + 1)], ['2026-01-01'])).toBe(Infinity);
+    // Many tasks add up: 20 of 10 years with weekends are over the limit, 19 are not.
+    const decade = task(MAX_GANTT_TASK_DAYS);
+    expect(ganttSteps(Array(19).fill(decade), ['weekends'])).toBeLessThanOrEqual(MAX_GANTT_STEPS);
+    expect(ganttSteps(Array(20).fill(decade), ['weekends'])).toBeGreaterThan(MAX_GANTT_STEPS);
+  });
 });
 
 describe('the SVG is cleaned before it is placed (F11, SPEC-CHAT-10 AC-5)', () => {
@@ -494,16 +597,24 @@ describe('the SVG is cleaned before it is placed (F11, SPEC-CHAT-10 AC-5)', () =
       '<foreignObject><div xmlns="http://www.w3.org/1999/xhtml"><img src="x" onerror="window.__ran = 1"/><iframe src="https://example.com"></iframe><span>label</span></div></foreignObject>',
     ],
     ['a use of another document', '<use href="https://example.com/a.svg#x"/>'],
+    [
+      'media and their links in a label',
+      '<foreignObject><div xmlns="http://www.w3.org/1999/xhtml"><video poster="https://example.com/p.png"><source src="https://example.com/v.mp4"/><track src="https://example.com/t.vtt"/></video><audio src="https://example.com/a.mp3"></audio><picture><img src="https://example.com/i.png"/></picture><table background="https://example.com/b.png"><tr><td>x</td></tr></table><q cite="https://example.com/q">q</q></div></foreignObject><image href="https://example.com/i.png"/>',
+    ],
   ])('%s: nothing that runs or loads stays', (_, inner) => {
     const svg = placeSvg(dirty(inner), 'ocdiagram1');
     expect(svg).toBeDefined();
     const all = [svg as Element, ...(svg?.querySelectorAll('*') ?? [])];
+    const media = ['img', 'image', 'picture', 'source', 'video', 'audio', 'track'];
     for (const element of all) {
       expect(element.localName).not.toBe('script');
       expect(element.localName).not.toBe('iframe');
+      expect(media).not.toContain(element.localName);
       for (const attribute of element.attributes) {
         expect(attribute.name.toLowerCase().startsWith('on'), attribute.name).toBe(false);
-        if (/href|src/i.test(attribute.name)) expect(attribute.value.startsWith('#')).toBe(true);
+        if (/href|src|poster|background|cite/i.test(attribute.name)) {
+          expect(attribute.value.startsWith('#')).toBe(true);
+        }
       }
     }
     expect((window as unknown as { __ran?: number }).__ran).toBeUndefined();
