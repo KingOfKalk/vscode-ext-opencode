@@ -13,7 +13,7 @@ Guidance for any coding agent working in this repository. [CONTRIBUTING.md](CONT
 - Commits and PR titles are Conventional Commits; the type drives the release version.
 - Never commit or push to `main`. Work on a branch, open a draft PR, push only to `origin`.
 - Never edit `CHANGELOG.md` or `.release-please-manifest.json`; the release PR owns them. Never tag or bump `version` by hand.
-- Never push to a Dependabot branch and never enable auto-merge yourself. The Dependabot workflow auto-merges eligible updates; the owner merges everything else.
+- Never push to a Dependabot branch and never enable auto-merge yourself. The Dependabot workflow auto-merges eligible updates; the owner merges everything else. The one exception is a grant by the owner for named PRs or a milestone, with its conditions (e.g. the planned review left no Blocker or Major, CI green): then enable it only after those checks, because `gh pr merge --auto` merges at once when the checks are already green. Release PRs and Dependabot PRs stay excluded unless the grant names them.
 - This repo is public: no tokens, local paths, personal data, gists, forks or visibility changes.
 - No publishing to any marketplace: no publish script, token or step.
 - Dependencies: look up the latest stable version at its source, never take it from memory; pin it exactly; actions by full commit SHA with a `# vX.Y.Z` comment. Name the versions in the PR.
@@ -24,6 +24,24 @@ Guidance for any coding agent working in this repository. [CONTRIBUTING.md](CONT
 
 - Work starts from an issue: open one, or claim the one you were given (set `status/in-progress`). The status labels and transitions are in [CONTRIBUTING.md](CONTRIBUTING.md#issue-lifecycle).
 - Comment on every status transition.
+
+## Milestones and ideas
+
+- The roadmap is #12: one milestone `vX.Y.Z` per version, each with a parent issue. The plan of a milestone is a comment on its parent, with numbered decisions for the owner; each sub-issue carries its own `## Plan` checklist.
+- A new issue for a milestone is linked as a sub-issue of its parent and added to the parent's checklist when it is created, not later.
+- Ideas go to #45, one line each, after a check against the roadmap (planned work is not an idea). They are not planned, analysed or turned into issues until the owner moves one into a milestone. No side work outside the current milestone.
+- At most 3 CI runs per PR; ask the owner before a 4th. A push that only merges `main` and a rerun of failed jobs don't count.
+
+## Design rules
+
+The owner agreed these rules; every change to what the extension shows or decides keeps them.
+
+- Calm layouts on the half-line grid (#132): vertical gaps are multiples of half a line, checked by `tests/e2e/grid.spec.ts` at 320, 800 and 1600 px.
+- Over-mark, never under-mark (SPEC-CHG-10): when it is not known whether something changed or still needs review, show it as changed or needing review.
+- A permission or review card never allows or saves what it did not show (`listingOf`, shared by the card and the host).
+- A held key never answers a card (#135): answer commands and buttons wait until the card or what it answers has been shown.
+- Tool rows label their parts "Input" and "Output".
+- Every list, count and text is built and tested empty, with one, with many and very large (e.g. 0, 1, 50 and 10,000 entries; a 1-line and a 50,000-line diff; a very long title). Issues name these cases, and tests cover them.
 
 ## Specs
 
