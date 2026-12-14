@@ -343,6 +343,18 @@ export type ViewConnectionState = ConnectionState | 'restricted';
  * Mermaid block as a code block, as before; an older host sends no diagram strings, and the
  * webview then does the same. The action's `block` is a key of the page itself, which the host
  * passes back to the same chat editor only. Saved state is unchanged.
+ * Still 6 (v0.8.0, #391; F3, F17 of #19): `ViewMessage.role` `notice` with `ViewMessage.notice`
+ * `instructions` and `ChatStrings.instructionsUpdated` (SPEC-CFG-04): an update of the client
+ * instructions is one quiet line of the history. A webview of 6 before #391 would draw such a
+ * message as an empty answer (no parts, no text): harmless, and the page and the host ship in one
+ * `.vsix`. A host before #391 sends none. It carries no text and has no action. Saved state is
+ * unchanged.
+ * Still 6 (v0.8.0, #392; F17 of #19): `ViewSession.todo` (`ViewTodo`), `ViewTool.todoChanges`
+ * (`ViewTodoChanges`), `ChatStrings.todo` (`TodoStrings`) and the action `toggleTodo` (SPEC-CHAT-13,
+ * FR-CHAT-16.1): all optional or new, and they only show data. A webview of 6 before #392 shows no
+ * todo line and no changed items under a `todowrite` row (the row is as before); a host of 6 before
+ * #392 sends none, and the webview shows none. `toggleTodo` takes no argument but the chat's
+ * session and only opens or closes the line's list in the page. Saved state is unchanged.
  */
 export const PROTOCOL = 6;
 
@@ -543,6 +555,34 @@ export interface SavedEditStrings {
   remove: string;
   /** The tooltip of Remove. */
   removeHint: string;
+}
+
+/** The texts of the todo line and of the changed items of a `todowrite` row (SPEC-CHAT-13, #392). */
+export interface TodoStrings {
+  /** "Todo {0}/{1}": the line, {0} the completed items, {1} all items. */
+  summary: string;
+  /** "Show the todo list" and "Hide the todo list": the button's tooltip. */
+  show: string;
+  hide: string;
+  /** "Todo list": the accessible name of the list. */
+  list: string;
+  /** The name of each status, read with each item and shown on a changed item. */
+  statuses: Record<ViewTodoStatus, string>;
+  /** "{0} more items" (`counted`): the items past `MAX_TODO_ITEMS`. */
+  more: { one: string; other: string };
+  /** "Todo list updated: {0} of {1} done": the polite announcement of a new list. */
+  updated: string;
+  /** "Todo list cleared": the announcement of a list emptied by the agent. */
+  cleared: string;
+  /** "Added", "Removed": a changed item of a `todowrite` row. */
+  added: string;
+  removed: string;
+  /** "{0} (was {1})": an item whose status changed, {0} the new status, {1} the old one. */
+  changed: string;
+  /** "No item changed": a call that wrote the same list again. */
+  unchanged: string;
+  /** "and {0} more": the changes past `MAX_TODO_CHANGES`. */
+  moreChanges: string;
 }
 
 /** The texts of the approval mode picker and the header's badge (SPEC-PERM-01, -04). */
@@ -979,6 +1019,11 @@ export interface ChatStrings {
    */
   savedEdits?: SavedEditStrings;
   /**
+   * The todo line under the header and the changed items of a `todowrite` row (SPEC-CHAT-13, #392).
+   * Optional: a webview whose host sends none shows neither.
+   */
+  todo?: TodoStrings;
+  /**
    * The session grants button of the input toolbar (SPEC-PERM-09, #177). Optional: a webview
    * whose host sends none shows no button.
    */
@@ -1048,6 +1093,11 @@ export interface ChatStrings {
    * the webview never posts their commands to a host that has none.
    */
   revert?: RevertStrings;
+  /**
+   * "The agent got updated instructions": the line of a `notice` `instructions` (SPEC-CFG-04, F3
+   * of #19; #391). Never set (an older host): such a line is not drawn.
+   */
+  instructionsUpdated?: string;
   /**
    * The Mermaid diagrams (SPEC-CHAT-10, #390). Never set (an older host): a `mermaid` block is a
    * code block, as before.
@@ -1930,6 +1980,74 @@ export interface ViewSession {
    * file changed in 5 turns counts once. Never set means 0: no button.
    */
   changes?: number;
+  /**
+   * The session's latest todo list (SPEC-CHAT-13, FR-CHAT-16.1, #392): of its newest completed
+   * `todowrite` call before a staged revert, else of one the host found in older pages. The line
+   * under the header shows it while it has an item. Never set means none: no line.
+   */
+  todo?: ViewTodo;
+}
+
+/** The status of a todo item (SPEC-CHAT-13); one OpenCode does not name shows as `pending`. */
+export type ViewTodoStatus = 'pending' | 'in_progress' | 'completed' | 'cancelled';
+
+/** One item of a todo list: its text, cut to `TODO_TEXT_LENGTH`, bidi controls as escapes. */
+export interface ViewTodoItem {
+  content: string;
+  status: ViewTodoStatus;
+}
+
+/** At most this many items of a todo list are sent; the rest are counted (`ViewTodo.more`). */
+export const MAX_TODO_ITEMS = 500;
+
+/** A todo item's text is cut to this many characters (UTF-16 units, the last one "…"). */
+export const TODO_TEXT_LENGTH = 1000;
+
+/** At most this many changed items of a `todowrite` call are sent (`ViewTodoChanges.more`). */
+export const MAX_TODO_CHANGES = 50;
+
+/**
+ * A session's latest todo list (SPEC-CHAT-13): what the line under the header shows. `total` and
+ * `counts` are over the whole list, `items` are its first `MAX_TODO_ITEMS`.
+ */
+export interface ViewTodo {
+  /** The message and the call it comes from: another call is another update (the announcement). */
+  message: string;
+  call: string;
+  /** Found by the host in older pages than the loaded history: no update seen live. */
+  found?: true;
+  /**
+   * The call ended after the chat editor opened: an update the page announces ("Todo list updated:
+   * 3 of 7 done"). Never set: written before (the history, a read-back), not announced.
+   */
+  live?: true;
+  items: ViewTodoItem[];
+  /** How many more items the list has than `items`; never set means none. */
+  more?: number;
+  total: number;
+  counts: Record<ViewTodoStatus, number>;
+  /** The text of the first item in progress (cut as the items are); never set means none. */
+  current?: string;
+}
+
+/** An item a `todowrite` call added or removed, or whose status it changed (SPEC-CHAT-13). */
+export interface ViewTodoChange {
+  change: 'added' | 'removed' | 'changed';
+  content: string;
+  /** Its status after the call; for a removed item its last one. */
+  status: ViewTodoStatus;
+  /** With `status`: the status before the call. */
+  before?: ViewTodoStatus;
+}
+
+/**
+ * What a completed `todowrite` call changed against the session's list before it (SPEC-CHAT-13):
+ * items match by their text, in order; an item whose text changed is removed plus added.
+ */
+export interface ViewTodoChanges {
+  items: ViewTodoChange[];
+  /** How many more changes there are than `items`; never set means none. */
+  more?: number;
 }
 
 /**
@@ -2545,6 +2663,11 @@ export interface ViewTool {
    * (`opencode.chat.revealChange`). The host maps the call's path to the list's path.
    */
   reveal?: true;
+  /**
+   * A completed `todowrite` call (SPEC-CHAT-13, #392): the items it changed, shown below its row.
+   * Never set: not known (the list before it is in a page that is not loaded).
+   */
+  todoChanges?: ViewTodoChanges;
 }
 
 /** One file of an `edit` or `patch` call, as its row lists it (`ViewTool.files`). */
@@ -2596,7 +2719,16 @@ export const MAX_VIEW_CHIPS = 200;
 
 export interface ViewMessage {
   id: string;
-  role: 'user' | 'assistant';
+  /**
+   * `notice`: a line of the history that is neither the user's nor the agent's (v0.8.0, #391):
+   * what it says is `notice`. It ends no answer and starts no turn.
+   */
+  role: 'user' | 'assistant' | 'notice';
+  /**
+   * The kind of a `notice` (SPEC-CFG-04, F3 of #19): `instructions`, the agent got updated client
+   * instructions; the page shows `ChatStrings.instructionsUpdated`, never the text the agent got.
+   */
+  notice?: 'instructions';
   /** The text of a user message. */
   text?: string;
   /**
@@ -3014,6 +3146,7 @@ export interface AddDraftMessage {
  * (SPEC-CHG-10, #235); nothing has the focus, nothing happens.
  * `acceptChange`, `rejectChange`: the review card that has the focus answers as if its Accept or
  * Reject... was clicked (#358); without a focused card, the first card gets the focus.
+ * `toggleTodo`: the todo line under the header opens or closes its list (SPEC-CHAT-13, #392).
  */
 export type WebviewRunAction =
   | 'copyCode'
@@ -3046,7 +3179,8 @@ export type WebviewRunAction =
   | 'acceptAll'
   | 'discardAll'
   | 'acceptChange'
-  | 'rejectChange';
+  | 'rejectChange'
+  | 'toggleTodo';
 
 /**
  * A command of the webview ran (`opencode.chat.*`, `opencode.pending.*`, from a button, the
@@ -3918,6 +4052,16 @@ export const WEBVIEW_ACTIONS = {
     elements: ['chat.jump-to-latest'],
     needsSession: false,
     run: 'jumpToLatest',
+  },
+  /**
+   * The todo line under the header (SPEC-CHAT-13, FR-CHAT-16.1, #392): opens or closes the list of
+   * the session's latest todo list. The chat editor carries it out (`run`).
+   */
+  toggleTodo: {
+    command: COMMANDS.chatToggleTodo,
+    elements: ['chat.todo-button'],
+    needsSession: false,
+    run: 'toggleTodo',
   },
   /** Sends the draft (SPEC-CHAT-05): the host has the webview post it (`run`). */
   send: {

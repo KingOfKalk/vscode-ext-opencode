@@ -89,3 +89,12 @@ for (const [name, file] of sources) {
     );
   }
 }
+
+// The shipped default of the client instructions (SPEC-CFG-05, FR-CFG-08): the extension host reads
+// it from dist/instructions; an update of the extension replaces only this file.
+rmSync(join(ROOT, 'dist/instructions'), { recursive: true, force: true });
+mkdirSync(join(ROOT, 'dist/instructions'), { recursive: true });
+writeFileSync(
+  join(ROOT, 'dist/instructions/default.md'),
+  readFileSync(join(ROOT, 'src/instructions/default.md')),
+);

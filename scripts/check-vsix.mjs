@@ -48,6 +48,7 @@ export const REQUIRED_FILES = [
   'extension/dist/webview/main.css',
   'extension/dist/webview/codicon.ttf',
   'extension/dist/THIRD-PARTY-NOTICES.txt',
+  'extension/dist/instructions/default.md',
   ...TAB_ICONS,
   'extension/package.json',
   'extension/package.nls.json',

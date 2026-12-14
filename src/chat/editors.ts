@@ -93,6 +93,14 @@ import { queuedItems } from './queue';
 import { showRunningAgents } from './runningAgentsPick';
 import { toolDiff } from './toolDiffs';
 import { toolFile } from './tools';
+import {
+  findTodo,
+  latestTodo,
+  TODO_TOOL,
+  todoBefore,
+  type TodoList,
+  viewTodoChanges,
+} from './todo';
 import { type ClientCommand, slashCall, viewCommands } from './slash';
 import type { CommandRun, Confirmation } from './slashCommands';
 import type { RevertControl } from '../review/revertCommands';
@@ -362,7 +370,9 @@ const ANSWER_RUNS: Record<CardDecision, WebviewRunAction> = {
 export interface ChatEditorDeps {
   extensionUri: vscode.Uri;
   store: SessionStore;
-  connection: Pick<Connection, 'status' | 'onDidChangeState' | 'loadHistory' | 'loadOlder'>;
+  /** `historyPage`: the read-back of the latest todo list (#392); without it, none. */
+  connection: Pick<Connection, 'status' | 'onDidChangeState' | 'loadHistory' | 'loadOlder'> &
+    Partial<Pick<Connection, 'historyPage'>>;
   logger: Pick<Logger, 'debug' | 'info' | 'warn'>;
   openers: SessionOpeners;
   /** The lazy start (SPEC-INST-02), without a Notification for a state the editor shows. */
@@ -695,6 +705,18 @@ class ChatPanel {
   /** An older page of the history is on its way (SPEC-API-10). */
   loadingOlder = false;
   /**
+   * The read-back of the latest todo list (SPEC-CHAT-13, #392): started once per chat editor, when
+   * its history first has messages and none of them holds a list; aborted when the panel closes.
+   * `todoFound` is what it found, shown while the loaded messages have no list of their own.
+   */
+  todoLookback: AbortController | undefined;
+  todoLooked = false;
+  todoFound: TodoList | undefined;
+  /** The first message of the loaded history with a completed `todowrite` call (`versionOf`). */
+  todoFirst: string | undefined;
+  /** When the panel opened: a todo list written since is an update the page announces. */
+  readonly openedAt = Date.now();
+  /**
    * Candidates of file links waiting to be checked, by message (SPEC-CHAT-12): a newer batch of a
    * message replaces the one waiting, so there is at most one per message, and at most
    * `MAX_PENDING_BATCHES` (the newest) in all.
@@ -979,6 +1001,10 @@ export class ChatEditors implements vscode.Disposable {
       }),
       vscode.commands.registerCommand(COMMANDS.chatJumpToLatest, (sessionID?: unknown) =>
         this.run('jumpToLatest', sessionID, undefined),
+      ),
+      // SPEC-CHAT-13 (#392): the chat editor opens or closes the list of its todo line.
+      vscode.commands.registerCommand(COMMANDS.chatToggleTodo, (sessionID?: unknown) =>
+        this.run('toggleTodo', sessionID, undefined),
       ),
       // SPEC-CHAT-09: the chat editor drops the chip named in `{block}`, else the focused or last one.
       vscode.commands.registerCommand(
@@ -1521,6 +1547,8 @@ export class ChatEditors implements vscode.Disposable {
         for (const disposable of chat.disposables.splice(0)) disposable.dispose();
         // SPEC-CHAT-09 (#169): a search on its way is dropped, and nothing it offered can be picked.
         chat.mentions.dispose();
+        // SPEC-CHAT-13 (#392): a read-back of the todo list on its way stops.
+        chat.todoLookback?.abort();
         this.activeChanged();
         this.openEmitter.fire();
       }),
@@ -1889,10 +1917,47 @@ export class ChatEditors implements vscode.Disposable {
     const task = placement
       ? `:task:${placement.key}:${String(chat.changesRevision.get(placement.key) ?? 0)}:${String(chat.taskRevision.get(placement.key) ?? 0)}:${String(chat.tasksRevision)}:${chat.changesAll.has(id) ? 1 : 0}`
       : '';
-    if (!end) return task === '' ? version : `${String(version)}${task}`;
+    // #392: what the first `todowrite` call of the history changed depends on the list read back
+    // and on whether older pages are left.
+    const todo =
+      id === chat.todoFirst
+        ? `:todo:${chat.todoFound?.call ?? ''}:${this.deps.store.olderCursor(chat.sessionID) === undefined ? 1 : 0}`
+        : '';
+    if (!end) {
+      return task === '' && todo === '' ? version : `${String(version)}${task}${todo}`;
+    }
     const all = chat.changesAll.has(id) ? 1 : 0;
     const flags = `${end.files ? 1 : 0}${end.tools ? 1 : 0}${end.reverted ? 1 : 0}${all}`;
-    return `${version}:${end.turn}:${flags}:${chat.changesRevision.get(end.turn) ?? 0}${task}`;
+    return `${version}:${end.turn}:${flags}:${chat.changesRevision.get(end.turn) ?? 0}${task}${todo}`;
+  }
+
+  /**
+   * SPEC-CHAT-13 (#392): the items each completed `todowrite` call of the message changed, against
+   * the list before it; none where that list is in a page that is not loaded.
+   */
+  private addTodoChanges(chat: ChatPanel, message: Message, view: ViewMessage): void {
+    if (message.kind !== 'assistant') return;
+    const messages = this.deps.store.messages(chat.sessionID);
+    const complete = this.deps.store.olderCursor(chat.sessionID) === undefined;
+    message.parts.forEach((part, index) => {
+      if (part.kind !== 'tool' || part.name !== TODO_TOOL || part.status !== 'completed') return;
+      const shown = view.parts?.[index];
+      if (shown?.kind !== 'tool') return;
+      const before = todoBefore(messages, message.id, part.id, chat.todoFound, complete);
+      const changes = viewTodoChanges(part, before);
+      if (changes) shown.todoChanges = changes;
+    });
+  }
+
+  /** The first message of the loaded history with a completed `todowrite` call (#392). */
+  private firstTodoMessage(messages: readonly Message[]): string | undefined {
+    return messages.find(
+      (message) =>
+        message.kind === 'assistant' &&
+        message.parts.some(
+          (part) => part.kind === 'tool' && part.name === TODO_TOOL && part.status === 'completed',
+        ),
+    )?.id;
   }
 
   /** The message a staged revert of the chat editor's session goes back to (SPEC-CHG-07), if any. */
@@ -2004,6 +2069,7 @@ export class ChatEditors implements vscode.Disposable {
       this.deps.store.session(chat.sessionID)?.directory,
       relativeLabel,
     );
+    if (view) this.addTodoChanges(chat, message, view);
     const end = ends.get(message.id);
     const review = this.deps.review;
     if (!view || !review) return view;
@@ -3496,6 +3562,8 @@ export class ChatEditors implements vscode.Disposable {
       ...(this.deps.savedEdits
         ? { savedEdits: (id: string) => this.deps.savedEdits?.view(id) }
         : {}),
+      ...(chat.todoFound ? { foundTodo: chat.todoFound } : {}),
+      todoSince: chat.openedAt,
     });
     // SPEC-CHG-02 per session (#254): "Changes (n)" in the header; 0 or no panel: no button.
     if (chat.changeCount > 0 && session.presence === 'known' && this.panelSource()) {
@@ -3577,6 +3645,8 @@ export class ChatEditors implements vscode.Disposable {
   private flush(chat: ChatPanel): void {
     if (!chat.ready) return;
     const messages = this.deps.store.messages(chat.sessionID);
+    this.lookBackTodo(chat, messages);
+    chat.todoFirst = this.firstTodoMessage(messages);
     const ends = this.deps.review
       ? turnEnds(messages, this.revertBoundary(chat), this.turnStarts(chat))
       : new Map<string, TurnEnd>();
@@ -3594,6 +3664,45 @@ export class ChatEditors implements vscode.Disposable {
     // The lists or the current model changed (a catalog read late, a login, a switch elsewhere):
     // the open model list shows them too (SPEC-CFG-07, #204).
     this.postModels(chat);
+  }
+
+  /**
+   * SPEC-CHAT-13 (#392): once per chat editor, when its history first has messages and none of them
+   * holds a todo list (before a staged revert), reads back up to `TODO_LOOKBACK_PAGES` older pages
+   * for the latest one. The pages are not put into the store: only the list is kept, in the chat
+   * editor. Nothing found shows no line. Logs name counts, never todo text.
+   */
+  private lookBackTodo(chat: ChatPanel, messages: readonly Message[]): void {
+    const read = this.deps.connection.historyPage?.bind(this.deps.connection);
+    if (chat.todoLooked || !read || messages.length === 0) return;
+    chat.todoLooked = true;
+    const { sessionID } = chat;
+    const boundary = this.revertBoundary(chat);
+    const cursor = this.deps.store.olderCursor(sessionID);
+    if (cursor === undefined || latestTodo(messages, boundary)) return;
+    const controller = new AbortController();
+    chat.todoLookback = controller;
+    findTodo((at, signal) => read(sessionID, at, signal), cursor, boundary, controller.signal)
+      .then((found) => {
+        if (controller.signal.aborted || chat.disposed) return;
+        this.deps.logger.debug(
+          found
+            ? `Todo list read back from older pages: ${String(found.todos.length)} items`
+            : 'No todo list in the older pages read back',
+        );
+        if (!found) return;
+        chat.todoFound = found;
+        this.refresh(chat);
+      })
+      .catch((error: unknown) => {
+        if (controller.signal.aborted) return;
+        this.deps.logger.debug(
+          `Reading back the todo list failed: ${error instanceof Error ? error.name : 'error'}`,
+        );
+      })
+      .finally(() => {
+        if (chat.todoLookback === controller) chat.todoLookback = undefined;
+      });
   }
 
   /**
@@ -4045,6 +4154,9 @@ export class ChatEditors implements vscode.Disposable {
       : new Map<string, TurnEnd>();
     this.setTurns(chat, ends);
     this.setPlacements(chat, this.deps.store.messages(chat.sessionID));
+    // #392: a history loaded before the page was ready is looked back from here, once.
+    this.lookBackTodo(chat, this.deps.store.messages(chat.sessionID));
+    chat.todoFirst = this.firstTodoMessage(this.deps.store.messages(chat.sessionID));
     // A page that (re)loaded shows each task result anew: its first view may read (review 1, I2).
     chat.tasksShown.clear();
     // A page that (re)loaded has its panel closed (#254); the count is made anew.

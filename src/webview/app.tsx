@@ -69,6 +69,7 @@ import { QueueCard, queueCount } from './queue';
 import { ReviewCard, reviewName } from './review';
 import { pillShows } from './agents';
 import { endedText, hasEnded, ParentLine } from './subagent';
+import { TodoLine, todoAnnouncement } from './todo';
 import { counted } from './format';
 import { ChatState, format, restoredState, type WebviewApi } from './state';
 
@@ -259,6 +260,8 @@ function Header({ state, api }: Props) {
           )}
         </div>
       )}
+      {/* SPEC-CHAT-13 (issue 392): the agent's todo list, a line under the header that opens. */}
+      {session.presence === 'known' && <TodoLine state={state} api={api} session={session} />}
     </header>
   );
 }
@@ -336,6 +339,8 @@ function Announcer({ state }: { state: ChatState }) {
   const last = useRef<DisplayStatus | undefined>(undefined);
   const stopping = useRef(false);
   const compacting = useRef<boolean | undefined>(undefined);
+  /** The todo call last seen; null: none; undefined: no session state yet. */
+  const todoSeen = useRef<{ message: string; call: string } | null | undefined>(undefined);
   useSignalEffect(() => {
     const session = state.session.value;
     const strings = state.strings.value;
@@ -352,6 +357,23 @@ function Announcer({ state }: { state: ChatState }) {
       }
       const ended = session.compaction === 'ended' ? strings.compacted : strings.notCompacted;
       if (!compactingNow && compactingBefore && ended !== undefined) compactionTexts.push(ended);
+    }
+    // SPEC-CHAT-13 (issue 392): "Todo list updated: 3 of 7 done" once per new `todowrite` call that
+    // ended while the editor is open (`live`); not for an older call that a revert brought back
+    // (message IDs ascend), nor on the first state of a restored editor.
+    const todoNow = session.todo;
+    const todoBefore = todoSeen.current;
+    todoSeen.current = todoNow ? { message: todoNow.message, call: todoNow.call } : null;
+    const todoTexts: string[] = [];
+    if (
+      todoBefore !== undefined &&
+      todoNow !== undefined &&
+      todoNow.live === true &&
+      strings.todo !== undefined &&
+      (todoBefore === null ||
+        (todoNow.call !== todoBefore.call && todoNow.message >= todoBefore.message))
+    ) {
+      todoTexts.push(todoAnnouncement(todoNow, strings.todo, state.language.peek()));
     }
     const before = last.current;
     last.current = session.status;
@@ -386,7 +408,7 @@ function Announcer({ state }: { state: ChatState }) {
       }
       texts.push(text);
     }
-    texts.push(...compactionTexts);
+    texts.push(...compactionTexts, ...todoTexts);
     say([texts.join(' ')].filter((text) => text !== ''));
   });
   // SPEC-CHAT-18: the input box says which message the arrow keys recalled ("Message 2 of 5"),
@@ -1311,6 +1333,10 @@ function run(
       return;
     case 'jumpToLatest':
       controls.jump();
+      return;
+    // SPEC-CHAT-13 (issue 392): the todo line opens or closes its list.
+    case 'toggleTodo':
+      state.todoOpen.value = !state.todoOpen.peek();
       return;
     // SPEC-CHAT-08: the `/` button or the Command Palette opens the slash command list.
     case 'slashCommands':

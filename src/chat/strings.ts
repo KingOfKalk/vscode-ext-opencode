@@ -357,6 +357,30 @@ export function chatStrings(t: Translate): ChatStrings {
         'Remove the saved approvals of this project that allow edits, for every session of the project',
       ),
     },
+    // SPEC-CHAT-13 (#392): the todo line under the header and the changed items of a `todowrite` row.
+    todo: {
+      summary: t('Todo {0}/{1}', '{0}', '{1}'),
+      show: t('Show the todo list'),
+      hide: t('Hide the todo list'),
+      list: t('Todo list'),
+      statuses: {
+        pending: t('Pending'),
+        in_progress: t('In progress'),
+        completed: t('Done'),
+        cancelled: t('Cancelled'),
+      },
+      more: {
+        one: t('{0} more item', '{0}'),
+        other: t('{0} more items', '{0}'),
+      },
+      updated: t('Todo list updated: {0} of {1} done', '{0}', '{1}'),
+      cleared: t('Todo list cleared'),
+      added: t('Added'),
+      removed: t('Removed'),
+      changed: t('{0} (was {1})', '{0}', '{1}'),
+      unchanged: t('No item changed'),
+      moreChanges: t('and {0} more', '{0}'),
+    },
     grants: {
       count: {
         one: t('{0} session grant', '{0}'),
@@ -778,5 +802,7 @@ export function chatStrings(t: Translate): ChatStrings {
       undo: t('Undo revert'),
       reverted: t('{0}, reverted', '{0}'),
     },
+    // SPEC-CFG-04 (F3 of #19, #391): an update of the client instructions in the history.
+    instructionsUpdated: t('The agent got updated instructions'),
   };
 }

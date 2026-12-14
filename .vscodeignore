@@ -20,3 +20,4 @@
 !dist/webview/chunks/*.js
 !dist/icons/*.svg
 !dist/THIRD-PARTY-NOTICES.txt
+!dist/instructions/default.md

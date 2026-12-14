@@ -35,11 +35,13 @@ The parts of the page: header, history, pending area and input box. Open permiss
 
 ### Header
 
-Session title, status, model, agent, folder (multi-root workspaces), the warning of saved edit approvals (review mode "per change") and the connection line.
+Session title, status, model, agent, folder (multi-root workspaces), the warning of saved edit approvals (review mode "per change"), the connection line and the todo line.
 
 ![The header with a folder, a working status, model and agent, and a connection line with Retry](ui/header.png)
 
 ![The header of a session in review mode Per change, run unattended, with the warning of saved edit approvals and its Show and Remove](ui/saved-edits.png)
+
+![The todo line under the header, open: two of seven items done, one in progress, one cancelled, one more item; below, a todowrite row with the items its call added, changed and removed](ui/todo.png)
 
 | ID | Name | Where | What for | States |
 | --- | --- | --- | --- | --- |
@@ -72,6 +74,17 @@ Session title, status, model, agent, folder (multi-root workspaces), the warning
 | `chat.saved-edit-text` | Warning text | saved edit approvals warning | the icon and the warning in words | – |
 | `chat.saved-edit-show` | Show | saved edit approvals warning, while found | runs `opencode.session.showSavedEditApprovals` for the chat's session: the list of the saved approvals that allow edits; tooltip "Show the saved approvals of this project that allow edits" | – |
 | `chat.saved-edit-remove` | Remove | saved edit approvals warning, while at least one is found | runs `opencode.session.removeSavedEditApprovals` for the chat's session: a modal "Remove n saved edit approvals?", then one `DELETE` each, at most 4 at a time, and the outcome (SPEC-PERM-09) | – |
+| `chat.todo` | Todo line | header, its last row, while the session's latest todo list has an item (SPEC-CHAT-13, FR-CHAT-16.1, #392) | the agent's todo list: the line and, open, the list below it, so the history moves down; never over the history. Escape in it closes the list and puts the focus on `chat.todo-button` | – |
+| `chat.todo-button` | Todo button | todo line | the whole line, a disclosure: runs `opencode.chat.toggleTodo` (the list opens or closes); its name what it shows ("Todo 2/5 <item in progress>"), its tooltip "Show the todo list" or "Hide the todo list" | `expanded`: the list is open |
+| `chat.todo-icon` | Todo icon | todo button, first | the codicon `checklist`, hidden from screen readers | – |
+| `chat.todo-summary` | Todo count | todo button | "Todo 2/5": the completed items and all items of the list, also all done ("Todo 7/7") | – |
+| `chat.todo-current` | Item in progress | todo button, after the count | " · " and the text of the first item in progress, cut with "…" at the end of the line; none without one | – |
+| `chat.todo-chevron` | Todo chevron | todo button, at the right end | `chevron-down` closed, `chevron-up` open, hidden from screen readers | – |
+| `chat.todo-list` | Todo list | todo line, below the button, while open | every item, at most 500 (the host cuts each text at 1,000 characters and shows bidi controls as escapes); at most 40 % of the window high, then it scrolls; focusable to scroll it with the keys; named "Todo list" | – |
+| `chat.todo-item` | Todo item | todo list | the icon of its status, its status in words (hidden), its text; done and cancelled items in the description colour, cancelled ones struck through. A status the extension does not know shows as pending. Its state is `planned` for the status `pending` (a class `oc-pending` exists) | `planned`, `in-progress`, `completed`, `cancelled` |
+| `chat.todo-item-icon` | Todo status icon | todo item, and a changed item of a `todowrite` row, first | `circle-large-outline` pending, `circle-large-filled` in progress, `pass` done, `circle-slash` cancelled; hidden from screen readers | – |
+| `chat.todo-item-status` | Todo status | todo item, before its text | "Done: ", "In progress: ", "Pending: " or "Cancelled: " for screen readers only | – |
+| `chat.todo-more` | More items | todo list, last | "N more items": the items past the first 500 | – |
 
 ### Subagent's chat editor
 
@@ -282,6 +295,10 @@ Closed calls in each state, calls open, file links in a tool row and in text (SP
 | `chat.question-answer-label` | Answer label | answer | "Your answer:" | – |
 | `chat.question-answer-text` | Answer text | answer | the answer given, choices joined by commas, or "Unanswered" | – |
 | `chat.question-more` | More questions | questions | "and N more": the last line of a list the host cut | – |
+| `chat.tool-todo-changes` | Changed todo items | below a completed `todowrite` row, when the list before the call is known (SPEC-CHAT-13, #392) | the items the call changed against the list before it, matched by their text: a list; "No item changed" (a paragraph) for a call that wrote the same list | – |
+| `chat.tool-todo-change` | Changed todo item | changed todo items | the icon of its status (`chat.todo-item-icon`), its text and what happened (`chat.tool-todo-change-note`); at most 50 | `added`, `removed`, `changed`: its status changed |
+| `chat.tool-todo-change-note` | Change note | changed todo item, after its text | "Added", "Removed" or "Done (was In progress)", in the description colour | – |
+| `chat.tool-todo-more` | More changes | changed todo items, last | "and N more": the changes past the first 50 | – |
 
 ### Subagent block
 
@@ -475,9 +492,9 @@ The session's changes, below the header (SPEC-CHG-02 per session, FR-CHG-01; #25
 
 ### Unknown content and notes
 
-What ends or interrupts a step.
+What ends or interrupts a step, and what OpenCode adds between the messages.
 
-![An interrupted answer, a stopped one and an unknown part open](ui/notes.png)
+![An interrupted answer, the notice of updated instructions, a stopped answer and an unknown part open](ui/notes.png)
 
 | ID | Name | Where | What for | States |
 | --- | --- | --- | --- | --- |
@@ -486,6 +503,7 @@ What ends or interrupts a step.
 | `chat.unknown-json` | Unknown part data | expanded unknown part | the part as JSON (SPEC-API-08) | – |
 | `chat.incomplete-note` | Incomplete note | end of a message | "Incomplete: OpenCode stopped before this was saved." (SPEC-API-09) | – |
 | `chat.cancelled-note` | Cancelled note | end of a stopped step | "Cancelled": the user stopped it (SPEC-CHAT-07) | – |
+| `chat.instructions-notice` | Instructions notice | history, between the messages | "The agent got updated instructions": one quiet line on the timeline where OpenCode gave the agent changed client instructions (a `system` message of the history, SPEC-CFG-04, F3 of #19); never the text the agent got | – |
 
 ### Errors
 
@@ -1190,6 +1208,7 @@ Rendered by VS Code: Command Palette, menus and buttons (SPEC-SES-06).
 | `command.opencode.review.toggleWhole` | OpenCode: Switch Between Whole File and Compact Diff | Command Palette in a chat editor, Whole file | switches an open diff under an answer between the whole file and the compact diff (SPEC-CHG-03); from the Command Palette the one with the focus | – |
 | `command.opencode.chat.revealChange` | OpenCode: Show Tool Call in Changed Files | Command Palette in a chat editor, Show in changed files | shows the file of a `write` call, or of an `edit` or `patch` call without a diff of its own, in the answer's list of changed files (SPEC-CHAT-04); from the Command Palette the tool call with the focus | – |
 | `command.opencode.chat.jumpToLatest` | OpenCode: Jump to Latest | Command Palette in a chat editor, Jump to latest | follows the newest content of the history again | – |
+| `command.opencode.chat.toggleTodo` | OpenCode: Show or Hide the Todo List | Command Palette in a chat editor, the todo line's button | opens or closes the list of the todo line under the header (SPEC-CHAT-13, #392); without a list nothing shows | – |
 | `command.opencode.chat.openFile` | OpenCode: Open File Link | Command Palette in a chat editor, file links of answers and tool rows | opens the file of a file link beside the chat editor, if the host finds it in a workspace folder again; from the Command Palette the file link with the focus (SPEC-CHAT-12) | – |
 | `command.opencode.chat.send` | OpenCode: Send Message | Command Palette in a chat editor, Enter in the input box, Send | sends the draft of the chat editor; while the session works it goes to the queue, and while messages are held the queue asks first (SPEC-CHAT-05, -07) | – |
 | `command.opencode.chat.cancel` | OpenCode: Stop | Command Palette in a chat editor, Escape in the input box, Stop | stops the session and its working subagents (SPEC-SUB-05) | – |
@@ -1247,6 +1266,12 @@ Rendered by VS Code: Command Palette, menus and buttons (SPEC-SES-06).
 | `setting.opencode.binaryPath` | OpenCode: Binary Path | user or remote settings | the `opencode` program to run | – |
 | `setting.opencode.reviewMode.default` | OpenCode › Review Mode: Default | user, workspace or folder settings | the review mode new sessions start with, `perChange`, `perTask` (the default) or `none`; sessions without a mode of their own follow it, but follow `perTask` while it is `perChange` (only a switch writes the rules that hold edits); a new session is switched to `perChange` before its chat editor opens; not set by an untrusted workspace; any other value is `perTask` (SPEC-CHG-11, FR-CHG-17.1) | – |
 | `setting.opencode.diff.maxTextSizeKB` | OpenCode: Diff: Max Text Size KB | user, remote or workspace settings | the largest changed file, in KB, that the change lists show as a text diff; a larger one is listed with its kind and size only (FR-CHG-18, SPEC-CHG-01) | 1 to 10,240, default 512 |
+| `setting.opencode.instructions.default.enabled` | OpenCode › Instructions › Default: Enabled | user or remote settings | the default client instructions on or off; first in the combined file (SPEC-CFG-03, SPEC-CFG-05) | default on |
+| `setting.opencode.instructions.user.enabled` | OpenCode › Instructions › User: Enabled | user or remote settings | the user client instructions on or off (SPEC-CFG-03) | default on |
+| `setting.opencode.instructions.workspace.enabled` | OpenCode › Instructions › Workspace: Enabled | user, remote, workspace or folder settings | the workspace client instructions (`instructions/workspace.md` in the workspace storage) on or off (SPEC-CFG-03) | default on |
+| `setting.opencode.instructions.project.enabled` | OpenCode › Instructions › Project: Enabled | user, remote, workspace or folder settings | the project instructions (`.opencode/vscode-instructions.md` of the session folder) on or off; read only while trusted (SPEC-CFG-03, FR-CFG-16) | default on |
+| `setting.opencode.instructions.user` | OpenCode › Instructions: User | user or remote settings | the user client instructions, Markdown, after the default and before the workspace and project levels (SPEC-CFG-03, owner decision 2a on #19) | multi-line text, default empty |
+| `setting.opencode.instructions.defaultOverride` | OpenCode › Instructions: Default Override | user or remote settings | a text in place of the shipped default; empty or only white space: the shipped default applies (SPEC-CFG-03) | multi-line text, default empty |
 
 ## Context keys
 

@@ -6,7 +6,7 @@ version: "0.1"
 status: draft
 author: KingOfKalk
 created: 2026-11-29
-updated: 2026-12-07
+updated: 2026-12-14
 language: en
 derived_from:
   prd: ../prd/prd-opencode-vscode-extension.md
@@ -75,12 +75,12 @@ The store reduces events by type. All events carry `sessionID` where they concer
 | `model.updated`, `provider.updated`, `integration.updated`, `models-dev.refreshed`, `credential.updated`, `credential.switched` | Nothing is kept; the store reports a change of kind `catalog`, and the provider check reads the catalog again (SPEC-CFG-09) |
 | `session.revert.staged`, `.cleared`, `.committed` | The session's staged revert (`SessionRecord.revert`); a commit drops it, the messages and the review index's turns from its boundary `to` on (SPEC-CHG-07, v0.5.0) |
 | `filesystem.changed` | The changed path and its kind (`add`, `change`, `unlink`), as a change of kind `filesystem` for the guard of open editors; OpenCode sends it only for watched files (SPEC-CHG-08, v0.5.0, #231) |
-| `session.instructions.updated` | Not reduced yet (logged as "anything else" until #391 draws it). `{sessionID, delta: {<section>: <SHA-256> \| "removed"}, text?}`: the first turn of every session lists each section of its system prompt without `text`; a changed instruction file sends `delta: {"core/instructions": …}` and the `text` the model gets as a `<system-update>` user message, which is also a message `type: "system"` (`description: "Instructions updated: core/instructions"`, `metadata: {notice: "instructions", instructionSources: ["core/instructions"]}`) of `GET /api/session/{id}/message` (2.4.1–2.4.3, `probes-instructions` "P2 …"; SPEC-CFG-04) |
+| `session.instructions.updated` | One quiet notice in an open session's messages when it has a `text` (v0.8.0, #391; SPEC-CFG-04): an `other` message `type: "system"` under an ID of its own (the event names none), without the text; the history's `system` message replaces it on a reload; the first turn's event (no `text`) and a replayed event add none. `{sessionID, delta: {<section>: <SHA-256> \| "removed"}, text?}`: the first turn of every session lists each section of its system prompt without `text`; a changed instruction file sends `delta: {"core/instructions": …}` and the `text` the model gets as a `<system-update>` user message, which is also a message `type: "system"` (`description: "Instructions updated: core/instructions"`, `metadata: {notice: "instructions", instructionSources: ["core/instructions"]}`) of `GET /api/session/{id}/message` (2.4.1–2.4.3, `probes-instructions` "P2 …"; SPEC-CFG-04) |
 | anything else | Ignored, logged once per type at debug level |
 
 The exact payload fields are taken from the generated types of the pinned version; the mapping above is covered by contract tests (SPEC-DIST-04). 2.4.1–2.4.3 have no `session.updated`, `session.message`, `session.message.content.updated`, `session.usage.recorded` or `permission.rejected` (`baseline` "documents every route of the API baseline and every mapped event type in /openapi.json"): durable messages come from the `.ended` events of their parts and from `GET /api/session/{sessionID}/message`.
 
-Unmapped events that 2.4.1–2.4.3 do send (`session.instructions.updated`, `session.viewed`, `session.synthetic`, ...) are "anything else": logged once per type at debug. The types of this table that later sub-issues reduce (compaction, MCP, catalog changes) are ignored without a log line until then.
+Unmapped events that 2.4.1–2.4.3 do send (`session.viewed`, `session.synthetic`, ...) are "anything else": logged once per type at debug. The types of this table that later sub-issues reduce (compaction, MCP, catalog changes) are ignored without a log line until then.
 
 ## SPEC-API-04 Connection state
 

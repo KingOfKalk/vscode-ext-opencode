@@ -8,7 +8,7 @@
 // scroll it. Without layout (a hidden webview, jsdom) every message is rendered.
 import { useLayoutEffect, useMemo, useRef, useState } from 'preact/hooks';
 import { FooterMemo, type TurnMetrics } from '../chat/metrics';
-import { type ScrollAnchor, WEBVIEW_ACTIONS } from '../chat/protocol';
+import { type ScrollAnchor, type ViewMessage, WEBVIEW_ACTIONS } from '../chat/protocol';
 import { domId } from './blocks';
 import { elementProps } from './elements';
 import { Codicon } from './codicon';
@@ -600,7 +600,7 @@ export function History({ state, api, changed, controls, context }: Props) {
             <MessageView
               key={message.id}
               message={message}
-              next={messages[item + 1]}
+              next={nextShown(messages, item)}
               footer={footers.get(message.id)}
               context={context}
               links={fileLinks.get(message.id)}
@@ -628,4 +628,20 @@ export function History({ state, api, changed, controls, context }: Props) {
       )}
     </div>
   );
+}
+
+/**
+ * The message after `index` that an answer may go on into (issue 109): a notice between two steps
+ * of one turn (an instructions update in a running turn, SPEC-CFG-04) is passed over, so the answer
+ * is not drawn as ended before it (m7 of the review of pull request 407).
+ */
+export function nextShown(
+  messages: readonly ViewMessage[],
+  index: number,
+): ViewMessage | undefined {
+  for (let at = index + 1; at < messages.length; at++) {
+    const message = messages[at];
+    if (message?.role !== 'notice') return message;
+  }
+  return undefined;
 }
