@@ -201,6 +201,21 @@ export interface LevelItem extends vscode.QuickPickItem {
   buttons: LevelButton[];
 }
 
+/** The last item of the Quick Pick (SPEC-CFG-06, #394): the combined text, read-only. */
+export interface CombinedItem extends vscode.QuickPickItem {
+  combined: true;
+}
+
+/** A level item of the Quick Pick (the others are the separator and "Show combined"). */
+const isLevelItem = (item: vscode.QuickPickItem): item is LevelItem => 'level' in item;
+
+/** The entry of the Quick Pick that opens the combined client instructions. */
+export const combinedItem = (): CombinedItem => ({
+  label: `$(preview) ${t('Show combined')}`,
+  description: t('What the agent gets from all levels together (read-only)'),
+  combined: true,
+});
+
 const toggleButton = (level: Level, enabled: boolean): LevelButton => ({
   action: 'toggle',
   iconPath: new vscode.ThemeIcon(enabled ? 'circle-slash' : 'check'),
@@ -319,12 +334,16 @@ export class InstructionCommands {
 
   /** The Quick Pick of the levels (decision 4a): Enter opens a level, the buttons switch it. */
   async showLevels(): Promise<void> {
-    const pick = vscode.window.createQuickPick<LevelItem>();
+    const pick = vscode.window.createQuickPick<vscode.QuickPickItem>();
     pick.title = t('Client Instructions');
     pick.placeholder = t('Select a level to edit its client instructions');
     pick.matchOnDescription = true;
     const refresh = async () => {
-      pick.items = await this.items();
+      pick.items = [
+        ...(await this.items()),
+        { label: '', kind: vscode.QuickPickItemKind.Separator },
+        combinedItem(),
+      ];
     };
     pick.onDidTriggerItemButton(({ item, button }) => {
       void (async () => {
@@ -333,14 +352,22 @@ export class InstructionCommands {
           await this.reset();
           return;
         }
+        if (!isLevelItem(item)) return;
         await this.setEnabled(item.level, !item.view.enabled);
         await refresh();
       })();
     });
     pick.onDidAccept(() => {
       const [item] = pick.selectedItems;
+      if (item === undefined) return;
+      if (!isLevelItem(item)) {
+        if (!('combined' in item)) return;
+        pick.hide();
+        void vscode.commands.executeCommand(COMMANDS.instructionsShowCombined);
+        return;
+      }
       // A level that cannot be edited stays in the list: its line says why.
-      if (item === undefined || item.view.refusal !== undefined) return;
+      if (item.view.refusal !== undefined) return;
       pick.hide();
       void this.openLevel(item.level);
     });

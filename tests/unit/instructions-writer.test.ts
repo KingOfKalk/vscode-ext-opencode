@@ -56,7 +56,7 @@ afterEach(() => {
 describe('InstructionsWriter', () => {
   it('writeNow: creates the folder and the file before the spawn, and leaves no temporary file', async () => {
     const result = await writer().writeNow();
-    expect(result).toEqual({ ok: true, written: true, bytes: 3 });
+    expect(result).toEqual({ ok: true, written: true, bytes: 3, text: 'V1\n' });
     expect(readFileSync(path, 'utf8')).toBe('V1\n');
     expect(readdirSync(join(box, 'storage', 'instructions'))).toEqual(['combined.md']);
   });
@@ -64,8 +64,8 @@ describe('InstructionsWriter', () => {
   it('an unchanged text is not written again; a file of an earlier window with the same text neither', async () => {
     const first = writer();
     await first.writeNow();
-    expect(await first.writeNow()).toEqual({ ok: true, written: false, bytes: 3 });
-    expect(await writer().writeNow()).toEqual({ ok: true, written: false, bytes: 3 });
+    expect(await first.writeNow()).toEqual({ ok: true, written: false, bytes: 3, text: 'V1\n' });
+    expect(await writer().writeNow()).toEqual({ ok: true, written: false, bytes: 3, text: 'V1\n' });
   });
 
   it('the default wait is 500 ms after the last trigger', async () => {
@@ -171,7 +171,7 @@ describe('InstructionsWriter', () => {
     const one = writer();
     await one.writeNow();
     writeFileSync(path, 'EDITED BY HAND\n');
-    expect(await one.writeNow()).toEqual({ ok: true, written: true, bytes: 3 });
+    expect(await one.writeNow()).toEqual({ ok: true, written: true, bytes: 3, text: 'V1\n' });
     expect(readFileSync(path, 'utf8')).toBe('V1\n');
   });
 
@@ -185,7 +185,7 @@ describe('InstructionsWriter', () => {
     await one.writeNow();
     expect(failures).toEqual(['broken']);
     fail = false;
-    expect(await one.writeNow()).toEqual({ ok: true, written: false, bytes: 3 });
+    expect(await one.writeNow()).toEqual({ ok: true, written: false, bytes: 3, text: 'V1\n' });
     fail = true;
     await one.writeNow();
     expect(failures).toEqual(['broken', 'broken']);
@@ -197,5 +197,30 @@ describe('InstructionsWriter', () => {
     one.trigger();
     await sleep(100);
     expect(computed).toBe(0);
+  });
+
+  it('SPEC-CFG-06: `settled` hears every write, written or not, failed or not, with the text now in the file; a listener that throws stops nothing', async () => {
+    const heard: unknown[] = [];
+    let fail = false;
+    const one = writer({
+      compute: () => (fail ? Promise.reject(new Error('broken')) : Promise.resolve(text)),
+      settled: (result) => {
+        heard.push(result);
+        throw new Error('a bad listener');
+      },
+    });
+    await one.writeNow();
+    await one.writeNow();
+    text = 'V2\n';
+    expect(await one.writeNow()).toEqual({ ok: true, written: true, bytes: 3, text: 'V2\n' });
+    fail = true;
+    await one.writeNow();
+    expect(heard).toEqual([
+      { ok: true, written: true, bytes: 3, text: 'V1\n' },
+      { ok: true, written: false, bytes: 3, text: 'V1\n' },
+      { ok: true, written: true, bytes: 3, text: 'V2\n' },
+      { ok: false, detail: 'broken' },
+    ]);
+    expect(readFileSync(path, 'utf8')).toBe('V2\n');
   });
 });

@@ -273,6 +273,7 @@ describe('commands', () => {
         'Dismiss the Notice of a Newer Default',
         'OpenCode',
       ],
+      ['opencode.instructions.showCombined', 'Show Combined Client Instructions', 'OpenCode'],
     ]);
   });
 
@@ -550,6 +551,11 @@ describe('Sessions view (SPEC-SES-01)', () => {
         command: COMMANDS.instructionsEdit,
         when: `view == ${VIEWS.sessions}`,
         group: 'instructions@1',
+      },
+      {
+        command: COMMANDS.instructionsShowCombined,
+        when: `view == ${VIEWS.sessions}`,
+        group: 'instructions@2',
       },
     ]);
     const command = contributes.commands.find((c) => c.command === COMMANDS.sessionNew);

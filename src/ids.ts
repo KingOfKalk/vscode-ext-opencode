@@ -421,6 +421,11 @@ export const COMMANDS = {
    * from the shipped default of now, until it changes again.
    */
   instructionsDismissNewerDefault: 'opencode.instructions.dismissNewerDefault',
+  /**
+   * SPEC-CFG-06, FR-CFG-17 (#394): opens the combined client instructions as a read-only document,
+   * a header with each level and its state, and below it exactly the text OpenCode reads.
+   */
+  instructionsShowCombined: 'opencode.instructions.showCombined',
 } as const;
 
 /** The webview panels (SPEC-CHAT-01). */

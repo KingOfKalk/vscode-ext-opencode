@@ -107,5 +107,6 @@
   "command.instructions.reset.title": "Standard-Clientanweisungen zurücksetzen",
   "command.instructions.compareDefault.title": "Standard-Clientanweisungen mit dem mitgelieferten Standard vergleichen",
   "command.instructions.dismissNewerDefault.title": "Hinweis auf einen neueren Standard ausblenden",
-  "config.instructions.defaultOverrideBase.markdownDescription": "Wird von der Erweiterung gesetzt, wenn Sie die Standard-Clientanweisungen ändern: der SHA-256 des mitgelieferten Standards, aus dem Ihre Fassung entstand, damit ihr Editor einen neueren Standard melden kann. Lassen Sie den Wert unverändert."
+  "config.instructions.defaultOverrideBase.markdownDescription": "Wird von der Erweiterung gesetzt, wenn Sie die Standard-Clientanweisungen ändern: der SHA-256 des mitgelieferten Standards, aus dem Ihre Fassung entstand, damit ihr Editor einen neueren Standard melden kann. Lassen Sie den Wert unverändert.",
+  "command.instructions.showCombined.title": "Kombinierte Clientanweisungen anzeigen"
 }
