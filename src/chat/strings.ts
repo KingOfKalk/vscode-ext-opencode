@@ -31,6 +31,7 @@ export function chatStrings(t: Translate): ChatStrings {
       writing: t('Diagram is still being written.'),
       invalid: t('Diagram could not be rendered: {0}', '{0}'),
       tooLarge: t('This diagram is too large to draw.'),
+      excludes: t('Excluded days (excludes) are not shown.'),
     },
     toolStatus: {
       streaming: t('Preparing'),

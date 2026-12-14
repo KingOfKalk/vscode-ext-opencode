@@ -24,7 +24,8 @@ import {
   type DiagramResult,
   diagramTheme,
   elementsOf,
-  ganttSteps,
+  ganttWithin,
+  type GanttDb,
   ID_TOKEN,
   isTooLargeMessage,
   labelOn,
@@ -32,8 +33,9 @@ import {
   MAX_DIAGRAM_ELEMENTS,
   MAX_DIAGRAM_SOURCE,
   MAX_DIAGRAM_STATEMENTS,
-  MAX_GANTT_STEPS,
-  MAX_GANTT_TASK_DAYS,
+  MAX_GANTT_ENTRIES,
+  MAX_GANTT_FORMAT,
+  parseDiagram,
   placeSvg,
   RENDER_GIVE_UP_MS,
   RENDER_TIMEOUT_MS,
@@ -42,7 +44,6 @@ import {
   scopedSelector,
   setDiagramRenderer,
   statementsOf,
-  withoutExcludes,
 } from '../../src/webview/mermaid';
 
 const STRINGS: DiagramStrings = {
@@ -53,6 +54,7 @@ const STRINGS: DiagramStrings = {
   writing: 'Diagram is still being written.',
   invalid: 'Diagram could not be rendered: {0}',
   tooLarge: 'This diagram is too large to draw.',
+  excludes: 'Excluded days (excludes) are not shown.',
 };
 
 const copied: string[] = [];
@@ -533,50 +535,89 @@ describe('the limits of every diagram type (SPEC-CHAT-10)', () => {
     expect(isTooLargeMessage('too many cooks')).toBe(false);
   });
 
-  it('a Gantt chart without its `excludes` statements, as Mermaid reads them', () => {
-    expect(withoutExcludes('gantt\n  dateFormat YYYY-MM-DD\n  excludes weekends\n  a :x, 1d')).toBe(
-      'gantt\n  dateFormat YYYY-MM-DD\n  \n  a :x, 1d',
-    );
-    expect(withoutExcludes('gantt\nEXCLUDES 2026-01-01, monday # note\n')).toBe('gantt\n# note\n');
-    expect(withoutExcludes('gantt; excludes sunday; a :x, 1d')).toBe('gantt; ; a :x, 1d');
-    // Not a statement of its own: left as it is.
-    expect(withoutExcludes('gantt\n  title Plan excludes weekends')).toBe(
-      'gantt\n  title Plan excludes weekends',
-    );
-  });
+  describe('Gantt charts are parsed without their excluded days (Mermaid itself)', () => {
+    const mermaid = async () => {
+      const api = (await import('mermaid')).default;
+      api.initialize({ startOnLoad: false, securityLevel: 'strict' });
+      return api;
+    };
+    const gantt = (...lines: string[]) => ['gantt', '  dateFormat YYYY-MM-DD', ...lines].join('\n');
+    const names = (db: unknown) =>
+      ((db as { getTasks: () => { task: string }[] }).getTasks() ?? []).map((task) =>
+        task.task.trim(),
+      );
 
-  it('estimates the days Mermaid steps through in a Gantt chart with `excludes`: 0, 1, n, too long', () => {
-    const day = 86_400_000;
-    const task = (days: number, manual = false) => ({
-      startTime: new Date(0),
-      endTime: new Date(days * day),
-      manualEndTime: manual,
-    });
-    expect(ganttSteps([], ['weekends'])).toBe(0);
-    // A task of 10 days without excluded weekdays: 10 days and one per entry.
-    expect(ganttSteps([task(10)], ['2026-01-01'])).toBe(11);
-    // Weekends: 7 / 5 as many days; every weekday but one: 7 times.
-    expect(ganttSteps([task(10)], ['weekends'])).toBe(15);
-    expect(ganttSteps([task(10)], ['weekends', 'monday', 'tuesday', 'wednesday', 'thursday'])).toBe(
-      75,
-    );
-    // All seven: still a number (Mermaid gives up itself after 10,000 days).
-    expect(
-      Number.isFinite(
-        ganttSteps(
-          [task(10)],
-          ['weekends', 'monday', 'tuesday', 'wednesday', 'thursday', 'friday'],
+    it('`;` in a task name is part of the name, as Mermaid reads it; no excluded day is left', async () => {
+      const api = await mermaid();
+      const diagram = await parseDiagram(
+        api,
+        gantt(
+          '  excludes weekends',
+          '  a0 :a0, 2000-01-01, 1d',
+          '  A;excludes x:60y #:2000-01-01, 1d',
         ),
-      ),
-    ).toBe(true);
-    // An end given as a date: Mermaid does not step through it.
-    expect(ganttSteps([task(MAX_GANTT_TASK_DAYS + 1, true)], ['weekends'])).toBe(0);
-    expect(ganttSteps([task(MAX_GANTT_TASK_DAYS)], ['2026-01-01'])).toBe(MAX_GANTT_TASK_DAYS + 1);
-    expect(ganttSteps([task(MAX_GANTT_TASK_DAYS + 1)], ['2026-01-01'])).toBe(Infinity);
-    // Many tasks add up: 20 of 10 years with weekends are over the limit, 19 are not.
-    const decade = task(MAX_GANTT_TASK_DAYS);
-    expect(ganttSteps(Array(19).fill(decade), ['weekends'])).toBeLessThanOrEqual(MAX_GANTT_STEPS);
-    expect(ganttSteps(Array(20).fill(decade), ['weekends'])).toBeGreaterThan(MAX_GANTT_STEPS);
+      );
+      const db = diagram.db as GanttDb;
+      expect(diagram.type).toBe('gantt');
+      expect(db.getExcludes?.()).toEqual([]);
+      expect(names(db)).toEqual(['a0', 'A;excludes x', '#']);
+      expect(ganttWithin(db)).toBe(true);
+    }, 30_000);
+
+    it('`until` a task that excluded days would shift: compiled at once, nothing stepped through', async () => {
+      const api = await mermaid();
+      const chain = Array.from(
+        { length: 17 },
+        (_, index) =>
+          `  a${String(index)} :a${String(index)}, ${index === 0 ? '2000-01-01' : `after a${String(index - 1)}`}, 3650d`,
+      );
+      const until = Array.from(
+        { length: 300 },
+        (_, index) => `  b${String(index)} :b${String(index)}, 2175-01-01, until c`,
+      );
+      const diagram = await parseDiagram(
+        api,
+        gantt('  excludes weekends', ...chain, '  c :c, after a16, 1d', ...until),
+      );
+      const start = performance.now();
+      expect(names(diagram.db)).toHaveLength(318);
+      expect(performance.now() - start).toBeLessThan(2000);
+      expect(ganttWithin(diagram.db as GanttDb)).toBe(true);
+    }, 30_000);
+
+    it('the formats and the entries of `excludes` and `includes` have limits: at, over', async () => {
+      const api = await mermaid();
+      const within = async (...lines: string[]) =>
+        ganttWithin((await parseDiagram(api, ['gantt', ...lines].join('\n'))).db as GanttDb);
+      const task = '  a :a, 2000-01-01, 1d';
+      const format = (length: number) => `  dateFormat ${'Y'.repeat(length)}`;
+      expect(await within(format(MAX_GANTT_FORMAT), task)).toBe(true);
+      expect(await within(format(MAX_GANTT_FORMAT + 1), task)).toBe(false);
+      expect(await within(`  axisFormat ${'%Y'.repeat(MAX_GANTT_FORMAT / 2 + 1)}`, task)).toBe(
+        false,
+      );
+      const dates = (count: number) =>
+        Array.from(
+          { length: count },
+          (_, index) => `2001-01-${String(1 + (index % 28)).padStart(2, '0')}`,
+        );
+      expect(
+        await within(
+          `  excludes ${dates(MAX_GANTT_ENTRIES - 1).join(',')}`,
+          '  includes 2001-02-01',
+          task,
+        ),
+      ).toBe(true);
+      expect(
+        await within(
+          `  excludes ${dates(MAX_GANTT_ENTRIES).join(',')}`,
+          '  includes 2001-02-01',
+          task,
+        ),
+      ).toBe(false);
+      // No `excludes`: nothing counted, nothing to note.
+      expect(await within('  dateFormat YYYY-MM-DD', task)).toBe(true);
+    }, 30_000);
   });
 });
 
@@ -787,6 +828,31 @@ describe("the diagram's CSS and IDs stay in the diagram (SPEC-CHAT-10, NFR-SEC-0
     expect(label?.getAttribute('for')).toBeNull();
     // Mermaid's own data attribute stays: its style selects by it.
     expect(label?.getAttribute('data-look')).toBe('neo');
+  });
+
+  it('drops a style with a custom property of its own, and a paint attribute that loads', () => {
+    const svg = placeSvg(
+      withStyle(
+        `#${ID_TOKEN} .d { --x: red; } #${ID_TOKEN} .e { fill: var(--x); } #${ID_TOKEN} .f { fill: var(--oc-diagram-node); }`,
+        '<rect class="a" style="--x: u\\72 l(https://example.com/x.png); background: var(--x)"/>' +
+          '<rect class="b" style="fill: var(--y)"/><rect class="c" style="fill: var(--vscode-foreground)"/>' +
+          '<rect class="p" fill="url(https://example.com/p.png)" stroke="u\\72 l(https://example.com/s.png)" filter="url(https://example.com/f.svg#a)" mask="url(data:image/svg+xml,x)" cursor="url(https://example.com/c.cur), auto"/>' +
+          `<path class="m" marker-end="url(#${ID_TOKEN}_end)" fill="red"/>`,
+      ),
+      ID,
+    );
+    expect(svg?.querySelector('.a')?.getAttribute('style')).toBeNull();
+    expect(svg?.querySelector('.b')?.getAttribute('style')).toBeNull();
+    expect(svg?.querySelector('.c')?.getAttribute('style')).toBe('fill: var(--vscode-foreground)');
+    const paint = svg?.querySelector('.p');
+    for (const name of ['fill', 'stroke', 'filter', 'mask', 'cursor']) {
+      expect(paint?.getAttribute(name), name).toBeNull();
+    }
+    expect(svg?.querySelector('.m')?.getAttribute('marker-end')).toBe(`url(#${ID}_end)`);
+    expect(svg?.querySelector('.m')?.getAttribute('fill')).toBe('red');
+    const css = styleOf(svg).join('\n');
+    expect(css).not.toContain('--x');
+    expect(css).toContain('var(--oc-diagram-node)');
   });
 });
 

@@ -1121,6 +1121,8 @@ export interface DiagramStrings {
   invalid: string;
   /** "This diagram is too large to draw.": over Mermaid's limits. */
   tooLarge: string;
+  /** "Excluded days (excludes) are not shown.": under a Gantt chart with `excludes`. */
+  excludes: string;
 }
 
 /** The texts of the changed files under an answer and of their diffs (SPEC-CHG-02, -03). */

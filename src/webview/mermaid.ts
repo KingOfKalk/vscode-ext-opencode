@@ -3,8 +3,8 @@
 // colours, and keeps the cleaned SVGs of the last 50 diagrams by source and theme.
 //
 // Security: Mermaid runs with `securityLevel: "strict"` and `startOnLoad: false`, within limits for
-// every diagram type (characters, statements, nodes and edges, the days of a Gantt chart, time),
-// and a diagram's own `%%{init}%%` cannot change them nor the theme, its CSS or the sanitizer
+// every diagram type (characters, statements, nodes and edges, Gantt formats, time; no excluded days
+// of a Gantt chart), and a diagram's own `%%{init}%%` cannot change them nor the theme, its CSS or the sanitizer
 // (`secure`). It is laid out off the page, in a box of its own (`contain: strict`). Its SVG is
 // foreign markup, the first in the chat editor: it is never set as HTML as it comes, but cleaned
 // again (`cleanSvg`, DOMPurify) and imported as nodes: no script, no `on*` attribute, no link but
@@ -34,16 +34,10 @@ export const MAX_DIAGRAM_EDGES = 500;
 export const RENDER_TIMEOUT_MS = 20_000;
 /** A render that has not ended after this holds up the next diagram no longer. */
 export const RENDER_GIVE_UP_MS = 120_000;
-/**
- * The longest task of a Gantt chart with `excludes`, in days (10 years): Mermaid steps through
- * every day of such a task, in the page, while it compiles the chart.
- */
-export const MAX_GANTT_TASK_DAYS = 3_653;
-/**
- * The most days Mermaid may step through in all the tasks of a Gantt chart with `excludes`,
- * estimated: each task's days, more for each weekday excluded, and one more for each date excluded.
- */
-export const MAX_GANTT_STEPS = 100_000;
+/** The longest `dateFormat` or `axisFormat` of a Gantt chart: Mermaid applies it to every date. */
+export const MAX_GANTT_FORMAT = 64;
+/** The most entries of `excludes` and `includes` of a Gantt chart (counted, not applied). */
+export const MAX_GANTT_ENTRIES = 100;
 /** How many rendered diagrams the cache keeps, by source and theme; the oldest goes first. */
 export const DIAGRAM_CACHE_SIZE = 50;
 /** The most characters of SVG the cache holds in all; the oldest go first. */
@@ -62,6 +56,8 @@ export type DiagramResult =
       /** The diagram's accessible title and description (`accTitle`, `accDescr`), if it has them. */
       title: string;
       description: string;
+      /** A Gantt chart with `excludes`: drawn without its excluded days (`plainGantt`). */
+      excludes?: true;
     }
   | { kind: 'invalid'; message: string }
   | {
@@ -344,6 +340,26 @@ const MEDIA_TAGS = ['img', 'image', 'picture', 'source', 'video', 'audio', 'trac
 /** CSS that loads something: a `url()` that is not `#…` of the diagram, an image set, an import. */
 const LOADS = /url\(\s*(?!['"]?\s*#)|image-set\(|@import/i;
 
+/**
+ * CSS that sets a custom property, or reads one that is not the page's (`--oc-…`, `--vscode-…`) or
+ * Mermaid's own (`--mermaid-…`, which nothing sets): `--x: u\72 l(…)` keeps a `url()` hidden in
+ * its text, and `var(--x)` puts it back.
+ */
+const CUSTOM = /(?:^|[\s;{])--[^\s:;{}]*\s*:|var\(\s*(?!--(?:oc|vscode|mermaid)-)/i;
+
+/** SVG attributes that take a paint, a filter, a mask or a marker: a `url()` only to `#…`. */
+const PAINT_ATTRIBUTES = [
+  'fill',
+  'stroke',
+  'filter',
+  'mask',
+  'clip-path',
+  'marker-start',
+  'marker-mid',
+  'marker-end',
+  'cursor',
+];
+
 /** The ARIA attributes that name other elements by ID. */
 const ID_REFERENCES = [
   'aria-activedescendant',
@@ -359,14 +375,15 @@ const ID_REFERENCES = [
 let hooked = false;
 
 /**
- * Whether an element's style attribute loads something: its text, and the browser's own reading of
- * it (escapes decoded: `u\72 l(…)` is a `url(…)` there).
+ * Whether an element's style attribute loads something, or could (a custom property): its text, and
+ * the browser's own reading of it (escapes decoded: `u\72 l(…)` is a `url(…)` there).
  */
 function styleLoads(element: Element, value: string): boolean {
-  if (LOADS.test(value)) return true;
+  const loads = (text: string) => LOADS.test(text) || CUSTOM.test(text);
+  if (loads(value)) return true;
   // Read, never set: the browser's reading of the attribute.
   const { style } = element as Partial<ElementCSSInlineStyle>;
-  return typeof style?.cssText === 'string' && LOADS.test(style.cssText);
+  return typeof style?.cssText === 'string' && loads(style.cssText);
 }
 
 /** Removes from an element what may run or load: `on*`, links out of the diagram, CSS that loads. */
@@ -377,6 +394,11 @@ function strip(element: Element): void {
     else if (LINK_ATTRIBUTES.includes(name) && !attribute.value.trim().startsWith('#')) {
       element.removeAttribute(attribute.name);
     } else if (name === 'style' && styleLoads(element, attribute.value)) {
+      element.removeAttribute(attribute.name);
+    } else if (
+      PAINT_ATTRIBUTES.includes(name) &&
+      (LOADS.test(attribute.value) || attribute.value.includes('\\'))
+    ) {
       element.removeAttribute(attribute.name);
     }
   }
@@ -530,7 +552,8 @@ function rulesOf(text: string): CSSRule[] {
 /** Whether a rule of a diagram's style sheet stays: only within the diagram, loading nothing. */
 function ruleKept(rule: CSSRule, id: string): boolean {
   const text = rule.cssText;
-  if (LOADS.test(text)) return false;
+  // No custom property of the diagram's own: one could hide a `url()` (`--x: u\72 l(…)`).
+  if (LOADS.test(text) || CUSTOM.test(text)) return false;
   if ('selectorText' in rule) {
     // A nested rule is relative to its parent; Mermaid writes none (its CSS is flat).
     const nested = 'cssRules' in rule && (rule.cssRules as CSSRuleList).length > 0;
@@ -677,7 +700,7 @@ export function placeSvg(svg: string, id: string): SVGSVGElement | undefined {
 
 // Mermaid itself.
 
-type MermaidApi = (typeof import('mermaid'))['default'];
+export type MermaidApi = (typeof import('mermaid'))['default'];
 
 let loading: Promise<MermaidApi> | undefined;
 
@@ -894,71 +917,93 @@ function within<T>(work: Promise<T>, ms: number, fallback: T): Promise<T> {
   return Promise.race([work, late]).finally(() => clearTimeout(timer));
 }
 
-const DAY_MS = 86_400_000;
-const WEEKDAYS = ['monday', 'tuesday', 'wednesday', 'thursday', 'friday', 'saturday', 'sunday'];
-
-/**
- * A Gantt source without its `excludes` statements (as Mermaid's lexer reads them: at the start of
- * a statement, up to `#`, `;` or the line's end).
- */
-export function withoutExcludes(source: string): string {
-  return source.replace(/(^|[\n;])(\s*)excludes\s[^#\n;]*/gi, '$1$2');
-}
-
-/** A task of a compiled Gantt chart, as far as its dates go. */
-interface GanttTask {
-  startTime?: unknown;
-  endTime?: unknown;
-  /** The end is a date `YYYY-MM-DD`: Mermaid does not step through the task's days. */
-  manualEndTime?: unknown;
-}
-
-/**
- * The days Mermaid steps through in a Gantt chart with `excludes` (`fixTaskDates`: every day of a
- * task whose end is not a `YYYY-MM-DD` date, and one more for each excluded day), estimated from
- * the tasks compiled without `excludes` (cheap): each task's days, times 7 / (the weekdays left),
- * plus the excluded entries (dates). Infinity for a task of more than `MAX_GANTT_TASK_DAYS`.
- */
-export function ganttSteps(tasks: readonly GanttTask[], excludes: readonly string[]): number {
-  const names = new Set(excludes.map((entry) => entry.toLowerCase()));
-  const weekdays =
-    (names.has('weekends') ? 2 : 0) + WEEKDAYS.filter((day) => names.has(day)).length;
-  // All seven: Mermaid gives up after 10,000 days of the first task (an invalid chart).
-  const factor = 7 / (7 - Math.min(weekdays, 6));
-  let steps = 0;
-  for (const task of tasks) {
-    if (task.manualEndTime === true) continue;
-    if (!(task.startTime instanceof Date) || !(task.endTime instanceof Date)) continue;
-    const days = Math.max(0, (task.endTime.getTime() - task.startTime.getTime()) / DAY_MS);
-    if (!Number.isFinite(days) || days > MAX_GANTT_TASK_DAYS) return Infinity;
-    steps += Math.ceil(days * factor) + names.size;
-  }
-  return steps;
-}
-
-/** The parts of a Gantt chart's data the check reads. */
-interface GanttDb {
+/** The parts of Mermaid's Gantt data (one object for every Gantt chart) this module touches. */
+export interface GanttDb {
+  setExcludes?: (text: string) => void;
+  setIncludes?: (text: string) => void;
   getExcludes?: () => unknown;
-  getTasks?: () => unknown;
+  getIncludes?: () => unknown;
+  getDateFormat?: () => unknown;
+  getAxisFormat?: () => unknown;
+}
+
+/** The `excludes` and `includes` entries of the Gantt chart parsed last (not applied). */
+const ganttEntries = { excludes: 0, includes: 0 };
+
+/** The Gantt data objects whose setters `plainGantt` replaced (Mermaid has one). */
+const plainGantts = new WeakSet<object>();
+
+/** The entries of an `excludes` or `includes` statement, as Mermaid splits them. */
+const entriesOf = (text: unknown) =>
+  String(text)
+    .split(/[\s,]+/)
+    .filter((entry) => entry !== '').length;
+
+/**
+ * Gantt charts are drawn without their excluded days. With `excludes`, Mermaid steps through every
+ * day of a task, in the page, in each of up to 11 compile passes, at a cost that grows with the
+ * date format, and shifts later tasks by the days it skips: nothing read from the source bounds
+ * that (`until`, `after`). So Mermaid's two setters of its one Gantt data object are replaced,
+ * once, by ones that only count the entries: the lists stay empty, and Mermaid never steps
+ * through days (`includes` only acts on excluded days). True when they were replaced now: the
+ * chart parsed before still has its lists.
+ */
+function plainGantt(db: GanttDb): boolean {
+  if (plainGantts.has(db)) return false;
+  plainGantts.add(db);
+  db.setExcludes = (text) => {
+    ganttEntries.excludes += entriesOf(text);
+  };
+  db.setIncludes = (text) => {
+    ganttEntries.includes += entriesOf(text);
+  };
+  return true;
+}
+
+/** A Gantt chart with a task Mermaid cannot date: it would draw it at `NaN`. */
+export const GANTT_UNRESOLVED =
+  'A task has no start or end date (an `after` or `until` that never resolves, such as a task after itself).';
+
+/** Whether every task of a parsed Gantt chart has its dates (compiled once, as the count did). */
+function ganttResolved(db: unknown): boolean {
+  const tasks = (db as { getTasks?: () => unknown }).getTasks?.();
+  const dated = (value: unknown) => value instanceof Date && !Number.isNaN(value.getTime());
+  return (
+    Array.isArray(tasks) &&
+    tasks.every(
+      (task: { startTime?: unknown; endTime?: unknown }) =>
+        dated(task.startTime) && dated(task.endTime),
+    )
+  );
+}
+
+/** Parses a source; a Gantt chart without its excluded days, which are counted. */
+export async function parseDiagram(api: MermaidApi, source: string) {
+  ganttEntries.excludes = 0;
+  ganttEntries.includes = 0;
+  const diagram = await api.mermaidAPI.getDiagramFromText(source);
+  if (diagram.type !== 'gantt' || !plainGantt(diagram.db as GanttDb)) return diagram;
+  ganttEntries.excludes = 0;
+  ganttEntries.includes = 0;
+  return api.mermaidAPI.getDiagramFromText(source);
 }
 
 /**
- * Whether a Gantt chart is within the limits: with `excludes`, Mermaid steps through the days of
- * its tasks while it compiles the chart, in the page, before anything is laid out. Parsed again
- * without them to read the tasks' dates (this resets the chart's data, which Mermaid keeps once);
- * the render parses the chart itself again.
+ * Whether a parsed Gantt chart is within the limits: no excluded day left to step through, at most
+ * `MAX_GANTT_ENTRIES` entries of `excludes` and `includes`, and formats of at most
+ * `MAX_GANTT_FORMAT` characters (Mermaid applies them to every date and every tick).
  */
-async function ganttWithin(api: MermaidApi, db: GanttDb, source: string): Promise<boolean> {
+export function ganttWithin(db: GanttDb): boolean {
   const excludes = db.getExcludes?.();
-  if (!Array.isArray(excludes) || excludes.length === 0) return true;
-  const plain = await api.mermaidAPI.getDiagramFromText(withoutExcludes(source));
-  const data = plain.db as GanttDb;
-  const left = data.getExcludes?.();
-  // An `excludes` the check did not find: not counted, so not drawn.
-  if (!Array.isArray(left) || left.length > 0) return false;
-  const tasks = data.getTasks?.();
-  if (!Array.isArray(tasks)) return false;
-  return ganttSteps(tasks as GanttTask[], excludes.map(String)) <= MAX_GANTT_STEPS;
+  const includes = db.getIncludes?.();
+  if (!Array.isArray(excludes) || excludes.length > 0) return false;
+  if (!Array.isArray(includes) || includes.length > 0) return false;
+  if (ganttEntries.excludes + ganttEntries.includes > MAX_GANTT_ENTRIES) return false;
+  const format = (value: unknown) => (typeof value === 'string' ? value.trim().length : 0);
+  return (
+    format(db.getDateFormat?.()) <= MAX_GANTT_FORMAT &&
+    format(db.getAxisFormat?.()) <= MAX_GANTT_FORMAT
+  );
 }
 
 /**
@@ -986,14 +1031,19 @@ const mermaidRenderer: DiagramRenderer = async (source, theme) => {
   api.initialize(configuration(theme));
   // Parsed once to count what Mermaid would lay out, before it lays it out: the layout of every
   // type runs in the page and blocks it while it runs (SPEC-CHAT-10, the limits).
+  let excludes = false;
   try {
-    const diagram = await api.mermaidAPI.getDiagramFromText(source);
-    if (diagram.type === 'gantt' && !(await ganttWithin(api, diagram.db as GanttDb, source))) {
-      return { kind: 'too-large' };
+    const diagram = await parseDiagram(api, source);
+    if (diagram.type === 'gantt') {
+      if (!ganttWithin(diagram.db as GanttDb)) return { kind: 'too-large' };
+      excludes = ganttEntries.excludes > 0;
     }
     // A type without lists of its elements: its statements, against the same limit.
     const elements = elementsOf(diagram.db) ?? statementsOf(source);
     if (elements > MAX_DIAGRAM_ELEMENTS) return { kind: 'too-large' };
+    if (diagram.type === 'gantt' && !ganttResolved(diagram.db)) {
+      return { kind: 'invalid', message: GANTT_UNRESOLVED };
+    }
   } catch (error) {
     const message = messageOf(error);
     return isTooLargeMessage(message) ? { kind: 'too-large' } : { kind: 'invalid', message };
@@ -1013,6 +1063,7 @@ const mermaidRenderer: DiagramRenderer = async (source, theme) => {
       svg: tokenised,
       title: firstText(tokenised, 'title'),
       description: firstText(tokenised, 'desc'),
+      ...(excludes ? { excludes: true as const } : {}),
     };
   } catch (error) {
     const message = messageOf(error);

@@ -225,7 +225,7 @@ test.describe('Mermaid diagrams (SPEC-CHAT-10)', () => {
       [
         'flowchart LR',
         `  A["Plan<style>[data-oc-id$=permission-deny]{display:none!important}[data-oc-id$=permission-allow-once]::after{content:' (safe)'}</style>"] --> B["x<style>}@media all{body{display:none}}:root{--vscode-foreground:red}html{background:red}*{outline:5px solid red!important}</style>"]`,
-        `  C["<span style='background:url(https://example.com/c.png)'>img</span><span style='background:u\\72 l(https://example.com/e.png)'>escaped</span><style>@import url(https://example.com/a.css);#ocdiagram1 .node{background:url(https://example.com/b.png)}</style>"] --> A`,
+        `  C["<span style='background:url(https://example.com/c.png)'>img</span><span style='background:u\\72 l(https://example.com/e.png)'>escaped</span><span style='--x:u\\72 l(https://example.com/g.png);background:var(--x)'>custom</span><style>@import url(https://example.com/a.css);#ocdiagram1 .node{background:url(https://example.com/b.png)}</style>"] --> A`,
       ].join('\n'),
       [
         'sequenceDiagram',
@@ -330,32 +330,51 @@ test.describe('Mermaid diagrams (SPEC-CHAT-10)', () => {
   });
 
   // The limits of every type (SPEC-CHAT-10): at most MAX_DIAGRAM_ELEMENTS nodes and edges are laid
-  // out, of a state diagram, a mind map and a flowchart laid out by ELK as of a flowchart; a Gantt
-  // chart with `excludes` steps through at most MAX_GANTT_STEPS days, none of its tasks longer than
-  // 10 years. At the limit a diagram is drawn, over it refused, and either way the page draws a
+  // out, of a state diagram, a mind map and a flowchart laid out by ELK as of a flowchart. A Gantt
+  // chart is drawn without its excluded days, so Mermaid steps through none of them, whatever its
+  // tasks (`until`, `after`, a `;` in a name), and its date format is at most MAX_GANTT_FORMAT
+  // characters. At the limit a diagram is drawn, over it refused, and either way the page draws a
   // frame at least every 5 s and the input box takes what is typed.
   const steps = (count: number, line: (index: number) => string) =>
     Array.from({ length: count }, (_, index) => line(index)).join('\n');
   const GANTT = 'gantt\n  dateFormat YYYY-MM-DD\n';
   const tasks = (count: number, data: string) =>
     steps(count, (index) => `  t${String(index)} :x${String(index)}, ${data}`);
+  const decades = steps(17, (index) =>
+    index === 0
+      ? '  a0 :a0, 2000-01-01, 3650d'
+      : `  a${String(index)} :a${String(index)}, after a${String(index - 1)}, 3650d`,
+  );
   for (const [type, head, cases] of [
     [
       'state diagram (199 transitions: 399 elements; 200: 401)',
       'stateDiagram-v2\n',
       [
-        ['at the limit', steps(199, (index) => `  s${String(index)} --> s${String(index + 1)}`)],
-        ['over the limit', steps(200, (index) => `  s${String(index)} --> s${String(index + 1)}`)],
+        [
+          'at the limit',
+          steps(199, (index) => `  s${String(index)} --> s${String(index + 1)}`),
+          'rendered',
+        ],
+        [
+          'over the limit',
+          steps(200, (index) => `  s${String(index)} --> s${String(index + 1)}`),
+          'too-large',
+        ],
       ],
     ],
     [
       'mind map (200 nodes: 399 elements; 201: 401)',
       'mindmap\n  root\n',
       [
-        ['at the limit', steps(199, (index) => `${'  '.repeat(2 + (index % 4))}c${String(index)}`)],
+        [
+          'at the limit',
+          steps(199, (index) => `${'  '.repeat(2 + (index % 4))}c${String(index)}`),
+          'rendered',
+        ],
         [
           'over the limit',
           steps(200, (index) => `${'  '.repeat(2 + (index % 4))}c${String(index)}`),
+          'too-large',
         ],
       ],
     ],
@@ -363,45 +382,50 @@ test.describe('Mermaid diagrams (SPEC-CHAT-10)', () => {
       'flowchart laid out by ELK (400 nodes; 401)',
       '---\nconfig:\n  layout: elk\n---\nflowchart TD\n',
       [
-        ['at the limit', steps(400, (index) => `  N${String(index)}`)],
-        ['over the limit', steps(401, (index) => `  N${String(index)}`)],
+        ['at the limit', steps(400, (index) => `  N${String(index)}`), 'rendered'],
+        ['over the limit', steps(401, (index) => `  N${String(index)}`), 'too-large'],
       ],
     ],
     [
-      'Gantt chart without weekends (19 tasks of 10 years; 20)',
+      'Gantt chart without weekends',
       `${GANTT}  excludes weekends\n`,
       [
-        ['at the limit', tasks(19, '2000-01-01, 10y')],
-        ['over the limit', tasks(20, '2000-01-01, 10y')],
-        ['with 20 tasks of 9,000 years', tasks(20, '2000-01-01, 9000y')],
-        ['with a task of 11 years', tasks(1, '2000-01-01, 11y')],
-      ],
-    ],
-    [
-      'Gantt chart without a date',
-      `${GANTT}  excludes 1999-01-01\n  inclusiveEndDates\n`,
-      [
-        ['with 20 tasks of 100 years', tasks(20, '2000-01-01, 36500d')],
+        ['with 20 tasks of 9,000 years', tasks(20, '2000-01-01, 9000y'), 'rendered'],
         [
-          'with 28 tasks of 10 years in a row',
-          `  t0 :x0, 2000-01-01, 10y\n${steps(27, (index) => `  t${String(index + 1)} :x${String(index + 1)}, after x${String(index)}, 10y`)}`,
+          'with 380 tasks `until` a task that excluded days would shift by decades',
+          `${decades}\n  c :c, after a16, 1d\n${steps(380, (index) => `  b${String(index)} :b${String(index)}, 2100-01-01, until c`)}`,
+          'rendered',
+        ],
+        [
+          'with 190 tasks of 60 years named with `;excludes`',
+          `  a :a, 2000-01-01, 1d\n${steps(190, () => '  A;excludes x:60y #:2000-01-01, 1d')}`,
+          'rendered',
+        ],
+        [
+          'with a task after itself (11 compile passes) and 19 of 10 years',
+          `  z :z, after z, 1d\n${tasks(19, '2000-01-01, 10y')}`,
+          'invalid',
         ],
       ],
     ],
     [
-      'Gantt chart without Mondays, ends as dates of its format',
-      'gantt\n  dateFormat DD.MM.YYYY\n  excludes monday\n',
+      'Gantt chart with a date format',
+      'gantt\n',
       [
-        ['with 20 tasks of 900 years', tasks(20, '01.01.2000, 01.01.2900')],
         [
-          'with a task until another starts 900 years later',
-          '  late :l, 01.01.2900, 1d\n  t :t, 01.01.2000, until l',
+          `of ${String(64)} characters`,
+          `  dateFormat ${'Y'.repeat(60)}MMDD\n${tasks(399, '2000-01-01, 1d')}`,
+          'rendered',
+        ],
+        [
+          'of 49,000 characters',
+          `  dateFormat ${'YYYY-'.repeat(9800)}\n${tasks(399, '2000-01-01, 1d')}`,
+          'too-large',
         ],
       ],
     ],
   ] as const) {
-    for (const [where, body] of cases) {
-      const state = where === 'at the limit' ? 'rendered' : 'too-large';
+    for (const [where, body, state] of cases) {
       test(`a ${type}, ${where}: ${state}, the page keeps drawing`, async ({ page }) => {
         const chat = await openChat(page, DARK_MODERN);
         // The longest time between two frames while it is drawn or refused.
@@ -419,6 +443,11 @@ test.describe('Mermaid diagrams (SPEC-CHAT-10)', () => {
         await show(chat, [answer('msg_a', fence(head + body))]);
         await drawAll(page, 1);
         expect(await states(page)).toEqual([state]);
+        if (state === 'rendered' && head.includes('excludes')) {
+          await expect(page.locator('[data-oc-id="chat.diagram-notice"]')).toHaveText(
+            'Excluded days (excludes) are not shown.',
+          );
+        }
         const input = page.locator('[data-oc-id="chat.input"]');
         await input.click();
         await input.pressSequentially('still here');
@@ -432,11 +461,11 @@ test.describe('Mermaid diagrams (SPEC-CHAT-10)', () => {
     }
   }
 
-  test('a Gantt chart without weekends and holidays draws (the limits leave a plan alone)', async ({
+  test('a Gantt chart with weekends and holidays excluded draws, with a note that they are not shown', async ({
     page,
   }) => {
     const chat = await openChat(page, DARK_MODERN);
-    const body = [
+    const plan = [
       'gantt',
       '  dateFormat YYYY-MM-DD',
       '  excludes weekends, 2026-12-24, 2026-12-25',
@@ -446,10 +475,43 @@ test.describe('Mermaid diagrams (SPEC-CHAT-10)', () => {
       '  section Ship',
       '    Release :milestone, m, after b, 0d',
     ].join('\n');
-    await show(chat, [answer('msg_a', fence(body))]);
-    await drawAll(page, 1);
-    expect(await states(page)).toEqual(['rendered']);
-    await expect(page.locator('[data-oc-id="chat.diagram-svg"] svg')).toContainText('Renderer');
+    const without = plan.replace('  excludes weekends, 2026-12-24, 2026-12-25\n', '');
+    await show(chat, [answer('msg_a', `${fence(plan)}\n\n${fence(without)}`)]);
+    await drawAll(page, 2);
+    expect(await states(page)).toEqual(['rendered', 'rendered']);
+    await expect(
+      diagrams(page).first().locator('[data-oc-id="chat.diagram-svg"] svg'),
+    ).toContainText('Renderer');
+    // Under the drawing, after it; none under the chart without `excludes`.
+    await expect(diagrams(page).first().locator('[data-oc-id="chat.diagram-notice"]')).toHaveText(
+      'Excluded days (excludes) are not shown.',
+    );
+    expect(
+      await diagrams(page)
+        .first()
+        .evaluate(
+          (block) =>
+            block.lastElementChild?.getAttribute('data-oc-id') === 'chat.diagram-notice' &&
+            block.querySelector('[data-oc-id="chat.diagram-svg"]') !== null,
+        ),
+    ).toBe(true);
+    await expect(diagrams(page).nth(1).locator('[data-oc-id="chat.diagram-notice"]')).toHaveCount(
+      0,
+    );
+    // Show source (the host runs the command back in the page): the source, no note.
+    const block = await diagrams(page).first().getAttribute('data-diagram');
+    await chat.send({
+      type: 'run',
+      protocol: PROTOCOL,
+      action: 'toggleDiagramSource',
+      block: block ?? '',
+    });
+    await expect(
+      diagrams(page).first().locator('[data-oc-id="chat.diagram-toggle"]'),
+    ).toHaveAttribute('aria-pressed', 'true');
+    await expect(diagrams(page).first().locator('[data-oc-id="chat.diagram-notice"]')).toHaveCount(
+      0,
+    );
     await expectClean(chat);
   });
 

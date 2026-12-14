@@ -259,6 +259,11 @@ export function Diagram({
       ) : (
         <DiagramSvg svg={drawn.svg} id={key} label={label} />
       )}
+      {!sourceShown && drawn?.excludes === true && (
+        <p {...elementProps('chat.diagram-notice')} class="oc-diagram-notice">
+          {strings.excludes}
+        </p>
+      )}
     </div>
   );
 }
