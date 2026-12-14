@@ -16,7 +16,7 @@ Branch names: `<type>/<issue-number>-<slug>`, `<type>` being the Conventional Co
 
 ## Issue lifecycle
 
-The `status/*` labels show where an issue stands. An open issue without one is a new idea; a closed one without one is done. At most one status label at a time; swap them, do not stack them.
+The `status/*` labels show where an issue stands. An open issue without one is a new idea; a closed one without one is done. At most one status label at a time; swap them, do not stack them. Ideas for later are collected as one line each in #45 instead of their own issues; one gets an issue when the owner moves it into a milestone.
 
 | State       | Label                | Meaning                                                        |
 | ----------- | -------------------- | -------------------------------------------------------------- |
