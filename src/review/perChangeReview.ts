@@ -143,7 +143,6 @@ const READ_ONLY_TOOLS: ReadonlySet<string> = new Set([
   'webfetch',
   'websearch',
   'codesearch',
-  'todoread',
   'todowrite',
   'question',
   'skill',

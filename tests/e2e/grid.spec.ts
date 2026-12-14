@@ -67,6 +67,10 @@ const PLACES: Place[] = [
   // The header: the title on the edge column, its last item on the right edge column.
   { id: 'chat.title', left: { content: 'edge' } },
   { id: 'chat.header-line', left: { box: 'edge' }, right: { box: 'edge' } },
+  // The todo line (SPEC-CHAT-13, issue 392): a disclosure as a tool row's, its content between the
+  // edge columns, its hover reaching out; open, the list below it between the same columns.
+  { id: 'chat.todo-button', left: { content: 'edge' }, right: { content: 'edge' } },
+  { id: 'chat.todo-list', left: { box: 'edge' }, right: { box: 'edge' } },
   // The history: its content between the edge columns of the window, its scroll bar inside the
   // page margin on the right (issue #150).
   { id: 'chat.history', left: { content: 'edge' }, right: { content: 'edge' } },
@@ -126,6 +130,7 @@ const PLACES: Place[] = [
   ),
   { id: 'chat.unknown-json', left: { box: 'text', content: 'inside' } },
   { id: 'chat.question-list', left: { box: 'text' } },
+  { id: 'chat.tool-todo-changes', left: { box: 'text' } },
   // The status row of an answer (SPEC-CHAT-15): a row on the text column; the end of every row
   // (issue 203: status · duration · ⓘ · time) ends on the right text column, the time last.
   { id: 'chat.metrics', left: { box: 'text' }, right: { box: 'text' } },
@@ -301,6 +306,8 @@ const STACKS: { id: string; ends?: false }[] = [
   { id: 'chat.subagent' },
   { id: 'chat.tool-details' },
   { id: 'chat.question-list' },
+  { id: 'chat.tool-todo-changes' },
+  { id: 'chat.todo-list', ends: false },
   { id: 'chat.error-block' },
   { id: 'chat.input-area' },
   { id: 'chat.input-row' },
@@ -893,6 +900,14 @@ const CASES: Case[] = [
   fixture('connection', ['chat.header (stack)']),
   // The warning of saved edit approvals (#360): beside the unattended badge and a long title.
   fixture('saved-edits', ['chat.header (stack)']),
+  // The todo line (#392): collapsed, open, 501 items beside the saved-edit warning and a long title.
+  fixture('todo', [
+    'chat.header (stack)',
+    'chat.todo-button',
+    'chat.todo-list',
+    'chat.todo-list (stack)',
+    'chat.tool-todo-changes',
+  ]),
   fixture('forms', ['chat.form-card', 'chat.form-fields (stack)', 'chat.question-list']),
   fixture('many-pending', ['chat.permission-card', 'chat.pending-count', 'chat.permission-target']),
   fixture('shell-pending', ['chat.permission-command-text']),
@@ -1022,6 +1037,8 @@ const WIDE = [
   'the review-cards fixture',
   // The warning of saved edit approvals: its buttons wrap below the text at 320 px (#360).
   'the saved-edits fixture',
+  // The todo line: the item in progress cut on the line at 320 px, the list at most 40 % high (#392).
+  'the todo fixture',
 ];
 const WIDTHS = [320, 1600];
 

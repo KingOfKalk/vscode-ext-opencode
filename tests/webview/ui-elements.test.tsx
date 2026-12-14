@@ -1070,6 +1070,63 @@ const FIXTURES: (HostMessage | (() => void))[] = [
     messages: [],
     session: session({ review: 'perChange', savedEdits: { state: 'failed' } }),
   }),
+  // The todo line (SPEC-CHAT-13, issue 392): every status, the item in progress and "1 more item",
+  // opened by the host's run; a `todowrite` row with an item added, removed and changed, "and 2
+  // more", and one that changed nothing.
+  init({
+    messages: [
+      {
+        id: 'msg_todo',
+        role: 'assistant',
+        parts: [
+          {
+            kind: 'tool',
+            id: 'call_todo1',
+            name: 'todowrite',
+            status: 'completed',
+            icon: 'checklist',
+            target: 'Todo list updated',
+            input: '{}',
+            todoChanges: {
+              items: [
+                { change: 'added', content: 'New', status: 'pending' },
+                { change: 'removed', content: 'Old', status: 'pending' },
+                { change: 'changed', content: 'Fix', status: 'completed', before: 'in_progress' },
+              ],
+              more: 2,
+            },
+          },
+          {
+            kind: 'tool',
+            id: 'call_todo2',
+            name: 'todowrite',
+            status: 'completed',
+            icon: 'checklist',
+            target: 'Todo list updated',
+            input: '{}',
+            todoChanges: { items: [] },
+          },
+        ],
+      },
+    ],
+    session: session({
+      todo: {
+        message: 'msg_todo',
+        call: 'call_todo1',
+        items: [
+          { content: 'Read', status: 'completed' },
+          { content: 'Fix', status: 'in_progress' },
+          { content: 'Test', status: 'pending' },
+          { content: 'Old', status: 'cancelled' },
+        ],
+        more: 1,
+        total: 5,
+        counts: { pending: 2, in_progress: 1, completed: 1, cancelled: 1 },
+        current: 'Fix',
+      },
+    }),
+  }),
+  { type: 'run', protocol: PROTOCOL, action: 'toggleTodo' },
   // The "N agents" pill and its list (SPEC-SUB-04, issue 301): a bell while one waits; the list open
   // on three running subagents at three levels (one without an agent, a task or a time) and "and 3
   // more", the last entry active, then none left (the note), then closed.

@@ -34,6 +34,7 @@
   "command.review.showChanges.title": "Änderungen der Sitzung ein- oder ausblenden",
   "command.chat.loadOlder.title": "Frühere Nachrichten laden",
   "command.chat.jumpToLatest.title": "Zum Neuesten springen",
+  "command.chat.toggleTodo.title": "Aufgabenliste ein- oder ausblenden",
   "command.chat.openFile.title": "Dateilink öffnen",
   "command.chat.send.title": "Nachricht senden",
   "command.chat.cancel.title": "Stoppen",

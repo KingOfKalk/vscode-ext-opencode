@@ -79,6 +79,7 @@ import { formText, isQuestion, viewFormFields } from './forms';
 import { limitSubagentText } from './subagents';
 import { displayJson, type SubagentSource, viewTool } from './tools';
 import { runningAgents } from './runningAgents';
+import { sessionTodo, type TodoList, viewTodo } from './todo';
 
 /** SPEC-CHAT-01: the tab title is cut at 40 characters. */
 export const TITLE_LENGTH = 40;
@@ -707,6 +708,13 @@ export interface SessionInput {
    * the session and its subagent sessions. None: no button (SPEC-PERM-09, #177).
    */
   grants?: (sessionID: string) => number;
+  /**
+   * The latest todo list the chat editor read back from older pages than its history (#392,
+   * `findTodo`): the line shows it while the loaded messages have none.
+   */
+  foundTodo?: TodoList;
+  /** When the chat editor opened (epoch ms): a todo list written since is announced (`live`). */
+  todoSince?: number;
 }
 
 /** The tokens of the store as the webview gets them: `cache` flattened. */
@@ -915,6 +923,9 @@ export function viewSession(source: ViewSource, input: SessionInput): ViewSessio
       );
       if (count > 0) view.grants = count;
     }
+    // SPEC-CHAT-13 (#392): the latest todo list, before a staged revert.
+    const todo = sessionTodo(source.messages(sessionID), record.revert?.messageID, input.foundTodo);
+    if (todo) view.todo = viewTodo(todo, input.todoSince);
   }
   return view;
 }

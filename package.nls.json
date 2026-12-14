@@ -34,6 +34,7 @@
   "command.review.showChanges.title": "Show or Hide the Session's Changes",
   "command.chat.loadOlder.title": "Load Earlier Messages",
   "command.chat.jumpToLatest.title": "Jump to Latest",
+  "command.chat.toggleTodo.title": "Show or Hide the Todo List",
   "command.chat.openFile.title": "Open File Link",
   "command.chat.send.title": "Send Message",
   "command.chat.cancel.title": "Stop",
