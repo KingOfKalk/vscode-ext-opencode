@@ -234,6 +234,16 @@ describe('edit.ts (pure)', () => {
     expect(firstLine(`${long}\nsecond`)).toBe(long);
   });
 
+  it('firstLine is linear: a 1 MiB line of unclosed comment starts takes well under 100 ms', () => {
+    expect(firstLine('a <!-- b --> c <!-- d')).toBe('a  c <!-- d');
+    expect(firstLine('<!---->x<!-- -->')).toBe('x');
+    const opens = '<!--'.repeat(MAX_LEVEL_BYTES / 4);
+    const started = performance.now();
+    expect(firstLine(opens)).toBe(opens.slice(0, 4096));
+    expect(firstLine(`${'<!-- -->'.repeat(MAX_LEVEL_BYTES / 8)}\nsecond`)).toBe('second');
+    expect(performance.now() - started).toBeLessThan(100);
+  });
+
   it('isLevel takes the four levels only: a CodeLens or a menu is no trusted source', () => {
     for (const level of ['default', 'user', 'workspace', 'project'])
       expect(isLevel(level)).toBe(true);
@@ -388,6 +398,23 @@ describe('the project file guard (FR-CFG-16, F14)', () => {
       expect(readdirSync(join(box, 'moved'))).toEqual([]);
     },
   );
+
+  it('a refused creation removes the `.opencode` folder it made, and keeps one that was there', async () => {
+    const full = () => {
+      throw Object.assign(new Error('no space left'), { code: 'ENOSPC' });
+    };
+    beforeOpen.hook = full;
+    expect(await createProjectFile(root, true)).toEqual({
+      ok: false,
+      reason: 'error',
+      detail: 'ENOSPC',
+    });
+    expect(existsSync(join(root, '.opencode'))).toBe(false);
+    mkdirSync(join(root, '.opencode'));
+    beforeOpen.hook = full;
+    expect(await createProjectFile(root, true)).toMatchObject({ ok: false, reason: 'error' });
+    expect(readdirSync(join(root, '.opencode'))).toEqual([]);
+  });
 });
 
 describe('opencode.instructions.edit: the Quick Pick of the levels (decision 4a)', () => {
@@ -724,16 +751,57 @@ describe('the virtual files of the settings (decision 2a)', () => {
     expect(lines.join('\n')).not.toContain('MY DEFAULT');
   });
 
-  it('a default saved as only white space removes the override and says the shipped default applies', async () => {
+  it('an autosave of the default emptied to retype it is refused: the override stays, the editor keeps its text', async () => {
     mock.settings.set(SETTINGS.instructionsDefaultOverride, 'MINE');
     mock.settings.set(SETTINGS.instructionsDefaultOverrideBase, sha256(SHIPPED));
     setup();
-    await save('/default-instructions.md', ' \n');
-    expect(mock.settings.has(SETTINGS.instructionsDefaultOverride)).toBe(false);
-    expect(mock.settings.has(SETTINGS.instructionsDefaultOverrideBase)).toBe(false);
-    expect(messages()).toEqual([
-      'The default client instructions are empty, so the shipped default applies. To leave them out, turn them off.',
+    const events: unknown[] = [];
+    files().onDidChangeFile((changes) => events.push(...changes));
+    expect(await read('/default-instructions.md')).toBe('MINE');
+    writes.length = 0;
+    // Select all, delete, retype: autosave saves each moment.
+    for (const text of ['', ' \n', '\t']) {
+      await expect(save('/default-instructions.md', text)).rejects.toMatchObject({
+        code: 'NoPermissions',
+        message:
+          'The default client instructions are empty and were not saved. To use the shipped default, reset them; to leave them out, turn them off.',
+      });
+    }
+    await save('/default-instructions.md', 'MI');
+    await save('/default-instructions.md', 'MINE AGAIN');
+    await new Promise((resolve) => setTimeout(resolve, 30));
+    expect(writes).toEqual([
+      [SETTINGS.instructionsDefaultOverride, 'MI'],
+      [SETTINGS.instructionsDefaultOverride, 'MINE AGAIN'],
     ]);
+    expect(mock.settings.get(SETTINGS.instructionsDefaultOverrideBase)).toBe(sha256(SHIPPED));
+    expect(events).toEqual([]);
+    expect(messages()).toEqual([]);
+    // No override yet: an empty save is refused too, and none is made.
+    mock.settings.delete(SETTINGS.instructionsDefaultOverride);
+    await expect(save('/default-instructions.md', '')).rejects.toMatchObject({
+      code: 'NoPermissions',
+    });
+    expect(mock.settings.has(SETTINGS.instructionsDefaultOverride)).toBe(false);
+  });
+
+  it('a save that is no UTF-8 is refused, and the setting keeps its text', async () => {
+    mock.settings.set(SETTINGS.instructionsUser, 'USER');
+    setup();
+    // "ä" in Windows-1252 / Latin-1, and a lone UTF-16 byte order mark.
+    for (const bytes of [new Uint8Array([0x61, 0xe4]), new Uint8Array([0xff, 0xfe, 0x61, 0x00])]) {
+      for (const path of ['/user-instructions.md', '/default-instructions.md']) {
+        await expect(save(path, bytes)).rejects.toMatchObject({
+          code: 'NoPermissions',
+          message: 'The client instructions must be saved as UTF-8 and were not saved.',
+        });
+      }
+    }
+    expect(mock.settings.get(SETTINGS.instructionsUser)).toBe('USER');
+    expect(mock.settings.has(SETTINGS.instructionsDefaultOverride)).toBe(false);
+    // UTF-8 with its byte order mark is fine; the mark is not part of the text.
+    await save('/user-instructions.md', new Uint8Array([0xef, 0xbb, 0xbf, 0xc3, 0xa4]));
+    expect(mock.settings.get(SETTINGS.instructionsUser)).toBe('ä');
   });
 
   it('the user level: saved into its setting (empty removes it), 1 MiB taken, one byte more refused', async () => {
@@ -766,6 +834,27 @@ describe('the virtual files of the settings (decision 2a)', () => {
     await new Promise((resolve) => setTimeout(resolve, 30));
     expect(events).toEqual([{ type: 1, uri: settingUri('user') }]);
     expect(await read('/user-instructions.md')).toBe('');
+    // The first change of the default writes two settings, the record and the override: neither
+    // of their events is news to the editor, before or after the second write.
+    events.length = 0;
+    await read('/default-instructions.md');
+    writes.length = 0;
+    await save('/default-instructions.md', 'MY DEFAULT');
+    await new Promise((resolve) => setTimeout(resolve, 30));
+    expect(writes.map(([key]) => key)).toEqual([
+      SETTINGS.instructionsDefaultOverrideBase,
+      SETTINGS.instructionsDefaultOverride,
+    ]);
+    expect(events).toEqual([]);
+    // Back to the shipped text: two writes again, and one event, as the file now reads otherwise.
+    await save('/default-instructions.md', SHIPPED.replace(/\n/g, '\r\n'));
+    await new Promise((resolve) => setTimeout(resolve, 30));
+    expect(events).toEqual([{ type: 1, uri: settingUri('default') }]);
+    // A change from elsewhere after the save still reaches the editor.
+    events.length = 0;
+    mock.settings.set(SETTINGS.instructionsUser, 'FROM SYNC');
+    mock.changeConfiguration(SETTINGS.instructionsUser);
+    await until(() => expect(events).toEqual([{ type: 1, uri: settingUri('user') }]));
   });
 
   it('the shipped default is read-only; another path is not found; a change of a setting elsewhere reaches the open editor', async () => {

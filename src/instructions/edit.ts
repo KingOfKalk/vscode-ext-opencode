@@ -11,7 +11,7 @@
 // opened, and once more on the open file after it was created (`createLevelFile`).
 import { createHash } from 'node:crypto';
 import { constants, type Stats } from 'node:fs';
-import { lstat, mkdir, open, realpath, rm, stat } from 'node:fs/promises';
+import { lstat, mkdir, open, realpath, rm, rmdir, stat } from 'node:fs/promises';
 import { join } from 'node:path';
 import { type BoundedRead, isInside } from '../instance/boundedRead';
 import { type Level, LEVELS, type LevelText } from './combined';
@@ -70,20 +70,40 @@ export function lineCount(text: string): number {
   return lines;
 }
 
-/** An HTML comment on one line (a capability tag, the project file's header). */
-const COMMENT = /<!--.*?-->/g;
+/**
+ * How much of a line `firstLine` looks at: the Quick Pick shows about `FIRST_LINE_LENGTH`
+ * characters, so a longer line is cut before its comments are left out.
+ */
+const LINE_BOUND = 4096;
+
+/**
+ * Leaves out the HTML comments on one line (a capability tag, the project file's header). A
+ * comment without its end stays. Linear: every character is looked at once, no backtracking.
+ */
+function withoutComments(line: string): string {
+  let out = '';
+  let at = 0;
+  for (;;) {
+    const start = line.indexOf('<!--', at);
+    if (start === -1) return out + line.slice(at);
+    const end = line.indexOf('-->', start + 4);
+    if (end === -1) return out + line.slice(at);
+    out += line.slice(at, start);
+    at = end + 3;
+  }
+}
 
 /**
  * The first line of a level with text, for the Quick Pick: comments (capability tags, the header)
- * left out, white space trimmed; undefined if there is none. Reads only up to that line. The
- * caller cuts it (`pickText`).
+ * left out, white space trimmed; undefined if there is none. Reads only up to that line, and at
+ * most `LINE_BOUND` characters of each. The caller cuts it (`pickText`).
  */
 export function firstLine(text: string): string | undefined {
   let start = text.startsWith('\uFEFF') ? 1 : 0;
   while (start < text.length) {
     let end = text.indexOf('\n', start);
     if (end === -1) end = text.length;
-    const line = text.slice(start, end).replace(COMMENT, '').trim();
+    const line = withoutComments(text.slice(start, Math.min(end, start + LINE_BOUND))).trim();
     if (line !== '') return line;
     start = end + 1;
   }
@@ -195,11 +215,28 @@ export async function createLevelFile(
 ): Promise<Guard> {
   const before = await guardFile(root, folder, name);
   if (!before.ok || before.exists) return before;
+  const made = join(root, folder);
+  let created = false;
   try {
-    await mkdir(join(root, folder));
+    await mkdir(made);
+    created = true;
   } catch (error) {
     if (codeOf(error) !== 'EEXIST') return refuse('error', codeOf(error));
   }
+  const result = await createChecked(root, folder, name, text);
+  // A refused creation leaves no folder behind that this call made. Not recursive: only an empty
+  // folder goes, so a folder swapped in meanwhile keeps its content.
+  if (created && !result.ok) await rmdir(made).catch(() => undefined);
+  return result;
+}
+
+/** `createLevelFile` once the folder is there: checked, created exclusively, checked again. */
+async function createChecked(
+  root: string,
+  folder: string,
+  name: string,
+  text: string,
+): Promise<Guard> {
   const checked = await guardFile(root, folder, name);
   if (!checked.ok || checked.exists) return checked;
   let handle;

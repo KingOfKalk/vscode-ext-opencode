@@ -1025,6 +1025,7 @@
   "Hide this notice until the shipped default changes again.": "Hide this notice until the shipped default changes again.",
   "The client instructions are larger than 1 MB and were not saved.": "The client instructions are larger than 1 MB and were not saved.",
   "The client instructions could not be saved in the settings: {0}": "The client instructions could not be saved in the settings: {0}",
-  "The default client instructions are empty, so the shipped default applies. To leave them out, turn them off.": "The default client instructions are empty, so the shipped default applies. To leave them out, turn them off.",
+  "The default client instructions are empty and were not saved. To use the shipped default, reset them; to leave them out, turn them off.": "The default client instructions are empty and were not saved. To use the shipped default, reset them; to leave them out, turn them off.",
+  "The client instructions must be saved as UTF-8 and were not saved.": "The client instructions must be saved as UTF-8 and were not saved.",
   "Client instructions...": "Client instructions..."
 }

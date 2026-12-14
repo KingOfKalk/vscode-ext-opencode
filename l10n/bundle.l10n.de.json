@@ -994,7 +994,7 @@
   "Cannot be edited here: the file is a symbolic link.": "Hier nicht bearbeitbar: Die Datei ist ein symbolischer Link.",
   "Cannot be edited here: it is not a regular file.": "Hier nicht bearbeitbar: Es ist keine reguläre Datei.",
   "Cannot be edited here: the file has another hard link.": "Hier nicht bearbeitbar: Die Datei hat einen weiteren harten Link.",
-  "Cannot be edited here: its real path is outside the folder.": "Hier nicht bearbeitbar: Ihr tatsächlicher Pfad liegt außerhalb des Ordners.",
+  "Cannot be edited here: its real path is outside the folder.": "Hier nicht bearbeitbar: Der tatsächliche Pfad der Datei liegt außerhalb des Ordners.",
   "Cannot be edited here: {0}": "Hier nicht bearbeitbar: {0}",
   "Long instructions cost tokens in every request.": "Lange Anweisungen kosten in jeder Anfrage Tokens.",
   "Default": "Standard",
@@ -1025,6 +1025,7 @@
   "Hide this notice until the shipped default changes again.": "Diesen Hinweis ausblenden, bis sich der mitgelieferte Standard wieder ändert.",
   "The client instructions are larger than 1 MB and were not saved.": "Die Clientanweisungen sind größer als 1 MB und wurden nicht gespeichert.",
   "The client instructions could not be saved in the settings: {0}": "Die Clientanweisungen konnten nicht in den Einstellungen gespeichert werden: {0}",
-  "The default client instructions are empty, so the shipped default applies. To leave them out, turn them off.": "Die Standard-Clientanweisungen sind leer, daher gilt der mitgelieferte Standard. Um sie wegzulassen, schalten Sie sie aus.",
+  "The default client instructions are empty and were not saved. To use the shipped default, reset them; to leave them out, turn them off.": "Die Standard-Clientanweisungen sind leer und wurden nicht gespeichert. Um den mitgelieferten Standard zu verwenden, setzen Sie sie zurück; um sie wegzulassen, schalten Sie sie aus.",
+  "The client instructions must be saved as UTF-8 and were not saved.": "Die Clientanweisungen müssen als UTF-8 gespeichert werden und wurden nicht gespeichert.",
   "Client instructions...": "Clientanweisungen..."
 }
