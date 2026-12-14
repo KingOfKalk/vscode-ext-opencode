@@ -3,7 +3,7 @@
 // directories, and the mock LLM as the only configured provider. Stopped by closing stdin.
 import { type ChildProcessWithoutNullStreams, spawn } from 'node:child_process';
 import { randomBytes } from 'node:crypto';
-import { mkdirSync, mkdtempSync, realpathSync, rmSync, writeFileSync } from 'node:fs';
+import { mkdirSync, mkdtempSync, readFileSync, realpathSync, rmSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { createInterface } from 'node:readline';
@@ -188,6 +188,88 @@ function windowsEnvironment(sandbox: Sandbox): Record<string, string | undefined
   };
 }
 
+const isObject = (value: unknown): value is Record<string, any> =>
+  typeof value === 'object' && value !== null && !Array.isArray(value);
+
+/** JSONC as JSON: comments outside strings removed, then commas before `}` or `]`. */
+function withoutComments(text: string): string {
+  let out = '';
+  for (let at = 0; at < text.length; at += 1) {
+    const char = text[at]!;
+    if (char === '"') {
+      // A string, escapes included, as it is.
+      let end = at + 1;
+      while (end < text.length && text[end] !== '"') end += text[end] === '\\' ? 2 : 1;
+      out += text.slice(at, end + 1);
+      at = end;
+    } else if (char === '/' && text[at + 1] === '/') {
+      while (at < text.length && text[at] !== '\n') at += 1;
+      out += '\n';
+    } else if (char === '/' && text[at + 1] === '*') {
+      at = text.indexOf('*/', at + 2);
+      if (at < 0) return '';
+      at += 1;
+    } else {
+      out += char;
+    }
+  }
+  return out.replace(/,(\s*[}\]])/g, '$1');
+}
+
+/** The JSON (or JSONC) object of `text`, or undefined for anything else. */
+function jsonObject(text: string | undefined): Record<string, any> | undefined {
+  if (text === undefined) return undefined;
+  try {
+    const value: unknown = JSON.parse(withoutComments(text));
+    return isObject(value) ? value : undefined;
+  } catch {
+    return undefined;
+  }
+}
+
+/** A config layer that sets the mock as provider (on this machine) and a mock model as default. */
+const pinsMock = (config: Record<string, any> | undefined): boolean =>
+  typeof config?.model === 'string' &&
+  config.model.startsWith(`${PROVIDER}/`) &&
+  /^http:\/\/(127\.0\.0\.1|localhost)[:/]/.test(
+    String(config.providers?.[PROVIDER]?.settings?.baseURL ?? ''),
+  );
+
+/**
+ * Throws unless the mock LLM is the model of the start: no test may reach another model (#389: a
+ * probe that set OPENCODE_CONFIG_DIR hid the user config, and OpenCode's keyless default provider
+ * answered). Either OPENCODE_CONFIG_CONTENT, the highest layer, pins the mock provider and a mock
+ * model, or the sandbox's user config does and nothing hides it or ranks above it with a model:
+ * no OPENCODE_CONFIG_DIR, no OPENCODE_CONFIG, HOME and XDG_CONFIG_HOME of the sandbox, and an
+ * OPENCODE_CONFIG_CONTENT without `model` or providers. Runs before the spawn, so a refused start
+ * sends nothing.
+ */
+export function assertMockOnly(sandbox: Sandbox, env: Record<string, string | undefined>): void {
+  const content = jsonObject(env.OPENCODE_CONFIG_CONTENT);
+  if (pinsMock(content)) return;
+  const refuse = (why: string) => {
+    throw new Error(
+      `refusing to start OpenCode: ${why}; pin the mock provider and model in OPENCODE_CONFIG_CONTENT`,
+    );
+  };
+  // A CONTENT that is no object OpenCode drops (P4 of probes-instructions.test.ts).
+  for (const key of ['model', 'providers', 'disabled_providers', 'enabled_providers']) {
+    if (content?.[key] !== undefined) refuse(`OPENCODE_CONFIG_CONTENT sets \`${key}\``);
+  }
+  for (const key of ['OPENCODE_CONFIG_DIR', 'OPENCODE_CONFIG']) {
+    if (env[key] !== undefined) refuse(`${key} hides or outranks the user config`);
+  }
+  if (env.HOME !== sandbox.home) refuse('HOME is not the sandbox home');
+  if (env.XDG_CONFIG_HOME !== sandbox.config) refuse('XDG_CONFIG_HOME is not the sandbox config');
+  let user: Record<string, any> | undefined;
+  try {
+    user = jsonObject(readFileSync(join(sandbox.config, 'opencode', 'opencode.json'), 'utf8'));
+  } catch {
+    user = undefined;
+  }
+  if (!pinsMock(user)) refuse('the user config has no mock provider and mock model');
+}
+
 export async function startOpencode(options: StartOptions): Promise<Instance> {
   const { binary, sandbox } = options;
   const password = randomBytes(32).toString('base64url');
@@ -195,6 +277,7 @@ export async function startOpencode(options: StartOptions): Promise<Instance> {
   mkdirSync(join(sandbox.root, 'tmp'), { recursive: true });
   const env = { ...environment(sandbox, password, db), ...options.env };
   for (const key of Object.keys(env)) if (env[key] === undefined) delete env[key];
+  assertMockOnly(sandbox, env);
   const child = spawn(binary, ['serve', '--stdio', '--port', '0', ...(options.args ?? [])], {
     cwd: options.cwd ?? sandbox.work,
     env,

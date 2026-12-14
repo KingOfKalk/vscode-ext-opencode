@@ -167,7 +167,8 @@ jobs:
     needs: [changes, lint, contract-versions]
     if: ${{ needs.changes.outputs.docs_only != 'true' }}
     runs-on: ubuntu-26.04
-    # About 6 minutes for one version; 15 leaves room for a slow runner and a slow download (#311).
+    # About 9 to 10 minutes for one version (December 2026); 15 leaves room for a slow runner and a
+    # slow download (#311).
     timeout-minutes: 15
     permissions:
       contents: read
