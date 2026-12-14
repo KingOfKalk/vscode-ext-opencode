@@ -3,12 +3,14 @@
 // draws, the chunks load under the page's nonce, the SVG is cleaned, the theme's colours reach the
 // diagram, a theme change draws it again, and the limits, states and commands of the block. The
 // `diagram` fixture of fixtures.ts adds the checks every state gets: axe, the icons, the loud palette.
+import { readdirSync, readFileSync } from 'node:fs';
+import { join } from 'node:path';
 import { expect, type Page, test } from '@playwright/test';
 import type { ViewMessage } from '../../src/chat/protocol';
 import { PROTOCOL } from '../../src/chat/protocol';
 import { computedOf, contrastRatio, parseComputed, type Rgba, strayColours } from './colors';
 import { card, deStrings, init, user, waiting } from './fixtures';
-import { type Chat, openChat } from './harness';
+import { type Chat, DIST, openChat } from './harness';
 import { DARK_MODERN, HC_DARK, HC_LIGHT, LIGHT_MODERN, LOUD, PALETTE } from './themes';
 
 /** Mermaid loads and draws in the page: more time than a plain state. */
@@ -330,8 +332,8 @@ test.describe('Mermaid diagrams (SPEC-CHAT-10)', () => {
   });
 
   // The limits of every type (SPEC-CHAT-10): at most MAX_DIAGRAM_ELEMENTS nodes and edges are laid
-  // out, of a state diagram, a mind map and a flowchart (one that asks for ELK in its settings gets
-  // Mermaid's default layout: its settings are ignored). A Gantt chart is drawn without its excluded
+  // out, of a state diagram, a mind map and a flowchart laid out by ELK (Mermaid's default layout;
+  // the front matter that asks for it again is ignored). A Gantt chart is drawn without its excluded
   // days, so Mermaid steps through none of them, whatever its tasks (`until`, `after`, a `;` in a
   // name), its date format is at most MAX_GANTT_FORMAT characters, its axis at most MAX_GANTT_TICKS
   // ticks, and an axis format in its settings (`%%{init}%%`, front matter) is ignored. At the limit
@@ -383,7 +385,7 @@ test.describe('Mermaid diagrams (SPEC-CHAT-10)', () => {
       ],
     ],
     [
-      'flowchart that asks for ELK in front matter `config` (400 nodes; 401)',
+      'flowchart laid out by ELK (400 nodes; 401)',
       '---\nconfig:\n  layout: elk\n---\nflowchart TD\n',
       [
         ['at the limit', steps(400, (index) => `  N${String(index)}`), 'rendered'],
@@ -649,6 +651,41 @@ test.describe('Mermaid diagrams (SPEC-CHAT-10)', () => {
     await expect(diagrams(page).last().locator('[data-look="handDrawn"]')).toHaveCount(0);
     await expectClean(chat);
   });
+
+  // The layout (owner decision 1a: Mermaid with its ELK layout): ELK is Mermaid 12's default layout,
+  // of the site's configuration, which a diagram's settings do not change, not even to another
+  // layout. Seen by the chunk of elkjs, which Mermaid loads only to lay a diagram out with ELK.
+  const ELK_CHUNKS = readdirSync(join(DIST, 'chunks')).filter((name) =>
+    readFileSync(join(DIST, 'chunks', name), 'utf8').includes('org.eclipse.elk'),
+  );
+  for (const [type, source, elk] of [
+    ['a flowchart', 'flowchart TD\n  A --> B\n  A --> C', true],
+    ['a state diagram', 'stateDiagram-v2\n  [*] --> Still\n  Still --> Moving', true],
+    [
+      'a flowchart whose settings ask for dagre',
+      '%%{init: {"layout": "dagre", "flowchart": {"defaultRenderer": "dagre-wrapper"}}}%%\nflowchart TD\n  A --> B',
+      true,
+    ],
+    [
+      'a state diagram whose front matter asks for dagre',
+      '---\nconfig:\n  layout: dagre\n  state:\n    layout: dagre\n---\nstateDiagram-v2\n  [*] --> Still',
+      true,
+    ],
+    ['a sequence diagram (no layout)', 'sequenceDiagram\n  A->>B: hi', false],
+  ] as const) {
+    test(`${type} is laid out ${elk ? 'by ELK' : 'without ELK'}`, async ({ page }) => {
+      expect(ELK_CHUNKS, 'the chunks of elkjs').not.toEqual([]);
+      const requested: string[] = [];
+      page.on('request', (request) => requested.push(request.url()));
+      const chat = await openChat(page, DARK_MODERN);
+      await show(chat, [answer('msg_a', fence(source))]);
+      await drawAll(page, 1);
+      expect(await states(page)).toEqual(['rendered']);
+      const loaded = requested.some((url) => ELK_CHUNKS.some((name) => url.endsWith(`/${name}`)));
+      expect(loaded, 'the chunk of elkjs loaded').toBe(elk);
+      await expectClean(chat);
+    });
+  }
 
   test('a label placed `fixed` covers nothing of the page, while it is laid out and after', async ({
     page,

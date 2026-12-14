@@ -19,7 +19,8 @@ import type { Theme } from './themes';
 
 /** The origin of the webview resources: what `webview.cspSource` and `asWebviewUri` give in VS Code. */
 export const ORIGIN = 'https://webview.test';
-const DIST = join(__dirname, '..', '..', 'dist', 'webview');
+/** The release bundle of the page, as `npm run build` writes it. */
+export const DIST = join(__dirname, '..', '..', 'dist', 'webview');
 /** The bundle with the fake completion sources (global-setup.ts). */
 const DIST_E2E = join(__dirname, '..', '..', 'dist', 'webview-e2e');
 
