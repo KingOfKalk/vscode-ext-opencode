@@ -36,6 +36,7 @@ import {
   errorTypeOf,
   grantEntries,
   type Listed,
+  MAX_SAVED,
   outcomeText,
   parseSaved,
   pickText,
@@ -246,17 +247,19 @@ export class ApprovalsList implements vscode.Disposable {
       if (projectID === undefined) {
         // A session with neither a project nor a folder has none to name: no guess from the
         // workspace folder (#387). Without a session the list is the workspace's.
+        // An empty folder is none (the same as the warning).
         const folder = session === undefined ? this.deps.rootFolder() : session.directory;
-        projectID = folder === undefined ? undefined : await client.projectOf(folder);
+        projectID = !folder ? undefined : await client.projectOf(folder);
       }
       // Only a plain ID goes into the query and the log.
       if (projectID === undefined || !PLAIN_ID.test(projectID)) {
         return {
           entries: [],
           unread: 0,
-          problem: t(
-            'The project of this workspace is not known: its saved approvals are not listed.',
-          ),
+          problem:
+            session === undefined
+              ? t('The project of this workspace is not known: its saved approvals are not listed.')
+              : t('The project of this session is not known: its saved approvals are not listed.'),
         };
       }
       const { approvals, ignored, unread } = parseSaved(
@@ -344,7 +347,13 @@ export class ApprovalsList implements vscode.Disposable {
         kind: vscode.QuickPickItemKind.Separator,
         label:
           saved.unread > 0
-            ? t('Saved for this project (first {0} of {1})', count, count + saved.unread)
+            ? // The count of what was read, as the warning says it (#387): the entries are the
+              // ones listed among the first `MAX_SAVED`, not of the whole response.
+              t(
+                'Saved for this project ({0} among the first {1} saved approvals)',
+                count,
+                MAX_SAVED,
+              )
             : t('Saved for this project ({0})', count),
       });
       items.push(...saved.entries.map(entry));

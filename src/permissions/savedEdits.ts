@@ -18,17 +18,22 @@
 //   meanwhile. A change another client makes shows at the next read. A read that fails, or a
 //   session whose project is not known, gives `failed`: the edits such approvals allow are not
 //   held, and the warning says so. Before the first read nothing shows. There is no pending
-//   state (#387): a read starts at once and ends within the request timeout, at the latest as
-//   `failed`; a "checking" warning would show on every entry into "per change" (most projects
-//   have no such approval), and the warning only informs: it never holds or allows an edit.
+//   state (#387): a read starts at once and ends, at the latest, as `failed`: a request has a
+//   30 s timeout and a `GET` one retry, so about 1 min, and a session located by its folder adds
+//   the lookup, about 2 min in the worst case. A "checking" warning would show on every entry
+//   into "per change" (most projects have no such approval), and the warning only informs: it
+//   never holds or allows an edit.
 // - The project is the one Show and Remove read: the `projectID` of the session's record in the
 //   store (a plain ID only), else OpenCode's project of the session's folder, never one of the
-//   webview. A record with neither has no project: `failed`, no guess from the workspace folder.
+//   webview. A record with neither (or an empty folder) has no project: `failed`, no guess from
+//   the workspace folder.
 // - A lookup of a folder belongs to the resync it started in (`generation`): one that ends after
 //   a later resync is dropped. A lookup that throws is not remembered as "no project": it shows
 //   as `failed` and is tried again when the session enters "per change", its chat editor becomes
 //   visible, after an `always` reply and after a resync. An answer without a project is kept
-//   until the next resync.
+//   until the next resync. A resync keeps the project a folder had until its new lookup answers
+//   (`before`), so a showing warning does not vanish for the time of the lookup; that project
+//   is never kept past the answer, and a throw or no project then shows `failed`.
 // - Logs name project IDs and counts, never a pattern or a folder.
 //
 // No VS Code API here: the unit tests drive it with fakes.
@@ -97,6 +102,8 @@ export class SavedEdits {
   private readonly errored = new Set<string>();
   /** Bumped by a resync: a lookup that started before it is stale. */
   private generation = 0;
+  /** The project each folder had before the last resync, until its new lookup answers. */
+  private readonly before = new Map<string, string>();
   /** The sessions in "per change" as last seen: a session not in it that has the mode entered it. */
   private readonly inPerChange = new Set<string>();
   private readonly listeners = new Set<() => void>();
@@ -171,20 +178,23 @@ export class SavedEdits {
     if (session.projectID !== undefined) {
       return PLAIN_ID.test(session.projectID) ? { projectID: session.projectID } : 'failed';
     }
-    // Neither a project nor a folder: no project to name (no guess from the workspace folder).
+    // Neither a project nor a folder (an empty one is none): no project to name, no guess from
+    // the workspace folder.
     const folder = session.directory;
-    if (folder === undefined) return 'failed';
+    if (!folder) return 'failed';
     const known = this.folders.get(folder);
     if (known === null || this.errored.has(folder)) return 'failed';
     if (known !== undefined) return { projectID: known };
     this.lookUp(folder);
-    return 'pending';
+    // A resync is looking the folder up again: the project of before stands in until it answers.
+    const before = this.before.get(folder);
+    return before === undefined ? 'pending' : { projectID: before };
   }
 
   /** The session's folder is looked up again if its last lookup threw. */
   private retry(sessionID: string): void {
     const folder = this.deps.store.session(sessionID)?.directory;
-    if (folder !== undefined) this.errored.delete(folder);
+    if (folder) this.errored.delete(folder);
   }
 
   private lookUp(folder: string): void {
@@ -206,12 +216,16 @@ export class SavedEdits {
       // A resync meanwhile: its own lookups own `looking` and `folders` now; this answer is stale.
       if (generation !== this.generation || this.disposed) return;
       this.looking.delete(folder);
+      this.before.delete(folder);
       if (threw) this.errored.add(folder);
-      else this.folders.set(folder, projectID);
-      if (projectID !== null) {
-        if (this.wanted().has(projectID)) this.request(projectID);
-      } else
-        this.deps.log.warn('The project of a session in review mode "per change" is not known');
+      else {
+        this.folders.set(folder, projectID);
+        // One warning per cause: a throw was logged above.
+        if (projectID === null) {
+          this.deps.log.warn('The project of a session in review mode "per change" is not known');
+        }
+      }
+      if (projectID !== null && this.wanted().has(projectID)) this.request(projectID);
       this.fire();
     })();
   }
@@ -225,6 +239,11 @@ export class SavedEdits {
     if (change.reset) {
       // A resync: every folder is looked up and every project read again.
       this.generation++;
+      // The projects found so far stay in use until the folder's new lookup answers, so a
+      // warning that shows does not vanish with every resync; the answer, or a throw, replaces it.
+      for (const [folder, projectID] of this.folders) {
+        if (projectID !== null) this.before.set(folder, projectID);
+      }
       this.folders.clear();
       this.looking.clear();
       this.rescan(true);

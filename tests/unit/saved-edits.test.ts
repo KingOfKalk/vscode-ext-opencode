@@ -346,7 +346,9 @@ describe('SavedEdits (SPEC-PERM-06, #360)', () => {
     await tick(READ_INTERVAL_MS);
     expect(edits.view('ses_dir')).toEqual({ state: 'found', count: 1 });
     expect(edits.view('ses_root')).toEqual({ state: 'failed' });
-    expect(reads.filter((each) => each === 'prj_w')).toHaveLength(1);
+    // One read at the start, one with the first resync (the project of before stands in until its
+    // new lookup throws); none after, as the lookups end in "failed".
+    expect(reads.filter((each) => each === 'prj_w')).toHaveLength(2);
     // Logs name project IDs and counts, never a folder.
     expect(lines.join('\n')).not.toMatch(/\/other|\/work|boom/);
     expect(lines).toContain('warn Could not find the project of a session: Error');
@@ -358,11 +360,11 @@ describe('SavedEdits (SPEC-PERM-06, #360)', () => {
     [MAX_SAVED, 1, { state: 'found', count: 1 }],
     [MAX_SAVED + 5, 1, { state: 'found', count: 1, first: MAX_SAVED }],
   ])(
-    '%i saved approvals of other tools and %i edit approval at the front: what the warning claims (#387)',
-    async (others, edits, view) => {
+    '%i saved approvals in all, %i of them edit approvals at the front: what the warning claims (#387)',
+    async (total, edits, view) => {
       lists.set('prj_a', [
         ...Array.from({ length: edits }, (_, i) => edit(i)),
-        ...Array.from({ length: Math.max(0, others - edits) }, (_, i) => shell(1000 + i)),
+        ...Array.from({ length: Math.max(0, total - edits) }, (_, i) => shell(1000 + i)),
       ]);
       perChange.add('ses_a');
       const warning = start();
@@ -484,6 +486,70 @@ describe('SavedEdits (SPEC-PERM-06, #360)', () => {
     await tick(READ_INTERVAL_MS);
     expect(warning.view('ses_dir')).toEqual({ state: 'found', count: 1 });
     expect(lines.join('\n')).not.toMatch(/\/other|lookup boom/);
+  });
+
+  it('a lookup that threw, then a resync, then an answer: found; one warning for the throw, none that the project is "not known" (#387)', async () => {
+    sessions.set('ses_dir', { id: 'ses_dir', directory: '/other' });
+    folders.set('/other', 'prj_a');
+    lists.set('prj_a', [edit(1)]);
+    perChange.add('ses_dir');
+    lookupFailing = true;
+    const warning = start();
+    await tick();
+    expect(warning.view('ses_dir')).toEqual({ state: 'failed' });
+    expect(lines).toEqual(['warn Could not find the project of a session: Error']);
+    lookupFailing = false;
+    listener?.(change({ reset: true }));
+    await tick(READ_INTERVAL_MS);
+    expect(lookups).toEqual(['/other', '/other']);
+    expect(warning.view('ses_dir')).toEqual({ state: 'found', count: 1 });
+    expect(lines.filter((line) => line.startsWith('warn'))).toHaveLength(1);
+  });
+
+  it('a resync keeps the project a folder had until its new lookup answers; the answer, "no project" or a throw replaces it (#387)', async () => {
+    sessions.set('ses_dir', { id: 'ses_dir', directory: '/other' });
+    folders.set('/other', 'prj_a');
+    lists.set('prj_a', [edit(1), edit(2)]);
+    lists.set('prj_b', [edit(3, 'edit', 'prj_b')]);
+    perChange.add('ses_dir');
+    const warning = start();
+    await tick();
+    expect(warning.view('ses_dir')).toEqual({ state: 'found', count: 2 });
+    // The warning does not vanish while the lookup after a resync runs.
+    lookupGates = [];
+    const gates = lookupGates;
+    listener?.(change({ reset: true }));
+    await tick();
+    expect(warning.view('ses_dir')).toEqual({ state: 'found', count: 2 });
+    // The new answer names another project: that one counts from then on.
+    gates[0]?.('prj_b');
+    await tick(READ_INTERVAL_MS);
+    expect(warning.view('ses_dir')).toEqual({ state: 'found', count: 1 });
+    // The next resync: the lookup finds no project: "failed", not the old project.
+    listener?.(change({ reset: true }));
+    await tick();
+    expect(warning.view('ses_dir')).toEqual({ state: 'found', count: 1 });
+    gates[1]?.(undefined);
+    await tick(READ_INTERVAL_MS);
+    expect(warning.view('ses_dir')).toEqual({ state: 'failed' });
+    // A resync after "no project": nothing to keep, nothing shows until the lookup answers.
+    listener?.(change({ reset: true }));
+    await tick();
+    expect(warning.view('ses_dir')).toBeUndefined();
+    gates[2]?.('prj_a');
+    await tick(READ_INTERVAL_MS);
+    expect(warning.view('ses_dir')).toEqual({ state: 'found', count: 2 });
+  });
+
+  it('an empty folder is no folder: "failed", no lookup (#387)', async () => {
+    sessions.set('ses_empty', { id: 'ses_empty', directory: '' });
+    folders.set('', 'prj_a');
+    perChange.add('ses_empty');
+    const warning = start();
+    await tick(READ_INTERVAL_MS);
+    expect(warning.view('ses_empty')).toEqual({ state: 'failed' });
+    expect(lookups).toEqual([]);
+    expect(reads).toEqual([]);
   });
 
   it('an answer without a project is kept until the next resync (a lookup that failed is not the same)', async () => {
