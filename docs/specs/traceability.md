@@ -90,7 +90,7 @@ Status: "specified" = covered by spec items with acceptance criteria; "extension
 | FR-CHAT-13 | Must | SPEC-CHAT-10 | specified |
 | FR-CHAT-14 | Rejected | - | rejected |
 | FR-CHAT-15 | Could | - | extension point (chat-editor) |
-| FR-CHAT-16 | Must | SPEC-CHAT-02 (FR-CHAT-16.1), SPEC-CHAT-13 (FR-CHAT-16.1), SPEC-CFG-01 (FR-CHAT-16.2), SPEC-CFG-02 (FR-CHAT-16.3, N/A in v1) | specified; the todo tool turned on in the own instance unless a layer of the user sets `experimental.todo` (FR-CHAT-16.2), built in v0.8.0 (#391; `tests/unit/instance-config-content.test.ts`, `tests/unit/instance-config-host.test.ts`, `tests/contract/instructions.test.ts`) |
+| FR-CHAT-16 | Must | SPEC-CHAT-02 (FR-CHAT-16.1), SPEC-CHAT-13 (FR-CHAT-16.1), SPEC-CFG-01 (FR-CHAT-16.2), SPEC-CFG-02 (FR-CHAT-16.3, N/A in v1) | specified; the todo tool turned on in the own instance unless a layer of the user sets `experimental.todo` (FR-CHAT-16.2), built in v0.8.0 (#391; `tests/unit/instance-config-content.test.ts`, `tests/unit/instance-config-host.test.ts`, `tests/contract/instructions.test.ts`); the todo list shown live under the header with each item's status (FR-CHAT-16.1), built in v0.8.0 (#392; `tests/unit/chat-todo.test.ts`, `tests/unit/chat-todo-host.test.ts`, `tests/webview/todo.test.tsx`, E2E `todo` fixture, `tests/contract/todo.test.ts`) |
 | FR-CHAT-17 | Must | SPEC-CHAT-15 | specified |
 | FR-CHAT-18 | Should | - | extension point (chat-editor) |
 | FR-CHAT-19 | Could | - | extension point (chat-editor) |

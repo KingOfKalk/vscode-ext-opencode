@@ -1589,6 +1589,69 @@ export const SAVED_EDITS: Step[] = [
 ];
 
 /**
+ * The todo line under the header (SPEC-CHAT-13, #392), open: 2 of 6 done, one item in progress,
+ * one cancelled; the last row stands for the items past the first 500. Under the `todowrite` row
+ * of the answer, the items its call changed (added, a status changed, removed) and "and N more".
+ */
+export const TODO: Step[] = [
+  send(
+    'a working session whose agent keeps a todo list of 6 items, 2 done',
+    init({
+      session: session({
+        ...WORKING,
+        todo: {
+          message: 'msg_2',
+          call: 'call_todo',
+          items: [
+            { content: 'Read the parser', status: 'completed' },
+            { content: 'Write a failing test', status: 'completed' },
+            { content: 'Fix the parser', status: 'in_progress' },
+            { content: 'Run the tests', status: 'pending' },
+            { content: 'Update the docs', status: 'pending' },
+            { content: 'Drop the old flag', status: 'cancelled' },
+          ],
+          more: 1,
+          total: 7,
+          counts: { pending: 3, in_progress: 1, completed: 2, cancelled: 1 },
+          current: 'Fix the parser',
+        },
+      }),
+      messages: [
+        user('msg_1', 'Refactor the parser'),
+        assistant('msg_2', [
+          tool({
+            id: 'call_todo',
+            name: 'todowrite',
+            status: 'completed',
+            icon: 'checklist',
+            target: 'Todo list updated',
+            todoChanges: {
+              items: [
+                { change: 'added', content: 'Update the docs', status: 'pending' },
+                {
+                  change: 'changed',
+                  content: 'Write a failing test',
+                  status: 'completed',
+                  before: 'in_progress',
+                },
+                { change: 'removed', content: 'Ask about the flag', status: 'pending' },
+              ],
+              more: 2,
+            },
+          }),
+        ]),
+      ],
+    }),
+  ),
+  {
+    label: 'the list open',
+    message: { type: 'run', protocol: PROTOCOL, action: 'toggleTodo' },
+    act: async (page) => {
+      await expect(page.locator('[data-oc-id="chat.todo-list"]')).toBeVisible();
+    },
+  },
+];
+/**
  * The model and agent pickers (SPEC-CFG-07, #165): the header's two buttons, the toolbar's agent and
  * model pickers, and the agent list open on the other agent, with a description each and the note
  * that more agents are not listed.

@@ -455,6 +455,10 @@ export class ChatState {
   readonly changesTarget = signal<string | undefined>(undefined);
   /** Counts up when the header's Changes button takes the focus back (Escape closed the panel). */
   readonly changesButtonFocus = signal(0);
+  /** The todo line under the header shows its list (SPEC-CHAT-13, issue 392); in this page only. */
+  readonly todoOpen = signal(false);
+  /** Counts up when the todo line's button takes the focus back (Escape closed its list). */
+  readonly todoButtonFocus = signal(0);
   /** Counts up on every `init`: the host forgot the panel's query, so the page asks again. */
   private readonly changesEpoch = signal(0);
   /** The number of the next panel query, and what the newest one asked (`changesQuery`). */

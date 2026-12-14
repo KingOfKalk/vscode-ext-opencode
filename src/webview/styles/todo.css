@@ -1,0 +1,76 @@
+/*
+ * The agent's todo list (SPEC-CHAT-13, decision 3a of #19, issue 392). The line is the header's last
+ * row, one unit below what is above it: a disclosure that fills the row (its content on the edge
+ * column, its hover reaching out as a list row's), "Todo 3/7", the item in progress cut with "…",
+ * and the chevron at the right end. Open, the list lies one unit below it: an icon and the text per
+ * item, at most 40 % of the window high, then it scrolls. Under a `todowrite` row of the history,
+ * the items it changed, one unit below the row, as the questions of a `question` row.
+ */
+
+.oc-todo {
+  margin-top: var(--oc-inner-gap);
+}
+
+.oc-todo-summary {
+  flex: none;
+  color: var(--vscode-foreground);
+  font-weight: var(--oc-font-weight-strong);
+}
+
+/* The "·" before it; a screen reader reads the button's name, which has the item after a comma. */
+.oc-todo-current {
+  flex: 0 1 auto;
+  min-width: 0;
+  overflow: hidden;
+  white-space: nowrap;
+  text-overflow: ellipsis;
+
+  &::before {
+    margin-right: var(--oc-control-gap);
+    content: '\00B7' / '';
+  }
+}
+
+.oc-todo-chevron {
+  margin-left: auto;
+}
+
+.oc-todo-list {
+  max-height: var(--oc-todo-list-max-share);
+  margin: var(--oc-inner-gap) 0 0;
+  padding: 0;
+  overflow-y: auto;
+  list-style: none;
+}
+
+.oc-todo-item {
+  display: flex;
+  gap: var(--oc-control-gap);
+  align-items: baseline;
+  min-width: 0;
+  overflow-wrap: anywhere;
+
+  /* Done and cancelled items step back; a cancelled one is struck through too. */
+  &:is([data-oc-state='completed'], [data-oc-state='cancelled']) {
+    color: var(--vscode-descriptionForeground);
+  }
+
+  &[data-oc-state='cancelled'] {
+    text-decoration: line-through;
+  }
+}
+
+.oc-todo-changes {
+  margin: 0;
+  padding: 0;
+  list-style: none;
+}
+
+.oc-tool > .oc-todo-changes {
+  margin-top: var(--oc-inner-gap);
+}
+
+.oc-todo-change-note {
+  flex: none;
+  color: var(--vscode-descriptionForeground);
+}

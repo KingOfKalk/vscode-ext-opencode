@@ -186,6 +186,20 @@ export class Connection {
     this.options.store.prependHistory(sessionID, page.messages, page.older);
   }
 
+  /**
+   * A page of a session's history from `cursor`, read without putting it into the store: the
+   * read-back of the latest todo list (SPEC-CHAT-13, #392). Fails without a connection.
+   */
+  async historyPage(
+    sessionID: string,
+    cursor: string,
+    signal: AbortSignal,
+  ): Promise<{ messages: Json[]; older?: string }> {
+    const client = this.apiClient;
+    if (!client) throw new Error('Not connected');
+    return client.messagePage(sessionID, { cursor, signal });
+  }
+
   dispose(): void {
     if (this.disposed) return;
     this.disposed = true;

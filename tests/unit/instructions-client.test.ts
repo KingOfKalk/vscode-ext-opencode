@@ -89,6 +89,21 @@ describe('ClientInstructions', () => {
     expect(combined()).toBe('## VSCode client instructions: default\n\nSHIPPED\n');
   });
 
+  it('F15 (#392): the `cap:todo` statement only while the todo tool runs; a start with it off leaves it out', async () => {
+    write(
+      join(box, 'extension', ...SHIPPED_DEFAULT),
+      '<!-- cap:markdown --> SHIPPED\n<!-- cap:todo --> TODO-STATEMENT\n',
+    );
+    const one = create();
+    await one.prepare(true);
+    expect(combined()).toBe('## VSCode client instructions: default\n\nSHIPPED\nTODO-STATEMENT\n');
+    await one.prepare(false);
+    expect(combined()).toBe('## VSCode client instructions: default\n\nSHIPPED\n');
+    await one.prepare(true);
+    expect(combined()).toContain('TODO-STATEMENT');
+    expect(lines.join('\n')).not.toContain('TODO-STATEMENT');
+  });
+
   it('a window without a folder writes no-workspace-combined.md in the global storage', async () => {
     const logger = new Logger({
       trace: () => undefined,
