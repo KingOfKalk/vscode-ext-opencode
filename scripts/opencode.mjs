@@ -1,12 +1,15 @@
 // Downloads the released OpenCode binaries of opencode-versions.json from the npm registry for the
 // contract tests (SPEC-DIST-04) and the lifecycle tests on Linux, macOS and Windows (SPEC-INST-05).
 // Each tarball is checked against the `dist.integrity` pinned in
-// opencode-versions.json before it is used; the binary is unpacked into a cache directory.
+// opencode-versions.json before it is used; the binary is unpacked into a cache directory, with its
+// SHA-256 recorded next to it (`opencode.sha256`). A reused binary is checked against that record
+// first and unpacked again from the checked tarball if it differs (#404); the tarball stays in the
+// cache for that.
 // Usage: node scripts/opencode.mjs [<version>...]
 // Without versions it fetches every tested version. The cache is $OPENCODE_CACHE_DIR, default
 // `.opencode-test/` in the repository. Prints one line `<version> <binary>` per version.
 import { spawnSync } from 'node:child_process';
-import { createHash } from 'node:crypto';
+import { createHash, randomBytes } from 'node:crypto';
 import {
   createReadStream,
   createWriteStream,
@@ -14,7 +17,7 @@ import {
   readFileSync,
   realpathSync,
 } from 'node:fs';
-import { mkdir, mkdtemp, rename, rm, stat } from 'node:fs/promises';
+import { mkdir, mkdtemp, readFile, rename, rm, stat, writeFile } from 'node:fs/promises';
 import { basename, join, relative, resolve } from 'node:path';
 import { Readable } from 'node:stream';
 import { pipeline } from 'node:stream/promises';
@@ -139,8 +142,52 @@ export async function integrityOf(file) {
 }
 
 /**
+ * The SHA-256 of a file, as 64 lowercase hex digits.
+ * @param {string} file
+ */
+export async function sha256Of(file) {
+  const hash = createHash('sha256');
+  await pipeline(createReadStream(file), hash);
+  return hash.digest('hex');
+}
+
+/**
+ * The file next to the binary that records its SHA-256 (`opencode.sha256`).
+ * @param {string} binary
+ */
+export const recordOf = (binary) => `${binary}.sha256`;
+
+const SHA256 = /^[0-9a-f]{64}$/;
+
+/**
+ * The SHA-256 recorded for `binary`, or undefined if there is no record or no valid one.
+ * @param {string} binary
+ */
+async function recorded(binary) {
+  try {
+    const value = (await readFile(recordOf(binary), 'utf8')).trim();
+    return SHA256.test(value) ? value : undefined;
+  } catch {
+    return undefined;
+  }
+}
+
+/**
+ * Why the binary in the cache must not be used, or undefined if it has its recorded SHA-256.
+ * @param {string} binary
+ */
+async function binaryProblem(binary) {
+  const expected = await recorded(binary);
+  if (expected === undefined) return 'has no recorded SHA-256';
+  const actual = await sha256Of(binary);
+  return actual === expected ? undefined : `has the SHA-256 ${actual}, recorded ${expected}`;
+}
+
+/**
  * Returns the path of the OpenCode binary of a version; downloads and unpacks it if it is not
- * there yet. A tarball in the cache is used only if it has the pinned integrity.
+ * there yet. A tarball in the cache is used only if it has the pinned integrity. A binary in the
+ * cache is used only if it has the SHA-256 recorded when it was unpacked; otherwise it is unpacked
+ * again from the tarball, which is checked again and downloaded again if it is missing or differs.
  * @param {string} version
  * @param {string} cacheDir
  * @param {{ integrity?: Record<string, string>, platform?: string, arch?: string, retryDelayMs?: number }} [options]
@@ -164,7 +211,11 @@ export async function ensureOpencode(version, cacheDir, options = {}) {
   const dir = join(cacheDir, `opencode-${version}-${platform}`);
   const name = binaryName(platform);
   const binary = join(dir, name);
-  if (existsSync(binary)) return binary;
+  if (existsSync(binary)) {
+    const problem = await binaryProblem(binary);
+    if (problem === undefined) return binary;
+    console.warn(`${binary} ${problem}: unpacking it again from the checked tarball`);
+  }
 
   await mkdir(cacheDir, { recursive: true });
   const tarball = `${dir}.tgz`;
@@ -172,20 +223,26 @@ export async function ensureOpencode(version, cacheDir, options = {}) {
     const url = tarballUrl(version, platform);
     console.log(`Downloading ${url}`);
     const { body } = await get(url, retryDelayMs);
-    const part = `${tarball}.part`;
-    await pipeline(Readable.fromWeb(/** @type {any} */ (body)), createWriteStream(part));
-    const actual = await integrityOf(part);
-    if (actual !== expected) {
-      await rm(part);
-      throw new Error(`${url}: integrity is ${actual}, expected ${expected}`);
+    // A name of its own: parallel jobs on one cache must not write into the same file.
+    const part = `${tarball}.${randomBytes(6).toString('hex')}.part`;
+    try {
+      await pipeline(Readable.fromWeb(/** @type {any} */ (body)), createWriteStream(part));
+      const actual = await integrityOf(part);
+      if (actual !== expected) {
+        throw new Error(`${url}: integrity is ${actual}, expected ${expected}`);
+      }
+      await rename(part, tarball);
+    } catch (error) {
+      await rm(part, { force: true });
+      throw error;
     }
-    await rename(part, tarball);
   }
   console.log(`${basename(tarball)} has the pinned integrity`);
 
   // The package has no `bin` field: the binary is `package/bin/opencode`, `opencode.exe` on Windows.
-  // Renamed at the end, so a directory of this name always holds a complete binary. tar gets paths
-  // relative to the cache: GNU tar (Git Bash on Windows) would take the `C:` of a path for a host.
+  // Unpacked with the record of its SHA-256 into a directory of its own and moved into place at the
+  // end (`install`), so the cache never shows a half binary. tar gets paths relative to the cache:
+  // GNU tar (Git Bash on Windows) would take the `C:` of a path for a host.
   const temporary = await mkdtemp(`${dir}-`);
   try {
     const tar = spawnSync(
@@ -206,17 +263,52 @@ export async function ensureOpencode(version, cacheDir, options = {}) {
           `expected the binary at package/bin/${name}`,
       );
     }
-    const info = await stat(join(temporary, name));
+    const unpacked = join(temporary, name);
+    const info = await stat(unpacked);
     // Windows has no execute bit; there the `.exe` makes the file a program.
     if (!info.isFile() || (!name.endsWith('.exe') && (info.mode & 0o111) === 0)) {
       throw new Error(`package/bin/${name} in ${basename(tarball)} is no executable file`);
     }
-    await rename(temporary, dir);
-  } catch (error) {
+    const sha256 = await sha256Of(unpacked);
+    await writeFile(recordOf(unpacked), `${sha256}\n`);
+    await install(temporary, dir, name, sha256);
+  } finally {
+    // Gone after the rename of the directory; removes what is left after a failure or a replacement.
     await rm(temporary, { recursive: true, force: true });
-    throw error;
   }
   return binary;
+}
+
+/**
+ * Moves the unpacked binary and its record from `temporary` to `dir`. A new directory is one
+ * rename. Into an existing one (a changed binary, or another job that unpacked the same version a
+ * moment earlier) each file is renamed over the old one, the binary first: a rename over a file is
+ * atomic, and a process that runs the old binary keeps it. A job that checks the directory between
+ * the two renames sees a binary that does not match its record and unpacks it once more.
+ * @param {string} temporary
+ * @param {string} dir
+ * @param {string} name
+ * @param {string} sha256 of the unpacked binary
+ */
+async function install(temporary, dir, name, sha256) {
+  try {
+    await rename(temporary, dir);
+    return;
+  } catch (error) {
+    // ENOTEMPTY or EEXIST on Linux and macOS, EPERM on Windows: the directory is there.
+    if (!existsSync(dir)) throw error;
+  }
+  const binary = join(dir, name);
+  // Another job was faster with the same binary: keep it (Windows cannot replace a running one).
+  if (
+    (await recorded(binary)) === sha256 &&
+    existsSync(binary) &&
+    (await sha256Of(binary)) === sha256
+  ) {
+    return;
+  }
+  await rename(join(temporary, name), binary);
+  await rename(recordOf(join(temporary, name)), recordOf(binary));
 }
 
 /** The cache directory: $OPENCODE_CACHE_DIR, else `.opencode-test/` in the repository. */

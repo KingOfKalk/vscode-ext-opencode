@@ -80,6 +80,16 @@ A `!` after the type marks a breaking change: major, or minor while the version 
 
 Each job writes a summary. Run `npm run check` locally first; `npm run test:smoke` and `npm run test:integration` need Xvfb, `npm run test:e2e` Chromium (`npx playwright install chromium`, after `npm run build`), `npm run test:contract` Linux x64 or arm64 and `npm run test:lifecycle` Linux, macOS arm64 or Windows x64, see [AGENTS.md](AGENTS.md#build-and-test).
 
+### Contract tests: OpenCode never reaches a real provider
+
+Every OpenCode the contract and lifecycle tests start talks to the mock LLM only (issue #404). Without it, OpenCode falls back to its built-in provider, which needs no key and answers from the internet. The harness (`tests/contract/harness.ts`) enforces it in three layers, for its own starts and for those of the extension's code (`tests/contract/stack.ts`, the lifecycle tests):
+
+- **Before the start:** `assertMockOnly` refuses a start whose config does not pin the mock provider and a mock model (in `OPENCODE_CONFIG_CONTENT`, or in the sandbox's user config with nothing that hides it). A test that changes the config layers pins the mock in `OPENCODE_CONFIG_CONTENT`. A stack for the checks of the provider catalog, which sends no prompt, sets `withoutMock: true` instead and may have no answer at all.
+- **The network:** OpenCode's environment points `HTTP_PROXY` and `HTTPS_PROXY` (and their lower-case forms) at a closed local port, with `NO_PROXY=127.0.0.1,localhost` for the mock LLM. OpenCode 2.4.1 to 2.4.3 send every provider request through it, so a request to any other host fails with a refused connection and never leaves the machine. A start that changes these variables is refused. `tests/contract/backstop.test.ts` proves it for every tested version, with a provider on a closed local port, so that the proof itself cannot reach the network.
+- **After the step:** the mock counts the requests it served. The harness watches every instance's events: a step on a provider other than the mock, or a step that ended without a request at the mock, fails the test, and `runTurn` fails a turn that ended without one.
+
+`scripts/opencode.mjs` keeps the tarball of each version in the cache and records the SHA-256 of the binary it unpacked (`opencode.sha256` next to it). A binary that no longer matches is unpacked again from the tarball, which is checked against the pinned integrity again (and downloaded again if it is missing or differs).
+
 ## Dev build
 
 A second build of the same commit with commands for manual checks (SPEC-DIST-06, issue #87). It is never released: the release workflow does not build it, and `check:vsix` without `--dev` fails on any dev code in a release `.vsix`.

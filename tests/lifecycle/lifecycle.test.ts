@@ -25,6 +25,8 @@ import {
   StartError,
 } from '../../src/instance/process';
 import {
+  assertBackstop,
+  assertMockOnly,
   cleanUp,
   cliEnvironment,
   eventually,
@@ -183,11 +185,15 @@ function spawnOptions(sandbox: Sandbox, work = sandbox.work, command?: Command):
   // One database per workspace, as the workspace storage of VS Code.
   const db = join(sandbox.root, 'storage', basename(work), 'opencode', 'opencode.db');
   mkdirSync(dirname(db), { recursive: true });
+  const env = cliEnvironment(sandbox);
+  // The checks of the contract harness: the mock is the model, the backstop is on (#404).
+  assertBackstop(env);
+  assertMockOnly(sandbox, env);
   return {
     binary: command ?? { path: binary, shell: false },
     cwd: work,
     db,
-    env: cliEnvironment(sandbox),
+    env,
     logLevel: 'INFO',
   };
 }
