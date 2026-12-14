@@ -10,6 +10,7 @@ import {
   realpathSync,
   rmSync,
   statSync,
+  writeFileSync,
 } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
@@ -164,6 +165,30 @@ describe('InstructionsWriter', () => {
     expect(result).toEqual({ ok: false, detail: 'no levels' });
     expect(readFileSync(path, 'utf8')).toBe('V1\n');
     expect(failures).toEqual(['no levels']);
+  });
+
+  it('n2 (#407 review): a file changed behind the writer (another window, a hand edit) is written again', async () => {
+    const one = writer();
+    await one.writeNow();
+    writeFileSync(path, 'EDITED BY HAND\n');
+    expect(await one.writeNow()).toEqual({ ok: true, written: true, bytes: 3 });
+    expect(readFileSync(path, 'utf8')).toBe('V1\n');
+  });
+
+  it('n1 (#407 review): an unchanged write after a failure counts as a success: the next failure warns again', async () => {
+    let fail = false;
+    const one = writer({
+      compute: () => (fail ? Promise.reject(new Error('broken')) : Promise.resolve(text)),
+    });
+    await one.writeNow();
+    fail = true;
+    await one.writeNow();
+    expect(failures).toEqual(['broken']);
+    fail = false;
+    expect(await one.writeNow()).toEqual({ ok: true, written: false, bytes: 3 });
+    fail = true;
+    await one.writeNow();
+    expect(failures).toEqual(['broken', 'broken']);
   });
 
   it('a trigger after dispose writes nothing', async () => {

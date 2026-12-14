@@ -10,6 +10,7 @@ import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import type * as vscode from 'vscode';
 import { SETTINGS } from '../../src/ids';
 import { InstanceHost } from '../../src/instance/host';
+import { ClientInstructions } from '../../src/instructions/client';
 import { mock, Uri } from './vscode-mock';
 
 const FAKE = join(import.meta.dirname, 'fixtures', 'fake-opencode.mjs');
@@ -104,6 +105,7 @@ afterEach(async () => {
   await host?.dispose();
   host = undefined;
   vi.unstubAllEnvs();
+  vi.restoreAllMocks();
   rmSync(root, { recursive: true, force: true });
 });
 
@@ -148,10 +150,7 @@ describe('the config layer of a start (SPEC-CFG-01)', () => {
     mkdirSync(global, { recursive: true });
     const file = join(global, 'opencode.json');
     writeFileSync(file, '{ "experimental": { "todo": false }');
-    writeFileSync(
-      join(root, 'extension', 'dist', 'instructions', 'default.md'),
-      '<!-- cap:markdown --> SHIPPED-DEFAULT\n<!-- cap:todo --> SHIPPED-TODO\n',
-    );
+    const prepare = vi.spyOn(ClientInstructions.prototype, 'prepare');
     const env = await start();
     expect(content(env)).toEqual({ instructions: [combined()] });
     const log = mock.text('OpenCode');
@@ -159,10 +158,23 @@ describe('the config layer of a start (SPEC-CFG-01)', () => {
       `OpenCode config file not read: ${file} (not a JSON object this extension can read)`,
     );
     expect(log).toContain(`todo tool left to OpenCode: ${file} could not be read`);
-    // The shipped default leaves out the todo statements: the tool may be off (F15).
-    expect(readFileSync(combined(), 'utf8')).toBe(
-      '## VSCode client instructions: default\n\nSHIPPED-DEFAULT\n',
-    );
+    // The combined file is written without the todo statements: the tool may be off (F15).
+    expect(prepare).toHaveBeenCalledWith(false, expect.anything());
+  });
+
+  it('m1 (#407 review): a user `experimental` that is no object: no todo key, and no todo statements', async () => {
+    vi.stubEnv('OPENCODE_CONFIG_CONTENT', '{"experimental": true}');
+    const prepare = vi.spyOn(ClientInstructions.prototype, 'prepare');
+    const env = await start();
+    expect(content(env)).toEqual({ experimental: true, instructions: [combined()] });
+    expect(prepare).toHaveBeenCalledWith(false, expect.anything());
+    expect(mock.text('OpenCode')).toContain('todo tool off');
+  });
+
+  it('no layer sets the key: the file is written with the todo statements (F15)', async () => {
+    const prepare = vi.spyOn(ClientInstructions.prototype, 'prepare');
+    await start();
+    expect(prepare).toHaveBeenCalledWith(true, expect.anything());
   });
 
   it.skipIf(process.platform === 'win32')(
