@@ -497,7 +497,6 @@ export function activate(context: vscode.ExtensionContext): void {
   const savedEdits = new SavedEdits({
     store: instance.store,
     client: connectedClient,
-    rootFolder: () => instance.rootFolder(),
     perChange: (sessionID) => reviewModes.mode(sessionID) === 'perChange',
     log: instance.logger,
   });
