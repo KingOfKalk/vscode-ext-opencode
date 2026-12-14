@@ -1,0 +1,15 @@
+# The docs-only allow-list (issue #397): a pull request that changes only files matching these
+# patterns runs `Lint` and the gate `CI`, not the heavy jobs. scripts/ci-docs-only.mjs reads it from
+# the base commit, so a change here counts from its merge on, and the pull request that makes it is a
+# full run.
+#
+# Only files that no test, script, build step or .vsix reads; tests/unit/ci-docs-only.test.ts
+# checks that. Never on it: README.md, CHANGELOG.md, docs/user-guide.md (in the .vsix),
+# docs/ui-elements.md and docs/ui/ (checked by tests), anything under .github/.
+#
+# One pattern per line: `**` as a whole segment (any path below), `*` (any part of one name, no
+# `/`), the rest literal; `#` starts a comment line.
+docs/specs/**
+docs/prd/**
+AGENTS.md
+CONTRIBUTING.md
