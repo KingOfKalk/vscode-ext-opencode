@@ -10,8 +10,8 @@
 // - project: `.opencode/vscode-instructions.md` in the session root folder (committable), read only
 //   in a trusted workspace, only when its real path is inside the folder and it is a regular file
 //   of at most 1 MiB (F14, FR-CFG-16).
-import { open, realpath } from 'node:fs/promises';
-import { isAbsolute, join, relative } from 'node:path';
+import { join, posix } from 'node:path';
+import { type BoundedRead, readBounded } from '../instance/boundedRead';
 import { SETTINGS } from '../ids';
 import type { Level, LevelText } from './combined';
 
@@ -32,77 +32,34 @@ export const TEXT_SETTINGS = {
 /** The project level's file, relative to the session root folder (SPEC-CFG-03). */
 export const PROJECT_FILE = join('.opencode', 'vscode-instructions.md');
 
+/** The glob of the project file for a `FileSystemWatcher`: VS Code globs use `/` on every platform. */
+export const PROJECT_GLOB = `**/${posix.join('.opencode', 'vscode-instructions.md')}`;
+
+/** The glob of the `.opencode` folders: a folder moved or deleted sends no event for its files. */
+export const PROJECT_FOLDER_GLOB = '**/.opencode';
+
 /** The workspace level's file and the combined file, below the folder `instructions` of a storage. */
 export const WORKSPACE_FILE = 'workspace.md';
 
 /** A level file above this size is left out (F14): "larger than 1 MB". */
 export const MAX_LEVEL_BYTES = 1024 * 1024;
 
-/** What reading a level file gave. */
-export type FileRead =
-  | { kind: 'text'; text: string }
-  /** No file (or no storage): nothing to add. */
-  | { kind: 'missing' }
-  | { kind: 'too-large'; size: number }
-  /** Not a regular file, not inside the folder, or an error while reading. */
-  | { kind: 'unreadable'; reason: string };
+/** What reading a level file gave (`readBounded`). */
+export type FileRead = BoundedRead;
 
 /**
- * Reads a level file of at most `MAX_LEVEL_BYTES`, as UTF-8. With `inside`, the file's real path
- * (symbolic links resolved) must be inside that folder's real path (F14). The checks and the read
- * use one open file, so a file swapped in between is not read.
+ * Reads a level file of at most `MAX_LEVEL_BYTES`, as UTF-8, under the guards of `readBounded`: a
+ * regular file only (a FIFO or a device is refused before it is opened), with `inside` its real
+ * path inside that folder's real path (F14), checked again after the open; a read that takes longer
+ * than `timeoutMs` is given up (`unreadable`, "timed out").
  */
-export async function readLevelFile(path: string, inside?: string): Promise<FileRead> {
-  let real: string;
-  try {
-    real = await realpath(path);
-  } catch (error) {
-    return codeOf(error) === 'ENOENT' || codeOf(error) === 'ENOTDIR'
-      ? { kind: 'missing' }
-      : { kind: 'unreadable', reason: reasonOf(error) };
-  }
-  if (inside !== undefined) {
-    let root: string;
-    try {
-      root = await realpath(inside);
-    } catch (error) {
-      return { kind: 'unreadable', reason: reasonOf(error) };
-    }
-    const rel = relative(root, real);
-    if (rel === '' || rel.startsWith('..') || isAbsolute(rel)) {
-      return { kind: 'unreadable', reason: 'outside the folder' };
-    }
-  }
-  let handle: Awaited<ReturnType<typeof open>> | undefined;
-  try {
-    handle = await open(real, 'r');
-    const info = await handle.stat();
-    if (!info.isFile()) return { kind: 'unreadable', reason: 'not a regular file' };
-    if (info.size > MAX_LEVEL_BYTES) return { kind: 'too-large', size: info.size };
-    // One byte more than allowed: a file that grew since `stat` is still caught.
-    const buffer = Buffer.alloc(MAX_LEVEL_BYTES + 1);
-    let length = 0;
-    for (;;) {
-      const { bytesRead } = await handle.read(buffer, length, buffer.length - length, length);
-      if (bytesRead === 0) break;
-      length += bytesRead;
-      if (length > MAX_LEVEL_BYTES) return { kind: 'too-large', size: length };
-    }
-    return { kind: 'text', text: buffer.subarray(0, length).toString('utf8') };
-  } catch (error) {
-    return { kind: 'unreadable', reason: reasonOf(error) };
-  } finally {
-    await handle?.close().catch(() => undefined);
-  }
+export function readLevelFile(
+  path: string,
+  inside?: string,
+  timeoutMs?: number,
+): Promise<FileRead> {
+  return readBounded(path, { max: MAX_LEVEL_BYTES, inside, timeoutMs });
 }
-
-const codeOf = (error: unknown): unknown =>
-  typeof error === 'object' && error !== null && 'code' in error ? error.code : undefined;
-
-const reasonOf = (error: unknown): string => {
-  const code = codeOf(error);
-  return typeof code === 'string' ? code : error instanceof Error ? error.message : String(error);
-};
 
 /** A level whose text came from a setting or the shipped file. */
 export function textLevel(level: Level, enabled: boolean, text: string): LevelText {
@@ -141,6 +98,8 @@ export interface LevelSources {
   root: string | undefined;
   /** `workspace.isTrusted` (FR-CFG-16). */
   trusted: boolean;
+  /** How long a file read may take (`READ_TIMEOUT_MS` by default). */
+  readTimeoutMs?: number | undefined;
 }
 
 /** What a level file read gave, for the warnings of the caller. */
@@ -169,7 +128,7 @@ export async function readLevels(sources: LevelSources): Promise<ReadLevels> {
   } else if (sources.workspaceFile === undefined) {
     levels.push({ level: 'workspace', state: 'empty' });
   } else {
-    files.workspace = await readLevelFile(sources.workspaceFile);
+    files.workspace = await readLevelFile(sources.workspaceFile, undefined, sources.readTimeoutMs);
     levels.push(fileLevel('workspace', true, files.workspace));
   }
   if (!enabled.project) {
@@ -179,7 +138,11 @@ export async function readLevels(sources: LevelSources): Promise<ReadLevels> {
   } else if (sources.root === undefined) {
     levels.push({ level: 'project', state: 'empty' });
   } else {
-    files.project = await readLevelFile(join(sources.root, PROJECT_FILE), sources.root);
+    files.project = await readLevelFile(
+      join(sources.root, PROJECT_FILE),
+      sources.root,
+      sources.readTimeoutMs,
+    );
     levels.push(fileLevel('project', true, files.project));
   }
   return { levels, files };

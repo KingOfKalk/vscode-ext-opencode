@@ -43,8 +43,6 @@ export type WriteResult =
   { ok: true; written: boolean; bytes: number } | { ok: false; detail: string };
 
 export class InstructionsWriter {
-  /** The text the file has, as far as this writer knows: written by it or read at the start. */
-  private current: string | undefined;
   /** Writes run one after another. */
   private queue: Promise<unknown> = Promise.resolve();
   private timer: ReturnType<typeof setTimeout> | undefined;
@@ -90,12 +88,12 @@ export class InstructionsWriter {
     } catch (error) {
       return this.fail(error);
     }
-    if (this.current === undefined) {
-      // At the start: a file from an earlier window with the same text is not written again.
-      this.current = await readFile(path, 'utf8').catch(() => undefined);
-    }
+    // Compared with the file as it is now, not as this writer last wrote it: another window (the
+    // shared file of windows without a folder) or a hand edit may have changed it.
+    const current = await readFile(path, 'utf8').catch(() => undefined);
     const bytes = Buffer.byteLength(text);
-    if (text === this.current) {
+    if (text === current) {
+      this.warned = false;
       log.debug(`Client instructions unchanged (${String(bytes)} bytes)`);
       return { ok: true, written: false, bytes };
     }
@@ -108,7 +106,6 @@ export class InstructionsWriter {
       await rm(temporary, { force: true }).catch(() => undefined);
       return this.fail(error);
     }
-    this.current = text;
     this.warned = false;
     log.info(`Client instructions written (${String(bytes)} bytes)`);
     return { ok: true, written: true, bytes };

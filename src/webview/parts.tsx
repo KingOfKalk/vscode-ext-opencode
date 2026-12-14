@@ -804,13 +804,12 @@ export class MessageView extends Component<MessageViewProps> {
 function NoticeLine({ message, context }: MessageProps) {
   const text = message.notice === 'instructions' ? context.strings.instructionsUpdated : undefined;
   if (text === undefined) return null;
-  // Its line is its text and its name: one element, as the line has nothing else.
+  // One element: the line is its text, which also names it (no label, read once).
   return (
     <article
       {...elementProps('chat.instructions-notice')}
       class="oc-message oc-message-notice oc-text"
       data-message-id={message.id}
-      aria-label={text}
     >
       {text}
     </article>

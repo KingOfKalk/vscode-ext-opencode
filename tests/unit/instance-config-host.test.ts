@@ -2,6 +2,7 @@
 // OpenCode (the fake records its environment): the combined file written before the spawn, the
 // todo tool on unless a layer of the user sets it, a user's `OPENCODE_CONFIG_CONTENT` added to and
 // never replaced, and one that is not a JSON object passed on unchanged with a warning.
+import { execFileSync } from 'node:child_process';
 import { existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
@@ -137,8 +138,47 @@ describe('the config layer of a start (SPEC-CFG-01)', () => {
     );
     const env = await start();
     expect(content(env)).toEqual({ instructions: [combined()] });
-    expect(mock.text('OpenCode')).toContain('todo tool as ');
+    expect(mock.text('OpenCode')).toContain(
+      `todo tool as ${join(global, 'opencode.jsonc')} sets it (false)`,
+    );
   });
+
+  it('m3 (#407 review): a config file that cannot be parsed is unknown: no todo key, logged as not read', async () => {
+    const global = join(root, 'config-home', 'opencode');
+    mkdirSync(global, { recursive: true });
+    const file = join(global, 'opencode.json');
+    writeFileSync(file, '{ "experimental": { "todo": false }');
+    writeFileSync(
+      join(root, 'extension', 'dist', 'instructions', 'default.md'),
+      '<!-- cap:markdown --> SHIPPED-DEFAULT\n<!-- cap:todo --> SHIPPED-TODO\n',
+    );
+    const env = await start();
+    expect(content(env)).toEqual({ instructions: [combined()] });
+    const log = mock.text('OpenCode');
+    expect(log).toContain(
+      `OpenCode config file not read: ${file} (not a JSON object this extension can read)`,
+    );
+    expect(log).toContain(`todo tool left to OpenCode: ${file} could not be read`);
+    // The shipped default leaves out the todo statements: the tool may be off (F15).
+    expect(readFileSync(combined(), 'utf8')).toBe(
+      '## VSCode client instructions: default\n\nSHIPPED-DEFAULT\n',
+    );
+  });
+
+  it.skipIf(process.platform === 'win32')(
+    'M1 (#407 review): a FIFO in place of a config file does not hold the start; it is unknown',
+    async () => {
+      const global = join(root, 'config-home', 'opencode');
+      mkdirSync(global, { recursive: true });
+      const fifo = join(global, 'opencode.json');
+      execFileSync('mkfifo', [fifo]);
+      const env = await start();
+      expect(content(env)).toEqual({ instructions: [combined()] });
+      expect(mock.text('OpenCode')).toContain(
+        `OpenCode config file not read: ${fifo} (not a regular file)`,
+      );
+    },
+  );
 
   it("FR-CFG-09: a user's OPENCODE_CONFIG_CONTENT keeps its keys and instructions; ours are added", async () => {
     vi.stubEnv(

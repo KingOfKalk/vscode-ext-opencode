@@ -7,11 +7,13 @@ import * as vscode from 'vscode';
 import type { Logger } from '../log/logger';
 import { KNOWN_CAPABILITIES, TODO_CAPABILITY } from './capabilities';
 import { combinedText, defaultBody, type Level, LEVELS } from './combined';
+import { TIMED_OUT } from '../instance/boundedRead';
 import {
   describeLevels,
   ENABLED_SETTINGS,
   type FileRead,
-  PROJECT_FILE,
+  PROJECT_FOLDER_GLOB,
+  PROJECT_GLOB,
   readLevels,
   TEXT_SETTINGS,
   WORKSPACE_FILE,
@@ -25,6 +27,12 @@ const WATCHED = [...Object.values(ENABLED_SETTINGS), ...Object.values(TEXT_SETTI
 
 /** Where the shipped default is in the extension (esbuild.mjs copies it there). */
 export const SHIPPED_DEFAULT = ['dist', 'instructions', 'default.md'] as const;
+
+/** How long a start waits for the combined file before it starts without it (SPEC-CFG-04). */
+export const PREPARE_MS = 10_000;
+
+/** A combined file above this size is logged as a warning: it may not fit a model's context (n7). */
+export const LARGE_COMBINED_BYTES = 100 * 1024;
 
 /**
  * The combined file (SPEC-CFG-04): `<storageUri>/instructions/combined.md`, in a window without a
@@ -47,6 +55,9 @@ export interface ClientInstructionsDeps {
   root(): string | undefined;
   logger: Logger;
   delayMs?: number;
+  /** For the tests: `PREPARE_MS` and the file read timeout (`READ_TIMEOUT_MS`). */
+  prepareMs?: number;
+  readTimeoutMs?: number;
 }
 
 export class ClientInstructions implements vscode.Disposable {
@@ -56,6 +67,10 @@ export class ClientInstructions implements vscode.Disposable {
   private shipped: Promise<string> | undefined;
   /** The file levels already warned about as too large, until they are not any more. */
   private readonly warnedLarge = new Set<Level>();
+  /** The file levels already warned about as not read in time, until they are read again. */
+  private readonly warnedSlowLevel = new Set<Level>();
+  /** A start already went on without the file because the write took too long. */
+  private warnedSlow = false;
   private readonly disposables: vscode.Disposable[] = [];
 
   constructor(private readonly deps: ClientInstructionsDeps) {
@@ -73,14 +88,19 @@ export class ClientInstructions implements vscode.Disposable {
     });
     const workspaceFile = workspaceLevelPath(context.storageUri?.fsPath);
     const trigger = () => this.writer.trigger();
-    // FR-CFG-14: a Git checkout changes the project file without a save in VS Code.
-    const watcher = vscode.workspace.createFileSystemWatcher(`**/${PROJECT_FILE}`);
+    // FR-CFG-14: a Git checkout changes the project file without a save in VS Code. A moved or
+    // deleted `.opencode` folder sends no event for the file in it: the folder is watched too.
+    const watcher = vscode.workspace.createFileSystemWatcher(PROJECT_GLOB);
+    const folders = vscode.workspace.createFileSystemWatcher(PROJECT_FOLDER_GLOB);
     this.disposables.push(
       this.writer,
       watcher,
       watcher.onDidCreate(trigger),
       watcher.onDidChange(trigger),
       watcher.onDidDelete(trigger),
+      folders,
+      folders.onDidCreate(trigger),
+      folders.onDidDelete(trigger),
       vscode.workspace.onDidSaveTextDocument((document) => {
         if (document.uri.scheme === 'file' && document.uri.fsPath === workspaceFile) trigger();
       }),
@@ -99,12 +119,32 @@ export class ClientInstructions implements vscode.Disposable {
 
   /**
    * Before the spawn (SPEC-CFG-04): writes the file now, with the todo tool `todo` on or off, and
-   * resolves its path; undefined if the write failed (the instance then starts without it).
+   * resolves its path; undefined if the write failed, took longer than `PREPARE_MS` (warned once,
+   * as a failed write) or the start was aborted: the instance then starts without it.
    */
-  async prepare(todo: boolean): Promise<string | undefined> {
+  async prepare(todo: boolean, signal?: AbortSignal): Promise<string | undefined> {
     this.off = todo ? new Set() : new Set([TODO_CAPABILITY]);
-    const result = await this.writer.writeNow();
-    return result.ok ? this.writer.path : undefined;
+    if (signal?.aborted) return undefined;
+    let timer: ReturnType<typeof setTimeout> | undefined;
+    let onAbort: (() => void) | undefined;
+    const late = new Promise<'timeout' | 'aborted'>((resolve) => {
+      timer = setTimeout(() => resolve('timeout'), this.deps.prepareMs ?? PREPARE_MS);
+      onAbort = () => resolve('aborted');
+      signal?.addEventListener('abort', onAbort, { once: true });
+    });
+    try {
+      const result = await Promise.race([this.writer.writeNow(), late]);
+      if (result === 'aborted') return undefined;
+      if (result === 'timeout') {
+        this.deps.logger.warn('Client instructions not written in time; starting without them');
+        this.warnSlow();
+        return undefined;
+      }
+      return result.ok ? this.writer.path : undefined;
+    } finally {
+      clearTimeout(timer);
+      if (onAbort) signal?.removeEventListener('abort', onAbort);
+    }
   }
 
   dispose(): void {
@@ -143,6 +183,7 @@ export class ClientInstructions implements vscode.Disposable {
       workspaceFile: workspaceLevelPath(context.storageUri?.fsPath),
       root: this.deps.root(),
       trusted: vscode.workspace.isTrusted,
+      readTimeoutMs: this.deps.readTimeoutMs,
     });
     for (const level of levels) {
       if (level.level === 'default' && level.text !== undefined) {
@@ -152,14 +193,34 @@ export class ClientInstructions implements vscode.Disposable {
     this.report('workspace', files.workspace);
     this.report('project', files.project);
     this.deps.logger.debug(`Client instruction levels: ${describeLevels(levels)}`);
-    return combinedText(levels);
+    const text = combinedText(levels);
+    const bytes = Buffer.byteLength(text);
+    if (bytes > LARGE_COMBINED_BYTES) {
+      this.deps.logger.warn(
+        `The client instructions have ${String(bytes)} bytes: a model with a small context may not take them`,
+      );
+    }
+    return text;
   }
 
-  /** A file level that is left out: logged; one above 1 MiB also shown once (F14). */
+  /**
+   * A file level that is left out: logged; one above 1 MiB (F14) or one whose read did not end in
+   * time also shown, once until it is read again.
+   */
   private report(level: 'workspace' | 'project', read: FileRead | undefined): void {
+    const slow = read?.kind === 'unreadable' && read.reason === TIMED_OUT;
     if (read?.kind !== 'too-large') this.warnedLarge.delete(level);
+    if (!slow) this.warnedSlowLevel.delete(level);
     if (read?.kind === 'unreadable') {
       this.deps.logger.warn(`The ${level} instructions are left out: ${read.reason}`);
+    }
+    if (slow && !this.warnedSlowLevel.has(level)) {
+      this.warnedSlowLevel.add(level);
+      void vscode.window.showWarningMessage(
+        level === 'project'
+          ? t('The project instructions could not be read in time and are left out.')
+          : t('The workspace instructions could not be read in time and are left out.'),
+      );
     }
     if (read?.kind !== 'too-large') return;
     this.deps.logger.warn(
@@ -171,6 +232,15 @@ export class ClientInstructions implements vscode.Disposable {
       level === 'project'
         ? t('The project instructions are larger than 1 MB and are left out.')
         : t('The workspace instructions are larger than 1 MB and are left out.'),
+    );
+  }
+
+  /** A start went on without the combined file because its write took too long: shown once. */
+  private warnSlow(): void {
+    if (this.warnedSlow) return;
+    this.warnedSlow = true;
+    void vscode.window.showWarningMessage(
+      t('Client instructions could not be written: {0}', TIMED_OUT),
     );
   }
 }

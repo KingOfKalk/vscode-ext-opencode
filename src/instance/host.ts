@@ -35,10 +35,10 @@ import {
 import { ClientInstructions } from '../instructions/client';
 import {
   type BuiltContent,
-  configContent,
+  describeTodo,
   effectiveConfig,
-  type JsonObject,
-  setsTodo,
+  type StartLayer,
+  startLayer,
   userContentOf,
 } from './configContent';
 import { readUserConfig } from './configFiles';
@@ -62,13 +62,6 @@ const t = vscode.l10n.t;
 
 /** How long the check of `GET /api/config` after a start waits (SPEC-CFG-01). */
 const CONFIG_CHECK_MS = 5_000;
-
-/** The config layer of one start, and the todo value OpenCode should report for it. */
-interface StartConfig {
-  built: BuiltContent;
-  /** `experimental.todo` as the highest layer sets it: ours (`true`), the user's, or none. */
-  todo: unknown;
-}
 
 export class InstanceHost implements vscode.Disposable {
   readonly logger: Logger;
@@ -333,7 +326,7 @@ export class InstanceHost implements vscode.Disposable {
     const server = this.serverChannel();
     // The combined instructions file is written before the spawn: OpenCode watches only files
     // that exist at its start (SPEC-CFG-04, P2/P3 of #389).
-    const config = await this.instanceConfig(cwd);
+    const config = await this.instanceConfig(cwd, signal);
     this.logger.info(`Starting OpenCode in ${cwd}, database ${db}`);
     const instance = await spawnInstance({
       binary,
@@ -351,32 +344,33 @@ export class InstanceHost implements vscode.Disposable {
   }
 
   /**
-   * The extension's config layer of this start (SPEC-CFG-01): the todo tool on only when no layer
-   * of the user sets `experimental.todo` (P5 of #389: ours would win over a user's `false`), the
-   * combined instructions file written, both merged into a user's own `OPENCODE_CONFIG_CONTENT`.
-   * Logs the decisions, never a config value but the todo key's.
+   * The extension's config layer of this start (SPEC-CFG-01): the decision of `startLayer` (the
+   * todo tool on only when no layer of the user sets `experimental.todo`, P5 of #389; left to
+   * OpenCode when a config file could not be read), the combined instructions file written with the
+   * todo statements only while the tool runs (F15), both merged into a user's own
+   * `OPENCODE_CONFIG_CONTENT`. Neither read can hold the start: each file read gives up after 2 s,
+   * the write after `PREPARE_MS`, and an aborted start stops waiting. Logs the decisions, never a
+   * config value but the todo key's.
    */
-  private async instanceConfig(cwd: string): Promise<StartConfig> {
+  private async instanceConfig(cwd: string, signal: AbortSignal): Promise<StartLayer> {
     const user = userContentOf(process.env.OPENCODE_CONFIG_CONTENT);
     const read = await readUserConfig(process.env, cwd, homedir());
-    const fromContent =
-      user.kind === 'object' && setsTodo(user.value)
-        ? { file: 'OPENCODE_CONFIG_CONTENT', value: (user.value.experimental as JsonObject).todo }
-        : undefined;
-    const todoSet = fromContent ?? read.todo;
-    const ours = todoSet === undefined && user.kind !== 'invalid';
-    // The tool runs when we turn it on, or the user's own highest layer does (F15).
-    const todoOn = ours || todoSet?.value === true;
-    const instructions =
-      user.kind === 'invalid' ? undefined : await this.instructions.prepare(todoOn);
-    const built = configContent({ instructions, todo: ours }, user);
+    const path = user.kind === 'invalid' ? undefined : this.instructions.path;
+    let layer = startLayer(user, read, path);
+    if (layer.built.instructions) {
+      const written = await this.instructions.prepare(layer.todoOn, signal);
+      if (written === undefined) layer = startLayer(user, read, undefined);
+    }
+    for (const each of read.unknown) {
+      this.logger.warn(`OpenCode config file not read: ${each.file} (${each.reason})`);
+    }
     this.logger.info(
-      `Instance configuration: ${String(read.parsed)} of ${String(read.files)} OpenCode config files found; ` +
-        `todo tool ${built.todo ? 'on' : todoSet ? `as ${todoSet.file} sets it (${JSON.stringify(todoSet.value)})` : 'off'}; ` +
-        `client instructions ${built.instructions ? 'on' : 'off'}`,
+      `Instance configuration: ${String(read.parsed)} of ${String(read.files)} OpenCode config files read; ` +
+        `todo tool ${describeTodo(layer)}; ` +
+        `client instructions ${layer.built.instructions ? 'on' : 'off'}`,
     );
-    if (built.problem) this.warnContent(built);
-    return { built, todo: built.todo ? true : todoSet?.value };
+    if (layer.built.problem) this.warnContent(layer.built);
+    return layer;
   }
 
   /** F1: a user's `OPENCODE_CONFIG_CONTENT` the extension cannot add to; shown once per window. */
@@ -403,7 +397,7 @@ export class InstanceHost implements vscode.Disposable {
   private async checkConfig(
     instance: RunningInstance,
     cwd: string,
-    config: StartConfig,
+    config: StartLayer,
   ): Promise<void> {
     try {
       const query = new URLSearchParams({ 'location[directory]': cwd });
@@ -422,9 +416,9 @@ export class InstanceHost implements vscode.Disposable {
           'OpenCode does not list the client instructions file in its configuration; the next start sets it again',
         );
       }
-      if (found.todo !== config.todo) {
+      if (config.expected.check && found.todo !== config.expected.value) {
         this.logger.warn(
-          `OpenCode's todo setting (${JSON.stringify(found.todo) ?? 'not set'}) differs from the config files read before the start (${JSON.stringify(config.todo) ?? 'not set'}); the next start reads them again`,
+          `OpenCode's todo setting (${JSON.stringify(found.todo) ?? 'not set'}) differs from the config files read before the start (${JSON.stringify(config.expected.value) ?? 'not set'}); the next start reads them again`,
         );
       }
     } catch (error) {

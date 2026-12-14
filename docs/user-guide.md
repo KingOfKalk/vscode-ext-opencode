@@ -56,8 +56,8 @@ The example on `main` names the latest release; to update, change the two versio
 The extension starts OpenCode with your normal configuration (for example `~/.config/opencode/opencode.json`): providers, models, agents and permission rules apply as in the TUI. It never writes to that configuration. It adds its own keys through `OPENCODE_CONFIG_CONTENT` when it starts OpenCode:
 
 - `instructions`: the [client instructions](#client-instructions) file, after your own `instructions`, which all stay.
-- `experimental.todo: true`: turns on the agent's todo tool, unless your configuration sets `experimental.todo` itself. Your `false` (or `true`) stays: the extension reads your configuration files before every start and then leaves the key out.
-- If `OPENCODE_CONFIG_CONTENT` is set in the environment of VS Code, the extension adds its keys to your object and keeps all of yours. If your value is not a JSON object, OpenCode ignores it; the extension leaves it as it is and starts without client instructions and without the todo tool, with a warning.
+- `experimental.todo: true`: turns on the agent's todo tool, unless your configuration sets `experimental.todo` itself. Your `false` (or `true`) stays: the extension reads your configuration files before every start and then leaves the key out. If one of your configuration files cannot be read (for example it uses `{env:…}`), the extension leaves the key to OpenCode and says so in the "OpenCode" log.
+- If `OPENCODE_CONFIG_CONTENT` is set in the environment of VS Code, the extension adds its keys to your object and keeps all of yours. It passes your object on as plain JSON: comments go, and whole numbers above 2^53 lose precision. If your value is not a JSON object, OpenCode ignores it; the extension leaves it as it is and starts without client instructions and without the todo tool, with a warning.
 
 ### Client instructions
 
@@ -71,7 +71,7 @@ The extension tells the agent how it works with you in VS Code. These client ins
 | Project | `.opencode/vscode-instructions.md` in the session folder; you can commit it. | `opencode.instructions.project.enabled` |
 
 - All levels are on by default. A level that is off, or empty, is left out.
-- **The project file and trust:** it is read only in a trusted workspace, only if it is a regular file inside the session folder (a symbolic link that points out of the folder is not read), and only up to 1 MB: a larger file is left out with a warning. The workspace file has the same 1 MB limit.
+- **The project file and trust:** it is read only in a trusted workspace, only if it is a regular file inside the session folder (a symbolic link that points out of the folder is not read), and only up to 1 MB: a larger file is left out with a warning. The workspace file has the same 1 MB limit. A file that cannot be read within 2 seconds (for example on a stuck network drive) is left out with a warning too; the server starts without it.
 - **Changes reach running sessions with their next message**, subagents too: the extension writes the combined file half a second after you save a level, change a setting, check out a branch that changes the project file, or trust the workspace. No restart is needed. The chat shows **The agent got updated instructions** where the agent got them; the text is not shown there.
 - The extension never writes the instructions into your repository or your OpenCode configuration: the combined file is in its own storage (see [Removing the extension](#removing-the-extension)).
 

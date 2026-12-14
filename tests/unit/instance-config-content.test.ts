@@ -6,8 +6,12 @@ import { dirname, join, parse } from 'node:path';
 import { afterEach, beforeEach, describe, expect, it } from 'vitest';
 import {
   configContent,
+  describeTodo,
   effectiveConfig,
+  type FilesTodo,
   parseJsonc,
+  startLayer,
+  todoSource,
   userConfigFiles,
   userContentOf,
 } from '../../src/instance/configContent';
@@ -243,10 +247,12 @@ describe('readUserConfig (SPEC-CFG-01, P5)', () => {
     '.opencode/opencode.jsonc': join(work, '.opencode', 'opencode.jsonc'),
   });
   const env = () => ({ OPENCODE_CONFIG: join(box, 'custom.json') });
+  const rankOf = (path: string) => userConfigFiles(env(), work, home).indexOf(path);
 
   it('none of the files: the key is set by nobody', async () => {
     const read = await readUserConfig(env(), work, home);
-    expect(read.todo).toBeUndefined();
+    expect(read.set).toBeUndefined();
+    expect(read.unknown).toEqual([]);
     expect(read.parsed).toBe(0);
   });
 
@@ -256,30 +262,73 @@ describe('readUserConfig (SPEC-CFG-01, P5)', () => {
       for (const [name, path] of Object.entries(places())) {
         write(path, `{\n  // ${name}\n  "experimental": {"todo": ${String(value)},},\n}`);
         const read = await readUserConfig(env(), work, home);
-        expect(read.todo, name).toEqual({ file: path, value });
+        expect(read.set, name).toMatchObject({ file: path, value });
         rmSync(path);
       }
     },
   );
 
-  it('the highest file that sets the key wins; a file that is not JSON sets nothing', async () => {
+  it('the highest file that sets the key wins, with its rank; a file that is not JSON is unknown', async () => {
     const all = places();
     write(all['global opencode.json'], '{"experimental": {"todo": true}}');
     write(all['.opencode/opencode.jsonc'], '{"experimental": {"todo": false}}');
     write(all['opencode.json'], '{ not json');
     const read = await readUserConfig(env(), work, home);
-    expect(read.todo).toEqual({ file: all['.opencode/opencode.jsonc'], value: false });
+    expect(read.set).toEqual({
+      file: all['.opencode/opencode.jsonc'],
+      value: false,
+      rank: rankOf(all['.opencode/opencode.jsonc']),
+    });
+    expect(read.unknown).toEqual([
+      {
+        file: all['opencode.json'],
+        reason: 'not a JSON object this extension can read',
+        rank: rankOf(all['opencode.json']),
+      },
+    ]);
     expect(read.parsed).toBe(2);
   });
 
-  it('a folder in place of a file, and a file above the size limit, set nothing', async () => {
+  it('m3: a folder in place of a file, and a file above the size limit, are unknown, not "not set"', async () => {
     const all = places();
     mkdirSync(all['opencode.json'], { recursive: true });
     write(
       all['opencode.jsonc'],
       `{"experimental": {"todo": false}, "x": "${'y'.repeat(MAX_CONFIG_FILE_BYTES)}"}`,
     );
-    expect((await readUserConfig(env(), work, home)).todo).toBeUndefined();
+    const read = await readUserConfig(env(), work, home);
+    expect(read.set).toBeUndefined();
+    expect(read.unknown).toEqual([
+      {
+        file: all['opencode.json'],
+        reason: 'not a regular file',
+        rank: rankOf(all['opencode.json']),
+      },
+      {
+        file: all['opencode.jsonc'],
+        reason: 'larger than 4 MiB',
+        rank: rankOf(all['opencode.jsonc']),
+      },
+    ]);
+  });
+
+  it('the size limit: exactly 4 MiB is read, one byte more is unknown', async () => {
+    const all = places();
+    const head = '{"experimental": {"todo": false}, "x": "';
+    const fill = (extra: number) =>
+      `${head}${'y'.repeat(MAX_CONFIG_FILE_BYTES - head.length - 2 + extra)}"}`;
+    write(all['opencode.json'], fill(0));
+    expect((await readUserConfig(env(), work, home)).set?.value).toBe(false);
+    write(all['opencode.json'], fill(1));
+    const read = await readUserConfig(env(), work, home);
+    expect(read.set).toBeUndefined();
+    expect(read.unknown.map((each) => each.reason)).toEqual(['larger than 4 MiB']);
+  });
+
+  it('m2: a relative OPENCODE_CONFIG is read against the session folder (the cwd of the instance)', async () => {
+    write(join(work, 'custom-rel.jsonc'), '{"experimental": {"todo": false}}');
+    const read = await readUserConfig({ OPENCODE_CONFIG: 'custom-rel.jsonc' }, work, home);
+    expect(read.set).toMatchObject({ file: join(work, 'custom-rel.jsonc'), value: false });
   });
 
   it.skipIf(process.platform === 'win32')(
@@ -288,7 +337,7 @@ describe('readUserConfig (SPEC-CFG-01, P5)', () => {
       const target = join(box, 'target.json');
       write(target, '{"experimental": {"todo": false}}');
       symlinkSync(target, join(work, 'opencode.json'));
-      expect((await readUserConfig(env(), work, home)).todo?.value).toBe(false);
+      expect((await readUserConfig(env(), work, home)).set?.value).toBe(false);
     },
   );
 });
@@ -325,5 +374,82 @@ describe('effectiveConfig (SPEC-CFG-01: GET /api/config after the start)', () =>
       todo: undefined,
       ours: false,
     });
+  });
+});
+
+describe('startLayer (SPEC-CFG-01, FR-CHAT-16.2, F15: the one todo decision of host and contract tests)', () => {
+  const none = { unknown: [] };
+  const set = (value: unknown, rank: number) => ({ file: `/f${rank}.json`, value, rank });
+  const unknown = (rank: number) => ({ file: `/u${rank}.json`, reason: 'no access', rank });
+
+  it('no layer sets the key: ours turns the tool on, and the start must report true', () => {
+    const layer = startLayer({ kind: 'none' }, none, OURS);
+    expect(layer.source).toEqual({ kind: 'none' });
+    expect(layer.built).toMatchObject({ instructions: true, todo: true });
+    expect(layer).toMatchObject({ todoOn: true, expected: { check: true, value: true } });
+    expect(describeTodo(layer)).toBe('on');
+  });
+
+  it("a file sets it: the user's value is kept, the tool runs only for true", () => {
+    for (const value of [false, true]) {
+      const layer = startLayer({ kind: 'none' }, { set: set(value, 3), unknown: [] }, OURS);
+      expect(layer.source).toEqual({ kind: 'file', file: '/f3.json', value });
+      expect(layer.built.todo).toBe(false);
+      expect(JSON.parse(layer.built.value ?? '')).toEqual({ instructions: [OURS] });
+      expect(layer).toMatchObject({ todoOn: value, expected: { check: true, value } });
+      expect(describeTodo(layer)).toBe(`as /f3.json sets it (${String(value)})`);
+    }
+  });
+
+  it('the content layer ranks above every file', () => {
+    const layer = startLayer(
+      userContentOf('{"experimental": {"todo": true}}'),
+      { set: set(false, 9), unknown: [unknown(10)] },
+      OURS,
+    );
+    expect(layer.source).toEqual({ kind: 'content', value: true });
+    expect(layer).toMatchObject({ todoOn: true, expected: { check: true, value: true } });
+    expect(describeTodo(layer)).toBe('as OPENCODE_CONFIG_CONTENT sets it (true)');
+  });
+
+  it('m3: a file that could not be read above the one that sets it (or with none): no todo key, nothing to check', () => {
+    for (const [files, top] of [
+      [{ unknown: [unknown(2)] }, '/u2.json'],
+      [{ set: set(true, 1), unknown: [unknown(2)] }, '/u2.json'],
+      [{ set: set(false, 1), unknown: [unknown(0), unknown(4)] }, '/u4.json'],
+    ] as [FilesTodo, string][]) {
+      const layer = startLayer({ kind: 'none' }, files, OURS);
+      expect(layer.source).toMatchObject({ kind: 'unknown', file: top });
+      expect(layer.built.todo).toBe(false);
+      expect(JSON.parse(layer.built.value ?? '')).toEqual({ instructions: [OURS] });
+      expect(layer).toMatchObject({ todoOn: false, expected: { check: false } });
+      expect(describeTodo(layer)).toMatch(
+        /^left to OpenCode: \/u\d\.json could not be read \(no access\)$/,
+      );
+    }
+  });
+
+  it('a file that sets it above a file that could not be read wins', () => {
+    const layer = startLayer({ kind: 'none' }, { set: set(false, 5), unknown: [unknown(2)] }, OURS);
+    expect(todoSource({ kind: 'none' }, { set: set(false, 5), unknown: [unknown(2)] })).toEqual({
+      kind: 'file',
+      file: '/f5.json',
+      value: false,
+    });
+    expect(layer).toMatchObject({ todoOn: false, expected: { check: true, value: false } });
+  });
+
+  it('a user `experimental` that is no object gets no todo key: the tool stays off (F15)', () => {
+    const layer = startLayer(userContentOf('{"experimental": true}'), none, OURS);
+    expect(layer.source).toEqual({ kind: 'none' });
+    expect(layer.built.todo).toBe(false);
+    expect(layer.todoOn).toBe(false);
+    expect(describeTodo(layer)).toBe('off');
+  });
+
+  it('the write failed (no instructions): the todo decision stands alone', () => {
+    const layer = startLayer({ kind: 'none' }, none, undefined);
+    expect(layer.built).toMatchObject({ instructions: false, todo: true });
+    expect(JSON.parse(layer.built.value ?? '')).toEqual({ experimental: { todo: true } });
   });
 });

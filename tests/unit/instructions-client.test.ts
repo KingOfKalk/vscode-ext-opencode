@@ -2,7 +2,16 @@
 // with the stand-in `vscode`: what rewrites the combined file (a Git checkout of the project file,
 // a save of the workspace level, a setting, trust), the project level only while trusted, and a
 // too large file shown once. Logs hold no instruction text.
-import { mkdirSync, mkdtempSync, readFileSync, realpathSync, rmSync, writeFileSync } from 'node:fs';
+import {
+  mkdirSync,
+  mkdtempSync,
+  readFileSync,
+  realpathSync,
+  renameSync,
+  rmSync,
+  writeFileSync,
+} from 'node:fs';
+import type * as FsPromises from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import { dirname, join } from 'node:path';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
@@ -12,6 +21,15 @@ import { ClientInstructions, SHIPPED_DEFAULT } from '../../src/instructions/clie
 import { MAX_LEVEL_BYTES, PROJECT_FILE } from '../../src/instructions/levels';
 import { Logger } from '../../src/log/logger';
 import { mock, Uri } from './vscode-mock';
+
+/** Paths whose `open` never answers (a stuck network drive). */
+const hanging = vi.hoisted(() => new Set<string>());
+vi.mock('node:fs/promises', async (importOriginal) => {
+  const actual = await importOriginal<typeof FsPromises>();
+  const open = (...args: Parameters<typeof actual.open>) =>
+    hanging.has(String(args[0])) ? new Promise<never>(() => undefined) : actual.open(...args);
+  return { ...actual, open };
+});
 
 let box: string;
 let root: string;
@@ -23,7 +41,7 @@ const write = (path: string, text: string) => {
   writeFileSync(path, text);
 };
 
-function create(): ClientInstructions {
+function create(extra: { prepareMs?: number; readTimeoutMs?: number } = {}): ClientInstructions {
   const logger = new Logger({
     trace: (m) => lines.push(m),
     debug: (m) => lines.push(m),
@@ -40,6 +58,7 @@ function create(): ClientInstructions {
     root: () => root,
     logger,
     delayMs: 10,
+    ...extra,
   });
   return client;
 }
@@ -54,6 +73,7 @@ beforeEach(() => {
   mkdirSync(root);
   write(join(box, 'extension', ...SHIPPED_DEFAULT), '<!-- cap:markdown --> SHIPPED\n');
   lines = [];
+  hanging.clear();
 });
 
 afterEach(() => {
@@ -94,7 +114,11 @@ describe('ClientInstructions', () => {
   it('FR-CFG-14: a Git checkout that changes the project file rewrites the combined file', async () => {
     const one = create();
     await one.prepare(true);
-    expect(mock.watchers.map((watcher) => watcher.glob)).toContain(`**/${PROJECT_FILE}`);
+    // m5: VS Code globs use `/` on every platform; the `.opencode` folders are watched too.
+    expect(mock.watchers.map((watcher) => watcher.glob)).toEqual([
+      '**/.opencode/vscode-instructions.md',
+      '**/.opencode',
+    ]);
     write(join(root, PROJECT_FILE), 'FROM-THE-BRANCH');
     for (const watcher of mock.watchers) watcher.changed.fire(Uri.file(join(root, PROJECT_FILE)));
     await until(() => expect(combined()).toContain('FROM-THE-BRANCH'));
@@ -155,5 +179,81 @@ describe('ClientInstructions', () => {
     mock.settings.set(SETTINGS.instructionsUser, 'USER-TEXT');
     await create().prepare(true);
     expect(combined()).toBe('## VSCode client instructions: user\n\nUSER-TEXT\n');
+  });
+
+  it('m5 (#407 review): a deleted or moved `.opencode` folder (no event for its file) rewrites it', async () => {
+    write(join(root, PROJECT_FILE), 'PROJECT-TEXT');
+    await create().prepare(true);
+    expect(combined()).toContain('PROJECT-TEXT');
+    const folders = mock.watchers.find((watcher) => watcher.glob === '**/.opencode');
+    rmSync(join(root, '.opencode'), { recursive: true });
+    folders?.deleted.fire(Uri.file(join(root, '.opencode')));
+    await until(() => expect(combined()).not.toContain('PROJECT-TEXT'));
+    write(join(box, 'moved', '.opencode', 'vscode-instructions.md'), 'MOVED-IN');
+    renameSync(join(box, 'moved', '.opencode'), join(root, '.opencode'));
+    folders?.created.fire(Uri.file(join(root, '.opencode')));
+    await until(() => expect(combined()).toContain('MOVED-IN'));
+  });
+
+  describe('M1 (#407 review): nothing holds a start', () => {
+    const slowShown = () =>
+      mock.notifications.filter(({ message }) =>
+        message.includes('The project instructions could not be read in time'),
+      );
+
+    it('a project file whose read hangs: the start goes on without that level, warned once', async () => {
+      write(join(root, PROJECT_FILE), 'PROJECT-TEXT');
+      mock.settings.set(SETTINGS.instructionsUser, 'USER-TEXT');
+      hanging.add(join(root, PROJECT_FILE));
+      const one = create({ readTimeoutMs: 50 });
+      const started = Date.now();
+      expect(await one.prepare(true)).toBe(one.path);
+      expect(Date.now() - started).toBeLessThan(2_000);
+      expect(combined()).toContain('USER-TEXT');
+      expect(combined()).not.toContain('PROJECT-TEXT');
+      expect(lines.join('\n')).toContain('The project instructions are left out: timed out');
+      await one.prepare(true);
+      expect(slowShown()).toHaveLength(1);
+      // Read again: in; hanging again: shown again.
+      hanging.clear();
+      await one.prepare(true);
+      expect(combined()).toContain('PROJECT-TEXT');
+      hanging.add(join(root, PROJECT_FILE));
+      await one.prepare(true);
+      expect(slowShown()).toHaveLength(2);
+    });
+
+    it('a write that takes longer than the start waits: the start goes on without the file, warned once', async () => {
+      write(join(root, PROJECT_FILE), 'PROJECT-TEXT');
+      hanging.add(join(root, PROJECT_FILE));
+      const one = create({ prepareMs: 50, readTimeoutMs: 300 });
+      expect(await one.prepare(true)).toBeUndefined();
+      expect(await one.prepare(true)).toBeUndefined();
+      const shown = mock.notifications.filter(
+        ({ message }) => message === 'Client instructions could not be written: timed out',
+      );
+      expect(shown).toHaveLength(1);
+      expect(lines.join('\n')).toContain(
+        'Client instructions not written in time; starting without them',
+      );
+      // The write still ends, without the level that hung.
+      await until(() => expect(combined()).toContain('SHIPPED'));
+    });
+
+    it('an aborted start stops waiting at once, with no warning', async () => {
+      write(join(root, PROJECT_FILE), 'PROJECT-TEXT');
+      hanging.add(join(root, PROJECT_FILE));
+      const one = create({ readTimeoutMs: 300 });
+      const abort = new AbortController();
+      const pending = one.prepare(true, abort.signal);
+      setTimeout(() => abort.abort(), 20);
+      expect(await pending).toBeUndefined();
+      abort.abort();
+      expect(await one.prepare(true, abort.signal)).toBeUndefined();
+      expect(
+        mock.notifications.filter(({ message }) => message.startsWith('Client instructions')),
+      ).toEqual([]);
+      await until(() => expect(combined()).toContain('SHIPPED'));
+    });
   });
 });

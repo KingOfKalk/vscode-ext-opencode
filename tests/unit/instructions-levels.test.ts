@@ -1,5 +1,6 @@
 // The four client instruction levels (SPEC-CFG-03) and the project file's guards (F14, FR-CFG-16):
 // trusted only, its real path inside the session root folder, a regular file of at most 1 MiB.
+import { execFileSync } from 'node:child_process';
 import { mkdirSync, mkdtempSync, realpathSync, rmSync, symlinkSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { dirname, join } from 'node:path';
@@ -79,6 +80,24 @@ describe('readLevelFile (F14)', () => {
       kind: 'unreadable',
       reason: 'not a regular file',
     });
+  });
+
+  it.skipIf(WINDOWS)(
+    'M1 (#407 review): a FIFO in its place is unreadable at once, never opened',
+    async () => {
+      mkdirSync(join(root, '.opencode'));
+      execFileSync('mkfifo', [join(root, PROJECT_FILE)]);
+      expect(await readLevelFile(join(root, PROJECT_FILE), root)).toEqual({
+        kind: 'unreadable',
+        reason: 'not a regular file',
+      });
+    },
+  );
+
+  it.skipIf(WINDOWS)('a symbolic link to a device is not read', async () => {
+    mkdirSync(join(root, '.opencode'));
+    symlinkSync('/dev/zero', join(root, PROJECT_FILE));
+    expect((await readLevelFile(join(root, PROJECT_FILE), root)).kind).toBe('unreadable');
   });
 
   it.skipIf(WINDOWS)(

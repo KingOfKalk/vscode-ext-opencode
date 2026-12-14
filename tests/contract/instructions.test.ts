@@ -13,7 +13,7 @@ import { afterEach, describe, expect, it } from 'vitest';
 import { type Level, combinedText } from '../../src/instructions/combined';
 import { PROJECT_FILE, readLevels } from '../../src/instructions/levels';
 import { InstructionsWriter } from '../../src/instructions/writer';
-import { configContent, effectiveConfig, userContentOf } from '../../src/instance/configContent';
+import { effectiveConfig, startLayer, userContentOf } from '../../src/instance/configContent';
 import { readUserConfig } from '../../src/instance/configFiles';
 import { isInstructionsNotice, parseMessage } from '../../src/store/model';
 import {
@@ -97,13 +97,14 @@ async function extensionLayer(sandbox: Sandbox, levels: Levels, userContent?: st
     sandbox.work,
     sandbox.home,
   );
-  const ours = read.todo === undefined;
   const written = await writer.writeNow();
   expect(written.ok).toBe(true);
-  const built = configContent({ instructions: writer.path, todo: ours }, user);
+  // The host's own decision (m1 of the #407 review): no copy of its logic here.
+  const layer = startLayer(user, read, writer.path);
+  const { built } = layer;
   const env: Record<string, string> =
     built.value === undefined ? {} : { OPENCODE_CONFIG_CONTENT: built.value };
-  return { env, writer, built, read };
+  return { env, writer, built, read, layer };
 }
 
 /** Sets `extra` keys in the sandbox's user config (it keeps the mock provider and model). */
@@ -188,8 +189,9 @@ describe.each(TARGETS)('OpenCode $version', ({ binary }) => {
 
   it('SPEC-CFG-01 AC-2: a user config with `experimental.todo: false` keeps it: no `todowrite` for the parent and its subagent, and ours sets no todo key', async () => {
     const { mock, sandbox } = await prepare({ config: { experimental: { todo: false } } });
-    const { env, built, read } = await extensionLayer(sandbox, {});
-    expect(read.todo?.value).toBe(false);
+    const { env, built, read, layer } = await extensionLayer(sandbox, {});
+    expect(read.set?.value).toBe(false);
+    expect(layer.todoOn).toBe(false);
     expect(built.todo).toBe(false);
     const { instance, stream, id } = await start(binary, sandbox, env);
     mock.script({
@@ -211,8 +213,9 @@ describe.each(TARGETS)('OpenCode $version', ({ binary }) => {
 
   it('SPEC-CFG-01 AC-3: no todo setting anywhere: parent and child sessions have `todowrite`', async () => {
     const { mock, sandbox } = await prepare();
-    const { env, built } = await extensionLayer(sandbox, {});
+    const { env, built, layer } = await extensionLayer(sandbox, {});
     expect(built.todo).toBe(true);
+    expect(layer.todoOn).toBe(true);
     const { instance, stream, id } = await start(binary, sandbox, env);
     mock.script({
       kind: 'tools',

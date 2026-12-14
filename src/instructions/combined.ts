@@ -29,19 +29,59 @@ export const heading = (level: Level): string => `## VSCode client instructions:
 /** The whole file when no level adds text: a comment, so the path stays a valid file (SPEC-CFG-04). */
 export const NO_INSTRUCTIONS = '<!-- No VSCode client instructions are enabled. -->\n';
 
-/** A line of a level that reads like one of our headings. */
-const OUR_HEADING = /^( {0,3})(#{1,6}[ \t]+VSCode client instructions:)/gim;
+/**
+ * Characters that do not show and could split our phrase without a model noticing: the soft
+ * hyphen, zero-width spaces and joiners, direction marks, the word joiner and a byte order mark.
+ */
+const INVISIBLE = /[\u00AD\u180E\u200B-\u200F\u202A-\u202E\u2060-\u2064\uFEFF]/g;
+
+/** Our marker phrase in any spelling a model reads the same: case, `VS Code`, spaces, dashes. */
+const MARKER =
+  /(?:v[\s._-]*s|visual[\s._-]*studio)[\s._-]*code[\s._-]*client[\s._-]*instructions?/gi;
+
+/** "client instructions" right before a level's name, as a heading without "VSCode" would say. */
+const LEVEL_PHRASE =
+  /(?<!quoted: )client[\s._-]*instructions?(?=[^\p{L}\p{N}]*(?:default|user|workspace|project)\b)/giu;
+
+/** OpenCode's wrapper of an update (`<system-update>`, P2): a level must not close or open it. */
+const WRAPPER = /<(\s*\/?\s*system[\s._-]*update)/gi;
+
+/** OpenCode's line before each instruction file (P1): a level must not start another file. */
+const SOURCE_LINE = /^(\s*)(instructions\s+from\s*:)/i;
+
+/** What our phrase becomes in a level's text. */
+export const QUOTED_MARKER = '[quoted: client instructions]';
 
 /**
- * A level's text as it goes into the file: line ends as `\n`, white space at the end removed, and a
- * line that reads like one of our headings (`## VSCode client instructions: user` in a project
- * file) escaped with a backslash, so no level can pose as another one. Nothing else is changed.
+ * One line of a level, so it cannot pose as another level or as another instruction file (M2, m6
+ * of the #407 review): matched after NFKC and without invisible characters, our phrase in any
+ * form (an ATX, setext or HTML heading, `VS Code`, other case or spaces, no colon) and "client
+ * instructions" before a level's name become `QUOTED_MARKER`; `<system-update>` and
+ * `</system-update>` lose their `<`; a line `Instructions from: …` is marked as quoted. Such a line
+ * is written in its normalised form; every other line stays exactly as it is.
+ */
+function neutralLine(line: string): string {
+  const plain = line.normalize('NFKC').replace(INVISIBLE, '');
+  const out = plain
+    .replace(MARKER, QUOTED_MARKER)
+    .replace(LEVEL_PHRASE, QUOTED_MARKER)
+    .replace(WRAPPER, '&lt;$1')
+    .replace(SOURCE_LINE, '$1(quoted) $2');
+  return out === plain ? line : out;
+}
+
+/**
+ * A level's text as it goes into the file: line ends as `\n`, white space at the end removed, and
+ * every line neutralised (`neutralLine`), so no level can pose as another one. Nothing else is
+ * changed.
  */
 export function levelBody(text: string): string {
   return text
     .replace(/^\uFEFF/, '')
     .replace(/\r\n?/g, '\n')
-    .replace(OUR_HEADING, '$1\\$2')
+    .split('\n')
+    .map(neutralLine)
+    .join('\n')
     .trimEnd();
 }
 

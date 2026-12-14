@@ -8,7 +8,7 @@
 // - P5: `experimental.todo: true` in this layer wins over a user's explicit `false`, and
 //   `OPENCODE_FLAGS=todo` does not yield to it either: the todo tool goes on only when no layer the
 //   user wrote sets the key (`setsTodo`), and `OPENCODE_FLAGS` is never used.
-import { dirname, join } from 'node:path';
+import { dirname, join, resolve } from 'node:path';
 
 /** A JSON object as parsed. */
 export type JsonObject = Record<string, unknown>;
@@ -89,7 +89,9 @@ export const FOLDER_CONFIG_FILES = [
  * `OPENCODE_CONFIG`; the `opencode.json` of every folder above `folder`, from the filesystem root
  * down (the walk does not stop at a Git root); the folder's `opencode.json`, `opencode.jsonc`,
  * `.opencode/opencode.json` and `.opencode/opencode.jsonc`. `OPENCODE_CONFIG_CONTENT` ranks above
- * them all. Not read by OpenCode, so not here: `config.json`, `~/.opencode`.
+ * them all. Not read by OpenCode, so not here: `config.json`, `~/.opencode`. A relative
+ * `OPENCODE_CONFIG` is read against the working directory of the instance, which is the session root
+ * folder `folder`, and `~` is not expanded (P1 "a relative OPENCODE_CONFIG", #407).
  */
 export function userConfigFiles(env: ConfigEnvironment, folder: string, home: string): string[] {
   const global =
@@ -97,7 +99,7 @@ export function userConfigFiles(env: ConfigEnvironment, folder: string, home: st
     join(nonEmpty(env.XDG_CONFIG_HOME) ?? join(home, '.config'), 'opencode');
   const files = [join(global, 'opencode.json'), join(global, 'opencode.jsonc')];
   const custom = nonEmpty(env.OPENCODE_CONFIG);
-  if (custom !== undefined) files.push(custom);
+  if (custom !== undefined) files.push(resolve(folder, custom));
   const above: string[] = [];
   for (let dir = dirname(folder); ; dir = dirname(dir)) {
     above.unshift(join(dir, 'opencode.json'));
@@ -242,4 +244,103 @@ export function effectiveConfig(body: unknown, ourFile: string | undefined): Eff
     if (setsTodo(info)) todo = (info.experimental as JsonObject).todo;
   }
   return { documents: documents.length, instructions, todo, ours };
+}
+
+/** What the pre-spawn read found of `experimental.todo` in the user's config files. */
+export interface FilesTodo {
+  /** The highest file that sets the key, its value there and its rank (index in the P1 list). */
+  set?: { file: string; value: unknown; rank: number } | undefined;
+  /**
+   * Files that exist but could not be read or parsed (too large, not a regular file, no access,
+   * JSONC this parser does not read, a read that timed out), with their rank: such a file may set
+   * the key (#407 review, m3).
+   */
+  unknown: { file: string; reason: string; rank: number }[];
+}
+
+/** Where the todo key of the start comes from (SPEC-CFG-01, P5). */
+export type TodoSource =
+  /** The user's own `OPENCODE_CONFIG_CONTENT` sets it: the highest layer. */
+  | { kind: 'content'; value: unknown }
+  /** The highest config file that sets it, with no file above it that could not be read. */
+  | { kind: 'file'; file: string; value: unknown }
+  /**
+   * A file that could not be read ranks above every file that sets the key (or none sets it): it
+   * may hold a `false`, so the extension leaves the key to OpenCode (over-mark, never under-mark).
+   */
+  | { kind: 'unknown'; file: string; reason: string }
+  /** No layer sets it: the extension turns the tool on. */
+  | { kind: 'none' };
+
+/** The todo key's source: the content layer first, then the files (`FilesTodo`). */
+export function todoSource(user: UserContent, files: FilesTodo): TodoSource {
+  if (user.kind === 'object' && setsTodo(user.value)) {
+    return { kind: 'content', value: (user.value.experimental as JsonObject).todo };
+  }
+  const top = files.unknown.reduce<FilesTodo['unknown'][number] | undefined>(
+    (best, each) => (best === undefined || each.rank > best.rank ? each : best),
+    undefined,
+  );
+  if (files.set && (top === undefined || files.set.rank > top.rank)) {
+    return { kind: 'file', file: files.set.file, value: files.set.value };
+  }
+  if (top !== undefined) return { kind: 'unknown', file: top.file, reason: top.reason };
+  return { kind: 'none' };
+}
+
+/** The layer of one start and what follows from it for the todo tool. */
+export interface StartLayer {
+  built: BuiltContent;
+  source: TodoSource;
+  /**
+   * Whether the todo tool runs: ours went into the layer, or the user's own highest setting is
+   * `true`. The shipped default mentions the tool only then (F15).
+   */
+  todoOn: boolean;
+  /**
+   * The `experimental.todo` that `GET /api/config` should report after the start; `check` false
+   * when it is not known (a file that could not be read).
+   */
+  expected: { check: boolean; value: unknown };
+}
+
+/**
+ * The extension's decision for one start (SPEC-CFG-01, FR-CHAT-16.2, F15), used by the host and
+ * by the contract tests: the todo key's source, the layer with `instructions` (the combined file,
+ * or none if it could not be written) and the todo tool only when no layer sets the key, and
+ * whether the tool runs, from the layer as built (a user `experimental` that is no object gets no
+ * todo key, so the tool stays off).
+ */
+export function startLayer(
+  user: UserContent,
+  files: FilesTodo,
+  instructions: string | undefined,
+): StartLayer {
+  const source = todoSource(user, files);
+  const built = configContent({ instructions, todo: source.kind === 'none' }, user);
+  const theirs = source.kind === 'content' || source.kind === 'file' ? source.value : undefined;
+  return {
+    built,
+    source,
+    todoOn: built.todo || theirs === true,
+    expected:
+      source.kind === 'unknown'
+        ? { check: false, value: undefined }
+        : { check: true, value: built.todo ? true : theirs },
+  };
+}
+
+/** The todo decision for the log: where the key comes from, never a config value but its own. */
+export function describeTodo(layer: StartLayer): string {
+  const { source } = layer;
+  switch (source.kind) {
+    case 'content':
+      return `as OPENCODE_CONFIG_CONTENT sets it (${JSON.stringify(source.value) ?? 'undefined'})`;
+    case 'file':
+      return `as ${source.file} sets it (${JSON.stringify(source.value) ?? 'undefined'})`;
+    case 'unknown':
+      return `left to OpenCode: ${source.file} could not be read (${source.reason})`;
+    case 'none':
+      return layer.built.todo ? 'on' : 'off';
+  }
 }

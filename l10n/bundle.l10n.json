@@ -959,6 +959,8 @@
   "Client instructions could not be written: {0}": "Client instructions could not be written: {0}",
   "The project instructions are larger than 1 MB and are left out.": "The project instructions are larger than 1 MB and are left out.",
   "The workspace instructions are larger than 1 MB and are left out.": "The workspace instructions are larger than 1 MB and are left out.",
+  "The project instructions could not be read in time and are left out.": "The project instructions could not be read in time and are left out.",
+  "The workspace instructions could not be read in time and are left out.": "The workspace instructions could not be read in time and are left out.",
   "OPENCODE_CONFIG_CONTENT in your environment is not a JSON object. OpenCode ignores it, and the extension leaves it as it is: the client instructions and the todo tool are off.": "OPENCODE_CONFIG_CONTENT in your environment is not a JSON object. OpenCode ignores it, and the extension leaves it as it is: the client instructions and the todo tool are off.",
   "\"instructions\" in OPENCODE_CONFIG_CONTENT of your environment is not a list: the client instructions are off.": "\"instructions\" in OPENCODE_CONFIG_CONTENT of your environment is not a list: the client instructions are off."
 }
