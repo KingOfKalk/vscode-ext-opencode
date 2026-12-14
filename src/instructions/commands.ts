@@ -31,7 +31,7 @@ import {
   type Refusal,
   sha256,
 } from './edit';
-import { InstructionLenses } from './lens';
+import { InstructionLenses, toggleText } from './lens';
 import { ENABLED_SETTINGS, readLevels, TEXT_SETTINGS } from './levels';
 import { SETTING_SCHEME, SettingFiles, type SettingStore, settingUri } from './settingFiles';
 
@@ -201,10 +201,10 @@ export interface LevelItem extends vscode.QuickPickItem {
   buttons: LevelButton[];
 }
 
-const toggleButton = (enabled: boolean): LevelButton => ({
+const toggleButton = (level: Level, enabled: boolean): LevelButton => ({
   action: 'toggle',
   iconPath: new vscode.ThemeIcon(enabled ? 'circle-slash' : 'check'),
-  tooltip: enabled ? t('Turn off') : t('Turn on'),
+  tooltip: toggleText(level, enabled),
 });
 
 const resetButton = (): LevelButton => ({
@@ -303,7 +303,7 @@ export class InstructionCommands {
         description += ` · ${t('in {0}', pickText(folder.name, FIRST_LINE_LENGTH).text)}`;
       }
       const buttons: LevelButton[] = [];
-      if (view.canToggle) buttons.push(toggleButton(view.enabled));
+      if (view.canToggle) buttons.push(toggleButton(view.level, view.enabled));
       if (view.level === 'default' && view.overridden) buttons.push(resetButton());
       const detail = detailText(view);
       return {

@@ -438,13 +438,13 @@ describe('opencode.instructions.edit: the Quick Pick of the levels (decision 4a)
         label: '$(folder) Workspace',
         description: 'On · no file yet',
         detail: undefined,
-        buttons: ['Turn off'],
+        buttons: ['Turn off: saved in the workspace settings (.vscode/settings.json)'],
       },
       {
         label: '$(repo) Project',
         description: 'On · no file yet',
         detail: undefined,
-        buttons: ['Turn off'],
+        buttons: ['Turn off: saved in the workspace settings (.vscode/settings.json)'],
       },
     ]);
   });
@@ -937,6 +937,20 @@ describe('the CodeLens line of a level editor', () => {
       ['Workspace client instructions · Off', '', []],
       ['Turn on', COMMANDS.instructionsSetEnabled, ['workspace', true]],
     ]);
+    // Where the switch goes: the workspace settings, in a folder `.vscode/settings.json`.
+    const provider = mock.codeLensProviders[0]?.provider as vscode.CodeLensProvider;
+    const tooltips = async (uri: Uri) =>
+      (
+        (await provider.provideCodeLenses(
+          { uri, getText: () => 'text' } as unknown as vscode.TextDocument,
+          {} as vscode.CancellationToken,
+        )) as unknown as CodeLens[]
+      ).map((lens) => lens.command?.tooltip);
+    expect(await tooltips(workspaceFile)).toEqual([
+      undefined,
+      'Turn on: saved in the workspace settings (.vscode/settings.json)',
+    ]);
+    expect((await tooltips(settingUri('user')))[1]).toBe('Turn off');
     const projectFile = Uri.file(join(root, PROJECT_FILE));
     expect((await lenses(projectFile, 'x'.repeat(LONG_LEVEL_BYTES))).at(-1)).toEqual([
       '$(warning) Long instructions cost tokens in every request.',

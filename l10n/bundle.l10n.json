@@ -1003,6 +1003,8 @@
   "Project": "Project",
   "Turn off": "Turn off",
   "Turn on": "Turn on",
+  "Turn off: saved in the workspace settings (.vscode/settings.json)": "Turn off: saved in the workspace settings (.vscode/settings.json)",
+  "Turn on: saved in the workspace settings (.vscode/settings.json)": "Turn on: saved in the workspace settings (.vscode/settings.json)",
   "Client Instructions": "Client Instructions",
   "Select a level to edit its client instructions": "Select a level to edit its client instructions",
   "in {0}": "in {0}",

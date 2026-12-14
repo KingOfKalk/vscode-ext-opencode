@@ -56,6 +56,17 @@ const action = (
     ...(tooltip === undefined ? {} : { tooltip }),
   });
 
+/**
+ * Turn off or Turn on; for the workspace and project levels also where the switch is saved: the
+ * workspace settings, which in a folder are `.vscode/settings.json`, in the repository.
+ */
+export function toggleText(level: Level, enabled: boolean): string {
+  if (level === 'default' || level === 'user') return enabled ? t('Turn off') : t('Turn on');
+  return enabled
+    ? t('Turn off: saved in the workspace settings (.vscode/settings.json)')
+    : t('Turn on: saved in the workspace settings (.vscode/settings.json)');
+}
+
 export class InstructionLenses implements vscode.CodeLensProvider, vscode.Disposable {
   /** The editors it serves: the virtual files and the Markdown files the levels live in. */
   static readonly selector: vscode.DocumentSelector = [
@@ -103,10 +114,13 @@ export class InstructionLenses implements vscode.CodeLensProvider, vscode.Dispos
     const enabled = settings.flag(ENABLED_SETTINGS[level]);
     const lenses = [
       note(range, `${title} · ${enabled ? t('On') : t('Off')}`),
-      action(range, enabled ? t('Turn off') : t('Turn on'), COMMANDS.instructionsSetEnabled, [
-        level,
-        !enabled,
-      ]),
+      action(
+        range,
+        enabled ? t('Turn off') : t('Turn on'),
+        COMMANDS.instructionsSetEnabled,
+        [level, !enabled],
+        toggleText(level, enabled),
+      ),
     ];
     if (level === 'default') {
       const override = settings.text(TEXT_SETTINGS.defaultOverride);

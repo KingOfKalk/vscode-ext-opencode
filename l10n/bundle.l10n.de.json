@@ -1003,6 +1003,8 @@
   "Project": "Projekt",
   "Turn off": "Ausschalten",
   "Turn on": "Einschalten",
+  "Turn off: saved in the workspace settings (.vscode/settings.json)": "Ausschalten: wird in den Arbeitsbereichseinstellungen gespeichert (.vscode/settings.json)",
+  "Turn on: saved in the workspace settings (.vscode/settings.json)": "Einschalten: wird in den Arbeitsbereichseinstellungen gespeichert (.vscode/settings.json)",
   "Client Instructions": "Clientanweisungen",
   "Select a level to edit its client instructions": "Wählen Sie eine Ebene, um ihre Clientanweisungen zu bearbeiten",
   "in {0}": "in {0}",
