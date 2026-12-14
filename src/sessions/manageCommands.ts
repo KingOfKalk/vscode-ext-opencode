@@ -46,6 +46,8 @@ export interface SessionAction {
   label(): string;
   /** A hint right of the label while the action is not offered now; the entry is still listed. */
   unavailable?(plan: SessionPlan): string | undefined;
+  /** The command takes no session ID: it is run without one (the client instructions, #393). */
+  global?: boolean;
 }
 
 /**
@@ -63,6 +65,20 @@ export const SESSION_ACTIONS: readonly SessionAction[] = [
   // SPEC-PERM-09 (#178): the saved approvals of the project and the grants of this session. Always
   // offered: without a connection the list still shows the grants and says OpenCode is not connected.
   { command: COMMANDS.approvalsShow, icon: 'shield', label: () => t('Saved approvals...') },
+  // SPEC-CFG-03 (#393): the client instruction levels; they are not the session's, so no session ID.
+  {
+    command: COMMANDS.instructionsEdit,
+    icon: 'book',
+    label: () => t('Client instructions...'),
+    global: true,
+  },
+  // SPEC-CFG-06 (#394): the combined text, read-only; no session ID either.
+  {
+    command: COMMANDS.instructionsShowCombined,
+    icon: 'preview',
+    label: () => t('Show combined client instructions'),
+    global: true,
+  },
   { command: COMMANDS.sessionDelete, icon: 'trash', label: () => t('Delete...') },
 ];
 
@@ -278,8 +294,11 @@ async function showActions(deps: ManageCommandDeps, sessionID: unknown): Promise
       label: `$(${action.icon}) ${action.label()}`,
       description: action.unavailable?.(plan),
       command: action.command,
+      ...(action.global === true ? { global: true } : {}),
     })),
     { placeHolder: t('Session actions') },
   );
-  if (picked) await vscode.commands.executeCommand(picked.command, id);
+  if (!picked) return;
+  if (picked.global === true) await vscode.commands.executeCommand(picked.command);
+  else await vscode.commands.executeCommand(picked.command, id);
 }

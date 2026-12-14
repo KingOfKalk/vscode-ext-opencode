@@ -19,7 +19,6 @@ import {
   COMBINED_SCHEME,
   combinedUri,
   FIRST_LEVEL_LINE,
-  LENS_COMMANDS,
   linesOf,
   RULE,
   registerCombinedView,
@@ -27,6 +26,7 @@ import {
   sizeText,
   textBelowRule,
 } from '../../src/instructions/combinedView';
+import { registerInstructionCommands, type Settings } from '../../src/instructions/commands';
 import { ENABLED_SETTINGS, MAX_LEVEL_BYTES, PROJECT_FILE } from '../../src/instructions/levels';
 import { Logger } from '../../src/log/logger';
 import { CodeLens, mock, Uri } from './vscode-mock';
@@ -153,7 +153,7 @@ describe('the combined view: what OpenCode reads (SPEC-CFG-06 AC-1)', () => {
       '- Project: off',
     ]);
     expect(text).toContain(`Size: ${String(Buffer.byteLength(NO_INSTRUCTIONS))} bytes, 1 line.`);
-    expect(lensList().filter((lens) => lens.command === LENS_COMMANDS.setEnabled)).toEqual(
+    expect(lensList().filter((lens) => lens.command === COMMANDS.instructionsSetEnabled)).toEqual(
       LEVELS.map((level, index) => ({
         line: FIRST_LEVEL_LINE + index,
         title: 'Turn on',
@@ -330,7 +330,7 @@ describe('the combined view follows the writer', () => {
     await create().prepare(true);
     const titles = () =>
       lensList()
-        .filter((lens) => lens.command === LENS_COMMANDS.setEnabled)
+        .filter((lens) => lens.command === COMMANDS.instructionsSetEnabled)
         .map((lens) => `${lens.title} ${JSON.stringify(lens.arguments)}`);
     await document();
     expect(titles()).toEqual([
@@ -416,10 +416,10 @@ describe('the document', () => {
   it('the lens: Edit and Turn on/off on each level line, by the command IDs of the levels commands, with the level', async () => {
     await create().prepare(true);
     const text = await document();
-    expect(LENS_COMMANDS).toEqual({
-      edit: 'opencode.instructions.edit',
-      setEnabled: 'opencode.instructions.setEnabled',
-    });
+    expect([COMMANDS.instructionsEdit, COMMANDS.instructionsSetEnabled]).toEqual([
+      'opencode.instructions.edit',
+      'opencode.instructions.setEnabled',
+    ]);
     expect(lensList()).toEqual(
       LEVELS.flatMap((level, index) => [
         {
@@ -442,6 +442,77 @@ describe('the document', () => {
         levelLine(text, index)?.startsWith(`- ${level[0]?.toUpperCase()}${level.slice(1)}:`),
       ).toBe(true);
     });
+  });
+
+  it("the lens arguments are accepted by the levels commands (#393): Turn off writes the level's setting; Edit opens the level's editor; the tooltip says where the switch is saved", async () => {
+    const flagWrites: { key: string; value: boolean | undefined; target: string }[] = [];
+    const settings: Settings = {
+      text: (key) => {
+        const value = mock.settings.get(key);
+        return typeof value === 'string' ? value : '';
+      },
+      write: () => Promise.resolve(),
+      flag: (key) => mock.settings.get(key) !== false,
+      below: () => true,
+      writeFlag: (key, value, target) => {
+        flagWrites.push({ key, value, target });
+        return Promise.resolve();
+      },
+    };
+    const one = create();
+    const opened: string[] = [];
+    disposables.push(
+      ...registerInstructionCommands({
+        instructions: one,
+        storage: join(box, 'storage'),
+        settings,
+        logger: new Logger({
+          trace: () => undefined,
+          debug: (m) => lines.push(m),
+          info: (m) => lines.push(m),
+          warn: (m) => lines.push(m),
+          error: (m) => lines.push(m),
+        }),
+        folders: () => [],
+        open: (uri) => {
+          opened.push(uri.toString());
+          return Promise.resolve();
+        },
+      }),
+    );
+    await one.prepare(true);
+    await document();
+    mock.answer = (_message, items) => items.find((item) => typeof item === 'string');
+    for (const lens of provider().provideCodeLenses({ uri: combinedUri() })) {
+      const command = mock.commands.get(lens.command?.command ?? '');
+      expect(command, lens.command?.command).toBeDefined();
+      await command?.(...(lens.command?.arguments ?? []));
+    }
+    // Turn off for each level: the default and the user level in the user settings, the workspace
+    // and the project level in the workspace settings.
+    expect(flagWrites).toEqual([
+      { key: ENABLED_SETTINGS.default, value: false, target: 'global' },
+      { key: ENABLED_SETTINGS.user, value: false, target: 'global' },
+      { key: ENABLED_SETTINGS.workspace, value: false, target: 'workspace' },
+      { key: ENABLED_SETTINGS.project, value: false, target: 'workspace' },
+    ]);
+    // Edit for each level opened its editor; no instruction text in the log.
+    expect(opened).toHaveLength(4);
+    expect(opened[0]).toContain('opencode-instruction-settings:');
+    expect(lines.join('\n')).not.toContain('SHIPPED');
+    const tooltips = provider()
+      .provideCodeLenses({ uri: combinedUri() })
+      .map((lens) => lens.command?.tooltip);
+    expect(tooltips).toEqual([
+      undefined,
+      'Turn off',
+      undefined,
+      'Turn off',
+      undefined,
+      'Turn off: saved in the workspace settings (.vscode/settings.json)',
+      undefined,
+      'Turn off: saved in the workspace settings (.vscode/settings.json)',
+    ]);
   });
 
   it('logs hold no instruction text', async () => {

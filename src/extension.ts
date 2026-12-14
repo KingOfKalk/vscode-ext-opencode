@@ -17,6 +17,7 @@ import { createProtocolLog, registerDevCommands } from './dev/commands';
 import { COMMANDS, SETTINGS, WORKSPACE_STATE } from './ids';
 import { InstanceHost } from './instance/host';
 import { registerCombinedView } from './instructions/combinedView';
+import { registerInstructionCommands, vscodeSettings } from './instructions/commands';
 import type { Logger } from './log/logger';
 import { registerApprovalsCommand } from './permissions/approvalsCommand';
 import { PermissionBroker } from './permissions/broker';
@@ -852,6 +853,18 @@ export function activate(context: vscode.ExtensionContext): void {
       source: instance.instructions,
       language: () => vscode.env.language,
       logger: instance.logger,
+    }),
+    // Edit, turn on and off and reset the client instruction levels (SPEC-CFG-03, #393).
+    ...registerInstructionCommands({
+      instructions: instance.instructions,
+      storage: context.storageUri?.fsPath,
+      settings: vscodeSettings(),
+      logger: instance.logger,
+      folders: () =>
+        (vscode.workspace.workspaceFolders ?? []).map((folder) => ({
+          name: folder.name,
+          fsPath: folder.uri.fsPath,
+        })),
     }),
     vscode.commands.registerCommand(COMMANDS.showVersion, () => {
       const message = versionMessage(

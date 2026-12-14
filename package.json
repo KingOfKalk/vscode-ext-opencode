@@ -25,7 +25,8 @@
   "activationEvents": [
     "onStartupFinished",
     "onView:opencode.sessions",
-    "onWebviewPanel:opencode.chat"
+    "onWebviewPanel:opencode.chat",
+    "onFileSystem:opencode-instruction-settings"
   ],
   "l10n": "./l10n",
   "capabilities": {
@@ -444,6 +445,31 @@
         "category": "OpenCode"
       },
       {
+        "command": "opencode.instructions.edit",
+        "title": "%command.instructions.edit.title%",
+        "category": "OpenCode"
+      },
+      {
+        "command": "opencode.instructions.setEnabled",
+        "title": "%command.instructions.setEnabled.title%",
+        "category": "OpenCode"
+      },
+      {
+        "command": "opencode.instructions.reset",
+        "title": "%command.instructions.reset.title%",
+        "category": "OpenCode"
+      },
+      {
+        "command": "opencode.instructions.compareDefault",
+        "title": "%command.instructions.compareDefault.title%",
+        "category": "OpenCode"
+      },
+      {
+        "command": "opencode.instructions.dismissNewerDefault",
+        "title": "%command.instructions.dismissNewerDefault.title%",
+        "category": "OpenCode"
+      },
+      {
         "command": "opencode.instructions.showCombined",
         "title": "%command.instructions.showCombined.title%",
         "category": "OpenCode"
@@ -589,6 +615,12 @@
           "scope": "application",
           "editPresentation": "multilineText",
           "markdownDescription": "%config.instructions.defaultOverride.markdownDescription%"
+        },
+        "opencode.instructions.defaultOverrideBase": {
+          "type": "string",
+          "default": "",
+          "scope": "application",
+          "markdownDescription": "%config.instructions.defaultOverrideBase.markdownDescription%"
         }
       }
     },
@@ -666,6 +698,16 @@
           "command": "opencode.session.new",
           "when": "view == opencode.sessions",
           "group": "navigation"
+        },
+        {
+          "command": "opencode.instructions.edit",
+          "when": "view == opencode.sessions",
+          "group": "instructions@1"
+        },
+        {
+          "command": "opencode.instructions.showCombined",
+          "when": "view == opencode.sessions",
+          "group": "instructions@2"
         }
       ],
       "commandPalette": [
@@ -920,6 +962,18 @@
         {
           "command": "opencode.subagents.show",
           "when": "activeWebviewPanelId == 'opencode.chat'"
+        },
+        {
+          "command": "opencode.instructions.setEnabled",
+          "when": "false"
+        },
+        {
+          "command": "opencode.instructions.compareDefault",
+          "when": "false"
+        },
+        {
+          "command": "opencode.instructions.dismissNewerDefault",
+          "when": "false"
         }
       ],
       "view/item/context": [

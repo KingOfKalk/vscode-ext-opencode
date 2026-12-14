@@ -12,11 +12,12 @@
 //   command IDs; the arguments are checked by those commands, not trusted here.
 // Logs name nothing of a text.
 import * as vscode from 'vscode';
-import { COMMANDS, INSTRUCTIONS_LENS_COMMANDS } from '../ids';
+import { COMMANDS } from '../ids';
 import type { Logger } from '../log/logger';
 import { plural } from '../plural';
 import { type InstructionsSnapshot, LARGE_COMBINED_BYTES } from './client';
 import { type Level, LEVELS, type LevelState } from './combined';
+import { toggleText } from './lens';
 
 const t = vscode.l10n.t;
 
@@ -32,9 +33,6 @@ export const RULE = '\n---\n\n';
 
 /** The first of the four level lines of the header; the others follow, in the order of `LEVELS`. */
 export const FIRST_LEVEL_LINE = 4;
-
-/** The commands of #393 that the CodeLens runs, by ID (the contract of W3; `commands.ts`). */
-export const LENS_COMMANDS = INSTRUCTIONS_LENS_COMMANDS;
 
 /** What the header says of a level state (a level that is not read says why). */
 function stateText(state: LevelState): string {
@@ -203,13 +201,14 @@ export class CombinedView
       return [
         new vscode.CodeLens(range, {
           title: t('Edit'),
-          command: LENS_COMMANDS.edit,
+          command: COMMANDS.instructionsEdit,
           arguments: [level],
         }),
         new vscode.CodeLens(range, {
           title: on ? t('Turn off') : t('Turn on'),
-          command: LENS_COMMANDS.setEnabled,
+          command: COMMANDS.instructionsSetEnabled,
           arguments: [level, !on],
+          tooltip: toggleText(level, on),
         }),
       ];
     });

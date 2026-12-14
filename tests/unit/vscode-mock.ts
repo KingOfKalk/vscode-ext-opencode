@@ -321,7 +321,9 @@ export const mock = {
       onDidChange?: (listener: (uri: Uri) => void) => { dispose(): void };
     }
   >(),
-  /** `languages.registerCodeLensProvider` (#394). */
+  /** `workspace.registerFileSystemProvider` (#393): the providers by scheme. */
+  fileSystems: new Map<string, unknown>(),
+  /** `languages.registerCodeLensProvider` (#393, #394). */
   codeLensProviders: [] as { selector: unknown; provider: unknown }[],
   /** Listeners of `window.onDidChangeActiveTextEditor`. */
   activeEditorChanged: new EventEmitter<{ viewColumn?: number } | undefined>(),
@@ -361,6 +363,7 @@ export const mock = {
     mock.openedFiles = [];
     mock.codeActionProviders.length = 0;
     mock.contentProviders.clear();
+    mock.fileSystems.clear();
     mock.codeLensProviders.length = 0;
     mock.groups = [1];
     mock.activeEditorChanged.dispose();
@@ -652,6 +655,10 @@ export const workspace = {
   onDidChangeWorkspaceFolders: mock.foldersChanged.event,
   onDidSaveTextDocument: mock.documentSaved.event,
   onDidChangeConfiguration: mock.configurationChanged.event,
+  registerFileSystemProvider: (scheme: string, provider: unknown) => {
+    mock.fileSystems.set(scheme, provider);
+    return { dispose: () => mock.fileSystems.delete(scheme) };
+  },
   createFileSystemWatcher: (glob: string) => {
     const watcher: FakeWatcher = {
       glob,
@@ -783,6 +790,37 @@ export const extensions = {
 };
 
 export const FileType = { Unknown: 0, File: 1, Directory: 2, SymbolicLink: 64 } as const;
+
+export const FileChangeType = { Changed: 1, Created: 2, Deleted: 3 } as const;
+
+export const FilePermission = { Readonly: 1 } as const;
+
+/** `vscode.FileSystemError` (#393): its code, and the message or URI it was made with. */
+export class FileSystemError extends Error {
+  constructor(
+    messageOrUri: string | Uri | undefined,
+    readonly code = 'Unknown',
+  ) {
+    super(typeof messageOrUri === 'string' ? messageOrUri : (messageOrUri?.toString() ?? ''));
+  }
+  static NoPermissions(messageOrUri?: string | Uri): FileSystemError {
+    return new FileSystemError(messageOrUri, 'NoPermissions');
+  }
+  static FileNotFound(messageOrUri?: string | Uri): FileSystemError {
+    return new FileSystemError(messageOrUri, 'FileNotFound');
+  }
+  static Unavailable(messageOrUri?: string | Uri): FileSystemError {
+    return new FileSystemError(messageOrUri, 'Unavailable');
+  }
+}
+
+/** `vscode.CodeLens` (#393). */
+export class CodeLens {
+  constructor(
+    readonly range: Range,
+    readonly command?: { title: string; command: string; arguments?: unknown[]; tooltip?: string },
+  ) {}
+}
 
 export class TabInputText {
   constructor(readonly uri: Uri) {}
@@ -921,14 +959,6 @@ export class Range {
     readonly startCharacter: number,
     readonly endLine: number,
     readonly endCharacter: number,
-  ) {}
-}
-
-/** A CodeLens of the stand-in: its range and command, as given. */
-export class CodeLens {
-  constructor(
-    readonly range: Range,
-    readonly command?: { title: string; command: string; arguments?: unknown[] },
   ) {}
 }
 
