@@ -646,6 +646,111 @@ describe('opencode.approvals.show (SPEC-PERM-09)', () => {
       },
     );
 
+    describe('more saved approvals than were read, none that allows edits among them (r2-m1 of #386, #387)', () => {
+      const NONE_READ =
+        'None of the saved approvals read for this project allows edits, but OpenCode has more that were not read: some of them may allow edits.';
+      const NONE = 'There are no saved approvals for this project that allow edits.';
+
+      it.each([
+        [0, NONE],
+        [1, NONE],
+        [MAX_SAVED, NONE],
+        [MAX_SAVED + 5, NONE_READ],
+      ])(
+        'Show and Remove with %i saved approvals of other tools say what is true',
+        async (n, message) => {
+          list = Array.from({ length: n }, (_, i) => saved(i));
+          await show('ses_a');
+          expect(picks()).toEqual([]);
+          expect(mock.notifications.map((each) => each.message)).toEqual([message]);
+          mock.notifications.length = 0;
+          await remove('ses_a');
+          expect(mock.notifications.map((each) => each.message)).toEqual([message]);
+          expect(client?.removed).toEqual([]);
+        },
+      );
+
+      it('the one edit approval past the first 10,000 is not read: Show and Remove claim no more than the header', async () => {
+        list = [...Array.from({ length: MAX_SAVED }, (_, i) => saved(i)), edit(MAX_SAVED + 1)];
+        await show('ses_a');
+        await remove('ses_a');
+        expect(mock.notifications.map((each) => each.message)).toEqual([NONE_READ, NONE_READ]);
+        expect(client?.removed).toEqual([]);
+      });
+    });
+
+    describe('"more may remain" only for a removal of every listed entry (r2-n3 of #386, #387)', () => {
+      const detailOf = () => {
+        const modals = mock.notifications.filter((each) => each.message.startsWith('Remove '));
+        const last = modals.at(-1);
+        return (last?.items[0] as unknown as { detail?: string } | undefined)?.detail ?? '';
+      };
+
+      it('one entry of many removed from the list: the modal does not say it; Remove all and Remove do', async () => {
+        list = Array.from({ length: MAX_SAVED + 5 }, (_, i) => edit(i));
+        modal(undefined);
+        await show('ses_a');
+        const pick = lastPick();
+        const entry = entries(pick)[0];
+        if (!entry) throw new Error('no entry');
+        pick.triggerItemButton(entry, entry.buttons?.[0]);
+        await flush();
+        expect(mock.notifications.map((each) => each.message)).toContain(
+          'Remove 1 saved edit approval?',
+        );
+        expect(detailOf().includes('more that allow edits may remain')).toBe(false);
+        // The title button takes every listed entry.
+        mock.notifications.length = 0;
+        const next = lastPick();
+        next.triggerButton(next.buttons[0]);
+        await flush();
+        expect(detailOf().includes('more that allow edits may remain')).toBe(true);
+        // Remove of the header.
+        mock.notifications.length = 0;
+        await remove('ses_a');
+        expect(detailOf().includes('more that allow edits may remain')).toBe(true);
+        expect(client?.removed).toEqual([]);
+      });
+
+      it('the only listed entry, with more not read: removing it removes every listed entry, so the modal says it', async () => {
+        list = [...Array.from({ length: MAX_SAVED }, (_, i) => saved(i)), edit(MAX_SAVED + 1)];
+        list.splice(3, 1, edit(3));
+        modal(undefined);
+        await show('ses_a');
+        const pick = lastPick();
+        expect(entries(pick)).toHaveLength(1);
+        const entry = entries(pick)[0];
+        if (!entry) throw new Error('no entry');
+        pick.triggerItemButton(entry, entry.buttons?.[0]);
+        await flush();
+        expect(detailOf().includes('more that allow edits may remain')).toBe(true);
+      });
+
+      it('without more saved approvals than were read: no note, for one entry or all', async () => {
+        list = Array.from({ length: 3 }, (_, i) => edit(i));
+        modal(undefined);
+        await show('ses_a');
+        const pick = lastPick();
+        pick.triggerButton(pick.buttons[0]);
+        await flush();
+        expect(detailOf().includes('may remain')).toBe(false);
+      });
+    });
+
+    it('a session with neither a project nor a folder has no project to name: no guess from the workspace folder (r2-n2 of #386, #387)', async () => {
+      list = [edit(1)];
+      await show('ses_b');
+      await remove('ses_b');
+      expect(projectOf).not.toHaveBeenCalled();
+      expect(savedApprovals).not.toHaveBeenCalled();
+      expect(picks()).toEqual([]);
+      expect(mock.notifications.map((each) => each.message)).toEqual([
+        'The project of this workspace is not known: its saved approvals are not listed.',
+        'The project of this workspace is not known: its saved approvals are not listed.',
+      ]);
+      expect(client?.removed).toEqual([]);
+    });
+
     it('Cancel in the modal removes nothing; 0 edit approvals asks nothing; no session says where', async () => {
       list = [edit(1)];
       modal(undefined);

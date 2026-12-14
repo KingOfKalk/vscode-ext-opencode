@@ -7,7 +7,9 @@
 // approvals.ts.
 //
 // The project is the one of the session the list is for (its `projectID`), else the one OpenCode
-// files the workspace folder under (`GET /api/location`); either is used only if it is a plain ID.
+// files its folder under (`GET /api/location`; the workspace folder for a list without a session);
+// either is used only if it is a plain ID. A session with neither a `projectID` nor a folder has
+// no project (#387).
 // The list is for the session of the chat editor that runs it (its link, or the active one): its
 // grants and those of its subagents' sessions; without one, the grants of every session that has
 // some. It is loaded when it opens, after a removal, and while open after an `always` reply
@@ -152,7 +154,7 @@ export class ApprovalsList implements vscode.Disposable {
       if (saved.problem === undefined && options.quietIfEmpty !== true) {
         void vscode.window.showInformationMessage(
           edits
-            ? t('There are no saved approvals for this project that allow edits.')
+            ? this.noEdits(saved)
             : t('There are no saved approvals for this project and no session grants.'),
         );
       }
@@ -187,9 +189,7 @@ export class ApprovalsList implements vscode.Disposable {
         return;
       }
       if (saved.entries.length === 0) {
-        void vscode.window.showInformationMessage(
-          t('There are no saved approvals for this project that allow edits.'),
-        );
+        void vscode.window.showInformationMessage(this.noEdits(saved));
         return;
       }
       // More than `MAX_SAVED`: the modal says that more may remain after the removal.
@@ -198,6 +198,19 @@ export class ApprovalsList implements vscode.Disposable {
       this.removing = false;
       if (projectID !== undefined) this.deps.savedChanged?.(projectID);
     }
+  }
+
+  /**
+   * What Show and Remove say when no saved approval that allows edits was read. With more saved
+   * approvals than were read (`unread`), none among the first `MAX_SAVED` is not none (#387):
+   * the header says so too, and the text must not claim less.
+   */
+  private noEdits(saved: Saved): string {
+    return saved.unread > 0
+      ? t(
+          'None of the saved approvals read for this project allows edits, but OpenCode has more that were not read: some of them may allow edits.',
+        )
+      : t('There are no saved approvals for this project that allow edits.');
   }
 
   /** Whether a removal runs; if so, the user is told. */
@@ -229,9 +242,13 @@ export class ApprovalsList implements vscode.Disposable {
     }
     const session = target === undefined ? undefined : this.deps.store.session(target);
     try {
-      const projectID =
-        session?.projectID ??
-        (await client.projectOf(session?.directory ?? this.deps.rootFolder()));
+      let projectID = session?.projectID;
+      if (projectID === undefined) {
+        // A session with neither a project nor a folder has none to name: no guess from the
+        // workspace folder (#387). Without a session the list is the workspace's.
+        const folder = session === undefined ? this.deps.rootFolder() : session.directory;
+        projectID = folder === undefined ? undefined : await client.projectOf(folder);
+      }
       // Only a plain ID goes into the query and the log.
       if (projectID === undefined || !PLAIN_ID.test(projectID)) {
         return {
@@ -403,7 +420,17 @@ export class ApprovalsList implements vscode.Disposable {
     const run = (listed: readonly Listed[], all = false) => {
       if (listed.length === 0) return;
       pick.hide();
-      void this.remove(target, saved.projectID, listed, all, edits, edits && saved.unread > 0);
+      // #387: "more may remain" only where the removal takes every listed entry (the title
+      // button, all selected, the only one listed), not for one entry of many.
+      const bulk = all || listed.length >= saved.entries.length;
+      void this.remove(
+        target,
+        saved.projectID,
+        listed,
+        all,
+        edits,
+        edits && saved.unread > 0 && bulk,
+      );
     };
     const subscriptions = [
       pick.onDidTriggerItemButton((event) => {

@@ -4,7 +4,9 @@
 // a resync, a removal; at most once a second, one read at a time), what it shows for 0, 1, 30,
 // 2,000 and more than 10,000 saved edit approvals, a failed read and an unknown project, the
 // project of a session's folder, a chat editor that becomes visible, and logs
-// with IDs and counts only. A fake store and client, fake timers.
+// with IDs and counts only. #387: exactly and more than 10,000 saved approvals, a resync during a
+// lookup of a folder, a lookup that throws, a record without project and folder. A fake store and
+// client, fake timers.
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import type { Json } from '../../src/api/json';
 import { MAX_SAVED } from '../../src/permissions/approvals';
@@ -43,6 +45,8 @@ describe('SavedEdits (SPEC-PERM-06, #360)', () => {
   let folders: Map<string, string>;
   let lookups: string[];
   let lookupFailing: boolean;
+  /** Answers of the lookups of folders, in the order they were asked: each waits for its turn. */
+  let lookupGates: ((answer: string | undefined) => void)[] | undefined;
   let perChange: Set<string>;
   let lists: Map<string, Json[]>;
   let reads: string[];
@@ -77,13 +81,16 @@ describe('SavedEdits (SPEC-PERM-06, #360)', () => {
               },
               projectOf: async (directory: string) => {
                 lookups.push(directory);
+                if (lookupGates) {
+                  const gates = lookupGates;
+                  return new Promise<string | undefined>((resolve) => gates.push(resolve));
+                }
                 await Promise.resolve();
                 if (lookupFailing) throw new Error('lookup boom');
                 return folders.get(directory);
               },
             }
           : undefined,
-      rootFolder: () => '/work',
       perChange: (id) => perChange.has(id),
       log: {
         debug: (message) => lines.push(`debug ${message}`),
@@ -121,6 +128,7 @@ describe('SavedEdits (SPEC-PERM-06, #360)', () => {
     folders = new Map();
     lookups = [];
     lookupFailing = false;
+    lookupGates = undefined;
   });
 
   afterEach(() => {
@@ -188,10 +196,10 @@ describe('SavedEdits (SPEC-PERM-06, #360)', () => {
     expect(edits.view('ses_a')).toEqual({ state: 'failed' });
     expect(edits.view('ses_none')).toEqual({ state: 'failed' });
     expect(edits.view('ses_odd')).toEqual({ state: 'failed' });
-    // No read for a project that is no plain ID; the folder of a session without a project is
-    // looked up (OpenCode knows none for it here).
+    // No read for a project that is no plain ID, and no lookup for a record with neither a
+    // project nor a folder (#387: no guess from the workspace folder).
     expect(reads).toEqual(['prj_a']);
-    expect(lookups).toEqual(['/work']);
+    expect(lookups).toEqual([]);
     failing = false;
     connected = false;
     edits.reload('prj_a');
@@ -305,7 +313,7 @@ describe('SavedEdits (SPEC-PERM-06, #360)', () => {
 
   it('a session without a plain project ID reads the project of its folder, as Show and Remove do; "failed" only when the lookup failed (review 1)', async () => {
     sessions.set('ses_dir', { id: 'ses_dir', directory: '/other' });
-    sessions.set('ses_root', { id: 'ses_root' });
+    sessions.set('ses_root', { id: 'ses_root', directory: '/work' });
     folders.set('/other', 'prj_a');
     folders.set('/work', 'prj_w');
     lists.set('prj_a', [edit(1)]);
@@ -342,6 +350,156 @@ describe('SavedEdits (SPEC-PERM-06, #360)', () => {
     // Logs name project IDs and counts, never a folder.
     expect(lines.join('\n')).not.toMatch(/\/other|\/work|boom/);
     expect(lines).toContain('warn Could not find the project of a session: Error');
+  });
+
+  it.each([
+    [0, 0, undefined],
+    [1, 1, { state: 'found', count: 1 }],
+    [MAX_SAVED, 1, { state: 'found', count: 1 }],
+    [MAX_SAVED + 5, 1, { state: 'found', count: 1, first: MAX_SAVED }],
+  ])(
+    '%i saved approvals of other tools and %i edit approval at the front: what the warning claims (#387)',
+    async (others, edits, view) => {
+      lists.set('prj_a', [
+        ...Array.from({ length: edits }, (_, i) => edit(i)),
+        ...Array.from({ length: Math.max(0, others - edits) }, (_, i) => shell(1000 + i)),
+      ]);
+      perChange.add('ses_a');
+      const warning = start();
+      await tick();
+      expect(warning.view('ses_a')).toEqual(view);
+    },
+  );
+
+  it('more than 10,000 saved approvals and none that allows edits among the first: "0 among the first", never nothing (#387)', async () => {
+    lists.set(
+      'prj_a',
+      Array.from({ length: MAX_SAVED + 5 }, (_, i) => shell(i)),
+    );
+    perChange.add('ses_a');
+    const warning = start();
+    await tick();
+    expect(warning.view('ses_a')).toEqual({ state: 'found', count: 0, first: MAX_SAVED });
+    // Exactly 10,000: all were read, none allows edits: no warning.
+    lists.set(
+      'prj_a',
+      Array.from({ length: MAX_SAVED }, (_, i) => shell(i)),
+    );
+    warning.reload('prj_a');
+    await tick(READ_INTERVAL_MS);
+    expect(warning.view('ses_a')).toBeUndefined();
+  });
+
+  it('a record with neither a project nor a folder has no project: "failed" at once, no lookup, no guess from the workspace folder (#387)', async () => {
+    folders.set('/work', 'prj_w');
+    lists.set('prj_w', [edit(1, 'edit', 'prj_w')]);
+    perChange.add('ses_none');
+    const warning = start();
+    expect(warning.view('ses_none')).toEqual({ state: 'failed' });
+    await tick(READ_INTERVAL_MS * 2);
+    expect(lookups).toEqual([]);
+    expect(reads).toEqual([]);
+    expect(warning.view('ses_none')).toEqual({ state: 'failed' });
+  });
+
+  it('a resync during a lookup: the old answer is dropped, the new lookup decides (#387)', async () => {
+    sessions.set('ses_dir', { id: 'ses_dir', directory: '/other' });
+    lists.set('prj_old', [edit(1, 'edit', 'prj_old')]);
+    lists.set('prj_new', [edit(2, 'edit', 'prj_new'), edit(3, 'edit', 'prj_new')]);
+    perChange.add('ses_dir');
+    lookupGates = [];
+    const gates = lookupGates;
+    const warning = start();
+    await tick();
+    expect(lookups).toEqual(['/other']);
+    expect(warning.view('ses_dir')).toBeUndefined();
+    // The resync starts the lookup again (it is no longer "being looked up").
+    listener?.(change({ reset: true }));
+    await tick();
+    expect(lookups).toEqual(['/other', '/other']);
+    // The old lookup ends late, with what is now stale: nothing is stored, nothing is read.
+    gates[0]?.('prj_old');
+    await tick(READ_INTERVAL_MS);
+    expect(reads).toEqual([]);
+    expect(warning.view('ses_dir')).toBeUndefined();
+    gates[1]?.('prj_new');
+    await tick(READ_INTERVAL_MS);
+    expect(reads).toEqual(['prj_new']);
+    expect(warning.view('ses_dir')).toEqual({ state: 'found', count: 2 });
+    // The other way round: the old one ends after the new one: still dropped.
+    lookupGates = [];
+    const more = lookupGates;
+    listener?.(change({ reset: true }));
+    await tick();
+    listener?.(change({ reset: true }));
+    await tick();
+    expect(more).toHaveLength(2);
+    more[1]?.('prj_new');
+    await tick(READ_INTERVAL_MS);
+    more[0]?.('prj_old');
+    await tick(READ_INTERVAL_MS);
+    expect(reads.filter((each) => each === 'prj_old')).toEqual([]);
+    expect(warning.view('ses_dir')).toEqual({ state: 'found', count: 2 });
+  });
+
+  it('a lookup that throws is not kept as "no project": "failed" meanwhile, tried again when the editor is shown, a reply is `always` or a resync comes (#387)', async () => {
+    sessions.set('ses_dir', { id: 'ses_dir', directory: '/other' });
+    folders.set('/other', 'prj_a');
+    lists.set('prj_a', [edit(1)]);
+    perChange.add('ses_dir');
+    lookupFailing = true;
+    const warning = start();
+    await tick();
+    expect(lookups).toEqual(['/other']);
+    expect(warning.view('ses_dir')).toEqual({ state: 'failed' });
+    // Viewing again does not look up again (no loop), however often the warning is drawn.
+    for (let i = 0; i < 5; i++) warning.view('ses_dir');
+    await tick(READ_INTERVAL_MS * 3);
+    expect(lookups).toEqual(['/other']);
+    // The editor becomes visible: tried again, and the project is found.
+    lookupFailing = false;
+    warning.shown('ses_dir');
+    await tick(READ_INTERVAL_MS);
+    expect(lookups).toEqual(['/other', '/other']);
+    expect(warning.view('ses_dir')).toEqual({ state: 'found', count: 1 });
+    // An `always` reply retries a failed lookup too (after a resync that failed again).
+    lookupFailing = true;
+    listener?.(change({ reset: true }));
+    await tick(READ_INTERVAL_MS);
+    expect(warning.view('ses_dir')).toEqual({ state: 'failed' });
+    lookupFailing = false;
+    listener?.(change({ settled: settled('always') }));
+    await tick(READ_INTERVAL_MS);
+    expect(warning.view('ses_dir')).toEqual({ state: 'found', count: 1 });
+    // Entering "per change" again retries it as well.
+    lookupFailing = true;
+    listener?.(change({ reset: true }));
+    await tick(READ_INTERVAL_MS);
+    expect(warning.view('ses_dir')).toEqual({ state: 'failed' });
+    lookupFailing = false;
+    perChange.delete('ses_dir');
+    listener?.(change({ sessionIDs: new Set(['ses_dir']) }));
+    perChange.add('ses_dir');
+    listener?.(change({ sessionIDs: new Set(['ses_dir']) }));
+    await tick(READ_INTERVAL_MS);
+    expect(warning.view('ses_dir')).toEqual({ state: 'found', count: 1 });
+    expect(lines.join('\n')).not.toMatch(/\/other|lookup boom/);
+  });
+
+  it('an answer without a project is kept until the next resync (a lookup that failed is not the same)', async () => {
+    sessions.set('ses_dir', { id: 'ses_dir', directory: '/other' });
+    perChange.add('ses_dir');
+    const warning = start();
+    await tick();
+    expect(warning.view('ses_dir')).toEqual({ state: 'failed' });
+    warning.shown('ses_dir');
+    await tick(READ_INTERVAL_MS);
+    expect(lookups).toEqual(['/other']);
+    folders.set('/other', 'prj_a');
+    listener?.(change({ reset: true }));
+    await tick(READ_INTERVAL_MS);
+    expect(lookups).toEqual(['/other', '/other']);
+    expect(warning.view('ses_dir')).toBeUndefined();
   });
 
   it('dispose stops the reads and the listeners', async () => {
