@@ -3,7 +3,10 @@
 // environment. driver.ts runs in the extension host: it records the connections of the extension
 // host (SPEC-PLAT-05 AC-1), runs the canaries in phase 1, runs suite.ts, which drives the extension
 // through commands, and quits VS Code in the end. Phase 1 is a session; phase 2 starts VS Code
-// again on the same profile.
+// again on the same profile. OpenCode never reaches a real provider (#411, as the contract tests,
+// #404): VS Code's environment, which the extension passes on, has the backstop and pins the mock
+// in OPENCODE_CONFIG_CONTENT; the suite checks both on the OpenCode the extension started and
+// guards its steps.
 // Usage: npm run test:integration -- [--vscode <min|stable|X.Y.Z>] [--report <file>] [<file.vsix>]
 // --vscode: `stable` (default) is the latest stable release. Without a .vsix it builds and packages
 // one. `--report` writes a JSON report for ci-summary.mjs.
@@ -153,6 +156,27 @@ async function startCanaryServers() {
     close: () => {
       for (const close of closers) close();
     },
+  };
+}
+
+/**
+ * The address of the stray provider (`STRAY`, #411): a server on 127.0.0.2 (loopback, but not in
+ * NO_PROXY) that counts connections and closes each at once, without an answer. With the backstop
+ * nothing may reach it.
+ * @returns {Promise<{ url: string, connections: () => number, close: () => void }>}
+ */
+async function startStrayRecorder() {
+  let connections = 0;
+  const server = createServer((socket) => {
+    connections += 1;
+    socket.destroy();
+  });
+  await new Promise((resolve) => server.listen(0, '127.0.0.2', () => resolve(undefined)));
+  const { port } = /** @type {import('node:net').AddressInfo} */ (server.address());
+  return {
+    url: `http://127.0.0.2:${String(port)}/v1`,
+    connections: () => connections,
+    close: () => server.close(),
   };
 }
 
@@ -332,8 +356,7 @@ async function main() {
   const canaryList = CANARIES.map((kind) =>
     TAGGED_CANARIES.includes(kind) ? { kind } : { kind, port: canaries.ports[kind] },
   );
-  // OpenCode reads its user config from the isolated HOME: the mock is its only provider.
-  mock.writeOpencodeConfig(home, llm.url);
+  const stray = await startStrayRecorder();
   const env = {
     ...isolated,
     DISPLAY: display,
@@ -341,7 +364,15 @@ async function main() {
     [mock.KEY_VARIABLE]: 'mock-key',
     // No models.dev: the catalog in the binary is enough for the mock provider.
     OPENCODE_DISABLE_MODELS_FETCH: '1',
+    // The highest config layer pins the mock; the extension adds its keys to it (SPEC-CFG-01).
+    OPENCODE_CONFIG_CONTENT: mock.opencodeConfig(llm.url, stray.url),
+    // The backstop of #404, for VS Code and so for the extension's OpenCode.
+    ...mock.BACKSTOP,
   };
+  // Refused before VS Code starts (#411); the suite checks the environment the extension's OpenCode
+  // really has before it sends anything.
+  mock.assertBackstop(env);
+  mock.assertMockOnly({ home, config: join(home, '.config') }, env);
 
   console.log(
     `Running the integration tests in VS Code ${version} with OpenCode ${OPENCODE_VERSION}, in ${dir}`,
@@ -399,6 +430,11 @@ async function main() {
         ...leftOver,
         ...recorderProblems(state, ownLog, phase).map((problem) => `Network: ${problem}`),
         ...(results.length === 0 ? [] : verdict.problems.map((problem) => `Network: ${problem}`)),
+        ...(stray.connections() > 0
+          ? [
+              `Network: the stray provider got ${String(stray.connections())} connections: a request went past the backstop (#411).`,
+            ]
+          : []),
       ];
       const { total, instance, canaries: canaryCount } = verdict.counts;
       console.log(`Phase ${String(phase)} (${ending}):`);
@@ -424,6 +460,7 @@ async function main() {
     }
   } finally {
     canaries.close();
+    stray.close();
     await llm.close();
   }
   const skipped = PHASES.slice(stages.length).map((phase) => ({

@@ -95,7 +95,20 @@ export const EDIT = 'Integration prompt D: write the two files.';
 /**
  * The turn log of the mock LLM, written as JSON by mock.ts. `finished`: the answer went out to
  * its end; `aborted`: the client closed the connection before; `hanging`: a turn of `HANGING`;
- * `edit`: a turn of `EDIT`.
+ * `edit`: a turn of `EDIT`. `served`: the model requests the mock served, title requests aside
+ * (`MockLlm.served`, #404).
  * @typedef {{ title: boolean, prompts: ('a' | 'b')[], hanging: boolean, edit: boolean, aborted: boolean, finished: boolean }} MockTurn
- * @typedef {{ turns: MockTurn[], released: boolean }} MockLog
+ * @typedef {{ turns: MockTurn[], released: boolean, served: number }} MockLog
  */
+
+/**
+ * The proof of the backstop (#411, after #404): a provider other than the mock, enabled next to it,
+ * at a recorder of the runner on 127.0.0.2 (loopback, but not in NO_PROXY, so it stands in for any
+ * host of the internet) that counts connections and never answers. In phase 2 the suite sends a
+ * turn to it: the backstop must refuse it at the closed proxy, so the recorder gets no connection.
+ */
+export const STRAY = {
+  provider: 'stray',
+  model: 'x',
+  prompt: 'Integration prompt E: to a provider other than the mock.',
+};
