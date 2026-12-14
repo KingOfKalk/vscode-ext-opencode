@@ -1,3 +1,4 @@
+import { spawn } from 'node:child_process';
 import dns from 'node:dns';
 import { mkdirSync, mkdtempSync, rmSync, writeFileSync } from 'node:fs';
 import { createServer, get, type Server } from 'node:http';
@@ -5,7 +6,8 @@ import type { AddressInfo } from 'node:net';
 import { connect } from 'node:net';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
-import { afterEach, beforeEach, describe, expect, it } from 'vitest';
+import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
+import { BACKSTOP, StepGuard } from '../contract/guard';
 import {
   type ConnectionRecord,
   describeConnection,
@@ -14,6 +16,7 @@ import {
   type Recorder,
   recordConnections,
 } from '../integration/connections';
+import { guardInstance, instanceStarts, parseEnviron } from '../integration/guard';
 import {
   firstLogTime,
   instancePids,
@@ -363,5 +366,138 @@ describe('instancePorts', () => {
       '2026-12-03 10:03:00.000 [info] Something runs at http://example.com:80 (pid 15)',
     ].join('\n');
     expect(instancePorts(log)).toEqual([4096, 4097]);
+  });
+});
+
+describe('the guard of the integration run (#411)', () => {
+  it('finds each start of the instance once, with its address: none, one, several', () => {
+    expect(instanceStarts('')).toEqual([]);
+    const line = (url: string, pid: number) =>
+      `2026-12-03 10:00:00.000 [info] OpenCode 2.4.3 runs at ${url} (pid ${String(pid)})`;
+    expect(instanceStarts(line('http://127.0.0.1:4096', 12))).toEqual([
+      { url: 'http://127.0.0.1:4096', pid: 12 },
+    ]);
+    const log = [
+      line('http://127.0.0.1:4096', 12),
+      line('http://[::1]:4097', 13),
+      line('http://127.0.0.1:4096', 12),
+      // Not an instance address.
+      '2026-12-03 10:03:00.000 [info] Something runs at http://example.com:80 (pid 15)',
+    ].join('\n');
+    expect(instanceStarts(log)).toEqual([
+      { url: 'http://127.0.0.1:4096', pid: 12 },
+      { url: 'http://[::1]:4097', pid: 13 },
+    ]);
+  });
+
+  it('reads the environment of a process: none, one, many variables, a value with = and a very long one', () => {
+    expect(parseEnviron('')).toEqual({});
+    expect(parseEnviron('A=1\0')).toEqual({ A: '1' });
+    const long = 'x'.repeat(100_000);
+    expect(
+      parseEnviron(`A=1\0OPENCODE_CONFIG_CONTENT={"a":"b=c"}\0EMPTY=\0LONG=${long}\0`),
+    ).toEqual({ A: '1', OPENCODE_CONFIG_CONTENT: '{"a":"b=c"}', EMPTY: '', LONG: long });
+  });
+
+  it('the step guard counts the steps against the mock, reports the first violation and checks again after take', () => {
+    let served = 0;
+    const reported: string[] = [];
+    const guard = new StepGuard({ served: () => served }, (violation) => reported.push(violation));
+    const step = (type: string, providerID = 'mock') =>
+      guard.see({ type, data: { sessionID: 'ses_1', model: { providerID } } });
+    // No step: nothing to find.
+    expect(guard.violation).toBeUndefined();
+    served = 1;
+    step('session.step.started');
+    step('session.step.ended');
+    expect(guard.violation).toBeUndefined();
+    step('session.step.started', 'stray');
+    expect(reported).toEqual([
+      '#404 guard: a step of ses_1 started on the provider stray, not the mock',
+    ]);
+    // Seen once: the guard waits for `take`.
+    step('session.step.started', 'other');
+    expect(reported).toHaveLength(1);
+    expect(guard.take()).toBe(reported[0]);
+    expect(guard.violation).toBeUndefined();
+    // Step 2 ended, but the mock served only 1.
+    step('session.step.ended');
+    expect(guard.violation).toBe(
+      '#404 guard: step 2 of the instance ended (ses_1), but the mock LLM served 1 model requests: another provider answered',
+    );
+  });
+});
+
+// Reads /proc/<pid>/environ: Linux only, as the Integration job.
+describe.runIf(process.platform === 'linux')('guardInstance (#411)', () => {
+  const home = { home: '/nowhere/home', config: '/nowhere/home/.config' };
+  const pinned = JSON.stringify({
+    providers: { mock: { settings: { baseURL: 'http://127.0.0.1:9/v1' } } },
+    model: 'mock/mock-model',
+  });
+  const stops: (() => void)[] = [];
+  afterEach(() => {
+    for (const stop of stops.splice(0)) stop();
+  });
+
+  /** A process that runs with exactly `env`, as the extension's OpenCode would. */
+  function processWith(env: Record<string, string>): number {
+    const child = spawn('sleep', ['30'], { env: { PATH: process.env.PATH, ...env } });
+    stops.push(() => child.kill('SIGKILL'));
+    return child.pid!;
+  }
+
+  it('refuses an instance without the backstop or the mock pinned, and sends it nothing', async () => {
+    let requests = 0;
+    const server = createServer((_request, response) => {
+      requests += 1;
+      response.end();
+    });
+    await new Promise<void>((resolve) => server.listen(0, '127.0.0.1', resolve));
+    stops.push(() => server.close());
+    const url = `http://127.0.0.1:${String((server.address() as AddressInfo).port)}`;
+    const refused = (env: Record<string, string>) =>
+      guardInstance({ url, pid: processWith(env) }, home, () => 0);
+    const password = { OPENCODE_PASSWORD: 'secret' };
+    await expect(refused(password)).rejects.toThrow(/gets nothing from the suite: .*HTTP_PROXY/);
+    const withoutOne = Object.fromEntries(
+      Object.entries(BACKSTOP).filter(([key]) => key !== 'NO_PROXY'),
+    );
+    await expect(
+      refused({ ...withoutOne, ...password, OPENCODE_CONFIG_CONTENT: pinned }),
+    ).rejects.toThrow('NO_PROXY');
+    await expect(
+      refused({ ...BACKSTOP, ...password, OPENCODE_CONFIG_CONTENT: '{"instructions":[]}' }),
+    ).rejects.toThrow('HOME is not the sandbox home');
+    expect(requests).toBe(0);
+  });
+
+  it('guards an instance with both: its own password opens the stream, and the guard sees each step', async () => {
+    let authorization: string | undefined;
+    const server = createServer((request, response) => {
+      authorization = request.headers.authorization;
+      response.writeHead(200, { 'content-type': 'text/event-stream' });
+      const step = (type: string) =>
+        `data: ${JSON.stringify({ type, data: { sessionID: 'ses_1', model: { providerID: 'mock' } } })}\n\n`;
+      response.write(step('session.step.started') + step('session.step.ended'));
+    });
+    await new Promise<void>((resolve) => server.listen(0, '127.0.0.1', resolve));
+    stops.push(() => {
+      server.closeAllConnections();
+      server.close();
+    });
+    const url = `http://127.0.0.1:${String((server.address() as AddressInfo).port)}`;
+    const pid = processWith({
+      ...BACKSTOP,
+      OPENCODE_PASSWORD: 'secret',
+      OPENCODE_CONFIG_CONTENT: pinned,
+    });
+    // The mock served nothing: the step that ended is a violation.
+    const guarded = await guardInstance({ url, pid }, home, () => 0);
+    expect(authorization).toBe(`Basic ${Buffer.from('opencode:secret').toString('base64')}`);
+    await vi.waitFor(() => expect(guarded.events).toHaveLength(2));
+    expect(guarded.guard.violation).toBe(
+      '#404 guard: step 1 of the instance ended (ses_1), but the mock LLM served 0 model requests: another provider answered',
+    );
   });
 });
