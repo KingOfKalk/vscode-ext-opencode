@@ -438,6 +438,18 @@ export const SETTINGS = {
   reviewModeDefault: 'opencode.reviewMode.default',
   /** SPEC-CHG-02, FR-CHG-18: the largest file shown as a text diff, in KB. */
   diffMaxTextSizeKB: 'opencode.diff.maxTextSizeKB',
+  /** SPEC-CFG-03, FR-CFG-08: the default client instructions on or off (application scope). */
+  instructionsDefaultEnabled: 'opencode.instructions.default.enabled',
+  /** SPEC-CFG-03, FR-CFG-07: the user level on or off (application scope). */
+  instructionsUserEnabled: 'opencode.instructions.user.enabled',
+  /** SPEC-CFG-03, FR-CFG-07: the workspace level on or off. */
+  instructionsWorkspaceEnabled: 'opencode.instructions.workspace.enabled',
+  /** SPEC-CFG-03, FR-CFG-07, FR-CFG-16: the project level on or off. */
+  instructionsProjectEnabled: 'opencode.instructions.project.enabled',
+  /** SPEC-CFG-03, decision 2a of #19: the text of the user level (application scope). */
+  instructionsUser: 'opencode.instructions.user',
+  /** SPEC-CFG-03, decision 2a of #19: the user's override of the default (application scope). */
+  instructionsDefaultOverride: 'opencode.instructions.defaultOverride',
 } as const;
 
 /** Keys in `globalState`. */

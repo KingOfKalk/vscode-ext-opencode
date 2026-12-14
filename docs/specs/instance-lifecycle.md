@@ -6,7 +6,7 @@ version: "0.1"
 status: draft
 author: KingOfKalk
 created: 2026-11-29
-updated: 2026-12-04
+updated: 2026-12-14
 language: en
 derived_from:
   prd: ../prd/prd-opencode-vscode-extension.md
@@ -92,7 +92,7 @@ Stopped is reached by the stop and restart commands (SPEC-INST-08) and when the 
 | --- | --- | --- |
 | `OPENCODE_PASSWORD` | 32 random bytes, base64url, new per spawn | Basic auth (NFR-SEC-02); the server removes it from its own env so tools do not inherit it (spike F1) |
 | `OPENCODE_DB` | `<storageUri>/opencode/opencode.db`; without a workspace `<globalStorageUri>/opencode/no-workspace.db` | Own database (FR-CON-02, spike F1 option 1) |
-| `OPENCODE_CONFIG_CONTENT` | JSON built by SPEC-CFG-01 | Todo tool and client instructions without touching user config |
+| `OPENCODE_CONFIG_CONTENT` | JSON built by SPEC-CFG-01, merged into a user's own value (v0.8.0, #391); not set when it adds nothing, a user's value that is no JSON object passes unchanged | Todo tool and client instructions without touching user config. The combined instructions file is written before the spawn (SPEC-CFG-04), and the start waits for it |
 | `OPENCODE_DISABLE_AUTOUPDATE` | `1` | Keep the pinned, checked version during the session. No effect on `serve` in 2.4.1–2.4.3: it runs no update check with or without the variable (the updater runs in the TUI and `opencode upgrade` only; `probes-instance` "SPEC-INST-03: serve runs no update check, with or without OPENCODE_DISABLE_AUTOUPDATE"). Kept as a guard for later versions |
 | `OPENCODE_LOG_LEVEL` | Mapped from VSCode's log level (SPEC-INST-13) | |
 

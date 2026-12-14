@@ -303,6 +303,7 @@ export const ELEMENT_STATES = {
   'chat.unknown-json': [],
   'chat.incomplete-note': [],
   'chat.cancelled-note': [],
+  'chat.instructions-notice': [],
   'chat.error-block': [],
   'chat.error-cause': [],
   'chat.error-icon': [],

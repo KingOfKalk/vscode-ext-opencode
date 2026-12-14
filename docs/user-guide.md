@@ -53,7 +53,28 @@ The example on `main` names the latest release; to update, change the two versio
 
 ### Your OpenCode configuration
 
-The extension starts OpenCode with your normal configuration (for example `~/.config/opencode/opencode.json`): providers, models, agents and permission rules apply as in the TUI. It never writes to that configuration.
+The extension starts OpenCode with your normal configuration (for example `~/.config/opencode/opencode.json`): providers, models, agents and permission rules apply as in the TUI. It never writes to that configuration. It adds its own keys through `OPENCODE_CONFIG_CONTENT` when it starts OpenCode:
+
+- `instructions`: the [client instructions](#client-instructions) file, after your own `instructions`, which all stay.
+- `experimental.todo: true`: turns on the agent's todo tool, unless your configuration sets `experimental.todo` itself. Your `false` (or `true`) stays: the extension reads your configuration files before every start and then leaves the key out. If one of your configuration files cannot be read (for example it uses `{env:…}`), the extension leaves the key to OpenCode and says so in the "OpenCode" log.
+- If `OPENCODE_CONFIG_CONTENT` is set in the environment of VS Code, the extension adds its keys to your object and keeps all of yours. It passes your object on as plain JSON: comments go, and whole numbers above 2^53 lose precision. If your value is not a JSON object, OpenCode ignores it; the extension leaves it as it is and starts without client instructions and without the todo tool, with a warning.
+
+### Client instructions
+
+The extension tells the agent how it works with you in VS Code. These client instructions come after your own OpenCode instructions (`AGENTS.md`, `instructions` in your configuration) and never replace them. They have four levels, in this order:
+
+| Level | Where | On or off |
+| --- | --- | --- |
+| Default | Shipped with the extension: that the agent works in VS Code, that answers are Markdown, that `path:line` becomes a link, that you see its tool calls and review its changes. **OpenCode › Instructions: Default Override** (`opencode.instructions.defaultOverride`) replaces it with your own text; empty, the shipped default applies. | `opencode.instructions.default.enabled` |
+| User | **OpenCode › Instructions: User** (`opencode.instructions.user`), for every workspace. It is a setting, so it follows Settings Sync and stays when a DevContainer is rebuilt. | `opencode.instructions.user.enabled` |
+| Workspace | The file `instructions/workspace.md` in the extension's storage for this workspace; not in your repository. | `opencode.instructions.workspace.enabled` |
+| Project | `.opencode/vscode-instructions.md` in the session folder; you can commit it. | `opencode.instructions.project.enabled` |
+
+- All levels are on by default. A level that is off, or empty, is left out.
+- **The project file and trust:** it is read only in a trusted workspace, only if it is a regular file inside the session folder (a symbolic link that points out of the folder, or a hard link, is not read), and only up to 1 MB: a larger file is left out with a warning. The workspace file has the same 1 MB limit. A file that cannot be read within 2 seconds (for example on a stuck network drive) is left out with a warning too; the server starts without it.
+- **Changes reach running sessions with their next message**, subagents too: the extension writes the combined file half a second after you save a level, change a setting, check out a branch that changes the project file, or trust the workspace. No restart is needed. The chat shows **The agent got updated instructions** where the agent got them; the text is not shown there.
+- **A level cannot borrow the headings of another:** the extension rewrites the phrase of its own level headings ("VSCode client instructions") and OpenCode's markers ("Instructions from:", `<system-update>`) where they appear in a level's text, in the usual spellings and with hidden characters or Markdown in between. Letters that only look alike (a Cyrillic letter in place of a Latin one) are not caught, and a project file can still claim in its own words to be another level, as a repository's `AGENTS.md` can; that is why the project file needs a trusted workspace.
+- The extension never writes the instructions into your repository or your OpenCode configuration: the combined file is in its own storage (see [Removing the extension](#removing-the-extension)).
 
 ### Provider login
 
@@ -433,3 +454,5 @@ Uninstalling ends the server with the window. The extension never changes your O
 
 - per workspace: `opencode/opencode.db`, the sessions and the logins made with **OpenCode: Log In to a Model Provider**;
 - for windows without a folder: `opencode/no-workspace.db` in the global extension storage.
+- per workspace: `instructions/combined.md`, the [client instructions](#client-instructions) the agent gets, and `instructions/workspace.md`, the workspace level, if you wrote one;
+- for windows without a folder: `instructions/no-workspace-combined.md` in the global extension storage.

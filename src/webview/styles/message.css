@@ -295,3 +295,14 @@
 .oc-message-assistant[data-oc-state='reverted'] {
   border-left-style: dashed;
 }
+
+/*
+ * A notice between the messages (SPEC-CFG-04, issue 391): the agent got updated client instructions.
+ * One quiet line on the timeline, in the colour of descriptions, with the space an answer's last
+ * step has below it; it ends no answer and starts no turn.
+ */
+.oc-message-notice {
+  padding: 0 var(--oc-indent) var(--oc-inner-gap) var(--oc-box-padding-in-border);
+  border-left: 1px solid var(--vscode-panel-border, var(--vscode-contrastBorder, transparent));
+  color: var(--vscode-descriptionForeground);
+}
