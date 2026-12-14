@@ -143,12 +143,13 @@ describe('patternToRegExp', () => {
 });
 
 describe('isDocsOnlyPath', () => {
-  it('never lets .github/ or the script itself through, even with `**` on the list', () => {
+  it('never lets .github/ or scripts/ through, even with `**` on the list', () => {
     const all = compileList(['**']);
     expect(isDocsOnlyPath('docs/specs/a.md', all)).toBe(true);
     expect(isDocsOnlyPath(LIST_PATH, all)).toBe(false);
     expect(isDocsOnlyPath('.github/workflows/ci.yml', all)).toBe(false);
     expect(isDocsOnlyPath('scripts/ci-docs-only.mjs', all)).toBe(false);
+    expect(isDocsOnlyPath('scripts/ci-summary.mjs', all)).toBe(false);
   });
 });
 
@@ -251,6 +252,24 @@ describe('decide', () => {
     expect(calls).toEqual([]);
   });
 
+  it('only a pull request into main can be docs-only; another or no base branch is a full run', () => {
+    const { git, calls } = fakeGit(LIST, ['docs/specs/a.md']);
+    const into = (baseRef?: string) =>
+      decide({ event: 'pull_request', baseRef, base: BASE, head: HEAD, git });
+    expect(into('main')).toMatchObject({ docsOnly: true });
+    expect(calls).toHaveLength(2);
+    calls.length = 0;
+    for (const other of ['feat/1-x', 'Main', 'main ', 'release/main', 'x'.repeat(1000)]) {
+      expect(into(other)).toMatchObject({
+        docsOnly: false,
+        reason: 'the base branch is not main',
+      });
+    }
+    expect(into('')).toMatchObject({ docsOnly: false, reason: 'no base branch' });
+    expect(into(undefined)).toMatchObject({ docsOnly: false, reason: 'no base branch' });
+    expect(calls).toEqual([]);
+  });
+
   it('names no event that is not a plain event name', () => {
     const { git } = fakeGit(LIST, []);
     expect(decide({ event: 'x\ndocs_only=true', git }).reason).toBe(
@@ -267,7 +286,7 @@ describe('decide', () => {
       ['main', HEAD],
       [BASE, `${HEAD} --output=x`],
     ]) {
-      expect(decide({ event: 'pull_request', base, head, git })).toMatchObject({
+      expect(decide({ event: 'pull_request', baseRef: 'main', base, head, git })).toMatchObject({
         docsOnly: false,
         reason: 'no base or head commit',
       });
@@ -277,7 +296,9 @@ describe('decide', () => {
 
   it('reads the list from the base commit and diffs base...head with renames as two paths', () => {
     const { git, calls } = fakeGit(LIST, ['docs/specs/overview.md']);
-    expect(decide({ event: 'pull_request', base: BASE, head: HEAD, git })).toMatchObject({
+    expect(
+      decide({ event: 'pull_request', baseRef: 'main', base: BASE, head: HEAD, git }),
+    ).toMatchObject({
       docsOnly: true,
     });
     expect(calls).toEqual([
@@ -289,13 +310,21 @@ describe('decide', () => {
   it('accepts SHA-256 commit IDs', () => {
     const { git } = fakeGit(LIST, ['AGENTS.md']);
     expect(
-      decide({ event: 'pull_request', base: 'c'.repeat(64), head: 'd'.repeat(64), git }).docsOnly,
+      decide({
+        event: 'pull_request',
+        baseRef: 'main',
+        base: 'c'.repeat(64),
+        head: 'd'.repeat(64),
+        git,
+      }).docsOnly,
     ).toBe(true);
   });
 
   it('no list on the base commit is a full run', () => {
     const { git } = fakeGit(new Error('fatal: path does not exist'), ['docs/specs/a.md']);
-    expect(decide({ event: 'pull_request', base: BASE, head: HEAD, git })).toMatchObject({
+    expect(
+      decide({ event: 'pull_request', baseRef: 'main', base: BASE, head: HEAD, git }),
+    ).toMatchObject({
       docsOnly: false,
       reason: 'no allow-list on the base commit',
     });
@@ -303,7 +332,9 @@ describe('decide', () => {
 
   it('a failed diff is a full run', () => {
     const { git } = fakeGit(LIST, new Error('fatal: bad revision'));
-    expect(decide({ event: 'pull_request', base: BASE, head: HEAD, git })).toMatchObject({
+    expect(
+      decide({ event: 'pull_request', baseRef: 'main', base: BASE, head: HEAD, git }),
+    ).toMatchObject({
       docsOnly: false,
       reason: 'git diff failed',
     });
@@ -311,7 +342,9 @@ describe('decide', () => {
 
   it('an unsupported pattern on the base list is a full run', () => {
     const { git } = fakeGit('docs/[a].md\n', ['docs/a.md']);
-    expect(decide({ event: 'pull_request', base: BASE, head: HEAD, git })).toMatchObject({
+    expect(
+      decide({ event: 'pull_request', baseRef: 'main', base: BASE, head: HEAD, git }),
+    ).toMatchObject({
       docsOnly: false,
       reason: 'the allow-list of the base commit has an unsupported pattern',
     });
@@ -319,11 +352,22 @@ describe('decide', () => {
 
   it('an empty list and no changed files are full runs', () => {
     expect(
-      decide({ event: 'pull_request', base: BASE, head: HEAD, git: fakeGit('', ['AGENTS.md']).git })
-        .reason,
+      decide({
+        event: 'pull_request',
+        baseRef: 'main',
+        base: BASE,
+        head: HEAD,
+        git: fakeGit('', ['AGENTS.md']).git,
+      }).reason,
     ).toBe('the allow-list is empty');
     expect(
-      decide({ event: 'pull_request', base: BASE, head: HEAD, git: fakeGit(LIST, []).git }).reason,
+      decide({
+        event: 'pull_request',
+        baseRef: 'main',
+        base: BASE,
+        head: HEAD,
+        git: fakeGit(LIST, []).git,
+      }).reason,
     ).toBe('no changed files');
   });
 });
@@ -384,7 +428,10 @@ describe('main', () => {
   it('writes the two outputs and the summary', () => {
     const env = { GITHUB_OUTPUT: join(dir, 'out'), GITHUB_STEP_SUMMARY: join(dir, 'summary') };
     const { git } = fakeGit(LIST, ['docs/specs/overview.md']);
-    main(['--event', 'pull_request', '--base', BASE, '--head', HEAD], { git, env });
+    main(['--event', 'pull_request', '--base-ref', 'main', '--base', BASE, '--head', HEAD], {
+      git,
+      env,
+    });
     expect(readFileSync(env.GITHUB_OUTPUT, 'utf8')).toBe(
       'docs_only=true\nreason=1 changed file, on the allow-list\n',
     );
@@ -407,7 +454,7 @@ try {
 
 // The script as the job runs it, in a real repository: skipped where there is no git (the CI
 // runner has it).
-describe.skipIf(!hasGit)('the script in a real repository', () => {
+describe.skipIf(!hasGit && !process.env.CI)('the script in a real repository', () => {
   let repo: string;
 
   function git(...args: string[]): string {
@@ -427,11 +474,11 @@ describe.skipIf(!hasGit)('the script in a real repository', () => {
     writeFileSync(join(repo, path), text);
   }
 
-  function run(event: string, base: string, head: string): string {
+  function run(event: string, base: string, head: string, baseRef = 'main'): string {
     const out = join(repo, '..', `out-${String(Math.random()).slice(2)}`);
     const result = spawnSync(
       process.execPath,
-      [SCRIPT, '--event', event, '--base', base, '--head', head],
+      [SCRIPT, '--event', event, '--base-ref', baseRef, '--base', base, '--head', head],
       { cwd: repo, encoding: 'utf8', env: { ...process.env, GITHUB_OUTPUT: out } },
     );
     expect(result.status).toBe(0);
@@ -514,6 +561,87 @@ describe.skipIf(!hasGit)('the script in a real repository', () => {
     expect(run('push', head, head)).toBe(
       'docs_only=false\nreason=not a pull request (event push)\n',
     );
+  });
+
+  it('a docs-only change into another branch, or with no base branch, is a full run', () => {
+    const base = git('rev-parse', 'HEAD');
+    write('docs/specs/z.md', 'z\n');
+    git('add', '-A');
+    git('commit', '-q', '-m', 'docs');
+    const head = git('rev-parse', 'HEAD');
+    expect(run('pull_request', base, head, 'feat/1-x')).toBe(
+      'docs_only=false\nreason=the base branch is not main\n',
+    );
+    expect(run('pull_request', base, head, '')).toBe('docs_only=false\nreason=no base branch\n');
+    expect(run('pull_request', base, head)).toContain('docs_only=true\n');
+  });
+});
+
+// The gate `CI` must need every other job of ci.yml: a job left out could fail without blocking
+// a merge once the ruleset requires only `CI`. A small reader of the two parts of the file it
+// needs (the job IDs under `jobs:` and the `needs:` list of `ci`), with a clear failure if the
+// layout changes.
+describe('the gate job of ci.yml', () => {
+  const text = readFileSync(join(ROOT, '.github', 'workflows', 'ci.yml'), 'utf8');
+
+  function jobIds(yaml: string): string[] {
+    const lines = yaml.split('\n');
+    const start = lines.indexOf('jobs:');
+    if (start === -1) throw new Error('ci.yml: no top-level `jobs:` line');
+    const ids: string[] = [];
+    for (const line of lines.slice(start + 1)) {
+      if (/^\S/.test(line)) break;
+      const match = /^ {2}([A-Za-z0-9_-]+):\s*$/.exec(line);
+      if (match?.[1]) ids.push(match[1]);
+    }
+    return ids;
+  }
+
+  function needsOf(yaml: string, job: string): string[] {
+    const lines = yaml.split('\n');
+    const start = lines.indexOf(`  ${job}:`);
+    if (start === -1) throw new Error(`ci.yml: no job \`${job}\``);
+    const at = lines.findIndex((line, i) => i > start && /^ {4}needs:/.test(line));
+    const end = lines.findIndex((line, i) => i > start && /^ {2}\S/.test(line));
+    if (at === -1 || (end !== -1 && at > end))
+      throw new Error(`ci.yml: job \`${job}\` has no needs`);
+    const inline = /^ {4}needs:\s*\[(.*)\]\s*$/.exec(lines[at] ?? '');
+    if (inline)
+      return (inline[1] ?? '')
+        .split(',')
+        .map((id) => id.trim())
+        .filter(Boolean);
+    const single = /^ {4}needs:\s*([A-Za-z0-9_-]+)\s*$/.exec(lines[at] ?? '');
+    if (single?.[1]) return [single[1]];
+    const ids: string[] = [];
+    for (const line of lines.slice(at + 1)) {
+      const item = /^ {6}- ([A-Za-z0-9_-]+)\s*$/.exec(line);
+      if (!item?.[1]) break;
+      ids.push(item[1]);
+    }
+    if (ids.length === 0) throw new Error(`ci.yml: cannot read the needs of \`${job}\``);
+    return ids;
+  }
+
+  it('reads job IDs and the three forms of needs', () => {
+    const yaml =
+      'on: x\njobs:\n  a:\n    x: 1\n  b-1:\n    needs: a\n  c:\n    needs: [a, b-1]\n  d:\n    needs:\n      - a\n      - c\n    x: 1\nother: 1\n  e:\n';
+    expect(jobIds(yaml)).toEqual(['a', 'b-1', 'c', 'd']);
+    expect(needsOf(yaml, 'b-1')).toEqual(['a']);
+    expect(needsOf(yaml, 'c')).toEqual(['a', 'b-1']);
+    expect(needsOf(yaml, 'd')).toEqual(['a', 'c']);
+    expect(() => needsOf(yaml, 'a')).toThrow(/has no needs/);
+    expect(() => needsOf(yaml, 'zz')).toThrow(/no job/);
+    expect(() => jobIds('on: x\n')).toThrow(/jobs/);
+  });
+
+  it('`ci` needs every other job, each once', () => {
+    const ids = jobIds(text);
+    expect(ids.length).toBeGreaterThan(10);
+    expect(ids).toContain('ci');
+    const needs = needsOf(text, 'ci');
+    expect(new Set(needs).size).toBe(needs.length);
+    expect([...needs].sort()).toEqual(ids.filter((id) => id !== 'ci').sort());
   });
 });
 

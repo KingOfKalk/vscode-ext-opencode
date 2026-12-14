@@ -8,6 +8,7 @@ import {
   addressable,
   entryLine,
   listedTests,
+  listingHash,
   main,
   planShards,
   ranCount,
@@ -37,6 +38,8 @@ function report(files: Record<string, Record<string, unknown>>, errors: unknown[
     suites: Object.entries(files).map(([file, tree]) => ({ ...build(file, file, tree), file })),
   };
 }
+
+const HASH = 'a'.repeat(64);
 
 function flat(n: number, prefix = 't'): Record<string, null> {
   return Object.fromEntries(Array.from({ length: n }, (_, i) => [`${prefix}${String(i)}`, null]));
@@ -173,7 +176,8 @@ describe('planShards', () => {
     };
     const plans = expectPartition(report({ 'a.spec.ts': { d: titles } }), 4);
     expect(plans.map((p) => p.expected)).toEqual([1, 1, 1, 1]);
-    expect(plans[0]?.entries).toEqual(['[chromium] › a.spec.ts › d › a > b']);
+    expect(plans[0]?.entries).toEqual(['[chromium] › a.spec.ts › d › #1']);
+    expect(plans[2]?.entries).toEqual(['[chromium] › a.spec.ts › d › a > b']);
   });
 
   it('a title with `›` goes with its describe, as one unit', () => {
@@ -214,6 +218,35 @@ describe('planShards', () => {
   it('a file name the list cannot address fails', () => {
     expect(() => planShards(report({ 'a.spec.ts:12': flat(1) }), 3)).toThrow(/test file name/);
   });
+
+  it('an untitled describe goes with its parent (Playwright leaves it out of the title path)', () => {
+    const plans = expectPartition(
+      report({ 'a.spec.ts': { d: { '': { x: null, y: null } }, z: null } }),
+      3,
+    );
+    expect(plans.flatMap((p) => p.entries)).toContain('[chromium] › a.spec.ts › d');
+    expect(plans.map((p) => p.expected).sort()).toEqual([0, 1, 2]);
+  });
+
+  it('the same tests listed in another order give the same plans and the same hash', () => {
+    const forward = report({ 'a.spec.ts': flat(5), 'b.spec.ts': { d: flat(4, 'u') } });
+    const backward = report({ 'b.spec.ts': { d: flat(4, 'u') }, 'a.spec.ts': flat(5) });
+    backward.suites.forEach((suite) => suite.suites?.forEach((d) => d.specs?.reverse()));
+    backward.suites.forEach((suite) => suite.specs?.reverse());
+    expect(listedTests(backward)).not.toEqual(listedTests(forward));
+    const a = planShards(forward, 3);
+    const b = planShards(backward, 3);
+    expect(b.plans).toEqual(a.plans);
+    expect(b.listing).toBe(a.listing);
+    expect(a.listing).toMatch(/^[0-9a-f]{64}$/);
+  });
+
+  it('another set of tests gives another hash', () => {
+    const one = listingHash(listedTests(report({ 'a.spec.ts': flat(5) })));
+    expect(listingHash(listedTests(report({ 'a.spec.ts': flat(4) })))).not.toBe(one);
+    expect(listingHash(listedTests(report({ 'b.spec.ts': flat(5) })))).not.toBe(one);
+    expect(listingHash(listedTests(report({ 'a.spec.ts': { d: flat(5) } })))).not.toBe(one);
+  });
 });
 
 describe('units', () => {
@@ -253,7 +286,9 @@ describe('main', () => {
     expect(readFileSync(join(dir, 'tests.txt'), 'utf8')).toBe(
       '[chromium] › a.spec.ts › t0\n[chromium] › a.spec.ts › t3\n',
     );
-    expect(readFileSync(env.GITHUB_OUTPUT, 'utf8')).toBe('expected=2\ntotal=4\n');
+    expect(readFileSync(env.GITHUB_OUTPUT, 'utf8')).toMatch(
+      /^expected=2\ntotal=4\nlisting=[0-9a-f]{64}\n$/,
+    );
   });
 
   it('plan fails on a shard out of range', () => {
@@ -273,8 +308,9 @@ describe('main', () => {
     ).toThrow(/--shard/);
   });
 
-  function check(expected: number, stats?: Record<string, number>) {
+  function check(expected: number, stats?: Record<string, number>, listing = HASH) {
     const args = ['check', '--expected', String(expected), '--total', '9', '--shard', '2'];
+    args.push('--listing', listing);
     args.push('--shards', '3', '--out', join(dir, 'result.json'));
     if (stats) {
       writeFileSync(join(dir, 'report.json'), JSON.stringify({ stats }));
@@ -289,6 +325,7 @@ describe('main', () => {
       shard: 2,
       shards: 3,
       total: 9,
+      listing: HASH,
       expected: 3,
       ran: 3,
       passed: 2,
@@ -307,6 +344,13 @@ describe('main', () => {
     expect(check(0)).toBe(0);
     expect(JSON.parse(readFileSync(join(dir, 'result.json'), 'utf8'))).toMatchObject({ ran: 0 });
     expect(() => check(2)).toThrow(/no test report/);
+  });
+
+  it('check rejects a listing hash that is not one', () => {
+    const stats = { expected: 3, unexpected: 0, flaky: 0, skipped: 0 };
+    expect(() => check(3, stats, '')).toThrow(/--listing/);
+    expect(() => check(3, stats, 'A'.repeat(64))).toThrow(/--listing/);
+    expect(() => check(3, stats, `${HASH}\n`)).toThrow(/--listing/);
   });
 
   it('rejects an unknown command', () => {

@@ -46,9 +46,12 @@ jobs:
         id: decide
         env:
           EVENT: ${{ github.event_name }}
+          BASE_REF: ${{ github.base_ref }}
           BASE: ${{ github.event.pull_request.base.sha }}
           HEAD: ${{ github.event.pull_request.head.sha }}
-        run: node scripts/ci-docs-only.mjs --event "$EVENT" --base "$BASE" --head "$HEAD"
+        run: >-
+          node scripts/ci-docs-only.mjs --event "$EVENT" --base-ref "$BASE_REF" --base "$BASE"
+          --head "$HEAD"
 
   lint:
     name: Lint
@@ -671,7 +674,7 @@ jobs:
   # check. Not Playwright's `--shard`, which cuts the ordered list into equal counts and so put the
   # slow tests of chat.spec.ts all into one shard: every shard lists all tests and runs every third
   # one (scripts/e2e-shard.mjs, `--test-list`), and checks it ran as many as its list holds. To change
-  # the number of shards, change the matrix, E2E_SHARDS and SHARDS in `E2E` together.
+  # the number of shards, change the matrix and E2E_SHARDS together (`E2E` reads it from the results).
   # Builds the webview itself (a second, fast esbuild run) instead of unpacking the .vsix of Build.
   # Runs in the Playwright image of the @playwright/test version: Chromium and its system libraries
   # are already in it, so there is no apt run and no browser download (the install took 5 to 7 minutes
@@ -773,9 +776,11 @@ jobs:
           SHARD: ${{ matrix.shard }}
           EXPECTED: ${{ steps.plan.outputs.expected }}
           TOTAL: ${{ steps.plan.outputs.total }}
+          LISTING: ${{ steps.plan.outputs.listing }}
         run: |
           mkdir -p e2e-result
-          node scripts/e2e-shard.mjs check --expected "$EXPECTED" --total "$TOTAL" --shard "$SHARD" \
+          node scripts/e2e-shard.mjs check --expected "$EXPECTED" --total "$TOTAL" --listing "$LISTING" \
+            --shard "$SHARD" \
             --shards "$E2E_SHARDS" --report e2e-output/report.json --out e2e-result/result.json \
             2>&1 | tee "$RUNNER_TEMP/logs/count.log"
       # The labelled screenshots of docs/ui/ (issue #110): drawn again into ui-docs-output/, and the
@@ -874,10 +879,11 @@ jobs:
             printf '\nPlaywright %s, Chromium\n' "$PLAYWRIGHT_VERSION" >> "$GITHUB_STEP_SUMMARY"
           fi
 
-  # The required check `E2E`: passes only if the three shards and the UI screenshots all passed and
-  # the shards' test counts add up to the number of tests listed, or, on a docs-only run, all of them
-  # were skipped. It always runs, so it is never skipped after a failure (which a required check
-  # counts as passed). Its summary has the test counts per shard.
+  # The required check `E2E`: passes only if the shards and the UI screenshots all passed, all shards
+  # listed the same tests (one listing hash) and their test counts add up to the number listed, or,
+  # on a docs-only run, all of them were skipped. It always runs, so it is never skipped after a
+  # failure (which a required check counts as passed). Its summary has the test counts per shard.
+  # The number of shards comes from the shards' own results.
   e2e:
     name: E2E
     needs: [changes, e2e-part]
@@ -897,7 +903,6 @@ jobs:
           path: results
       - name: Check the results
         env:
-          SHARDS: 3
           DOCS_ONLY: ${{ needs.changes.outputs.docs_only }}
           RESULT: ${{ needs.e2e-part.result }}
         run: |
@@ -905,11 +910,13 @@ jobs:
           mapfile -d '' files < <(find results -name result.json -print0 2> /dev/null)
           all='[]'
           if [ "${#files[@]}" -gt 0 ]; then
-            all="$(jq -s 'map(with_entries(.value |= tonumber)) | sort_by(.shard)' "${files[@]}")"
+            all="$(jq -s 'map(with_entries(if .key == "listing" then .value |= tostring else .value |= tonumber end)) | sort_by(.shard)' "${files[@]}")"
           fi
           counted=false
-          if jq -e --argjson n "$SHARDS" '
-            length == $n and (map(.shard) | unique | length) == $n
+          if jq -e '
+            length > 0 and (map(.shards) | unique | length) == 1 and length == .[0].shards
+            and (map(.shard) | unique) == [range(1; .[0].shards + 1)]
+            and (map(.listing) | unique | length) == 1 and (.[0].listing | test("^[0-9a-f]{64}$"))
             and (map(.total) | unique | length) == 1 and .[0].total > 0
             and (map(.ran) | add) == .[0].total and all(.[]; .ran == .expected)
           ' <<< "$all" > /dev/null; then
@@ -920,11 +927,11 @@ jobs:
             if [ "$RESULT" != skipped ]; then
               printf '\n| Shard | In its list | Ran | Passed | Failed | Flaky | Skipped |\n| --- | --- | --- | --- | --- | --- | --- |\n'
               jq -r '.[] | "| \(.shard)/\(.shards) | \(.expected) | \(.ran) | \(.passed) | \(.failed) | \(.flaky) | \(.skipped) |"' <<< "$all"
-              jq -r --argjson n "$SHARDS" '"\n\(length) of \($n) shards reported; \(map(.ran) | add // 0) tests ran of \(.[0].total // 0) listed."' <<< "$all"
+              jq -r '"\n\(length) shards reported; \(map(.ran) | add // 0) tests ran of \(.[0].total // 0) listed; \(map(.listing) | unique | length) distinct listing hashes."' <<< "$all"
               if [ "$counted" != true ]; then
-                printf '\n**The test counts do not add up**: a shard is missing, ran another number of tests than its list holds, or the shards listed different totals.\n'
+                printf '\n**The shards do not add up**: a shard is missing, ran another number of tests than its list holds, or the shards listed different tests.\n'
               fi
-              printf '\nA failed part is the red job `E2E (i/%s)` or `E2E (UI screenshots)`; its summary has the output.\n' "$SHARDS"
+              printf '\nA failed part is the red job `E2E (i/n)` or `E2E (UI screenshots)`; its summary has the output.\n'
             fi
           } >> "$GITHUB_STEP_SUMMARY"
           if [ "$RESULT" = success ] && [ "$counted" = true ]; then
@@ -935,7 +942,7 @@ jobs:
             exit 0
           fi
           if [ "$RESULT" = success ]; then
-            echo "::error::E2E: the shards' test counts do not add up to the tests listed; see the summary"
+            echo "::error::E2E: the shards listed different tests or their counts do not add up; see the summary"
           else
             echo "::error::E2E: a shard or the UI screenshots did not succeed ($RESULT)"
           fi
@@ -944,6 +951,7 @@ jobs:
   # The gate (issue #397): one check over every job, for the `main` ruleset. It always runs and
   # fails on any failed or cancelled job. A skipped job passes only on a docs-only run (and never
   # `Changes` or `Lint`): on a full run a skipped job means a job did not run that should have.
+  # `needs` must name every other job: tests/unit/ci-docs-only.test.ts checks it.
   ci:
     name: CI
     needs:

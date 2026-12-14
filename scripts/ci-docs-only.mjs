@@ -2,13 +2,17 @@
 // (.github/ci-docs-only.txt), so that CI skips its heavy jobs and runs only `Lint` and the gate
 // `CI` (issue #397). The `changes` job of ci.yml runs it.
 //
-// It fails closed: anything else than a pull request whose every changed file matches the list is
-// a full run (`docs_only=false`): a push, a missing base or head commit, a failed `git`, no changed
-// file, a missing or empty list, a pattern it does not understand, any error.
+// It fails closed: anything else than a pull request into `main` whose every changed file matches
+// the list is a full run (`docs_only=false`): a push, a pull request into another branch (a green
+// `CI` of a docs-only run against another base would count for `main` after a retarget, which
+// starts no new run), a missing base or head commit, a failed `git`, no changed file, a missing or
+// empty list, a pattern it does not understand, any error.
 //
-// The list is read from the base commit, not from the pull request: a pull request cannot widen
-// the list for itself, and a change to the list counts from its merge on. Changes to `.github/`
-// and to this script are never docs-only, whatever the list says.
+// The list is read from the base commit, not from the pull request, so a change to the list takes
+// effect only after its merge, and the pull request that makes it is a full run. Changes to
+// `.github/` and `scripts/` are never docs-only, whatever the list says. This guards against
+// mistakes, not against a pull request that edits CI itself: that one runs its own workflow and
+// script, and review of `.github/` and `scripts/` stays the boundary.
 //
 // Patterns: one per line, `#` starts a comment line, blank lines are ignored. `**` as a whole path
 // segment matches any number of segments (`docs/specs/**`, `**/x.md`, `a/**/b`), `*` any part of
@@ -17,7 +21,7 @@
 // error, so the run is a full one.
 //
 // Usage:
-//   node scripts/ci-docs-only.mjs --event <name> [--base <sha>] [--head <sha>]
+//   node scripts/ci-docs-only.mjs --event <name> [--base-ref <branch>] [--base <sha>] [--head <sha>]
 // Writes `docs_only=true|false` and `reason=<text>` to $GITHUB_OUTPUT (to stdout without it) and a
 // Markdown summary to $GITHUB_STEP_SUMMARY (if set). The reason is fixed text and counts, never a
 // file name, so a file name cannot reach the step output. Exit 1 only if the result cannot be
@@ -28,7 +32,7 @@ import { fileURLToPath } from 'node:url';
 import { escapeCell, fence } from './ci-summary.mjs';
 
 export const LIST_PATH = '.github/ci-docs-only.txt';
-const SELF_PATH = 'scripts/ci-docs-only.mjs';
+export const BASE_BRANCH = 'main';
 const MAX_LISTED_FILES = 20;
 const SHA = /^[0-9a-f]{40}([0-9a-f]{24})?$/;
 const UNSUPPORTED = /[?[\]{}!\\]/;
@@ -98,7 +102,7 @@ export function compileList(patterns) {
  * @param {readonly RegExp[]} regexps
  */
 export function isDocsOnlyPath(path, regexps) {
-  if (path === SELF_PATH || path.startsWith('.github/')) return false;
+  if (path.startsWith('.github/') || path.startsWith('scripts/')) return false;
   return regexps.some((regexp) => regexp.test(path));
 }
 
@@ -142,16 +146,18 @@ export function decideFiles(files, listText) {
 
 /**
  * The whole decision, with `git` passed in. Never throws: an error is a full run.
- * @param {{ event: string, base?: string, head?: string, git: Git }} options
+ * @param {{ event: string, baseRef?: string, base?: string, head?: string, git: Git }} options
  * @returns {Decision}
  */
-export function decide({ event, base = '', head = '', git }) {
+export function decide({ event, baseRef = '', base = '', head = '', git }) {
   /** @param {string} reason */
   const full = (reason) => ({ docsOnly: false, reason, files: [], outside: [] });
   if (event !== 'pull_request') {
     const name = /^[a-z_]{1,40}$/.test(event) ? event : 'unknown';
     return full(`not a pull request (event ${name})`);
   }
+  if (baseRef === '') return full('no base branch');
+  if (baseRef !== BASE_BRANCH) return full(`the base branch is not ${BASE_BRANCH}`);
   if (!SHA.test(base) || !SHA.test(head)) return full('no base or head commit');
   let listText;
   try {
@@ -236,8 +242,10 @@ export function parseArgs(argv) {
   for (let i = 0; i < argv.length; i += 2) {
     const name = argv[i] ?? '';
     const value = argv[i + 1];
-    if (!['--event', '--base', '--head'].includes(name) || value === undefined) {
-      throw new Error('usage: ci-docs-only.mjs --event <name> [--base <sha>] [--head <sha>]');
+    if (!['--event', '--base-ref', '--base', '--head'].includes(name) || value === undefined) {
+      throw new Error(
+        'usage: ci-docs-only.mjs --event <name> [--base-ref <branch>] [--base <sha>] [--head <sha>]',
+      );
     }
     options.set(name.slice(2), value);
   }
@@ -255,6 +263,7 @@ export function main(argv, { git = runGit, env = process.env } = {}) {
     const options = parseArgs(argv);
     decision = decide({
       event: options.get('event') ?? '',
+      baseRef: options.get('base-ref') ?? '',
       base: options.get('base') ?? '',
       head: options.get('head') ?? '',
       git,
