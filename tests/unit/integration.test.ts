@@ -1,6 +1,6 @@
 import { spawn } from 'node:child_process';
 import dns from 'node:dns';
-import { mkdirSync, mkdtempSync, rmSync, writeFileSync } from 'node:fs';
+import { mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
 import { createServer, get, type Server } from 'node:http';
 import type { AddressInfo } from 'node:net';
 import { connect } from 'node:net';
@@ -440,11 +440,29 @@ describe.runIf(process.platform === 'linux')('guardInstance (#411)', () => {
     for (const stop of stops.splice(0)) stop();
   });
 
-  /** A process that runs with exactly `env`, as the extension's OpenCode would. */
-  function processWith(env: Record<string, string>): number {
+  /**
+   * A process that runs with exactly `env`, as the extension's OpenCode would. Resolves once the
+   * process has exec'd (Node's `spawn` event) and `/proc/<pid>/environ` shows its environment:
+   * during the exec itself, after the old fds are closed but before the kernel records the new
+   * environment, `environ` reads as empty (#421). `PATH` is always set, so it marks the end of
+   * that window.
+   */
+  async function processWith(env: Record<string, string>): Promise<number> {
     const child = spawn('sleep', ['30'], { env: { PATH: process.env.PATH, ...env } });
     stops.push(() => child.kill('SIGKILL'));
-    return child.pid!;
+    await new Promise<void>((resolve, reject) => {
+      child.once('spawn', resolve);
+      child.once('error', reject);
+    });
+    const pid = child.pid!;
+    const deadline = Date.now() + 2000;
+    while (!readFileSync(`/proc/${String(pid)}/environ`, 'utf8').includes('PATH=')) {
+      if (Date.now() > deadline) {
+        throw new Error(`/proc/${String(pid)}/environ had no environment 2 s after the spawn`);
+      }
+      await new Promise((resolve) => setTimeout(resolve, 5));
+    }
+    return pid;
   }
 
   it('refuses an instance without the backstop or the mock pinned, and sends it nothing', async () => {
@@ -456,8 +474,8 @@ describe.runIf(process.platform === 'linux')('guardInstance (#411)', () => {
     await new Promise<void>((resolve) => server.listen(0, '127.0.0.1', resolve));
     stops.push(() => server.close());
     const url = `http://127.0.0.1:${String((server.address() as AddressInfo).port)}`;
-    const refused = (env: Record<string, string>) =>
-      guardInstance({ url, pid: processWith(env) }, home, () => 0);
+    const refused = async (env: Record<string, string>) =>
+      guardInstance({ url, pid: await processWith(env) }, home, () => 0);
     const password = { OPENCODE_PASSWORD: 'secret' };
     await expect(refused(password)).rejects.toThrow(/gets nothing from the suite: .*HTTP_PROXY/);
     const withoutOne = Object.fromEntries(
@@ -487,7 +505,7 @@ describe.runIf(process.platform === 'linux')('guardInstance (#411)', () => {
       server.close();
     });
     const url = `http://127.0.0.1:${String((server.address() as AddressInfo).port)}`;
-    const pid = processWith({
+    const pid = await processWith({
       ...BACKSTOP,
       OPENCODE_PASSWORD: 'secret',
       OPENCODE_CONFIG_CONTENT: pinned,
