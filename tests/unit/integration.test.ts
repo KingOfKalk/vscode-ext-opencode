@@ -1,6 +1,6 @@
 import { spawn } from 'node:child_process';
 import dns from 'node:dns';
-import { mkdirSync, mkdtempSync, rmSync, writeFileSync } from 'node:fs';
+import { mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
 import { createServer, get, type Server } from 'node:http';
 import type { AddressInfo } from 'node:net';
 import { connect } from 'node:net';
@@ -442,8 +442,10 @@ describe.runIf(process.platform === 'linux')('guardInstance (#411)', () => {
 
   /**
    * A process that runs with exactly `env`, as the extension's OpenCode would. Resolves once the
-   * process has exec'd (Node's `spawn` event): between the fork and the exec, `/proc/<pid>/environ`
-   * still holds this test runner's environment (#421).
+   * process has exec'd (Node's `spawn` event) and `/proc/<pid>/environ` shows its environment:
+   * during the exec itself, after the old fds are closed but before the kernel records the new
+   * environment, `environ` reads as empty (#421). `PATH` is always set, so it marks the end of
+   * that window.
    */
   async function processWith(env: Record<string, string>): Promise<number> {
     const child = spawn('sleep', ['30'], { env: { PATH: process.env.PATH, ...env } });
@@ -452,7 +454,15 @@ describe.runIf(process.platform === 'linux')('guardInstance (#411)', () => {
       child.once('spawn', resolve);
       child.once('error', reject);
     });
-    return child.pid!;
+    const pid = child.pid!;
+    const deadline = Date.now() + 2000;
+    while (!readFileSync(`/proc/${String(pid)}/environ`, 'utf8').includes('PATH=')) {
+      if (Date.now() > deadline) {
+        throw new Error(`/proc/${String(pid)}/environ had no environment 2 s after the spawn`);
+      }
+      await new Promise((resolve) => setTimeout(resolve, 5));
+    }
+    return pid;
   }
 
   it('refuses an instance without the backstop or the mock pinned, and sends it nothing', async () => {
