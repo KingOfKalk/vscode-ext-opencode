@@ -5,6 +5,8 @@
 // and when it is closed, the states and texts of the block, Copy source and Show source, the
 // cache and the queue, and the cleaning of the SVG (`cleanSvg`, `placeSvg`), which needs no layout.
 import { cleanup, render, waitFor } from '@testing-library/preact';
+// Mermaid's own d3, to count the ticks its Gantt axis draws.
+import { timeDay, timeHour, timeMinute, timeMonth, timeSecond, timeWeek } from 'd3';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import type { DiagramStrings } from '../../src/chat/protocol';
 import { focusedDiagram, toggleDiagram } from '../../src/webview/diagram';
@@ -700,6 +702,13 @@ describe('the limits of every diagram type (SPEC-CHAT-10)', () => {
       await parseDiagram(included.api, 'gantt');
       expect(included.parses()).toBe(2);
       expect(included.db.getIncludes?.()).toEqual([]);
+      // Several in both lists: parsed again once, both lists emptied.
+      const several = standIn('weekends,2026-12-24,2026-12-31', '2026-12-26,2027-01-02');
+      await parseDiagram(several.api, 'gantt');
+      expect(several.parses()).toBe(2);
+      expect(several.db.getExcludes?.()).toEqual([]);
+      expect(several.db.getIncludes?.()).toEqual([]);
+      expect(ganttWithin(several.db)).toBe(true);
       // Once replaced, every later chart is parsed once.
       await parseDiagram(excluded.api, 'gantt');
       expect(excluded.parses()).toBe(3);
@@ -903,6 +912,30 @@ describe("a diagram's own settings are ignored (SPEC-CHAT-10, Mermaid itself)", 
       '---\ntitle: Plan\n---\n%%{init: {"look": "neo"}}%%\nflowchart TD\n  A --> B',
       true,
     ],
+    [
+      'a doubled quote in a quoted flow mapping value',
+      "---\n{title: 'it''s, config: x', a: 1}\n---\nflowchart TD\n  A --> B",
+      false,
+    ],
+    // YAML this module does not read: the loose match, toward the notice.
+    [
+      'an explicit key `? config`',
+      '---\n? config\n: {look: neo}\n---\nflowchart TD\n  A --> B',
+      true,
+    ],
+    [
+      'an apostrophe in a plain value of a flow mapping',
+      "---\n{title: it's, config: {look: neo}}\n---\nflowchart TD\n  A --> B",
+      true,
+    ],
+    [
+      'a comment in a flow mapping',
+      '---\n{\n  # a comment\n  config: {look: neo}\n}\n---\nflowchart TD\n  A --> B',
+      true,
+    ],
+    ['a tagged key', '---\n!!str config: {look: neo}\n---\nflowchart TD\n  A --> B', true],
+    ['an anchored mapping', '---\n&a {config: {look: neo}}\n---\nflowchart TD\n  A --> B', true],
+    ['an escaped key', '---\n"\\x63onfig": {look: neo}\n---\nflowchart TD\n  A --> B', true],
   ])(
     '%s: the notice as Mermaid reads the source',
     async (_, source, settings) => {
@@ -960,9 +993,11 @@ describe("a diagram's own settings are ignored (SPEC-CHAT-10, Mermaid itself)", 
     const hours = (count: number) => `  a :a, 2000-01-01 00:00, ${String(count)}h`;
     expect(await ticks('  tickInterval 1hour', hours(MAX_GANTT_TICKS - 1))).toBe(MAX_GANTT_TICKS);
     expect(await ticks('  tickInterval 1hour', hours(MAX_GANTT_TICKS))).toBe(MAX_GANTT_TICKS + 1);
-    expect(await ticks('  tickInterval 2hour', hours(MAX_GANTT_TICKS))).toBe(
-      MAX_GANTT_TICKS / 2 + 1,
-    );
+    // More than one unit: d3 keeps the hours of each day that are a multiple of 2, so at most one
+    // more a day.
+    const two = await ticks('  tickInterval 2hour', hours(MAX_GANTT_TICKS));
+    expect(two).toBeGreaterThanOrEqual(MAX_GANTT_TICKS / 2 + 1);
+    expect(two).toBeLessThan(MAX_GANTT_TICKS / 2 + MAX_GANTT_TICKS / 23 + 10);
     // No interval, or one Mermaid does not read: Mermaid chooses about 10.
     expect(await ticks(hours(MAX_GANTT_TICKS * 10))).toBe(0);
     expect(await ticks('  tickInterval 0day', hours(MAX_GANTT_TICKS * 10))).toBe(0);
@@ -985,6 +1020,90 @@ describe("a diagram's own settings are ignored (SPEC-CHAT-10, Mermaid itself)", 
     expect(ganttTicks(db, '1hour')).toBe(MAX_GANTT_TICKS * 10 + 1);
     expect(ganttTicks(db, undefined)).toBe(0);
   }, 30_000);
+
+  /** The ticks Mermaid's axis draws (d3's `scale.ticks(interval)`), from the first start to the last end. */
+  const D3_UNITS = {
+    second: timeSecond,
+    minute: timeMinute,
+    hour: timeHour,
+    day: timeDay,
+    week: timeWeek,
+    month: timeMonth,
+  } as const;
+  const drawn = (interval: string, start: Date, end: Date) => {
+    const [, every = '', unit = ''] = /^(\d+)(\w+)$/.exec(interval) ?? [];
+    const range = D3_UNITS[unit as keyof typeof D3_UNITS].every(Number(every));
+    return range?.range(start, new Date(end.getTime() + 1)).length ?? 0;
+  };
+  const span = (db: unknown) => {
+    const times = (db as GanttDb & { getTasks: () => { startTime: Date; endTime: Date }[] })
+      .getTasks()
+      .flatMap((task) => [task.startTime.getTime(), task.endTime.getTime()]);
+    return [new Date(Math.min(...times)), new Date(Math.max(...times))] as const;
+  };
+
+  // d3 keeps the units whose number in their hour, day, month or year is a multiple of n: `59minute`
+  // draws minutes 0 and 59 of every hour, about twice what the interval alone gives, at the cap.
+  it.each([
+    ['59minute', '2000-01-01 00:00', '2000-02-11 22:00'],
+    ['23hour', '2000-01-01 00:00', '2002-08-15 09:00'],
+    ['30day', '2000-01-01 00:00', '2078-08-22 00:00'],
+    ['11month', '2000-01-01 00:00', '2842-06-01 00:00'],
+  ])(
+    '`tickInterval %s` from %s to %s: over the cap, as Mermaid draws it',
+    async (interval, from, to) => {
+      const api = (await import('mermaid')).default;
+      const { db } = await parseDiagram(
+        api,
+        [
+          'gantt',
+          '  dateFormat YYYY-MM-DD HH:mm',
+          `  tickInterval ${interval}`,
+          `  a :a, ${from}, ${to}`,
+        ].join('\n'),
+      );
+      const [start, end] = span(db);
+      const count = drawn(interval, start, end);
+      expect(count).toBeGreaterThan(MAX_GANTT_TICKS);
+      expect(ganttTicks(db)).toBeGreaterThanOrEqual(count);
+    },
+    30_000,
+  );
+
+  it('never fewer ticks than Mermaid draws: every unit, intervals of 1 to 90, any span', () => {
+    // A fixed sequence of starts and spans, from none to several periods (a year of months).
+    let seed = 419;
+    const next = () => (seed = (seed * 1_103_515_245 + 12_345) % 2 ** 31) / 2 ** 31;
+    const base = new Date(2000, 0, 1).getTime();
+    const LENGTH = {
+      second: 1_000,
+      minute: 60_000,
+      hour: 3_600_000,
+      day: 86_400_000,
+      week: 604_800_000,
+      month: 2_629_746_000,
+    };
+    let checked = 0;
+    for (const unit of Object.keys(D3_UNITS) as (keyof typeof D3_UNITS)[]) {
+      for (const every of [1, 2, 3, 7, 11, 13, 23, 30, 59, 90]) {
+        for (let run = 0; run < 12; run++) {
+          const start = new Date(base + Math.floor(next() * 30 * 365 * 86_400_000));
+          const end = new Date(start.getTime() + Math.floor(next() * every * 40 * LENGTH[unit]));
+          const interval = `${String(every)}${unit}`;
+          const db = {
+            getTickInterval: () => interval,
+            getTasks: () => [{ startTime: start, endTime: end }],
+          };
+          expect(
+            ganttTicks(db),
+            `${interval} from ${start.toISOString()} to ${end.toISOString()}`,
+          ).toBeGreaterThanOrEqual(drawn(interval, start, end));
+          checked++;
+        }
+      }
+    }
+    expect(checked).toBe(6 * 10 * 12);
+  });
 });
 
 describe('the SVG is cleaned before it is placed (F11, SPEC-CHAT-10 AC-5)', () => {

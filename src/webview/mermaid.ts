@@ -848,18 +848,32 @@ const FLOW_SETTING = /^\s*(["']?)(?:config|displayMode)\1\s*:([\s\S]*)$/;
 /** The same as a line of a block mapping, at the mapping's indentation. */
 const BLOCK_SETTING = /^(["']?)(?:config|displayMode)\1[^\S\n]*:(?=\s|$)(.*)$/;
 
-/** The top-level entries of the flow mapping that starts at `from` (`{`): split at `,`, not in quotes. */
-function flowEntries(text: string, from: number): string[] {
+/**
+ * The top-level entries of the flow mapping that starts at `from` (`{`), split at `,`. A quote
+ * opens a string only where a value or key starts (`it's` is plain text). Undefined where this
+ * reading stops short: a comment (` #`), a string or the mapping left open.
+ */
+function flowEntries(text: string, from: number): string[] | undefined {
   const entries: string[] = [];
   let depth = 0;
   let quote: string | undefined;
   let start = from + 1;
+  /** The last character that is not white space, outside strings. */
+  let last = '';
   for (let at = from; at < text.length; at++) {
-    const char = text[at];
+    const char = text[at] ?? '';
     if (quote !== undefined) {
       if (char === '\\' && quote === '"') at++;
-      else if (char === quote) quote = undefined;
-    } else if (char === '"' || char === "'") quote = char;
+      else if (char === "'" && quote === "'" && text[at + 1] === "'") at++;
+      else if (char === quote) {
+        quote = undefined;
+        last = char;
+      }
+      continue;
+    }
+    if (/\s/.test(char)) continue;
+    if ((char === '"' || char === "'") && '{[,:'.includes(last)) quote = char;
+    else if (char === '#' && /\s/.test(text[at - 1] ?? '')) return undefined;
     else if (char === '{' || char === '[') depth++;
     else if (char === '}' || char === ']') {
       if (depth === 1) {
@@ -871,19 +885,35 @@ function flowEntries(text: string, from: number): string[] {
       entries.push(text.slice(start, at));
       start = at + 1;
     }
+    last = char;
   }
-  entries.push(text.slice(start));
-  return entries;
+  return undefined;
 }
+
+/**
+ * YAML this reading does not follow: an explicit key (`? config`), a tag (`!!str config`), an
+ * anchor or alias (`&a {config: …}`), an escape in a double-quoted string (`"\x63onfig"`).
+ */
+const UNREAD_YAML = /(?:^|[\s{[,:])(?:\?(?:\s|$)|!|[&*][^\s,[\]{}])|"[^"\n]*\\/m;
+
+/**
+ * Where the YAML is beyond this reading: `config` or `displayMode` anywhere before a `:`, or any
+ * escaped double-quoted key. The notice shows rather than miss one (over-marked).
+ */
+const LOOSE_SETTING =
+  /(?:^|[\s{,?!&*])["']?(?:config|displayMode)["']?\s*:|"[^"\n]*\\[^"\n]*"\s*:/m;
 
 /** The indentation of a line (spaces). */
 const indentOf = (line: string) => line.length - line.trimStart().length;
 
 /**
  * Whether the YAML of a front matter has a top-level `config` or `displayMode` that Mermaid takes:
- * a key of its mapping, block or flow, never text in a value (`title: "config: x"`).
+ * a key of its mapping, block or flow, never text in a value (`title: "config: x"`). YAML beyond
+ * this reading (`UNREAD_YAML`, a comment or an open string in a flow mapping) falls back to
+ * `LOOSE_SETTING`.
  */
 function frontMatterSettings(yaml: string): boolean {
+  if (UNREAD_YAML.test(yaml)) return LOOSE_SETTING.test(yaml);
   const lines = yaml.split('\n');
   const content = (line: string) => line.trim() !== '' && !line.trimStart().startsWith('#');
   const first = lines.findIndex(content);
@@ -892,7 +922,9 @@ function frontMatterSettings(yaml: string): boolean {
   const base = indentOf(head);
   if (head.trimStart().startsWith('{')) {
     const from = lines.slice(0, first).reduce((sum, line) => sum + line.length + 1, 0) + base;
-    return flowEntries(yaml, from).some((entry) => {
+    const entries = flowEntries(yaml, from);
+    if (!entries) return LOOSE_SETTING.test(yaml);
+    return entries.some((entry) => {
       const value = FLOW_SETTING.exec(entry)?.[2];
       return value !== undefined && takes(value);
     });
@@ -1243,6 +1275,21 @@ const TICK_UNITS: Record<string, number> = {
   month: 28 * 24 * 3_600_000,
 };
 
+/**
+ * The shortest period in which d3's units of more than one (`timeHour.every(n)`, Mermaid's axis)
+ * count again from 0: they keep the units whose number within it (`getMinutes()`, …) is a multiple
+ * of n, so each period starts with a tick of its own (`59minute`: minutes 0 and 59 of every hour).
+ * A week counts from 1970 and a millisecond from 0: no period.
+ */
+const TICK_PERIODS: Record<string, number> = {
+  second: 60_000,
+  minute: 3_600_000,
+  hour: 23 * 3_600_000,
+  day: 28 * 24 * 3_600_000,
+  month: 365 * 24 * 3_600_000,
+};
+const YEAR = 365 * 24 * 3_600_000;
+
 /** A `tickInterval` as Mermaid 12.4.1 matches it (its Gantt renderer), untrimmed. */
 const TICK_INTERVAL = /^([1-9]\d*)(millisecond|second|minute|hour|day|week|month)$/;
 
@@ -1252,6 +1299,11 @@ const TICK_INTERVAL = /^([1-9]\d*)(millisecond|second|minute|hour|day|week|month
  * Mermaid keeps the text after `tickInterval ` as it is and matches it untrimmed, its site's
  * `gantt.tickInterval` (`configured`) when the chart has none: `1day ` (a space after it) is no
  * interval of its own, and Mermaid draws its own ticks.
+ *
+ * An upper bound, never fewer than Mermaid draws: a unit at its shortest (a day of 23 hours, a
+ * month of 28 days), and for n > 1 of a unit that counts again in each period (`TICK_PERIODS`)
+ * one more tick per period, two more at the ends, and two more a year for the clock changes (a
+ * local hour cut to 30 minutes starts its minutes again).
  */
 export function ganttTicks(db: unknown, configured?: unknown): number {
   const data = db as { getTickInterval?: () => unknown; getTasks?: () => unknown };
@@ -1266,8 +1318,13 @@ export function ganttTicks(db: unknown, configured?: unknown): number {
     ),
   );
   const span = Math.max(...times) - Math.min(...times);
-  const step = Number(interval[1]) * (TICK_UNITS[interval[2] ?? ''] ?? 1);
-  return Number.isFinite(span) ? Math.floor(span / step) + 1 : Number.POSITIVE_INFINITY;
+  if (!Number.isFinite(span)) return Number.POSITIVE_INFINITY;
+  const every = Number(interval[1]);
+  const unit = interval[2] ?? '';
+  const ticks = Math.floor(span / (every * (TICK_UNITS[unit] ?? 1))) + 1;
+  const period = TICK_PERIODS[unit];
+  if (every <= 1 || period === undefined) return ticks;
+  return ticks + Math.floor(span / period) + 2 + 2 * (Math.floor(span / YEAR) + 1);
 }
 
 /**

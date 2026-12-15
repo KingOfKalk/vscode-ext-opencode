@@ -1,9 +1,11 @@
 // SPEC-CHAT-10, NFR-SEC-06 (issue 419): the chat editor gives Mermaid every key of its configuration
 // as `secure` (`configuration` in src/webview/mermaid.ts), so a diagram's own settings change
 // nothing. That also stops Mermaid's own `setConfig` calls: in Mermaid 12.4.1 the `init` of the
-// flowchart and the agent flow (`flowchart.arrowMarkerAbsolute`, `layout`), the `init` of the
-// sequence diagram (`sequence.wrap`) and the ELK layout (`syncHostConfig`). In 12.4.1 they set
-// nothing the site's configuration does not have already, and no drawing needs them.
+// flowchart and the agent flow (`flowchart.arrowMarkerAbsolute`, `layout`) and the ELK layout
+// (`syncHostConfig`). In 12.4.1 they set nothing the site's configuration does not have already,
+// and no drawing needs them. The `init` of the sequence diagram calls `setConfig` (`sequence.wrap`)
+// only when the site sets the top-level `wrap`, which the chat editor does not (asserted below), so
+// that call never runs here.
 //
 // This pins that for every type Mermaid registers: each diagram is drawn in Chromium with Mermaid's
 // own bundle, with the chat editor's configuration and with the same but only Mermaid's default
@@ -11,6 +13,9 @@
 // differs from the site's, and both drawings are the same. When a Mermaid update makes a drawing
 // depend on its own `setConfig` calls, this fails, and the full `secure` list needs another look
 // before the update ships.
+//
+// On every Mermaid update, bring `TYPES` up to date: the test fails when Mermaid registers a type
+// that `TYPES` does not draw, or no longer registers one that it does.
 import { readFileSync } from 'node:fs';
 import { join } from 'node:path';
 import { expect, test } from '@playwright/test';
@@ -144,6 +149,8 @@ test(`Mermaid ${VERSION} (written for 12.4.1): no drawing of any type needs Merm
   };
   const own = { ...site, secure: (defaults as { secure: string[] }).secure };
   expect(site.secure.length, 'the full secure list').toBeGreaterThan(own.secure.length + 100);
+  // The sequence diagram's `init` calls `setConfig` only for a top-level `wrap`.
+  expect((site as { wrap?: unknown }).wrap, 'the site sets no top-level wrap').toBeFalsy();
   const draw = (config: unknown, source: string): Promise<Drawn> =>
     page.evaluate(
       async ([config, source]) => {
@@ -210,6 +217,20 @@ test(`Mermaid ${VERSION} (written for 12.4.1): no drawing of any type needs Merm
       drawn,
     );
   }
+  // Every type Mermaid registers is drawn above (all are registered once Mermaid has drawn).
+  const registered = await page.evaluate(() =>
+    (
+      window as unknown as {
+        mermaid: { getRegisteredDiagramsMetadata: () => { id: string }[] };
+      }
+    ).mermaid
+      .getRegisteredDiagramsMetadata()
+      .map(({ id }) => id),
+  );
+  expect(
+    [...new Set(registered)].filter((id) => id !== 'error' && id !== '---').sort(),
+    'the types Mermaid registers: bring TYPES up to date',
+  ).toEqual([...new Set(TYPES.map(([type]) => type.split(' (')[0] ?? type))].sort());
   // The comparison sees a setting that does change a drawing.
   const spaced = await draw({ ...site, flowchart: { useMaxWidth: true } }, TYPES[0]?.[1] ?? '');
   const plain = await draw(site, TYPES[0]?.[1] ?? '');

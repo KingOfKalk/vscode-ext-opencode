@@ -444,7 +444,11 @@ test.describe('Mermaid diagrams (SPEC-CHAT-10)', () => {
       'gantt\n  dateFormat YYYY-MM-DD\n  tickInterval 1day \n',
       [
         ['over 9,800 days (Mermaid draws its own ticks)', '  a :a, 2000-01-01, 9800d', 'rendered'],
-        ['over 999 days (at the cap)', '  a :a, 2000-01-01, 999d', 'rendered'],
+        [
+          'over 999 days (Mermaid draws its own ticks, the cap does not apply)',
+          '  a :a, 2000-01-01, 999d',
+          'rendered',
+        ],
       ],
     ],
     [
