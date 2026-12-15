@@ -139,7 +139,13 @@ export interface Instance {
   stderr: () => string;
   /** Stdout after the URL line. */
   stdout: () => string;
-  api: <T = any>(method: string, path: string, body?: unknown) => Promise<ApiResult<T>>;
+  /** `timeoutMs`: how long the call may take before it is aborted (default 30 s). */
+  api: <T = any>(
+    method: string,
+    path: string,
+    body?: unknown,
+    options?: { timeoutMs?: number },
+  ) => Promise<ApiResult<T>>;
   events: () => Promise<EventStream>;
   /** Closes stdin (the lease) and waits for the exit; SIGKILL after `ms`. Resolves the exit code. */
   stop: (ms?: number) => Promise<number | null>;
@@ -351,7 +357,7 @@ async function launch(
     stderr: () => stderr,
     stdout: () => stdout,
     exited,
-    api: async (method, path, body) => {
+    api: async (method, path, body, options) => {
       const response = await fetch(url + path, {
         method,
         headers: {
@@ -359,7 +365,7 @@ async function launch(
           ...(body === undefined ? {} : { 'content-type': 'application/json' }),
         },
         body: body === undefined ? undefined : JSON.stringify(body),
-        signal: AbortSignal.timeout(30_000),
+        signal: AbortSignal.timeout(options?.timeoutMs ?? 30_000),
       });
       const text = await response.text();
       let parsed: unknown = text;

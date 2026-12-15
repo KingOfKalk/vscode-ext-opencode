@@ -1990,6 +1990,12 @@ describe.each(TARGETS)('OpenCode $version', ({ binary }) => {
     },
   );
 
+  // #417: the two 64 MiB calls of the probe below (the PATCH, the GET that reads it back). On the
+  // spark the GET took 6 to 13 s (the PATCH 0.5 s); a loaded CI runner went past the harness's
+  // default 30 s. 60 s each, and 180 s for the test: both calls at their limit plus setup and the
+  // event still fit, so a slow runner shows as the call's TimeoutError, not the test's.
+  const LARGE_CALL = { timeoutMs: 60_000 };
+
   // #343: the largest write OpenCode takes. It sets no limit of its own: 64 MiB, twice what the
   // extension's event stream takes in one message (`MAX_SSE_BYTES`), is 204 and comes back whole
   // (by hand also 140 MB and 300 MB). The event carries the whole object too, so the extension's
@@ -2040,7 +2046,8 @@ describe.each(TARGETS)('OpenCode $version', ({ binary }) => {
     })();
     void updated.catch(() => undefined);
     try {
-      expect((await instance.api('PATCH', `/api/session/${id}`, { metadata })).status).toBe(204);
+      const patched = await instance.api('PATCH', `/api/session/${id}`, { metadata }, LARGE_CALL);
+      expect(patched.status).toBe(204);
       const data = await updated;
       expect(data.length).toBeGreaterThan(MAX_SSE_BYTES);
       expect(refused).toBeInstanceOf(SseLimitError);
@@ -2050,8 +2057,9 @@ describe.each(TARGETS)('OpenCode $version', ({ binary }) => {
     } finally {
       controller.abort();
     }
-    expect((await instance.api('GET', `/api/session/${id}`)).body.data.metadata).toEqual(metadata);
-  }, 120_000);
+    const read = await instance.api('GET', `/api/session/${id}`, undefined, LARGE_CALL);
+    expect(read.body.data.metadata).toEqual(metadata);
+  }, 180_000);
 });
 
 /** The last user message of a model request as text. */
