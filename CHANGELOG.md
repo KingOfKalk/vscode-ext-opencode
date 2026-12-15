@@ -1,5 +1,49 @@
 # Changelog
 
+## [0.8.0](https://github.com/KingOfKalk/vscode-ext-opencode/compare/v0.7.0...v0.8.0) (2026-12-15)
+
+
+### Features
+
+* **chat:** Mermaid diagrams in theme colours, with their source and Copy ([#403](https://github.com/KingOfKalk/vscode-ext-opencode/issues/403)) ([6a8820e](https://github.com/KingOfKalk/vscode-ext-opencode/commit/6a8820ea2a8cec98ae96123b77b1a98ca9fa6552))
+* **chat:** the agent's todo list, live under the header ([#408](https://github.com/KingOfKalk/vscode-ext-opencode/issues/408)) ([056d1b4](https://github.com/KingOfKalk/vscode-ext-opencode/commit/056d1b4a68b57e7f20cad5ff12962d5df5050392))
+* **instructions:** default client instructions and the todo tool in the own instance's configuration ([#407](https://github.com/KingOfKalk/vscode-ext-opencode/issues/407)) ([28b81d5](https://github.com/KingOfKalk/vscode-ext-opencode/commit/28b81d54f181f26bd9e6c9b06da95fb8f4383a7f))
+* **instructions:** edit, disable and reset the client instruction levels ([#414](https://github.com/KingOfKalk/vscode-ext-opencode/issues/414)) ([620d095](https://github.com/KingOfKalk/vscode-ext-opencode/commit/620d09573a3a3c996677c3ee4b6ff40f6d42c8a5))
+* **instructions:** show the combined client instructions ([#413](https://github.com/KingOfKalk/vscode-ext-opencode/issues/413)) ([89dbff9](https://github.com/KingOfKalk/vscode-ext-opencode/commit/89dbff926356403f180b4081a5afd1a847f6a077))
+
+
+### Bug Fixes
+
+* **chat:** Mermaid follow-ups from the last review of [#390](https://github.com/KingOfKalk/vscode-ext-opencode/issues/390) ([#424](https://github.com/KingOfKalk/vscode-ext-opencode/issues/424)) ([c537133](https://github.com/KingOfKalk/vscode-ext-opencode/commit/c53713381633a74b8814115bd654fca93c78f85c))
+* **permissions:** saved edit approvals warning past 10,000 entries and lookup cache ([#400](https://github.com/KingOfKalk/vscode-ext-opencode/issues/400)) ([2491e2a](https://github.com/KingOfKalk/vscode-ext-opencode/commit/2491e2ad27236b0ca6f334422984f2e6fefc5fdd))
+
+
+### Documentation
+
+* **agents:** write down the design rules and the milestone workflow ([#396](https://github.com/KingOfKalk/vscode-ext-opencode/issues/396)) ([1b0bb1a](https://github.com/KingOfKalk/vscode-ext-opencode/commit/1b0bb1a3adf79f8454b35aedc7351a715301417d))
+
+
+### Tests
+
+* **contract:** check the unpacked OpenCode binary and block requests to real providers ([#415](https://github.com/KingOfKalk/vscode-ext-opencode/issues/415)) ([81192aa](https://github.com/KingOfKalk/vscode-ext-opencode/commit/81192aa45420bdf1eef3a1c58055d980cf0deab0))
+* **contract:** P12's 64 MiB calls get their own timeout ([#418](https://github.com/KingOfKalk/vscode-ext-opencode/issues/418)) ([39ce5f8](https://github.com/KingOfKalk/vscode-ext-opencode/commit/39ce5f8c9d39fdb6fef8c6d789d6248950bb375e))
+* **contract:** P2 probe no longer requires two quick writes to coalesce ([#410](https://github.com/KingOfKalk/vscode-ext-opencode/issues/410)) ([8ec7abb](https://github.com/KingOfKalk/vscode-ext-opencode/commit/8ec7abbde4498a89ad28a70f2bf1878611edf754))
+* **contract:** P3 probe tells the config change's events from the catalog load's ([#401](https://github.com/KingOfKalk/vscode-ext-opencode/issues/401)) ([fb02a38](https://github.com/KingOfKalk/vscode-ext-opencode/commit/fb02a38b8b280c18c03794cf3d785c3d2c4731d1))
+* **contract:** probe client instructions and the todo tool before building v0.8.0 ([#402](https://github.com/KingOfKalk/vscode-ext-opencode/issues/402)) ([6bf49f1](https://github.com/KingOfKalk/vscode-ext-opencode/commit/6bf49f12f8aa00c3339450b1237a4593f49400db))
+* **e2e:** the loud-palette check also reads filter ([#420](https://github.com/KingOfKalk/vscode-ext-opencode/issues/420)) ([d793401](https://github.com/KingOfKalk/vscode-ext-opencode/commit/d793401e6939169c747a4f327fc415b33a6ca570))
+* **integration:** the network backstop and the mock guard for the integration tests ([#416](https://github.com/KingOfKalk/vscode-ext-opencode/issues/416)) ([63c5cdc](https://github.com/KingOfKalk/vscode-ext-opencode/commit/63c5cdc478964a76a5b719fd428d89ae3b70153e))
+* **unit:** wait for exec before reading a child's environment ([#425](https://github.com/KingOfKalk/vscode-ext-opencode/issues/425)) ([7cf2462](https://github.com/KingOfKalk/vscode-ext-opencode/commit/7cf2462d97d17e985905f9e26ff116504c663bec))
+
+
+### Continuous Integration
+
+* skip heavy jobs on docs-only pull requests, split E2E into 3 shards ([#398](https://github.com/KingOfKalk/vscode-ext-opencode/issues/398)) ([0adcb50](https://github.com/KingOfKalk/vscode-ext-opencode/commit/0adcb5035bcaab66a251ea2e58329d844f3a010e))
+
+
+### Chores
+
+* **deps:** bump the github-actions group across 2 directories with 1 update ([#422](https://github.com/KingOfKalk/vscode-ext-opencode/issues/422)) ([80bd204](https://github.com/KingOfKalk/vscode-ext-opencode/commit/80bd204f0b77e8c0f1c37cd5f227ab7a9d2f34a4))
+
 ## [0.7.0](https://github.com/KingOfKalk/vscode-ext-opencode/compare/v0.6.0...v0.7.0) (2026-12-13)
 
 
