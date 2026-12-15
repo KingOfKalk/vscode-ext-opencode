@@ -439,6 +439,15 @@ test.describe('Mermaid diagrams (SPEC-CHAT-10)', () => {
       ],
     ],
     [
+      // Mermaid matches `tickInterval` untrimmed: with a space after it, it draws its own ticks.
+      'Gantt chart with a tick interval of a day and a space after it',
+      'gantt\n  dateFormat YYYY-MM-DD\n  tickInterval 1day \n',
+      [
+        ['over 9,800 days (Mermaid draws its own ticks)', '  a :a, 2000-01-01, 9800d', 'rendered'],
+        ['over 999 days (at the cap)', '  a :a, 2000-01-01, 999d', 'rendered'],
+      ],
+    ],
+    [
       'Gantt chart with an axis format of 48,000 characters in `%%{init}%%`',
       `%%{init: {"gantt": {"axisFormat": "${LONG_FORMAT}"}}}%%\ngantt\n  dateFormat YYYY-MM-DD\n`,
       [
@@ -506,6 +515,10 @@ test.describe('Mermaid diagrams (SPEC-CHAT-10)', () => {
           expect(Math.max(0, ...ticks.map((tick) => tick.length)), 'the longest tick').toBeLessThan(
             64,
           );
+          // A padded `tickInterval` is none to Mermaid: its own ticks, about 10.
+          if (/tickInterval \S+ \n/.test(head)) {
+            expect(ticks.length, "Mermaid's own ticks").toBeLessThan(30);
+          }
         }
         const input = page.locator('[data-oc-id="chat.input"]');
         await input.click();

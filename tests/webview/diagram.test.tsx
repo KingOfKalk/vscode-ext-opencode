@@ -26,6 +26,7 @@ import {
   type DiagramResult,
   diagramTheme,
   elementsOf,
+  frontMatterOf,
   ganttTicks,
   ganttWithin,
   hasSettings,
@@ -660,6 +661,49 @@ describe('the limits of every diagram type (SPEC-CHAT-10)', () => {
       // No `excludes`: nothing counted, nothing to note.
       expect(await within('  dateFormat YYYY-MM-DD', task)).toBe(true);
     }, 30_000);
+
+    it('the first Gantt chart is parsed again only if it filled the lists of excluded days', async () => {
+      /** A stand-in for Mermaid: a new Gantt data object, whose parse calls the setters given. */
+      const standIn = (excludes: string, includes: string) => {
+        let parses = 0;
+        const lists = { excludes: [] as string[], includes: [] as string[] };
+        const db: GanttDb = {
+          setExcludes: (text) => (lists.excludes = text.split(',')),
+          setIncludes: (text) => (lists.includes = text.split(',')),
+          getExcludes: () => lists.excludes,
+          getIncludes: () => lists.includes,
+        };
+        const api = {
+          mermaidAPI: {
+            getDiagramFromText: () => {
+              parses++;
+              lists.excludes = [];
+              lists.includes = [];
+              if (excludes !== '') db.setExcludes?.(excludes);
+              if (includes !== '') db.setIncludes?.(includes);
+              return Promise.resolve({ type: 'gantt', db });
+            },
+          },
+        } as unknown as Parameters<typeof parseDiagram>[0];
+        return { api, db, parses: () => parses };
+      };
+      const plain = standIn('', '');
+      await parseDiagram(plain.api, 'gantt');
+      expect(plain.parses()).toBe(1);
+      expect(ganttWithin(plain.db)).toBe(true);
+      const excluded = standIn('weekends,2026-12-24', '');
+      await parseDiagram(excluded.api, 'gantt');
+      expect(excluded.parses()).toBe(2);
+      expect(excluded.db.getExcludes?.()).toEqual([]);
+      expect(ganttWithin(excluded.db)).toBe(true);
+      const included = standIn('', '2026-12-26');
+      await parseDiagram(included.api, 'gantt');
+      expect(included.parses()).toBe(2);
+      expect(included.db.getIncludes?.()).toEqual([]);
+      // Once replaced, every later chart is parsed once.
+      await parseDiagram(excluded.api, 'gantt');
+      expect(excluded.parses()).toBe(3);
+    });
   });
 });
 
@@ -801,6 +845,104 @@ describe("a diagram's own settings are ignored (SPEC-CHAT-10, Mermaid itself)", 
     expect(hasSettings('---\ntitle: config\n---\nflowchart TD\n  A --> B')).toBe(false);
     // No closing line: no front matter.
     expect(hasSettings('---\nconfig:\n  look: neo\nflowchart TD')).toBe(false);
+    // Settings that are empty: Mermaid takes nothing, the notice shows all the same (over-marked).
+    expect(hasSettings('---\nconfig: {}\n---\nflowchart TD')).toBe(true);
+    // A front matter of 0 lines, and a very long one.
+    expect(hasSettings('---\n\n---\nflowchart TD')).toBe(false);
+    const long = `---\n${'title: x\n'.repeat(5_000)}config:\n  look: neo\n---\nflowchart TD`;
+    expect(hasSettings(long)).toBe(true);
+  });
+
+  // Mermaid's own reading of each source: with only its default `secure` keys, `parse` gives the
+  // settings it took from the directives and the front matter.
+  it.each([
+    ['no settings', 'flowchart TD\n  A --> B', false],
+    ['a title', '---\ntitle: Plan\n---\nflowchart TD\n  A --> B', false],
+    ['`config:` in a quoted title', '---\ntitle: "config: x"\n---\nflowchart TD\n  A --> B', false],
+    [
+      '`displayMode:` in a quoted title',
+      "---\ntitle: 'displayMode: compact'\n---\nflowchart TD\n  A --> B",
+      false,
+    ],
+    [
+      '`config:` in a block text',
+      '---\ntitle: |\n  config: x\n---\nflowchart TD\n  A --> B',
+      false,
+    ],
+    ['`config:` in a flow mapping value', '---\n{"title": "config: x"}\n---\nflowchart TD', false],
+    ['`config: null`', '---\nconfig: null\n---\nflowchart TD\n  A --> B', false],
+    ['`config:` with nothing', '---\nconfig:\n---\nflowchart TD\n  A --> B', false],
+    ['a front matter `config`', '---\nconfig:\n  look: neo\n---\nflowchart TD\n  A --> B', true],
+    [
+      'an indented front matter',
+      '  ---\n  config:\n    look: neo\n  ---\nflowchart TD\n  A --> B',
+      true,
+    ],
+    [
+      'a front matter indented by a tab',
+      '\t---\n\tconfig:\n\t  look: neo\n\t---\nflowchart TD\n  A --> B',
+      true,
+    ],
+    [
+      'a front matter whose lines are deeper than its fences',
+      '  ---\n    config:\n      look: neo\n  ---\nflowchart TD\n  A --> B',
+      true,
+    ],
+    ['a flow mapping', '---\n{"config": {"look": "neo"}}\n---\nflowchart TD\n  A --> B', true],
+    [
+      '`displayMode`',
+      '---\ndisplayMode: compact\n---\ngantt\n  dateFormat YYYY-MM-DD\n  a :a, 2000-01-01, 1d',
+      true,
+    ],
+    ['`%%{init}%%`', '%%{init: {"look": "neo"}}%%\nflowchart TD\n  A --> B', true],
+    ['`%%{wrap}%%`', '%%{wrap}%%\nsequenceDiagram\n  A->>B: hi', true],
+    ['a name that ends in `init`', '%%{myinit: {"look": "neo"}}%%\nflowchart TD\n  A --> B', true],
+    ['`INIT` in capitals', '%%{INIT: {"look": "neo"}}%%\nflowchart TD\n  A --> B', false],
+    [
+      'a directive after a front matter',
+      '---\ntitle: Plan\n---\n%%{init: {"look": "neo"}}%%\nflowchart TD\n  A --> B',
+      true,
+    ],
+  ])(
+    '%s: the notice as Mermaid reads the source',
+    async (_, source, settings) => {
+      const api = (await import('mermaid')).default;
+      api.initialize({ startOnLoad: false, securityLevel: 'strict' });
+      const parsed = await api.mermaidAPI.parse(source);
+      const taken = configKeys(parsed.config).length > 0;
+      // Back to this module's configuration.
+      await mermaid();
+      expect(taken, 'Mermaid took settings').toBe(settings);
+      expect(hasSettings(source)).toBe(settings);
+    },
+    30_000,
+  );
+
+  it('the front matter as Mermaid finds it: indentation, its fences, its end', () => {
+    expect(frontMatterOf('---\ntitle: a\n---\nflowchart TD')).toEqual({
+      indent: '',
+      body: 'title: a',
+      length: 17,
+    });
+    expect(frontMatterOf('  ---\n  title: a\n  ---\nflowchart TD')?.indent).toBe('  ');
+    // The closing fence in another indentation, a blank line first, the end without a line break.
+    expect(frontMatterOf('  ---\n  title: a\n---\nflowchart TD')).toBeUndefined();
+    expect(frontMatterOf('\n---\ntitle: a\n---\nflowchart TD')).toBeUndefined();
+    expect(frontMatterOf('---\ntitle: a\n---')).toBeUndefined();
+    // The first closing fence, not the last.
+    expect(frontMatterOf('---\na: 1\n---\nb\n---\nc')?.body).toBe('a: 1');
+  });
+
+  it('compares the whole configuration with the site configuration read once per render', () => {
+    const api = (config: unknown, site: unknown) =>
+      ({
+        mermaidAPI: { getConfig: () => config, getSiteConfig: () => site },
+      }) as unknown as Parameters<typeof settingsIgnored>[0];
+    expect(settingsIgnored(api({ a: { b: 1 } }, { a: { b: 1 } }))).toBe(true);
+    expect(settingsIgnored(api({ a: { b: 1 } }, { a: { b: 2 } }))).toBe(false);
+    expect(settingsIgnored(api({ a: { b: 1 }, c: 1 }, { a: { b: 1 } }))).toBe(false);
+    // The snapshot, not the site configuration now: a change of the site since is seen too.
+    expect(settingsIgnored(api({ a: 2 }, { a: 2 }), { a: 1 })).toBe(false);
   });
 
   it('every key of a configuration, at any depth, once', () => {
@@ -828,6 +970,20 @@ describe("a diagram's own settings are ignored (SPEC-CHAT-10, Mermaid itself)", 
     expect(await ticks('  tickInterval 1day', '  a :a, 2000-01-01 00:00, 9800d')).toBeGreaterThan(
       9800,
     );
+    // Untrimmed, as Mermaid matches it: with a space or a tab after it, or two spaces before it,
+    // it is no interval of the chart's own, and Mermaid draws about 10 ticks of its own.
+    const over = hours(MAX_GANTT_TICKS * 10);
+    expect(await ticks('  tickInterval 1hour ', over)).toBe(0);
+    expect(await ticks('  tickInterval 1hour\t', over)).toBe(0);
+    expect(await ticks('  tickInterval  1hour', over)).toBe(0);
+    expect(await ticks('  tickInterval\t1hour', hours(MAX_GANTT_TICKS - 1))).toBe(MAX_GANTT_TICKS);
+    // At the cap with a padded interval: drawn with Mermaid's ticks.
+    expect(await ticks('  tickInterval 1hour  ', hours(MAX_GANTT_TICKS))).toBe(0);
+    // No interval of the chart's own: the site's (Mermaid's `gantt.tickInterval`), if it has one.
+    const chart = ['gantt', '  dateFormat YYYY-MM-DD HH:mm', over].join('\n');
+    const { db } = await parseDiagram(api, chart);
+    expect(ganttTicks(db, '1hour')).toBe(MAX_GANTT_TICKS * 10 + 1);
+    expect(ganttTicks(db, undefined)).toBe(0);
   }, 30_000);
 });
 
