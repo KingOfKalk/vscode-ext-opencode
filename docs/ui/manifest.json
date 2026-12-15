@@ -334,6 +334,27 @@
         "chat.copy-status"
       ]
     },
+    "answer-diagram.png": {
+      "state": "a drawn diagram, an invalid one and one still being written",
+      "ids": [
+        "chat.assistant-message",
+        "chat.copy-icon",
+        "chat.copy-status",
+        "chat.diagram",
+        "chat.diagram-copy",
+        "chat.diagram-header",
+        "chat.diagram-language",
+        "chat.diagram-notice",
+        "chat.diagram-source",
+        "chat.diagram-svg",
+        "chat.diagram-toggle",
+        "chat.diagram-toggle-icon",
+        "chat.md-paragraph",
+        "chat.message-heading",
+        "chat.step-dot",
+        "chat.text-part"
+      ]
+    },
     "reasoning.png": {
       "state": "reasoning with text, open, and one without text",
       "ids": [

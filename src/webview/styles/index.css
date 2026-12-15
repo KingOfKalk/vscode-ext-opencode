@@ -21,6 +21,7 @@
 @import url('./message.css');
 @import url('./markdown.css');
 @import url('./code.css');
+@import url('./diagram.css');
 @import url('./tool.css');
 @import url('./metrics.css');
 @import url('./subagent.css');

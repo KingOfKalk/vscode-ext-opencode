@@ -17,6 +17,7 @@
 !dist/webview/main.js
 !dist/webview/main.css
 !dist/webview/codicon.ttf
+!dist/webview/chunks/*.js
 !dist/icons/*.svg
 !dist/THIRD-PARTY-NOTICES.txt
 !dist/instructions/default.md

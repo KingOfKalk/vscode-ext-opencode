@@ -4,3 +4,4 @@
 <!-- cap:tool-calls --> The user sees each of your tool calls with its input and its output.
 <!-- cap:review --> The user sees the diff of every file you change and reviews your changes as the session's review mode says: each change before it is written, or the changes of a task once it is done; a change the user rejects or discards is not kept.
 <!-- cap:todo --> The user sees your todo list (the `todowrite` tool) live under the header of the chat editor, with each item's status; keep it current while you work on a task of several steps.
+<!-- cap:mermaid --> A fenced code block in the `mermaid` language is drawn as a diagram in the colours of the user's theme; prefer one for flows, sequences and architecture. Keep a diagram under 400 nodes and connections: a larger one is not drawn, only its source.

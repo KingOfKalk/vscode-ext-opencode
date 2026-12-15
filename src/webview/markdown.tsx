@@ -14,6 +14,7 @@ import { type ComponentChildren, Component, Fragment, h } from 'preact';
 import { useEffect, useMemo, useState } from 'preact/hooks';
 import { codePath, findPaths, linkPath, MAX_PATH_CANDIDATES } from '../chat/paths';
 import { Codicon } from './codicon';
+import { Diagram, type DiagramContext } from './diagram';
 import { type ElementId, elementProps } from './elements';
 import { type CodeNode, highlight } from './highlight';
 
@@ -33,6 +34,33 @@ export interface MarkdownContext {
   copy: string;
   copied: string;
   copyCode: (code: string) => void;
+  /**
+   * The Mermaid diagrams (SPEC-CHAT-10): their texts and Show source. Without them (an older
+   * host) a `mermaid` block is a code block.
+   */
+  diagram?: DiagramContext | undefined;
+}
+
+/**
+ * Whether the fence of a token is closed (SPEC-CHAT-10): its last line is a closing fence of its
+ * own kind, at least as long as the opening one. markdown-it ends an open fence with the text, so
+ * a fence that runs to the end is closed only if its last line closes it, whether or not the part
+ * still streams.
+ */
+export function fenceClosed(token: Token, lines: readonly string[]): boolean {
+  const map = token.map;
+  if (!map || map[1] - map[0] < 2) return false;
+  const last = lines[map[1] - 1];
+  if (last === undefined) return false;
+  // Inside a quote or a list the line keeps its `>` and its indent.
+  const match = /^[ \t>]*(`{3,}|~{3,})[ \t]*$/.exec(last);
+  const fence = match?.[1];
+  return fence !== undefined && fence[0] === token.markup[0] && fence.length >= token.markup.length;
+}
+
+/** The language of a fence: the first word of its info string. */
+function fenceLanguage(token: Token): string {
+  return token.type === 'fence' ? (token.info.trim().split(/\s+/)[0] ?? '') : '';
 }
 
 /** SPEC-CHAT-03: Copy shows "Copied" with a check mark this long after a click. */
@@ -68,6 +96,8 @@ interface Render {
   links: ReadonlySet<string> | undefined;
   /** Inside a link: no file link in it (a link holds no other). */
   inLink: boolean;
+  /** The lines of the source, for whether a fence is closed (`fenceClosed`). */
+  lines: readonly string[];
 }
 
 /** The paths of the file links: what a click or `opencode.chat.openFile` sends (SPEC-CHAT-12). */
@@ -294,16 +324,31 @@ function leaf(token: Token, render: Render, key: number): ComponentChildren {
       );
     }
     case 'fence':
-    case 'code_block':
+    case 'code_block': {
+      const code = token.content.replace(/\n$/, '');
+      const language = fenceLanguage(token);
+      // SPEC-CHAT-10: a `mermaid` fence is a diagram, drawn once its fence is closed.
+      if (context.diagram && language.toLowerCase() === 'mermaid') {
+        return (
+          <Diagram
+            key={key}
+            source={code}
+            closed={fenceClosed(token, render.lines)}
+            context={context.diagram}
+            codes={CODE_OF}
+          />
+        );
+      }
       return (
         <CodeBlock
           key={key}
-          code={token.content.replace(/\n$/, '')}
-          language={token.type === 'fence' ? (token.info.trim().split(/\s+/)[0] ?? '') : ''}
+          code={code}
+          language={language}
           context={context}
           highlighted={!OPEN.has(token)}
         />
       );
+    }
     case 'hr':
       return <hr key={key} {...elementProps('chat.md-rule')} class="oc-rule" />;
     case 'image': {
@@ -538,7 +583,12 @@ export class Markdown extends Component<MarkdownProps> {
         {gap && !first && gap}
         <Tokens
           tokens={tokens}
-          render={{ context: this.props.context, links: this.props.links, inLink: false }}
+          render={{
+            context: this.props.context,
+            links: this.props.links,
+            inLink: false,
+            lines: this.props.source.split('\n'),
+          }}
         />
       </>
     );

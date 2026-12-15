@@ -27,6 +27,7 @@
   "viewsWelcome.unusable": "OpenCode could not be used. Fix the problem named above, or tell the extension where a working OpenCode is.\n[Open install guide](command:opencode.guide.open?%5B%22install%22%5D)\n[Set path](command:workbench.action.openSettings?%5B%22opencode.binaryPath%22%5D)\n[Retry](command:opencode.instance.retry)",
   "command.chat.close.title": "Close Chat Editor",
   "command.chat.copyCode.title": "Copy Code",
+  "command.chat.toggleDiagramSource.title": "Switch Between Diagram and Its Source",
   "command.chat.toggleBlock.title": "Expand or Collapse Block",
   "command.chat.showAll.title": "Show All Output",
   "command.review.toggleWhole.title": "Switch Between Whole File and Compact Diff",

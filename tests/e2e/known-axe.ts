@@ -58,8 +58,18 @@ export const KNOWN_FINDINGS: KnownFinding[] = [];
 export interface IncompleteDecision extends Scope {
   /** axe's message key. */
   reason: string;
-  /** The `data-oc-id` of the element. */
+  /**
+   * The `data-oc-id` of the element; with `target`, of the element it is in (the catalogue's
+   * name for it, which the test of known-axe.ts checks).
+   */
   id: string;
+  /**
+   * For an element without a `data-oc-id` of its own (a label Mermaid drew): axe's selector, which
+   * must start with an ID only the element `id` holds (every ID in a diagram starts with the
+   * diagram's `ocdiagram<n>-`, diagram.spec.ts; nothing else in the page has one). Matches only an
+   * element without a `data-oc-id`.
+   */
+  target?: RegExp;
   /** The colours axe measured, if it got that far. */
   fg?: string;
   bg?: string;
@@ -152,6 +162,17 @@ export const INCOMPLETE_DECISIONS: IncompleteDecision[] = (
       'readers, in the colour of the line number next to it on the same background, which axe ' +
       'measures and passes',
   },
+  {
+    theme,
+    fixture: 'diagram',
+    reason: 'imgNode',
+    id: 'chat.diagram',
+    target: /^#ocdiagram\d+-/,
+    decision:
+      'the labels of a drawn Mermaid diagram (SPEC-CHAT-10), HTML in the SVG, where axe finds no ' +
+      'background: diagram.spec.ts measures each label against its node in every theme (at least ' +
+      '4.5:1)',
+  },
 ]);
 
 /** The `data-oc-id` of the element, from its opening tag only. */
@@ -161,7 +182,9 @@ export const ocId = (html: string): string | undefined =>
 export function isDecided(entry: IncompleteDecision, node: Finding): boolean {
   return (
     entry.reason === node.reason &&
-    entry.id === ocId(node.html) &&
+    (entry.target === undefined
+      ? entry.id === ocId(node.html)
+      : ocId(node.html) === undefined && entry.target.test(node.target)) &&
     entry.fg === node.fg &&
     entry.bg === node.bg
   );
@@ -396,6 +419,13 @@ export const EXPECTED_ICONS: Record<string, string[]> = {
   revert: ['chat.session-actions-icon', 'chat.status-icon', 'chat.tool-icon'],
   history: ['chat.jump-icon', 'chat.session-actions-icon', 'chat.status-icon'],
   quotes: ['chat.session-actions-icon', 'chat.status-icon'],
+  // Mermaid diagrams (SPEC-CHAT-10, issue 390): Copy source and Show source of a drawn diagram.
+  diagram: [
+    'chat.copy-icon',
+    'chat.diagram-toggle-icon',
+    'chat.session-actions-icon',
+    'chat.status-icon',
+  ],
   // The changed files under an answer (#228): the chevrons of the rows, the icon of Whole file (issue 264),
   // of Open diff beside a row and in the bar, and of Open all (issue 232), of Accept and Discard (issue 233).
   changes: [

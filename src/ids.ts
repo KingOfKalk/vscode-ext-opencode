@@ -103,6 +103,12 @@ export const COMMANDS = {
    */
   chatCopyCode: 'opencode.chat.copyCode',
   /**
+   * SPEC-CHAT-10: shows the source of a Mermaid diagram instead of the diagram, or the diagram
+   * again (arguments: the session ID and `{block}`, the diagram's key in the page); without them,
+   * the diagram that has the focus in the active chat editor.
+   */
+  chatToggleDiagramSource: 'opencode.chat.toggleDiagramSource',
+  /**
    * SPEC-CHAT-04, SPEC-SES-06: expands or collapses a block (arguments: the session ID and
    * `{block}`); without them, the block that has the focus in the active chat editor.
    */

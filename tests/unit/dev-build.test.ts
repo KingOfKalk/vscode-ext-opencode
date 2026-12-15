@@ -8,7 +8,7 @@ import {
   styleVariables,
   webviewOptions,
 } from '../../scripts/build-options.mjs';
-import { DEV_COMMAND_PREFIX, DEV_MARKERS } from '../../scripts/check-vsix.mjs';
+import { CHUNK, DEV_COMMAND_PREFIX, DEV_MARKERS } from '../../scripts/check-vsix.mjs';
 import { colourVariables, loudPalette } from '../e2e/colors';
 import { loudPalette as sharedPalette } from '../../src/dev/palette';
 
@@ -47,13 +47,18 @@ describe('the dev build (SPEC-DIST-06)', () => {
       }
     });
 
-    it('have no dev command, marker or palette string: the webview bundle and its style sheet', async () => {
+    it('have no dev command, marker or palette string: the webview bundle, its chunks and its style sheet', async () => {
       const files = await bundles(webviewOptions(false));
-      expect([...files.keys()].map((name) => name.replace(/^.*\//, '')).sort()).toEqual([
+      const names = [...files.keys()].map((name) => name.replace(/^.*\/webview\//, ''));
+      expect(names.filter((name) => !name.startsWith('chunks/')).sort()).toEqual([
         'codicon.ttf',
         'main.css',
         'main.js',
       ]);
+      // Mermaid and its diagram types (issue 390): chunks of the pattern check-vsix takes.
+      const chunks = names.filter((name) => name.startsWith('chunks/'));
+      expect(chunks.length).toBeGreaterThan(1);
+      for (const name of chunks) expect(CHUNK.test(`extension/dist/webview/${name}`)).toBe(true);
       for (const [name, text] of files) {
         if (name.endsWith('.ttf')) continue;
         for (const needle of NEEDLES) expect(text, `${name}: ${needle}`).not.toContain(needle);
@@ -76,8 +81,14 @@ describe('the dev build (SPEC-DIST-06)', () => {
       const script = [...files].find(([name]) => name.endsWith('main.js'))?.[1] ?? '';
       for (const marker of DEV_MARKERS.webview) expect(script).toContain(marker);
       expect(script).toContain('137.508');
-      // The variables of the style sheets are in it, for the palette.
-      expect(script).toContain('--vscode-editor-background');
+      // The variables of the style sheets are in it, for the palette: in main.js or a chunk it
+      // imports (esbuild may move a constant both share into one, issue 390).
+      const scripts = [...files]
+        .filter(([name]) => name.endsWith('.js'))
+        .map(([, text]) => text)
+        .join('\n');
+      expect(scripts).toContain('--vscode-editor-background');
+      expect(scripts).toContain('--vscode-charts-blue');
       // No dev style sheet: the labels are styled from the script.
       const css = [...files].find(([name]) => name.endsWith('main.css'))?.[1] ?? '';
       for (const needle of NEEDLES) expect(css).not.toContain(needle);

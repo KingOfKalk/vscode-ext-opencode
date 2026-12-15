@@ -62,6 +62,7 @@ describe('which entries are scanned', () => {
     'extension/dist/extension.js',
     'extension/dist/webview/main.js',
     'extension/dist/webview/main.css',
+    'extension/dist/webview/chunks/mermaid-ABCD1234.js',
     'extension/dist/THIRD-PARTY-NOTICES.txt',
     'extension/dist/icons/circle-dark.svg',
     'extension/l10n/bundle.l10n.json',
@@ -282,9 +283,13 @@ describe.skipIf(!hasUnzip)('check-vsix.mjs on archives', () => {
   const SCRIPT = join(import.meta.dirname, '..', '..', 'scripts', 'check-vsix.mjs');
   let dir: string;
 
-  /** An archive with every required file, `scanned` overriding the text of the scanned ones. */
+  /**
+   * An archive with every required file and one webview chunk (issue 390), `scanned` overriding
+   * the text of the scanned ones.
+   */
   function archive(name: string, scanned: ReadonlyMap<string, string>): string {
     const files = new Map(REQUIRED_FILES.map((file) => [file, '']));
+    files.set('extension/dist/webview/chunks/mermaid-ABCD1234.js', '');
     for (const [file, text] of scanned) files.set(file, text);
     const path = join(dir, name);
     writeFileSync(path, zip(files));
@@ -315,6 +320,15 @@ describe.skipIf(!hasUnzip)('check-vsix.mjs on archives', () => {
     const { status, stderr } = run(archive('slipped.vsix', entries));
     expect(status).toBe(1);
     expect(stderr).toContain(`${WEBVIEW}: dev code in a release: ${DEV_MARKERS.webview[0] ?? ''}`);
+  });
+
+  it('rejects a release with one dev string slipped into a webview chunk (issue 390)', () => {
+    const chunk = 'extension/dist/webview/chunks/mermaid-ABCD1234.js';
+    const entries = release();
+    entries.set(chunk, `console.log(1);/*${DEV_MARKERS.webview[0] ?? ''}*/`);
+    const { status, stderr } = run(archive('chunk.vsix', entries));
+    expect(status).toBe(1);
+    expect(stderr).toContain(`${chunk}: dev code in a release: ${DEV_MARKERS.webview[0] ?? ''}`);
   });
 
   it('rejects a release with a dev command in package.json', () => {

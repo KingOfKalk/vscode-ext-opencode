@@ -18,6 +18,7 @@ import type {
 import { MAX_PROMPT_LENGTH, MAX_STEP, PROTOCOL, WEBVIEW_ACTIONS } from '../../src/chat/protocol';
 import { chatStrings } from '../../src/chat/strings';
 import { ANNOUNCE_GROWN_MS, SAVE_DELAY_MS, start } from '../../src/webview/app';
+import { setDiagramRenderer } from '../../src/webview/mermaid';
 import { hasUnsafeCharacter } from '../../src/permissions/wildcard';
 import { GRANT_SETTLE_MS, visibleText } from '../../src/webview/permission';
 import { format, restoredState } from '../../src/webview/state';
@@ -117,6 +118,7 @@ describe('chat editor webview', () => {
     stop = undefined;
     root.remove();
     vi.useRealTimers();
+    setDiagramRenderer(undefined);
   });
 
   it('says ready, and shows nothing before init', () => {
@@ -199,6 +201,15 @@ describe('chat editor webview', () => {
     const contributed = manifest.contributes.commands.map((entry) => entry.command);
     const actions = Object.values(WEBVIEW_ACTIONS);
     for (const { command } of actions) expect(contributed).toContain(command);
+    // Diagrams are drawn by a stand-in: jsdom has no layout for Mermaid (SPEC-CHAT-10).
+    setDiagramRenderer(() =>
+      Promise.resolve({
+        kind: 'svg',
+        svg: '<svg xmlns="http://www.w3.org/2000/svg" width="10" height="10"><g></g></svg>',
+        title: '',
+        description: '',
+      }),
+    );
 
     // Every state that has buttons: disconnected (Retry) without a provider (its hint), a history
     // with a code block, a failed answer (Retry, Compact and retry), an
@@ -215,6 +226,8 @@ describe('chat editor webview', () => {
         role: 'assistant',
         parts: [
           { kind: 'text', text: '```ts\nconst a = 1;\n```', state: 'done' },
+          // A drawn Mermaid diagram: Copy source and Show source (SPEC-CHAT-10, issue 390).
+          { kind: 'text', text: '```mermaid\ngraph TD; A-->B\n```', state: 'done' },
           { ...(MESSAGES[1]?.parts?.[2] as ViewTool), id: 'call_2', output: long },
           // "Show in changed files" (decision 8 of #16, issue 234).
           { ...(MESSAGES[1]?.parts?.[2] as ViewTool), id: 'call_3', reveal: true },
@@ -521,6 +534,11 @@ describe('chat editor webview', () => {
       1000,
     );
     await act(() => undefined);
+    // The diagram is drawn (its Show source shows) once the stand-in's promise settled.
+    await act(async () => {
+      for (let turn = 0; turn < 10; turn++) await Promise.resolve();
+    });
+    expect(screen.getByRole('button', { name: 'Show source' })).toBeDefined();
     check();
     await host(
       init({
