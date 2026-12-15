@@ -73,10 +73,23 @@ export function isAllowedColour(value: string, palette: Record<string, string>):
   return Object.values(palette).some((hex) => key(computedOf(hex)) === key(colour));
 }
 
-/** The colours inside a computed `box-shadow`, `text-shadow` or gradient. */
+/** The colours inside a computed `box-shadow`, `text-shadow` or gradient (filters: `filterColoursIn`). */
 export function coloursIn(value: string): string[] {
   return value.match(/rgba?\([^)]*\)/g) ?? [];
 }
+
+/**
+ * The colours inside a computed `filter` or `backdrop-filter`: those of every `drop-shadow(...)`,
+ * and any other colour function. The browser computes them to `rgb()`/`rgba()`; a form it keeps
+ * (`color(srgb ...)`, `lab()`, `oklch()`, ...) is no palette colour either and is returned too, so
+ * it fails the check instead of slipping through. `blur()`, `brightness()` and the like have none.
+ */
+export function filterColoursIn(value: string): string[] {
+  return value.match(/\b(?:rgba?|hsla?|hwb|lab|lch|oklab|oklch|color|color-mix)\([^)]*\)/g) ?? [];
+}
+
+/** The properties that hold a filter list: a colour in it is a colour like any other. */
+const FILTER_PROPERTIES: ReadonlySet<string> = new Set(['filter', 'backdrop-filter']);
 
 /** One computed colour found in the page. */
 export interface Found {
@@ -101,11 +114,13 @@ export function strayColours(found: readonly Found[], palette: Record<string, st
     }
     // `auto` (caret, accent, scrollbar colour) takes the colour of the element: no colour of its own.
     if (value === 'auto' || value === 'none' || value === '') continue;
-    const colours = coloursIn(value);
+    const filter = FILTER_PROPERTIES.has(property);
+    const colours = filter ? filterColoursIn(value) : coloursIn(value);
     for (const colour of colours) {
       if (!isAllowedColour(colour, palette)) stray.add(`${element} ${property}: ${colour}`);
     }
-    if (colours.length === 0) stray.add(`${element} ${property}: ${value}`);
+    // A filter without a colour (`blur(2px)`, `url(#f)`) is fine; any other value without one is not.
+    if (colours.length === 0 && !filter) stray.add(`${element} ${property}: ${value}`);
   }
   return [...stray].sort();
 }

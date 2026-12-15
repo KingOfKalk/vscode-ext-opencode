@@ -7,6 +7,7 @@ import {
   computedOf,
   coloursIn,
   contrastRatio,
+  filterColoursIn,
   hexOf,
   iconContrast,
   type IconLook,
@@ -115,6 +116,54 @@ describe('colour check', () => {
       'chat.input background-color: rgb(255, 255, 255)',
     ]);
   });
+
+  it('reads the colours of filter and backdrop-filter, and only those', () => {
+    expect(filterColoursIn('none')).toEqual([]);
+    expect(filterColoursIn('blur(2px) brightness(1.2)')).toEqual([]);
+    expect(filterColoursIn('url("#shadow")')).toEqual([]);
+    expect(filterColoursIn('drop-shadow(rgb(0, 0, 0) 0px 2px 4px) blur(1px)')).toEqual([
+      'rgb(0, 0, 0)',
+    ]);
+    expect(
+      filterColoursIn(
+        'drop-shadow(rgb(1, 2, 3) 0px 0px 1px) drop-shadow(rgba(4, 5, 6, 0.5) 1px 1px)',
+      ),
+    ).toEqual(['rgb(1, 2, 3)', 'rgba(4, 5, 6, 0.5)']);
+    // Forms the browser may keep when computing: still found, so the check fails on them.
+    expect(filterColoursIn('drop-shadow(color(srgb 1 0 0) 0px 0px 1px)')).toEqual([
+      'color(srgb 1 0 0)',
+    ]);
+    expect(filterColoursIn('drop-shadow(oklch(0.5 0.2 30) 0px 0px 1px)')).toEqual([
+      'oklch(0.5 0.2 30)',
+    ]);
+  });
+
+  it.each(['filter', 'backdrop-filter'])(
+    'fails a coloured drop-shadow in %s, passes none, a palette colour and a colourless filter',
+    (property) => {
+      const at = (value: string) => [{ element: 'chat.diagram', property, value }];
+      // A hard-coded grey, as the Mermaid drop shadow had it (#390).
+      expect(strayColours(at('drop-shadow(rgba(0, 0, 0, 0.2) 0px 2px 4px)'), palette)).toEqual([
+        `chat.diagram ${property}: rgba(0, 0, 0, 0.2)`,
+      ]);
+      expect(strayColours(at('drop-shadow(rgb(128, 128, 128) 0px 2px 4px)'), palette)).toEqual([
+        `chat.diagram ${property}: rgb(128, 128, 128)`,
+      ]);
+      // A colour the browser kept in another form is no palette colour either.
+      expect(strayColours(at('drop-shadow(color(srgb 1 0 0) 0px 0px 1px)'), palette)).toEqual([
+        `chat.diagram ${property}: color(srgb 1 0 0)`,
+      ]);
+      // A palette colour next to a stray, twice: only the stray is listed, once.
+      const mixed = at('drop-shadow(rgb(255, 0, 0) 0px 0px 1px) drop-shadow(rgb(9, 9, 9) 1px 1px)');
+      expect(strayColours([...mixed, ...mixed], palette)).toEqual([
+        `chat.diagram ${property}: rgb(9, 9, 9)`,
+      ]);
+      expect(strayColours(at('none'), palette)).toEqual([]);
+      expect(strayColours(at('drop-shadow(rgb(255, 0, 0) 0px 2px 4px)'), palette)).toEqual([]);
+      expect(strayColours(at('blur(2px) brightness(1.2)'), palette)).toEqual([]);
+      expect(strayColours(at('url("#shadow")'), palette)).toEqual([]);
+    },
+  );
 
   it('finds a native control that nobody styled: accent-color auto on a control drawn by the browser', () => {
     const native = { element: 'chat.md-task-checkbox', property: 'accent-color', value: 'auto' };
