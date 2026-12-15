@@ -5,6 +5,8 @@
 // and when it is closed, the states and texts of the block, Copy source and Show source, the
 // cache and the queue, and the cleaning of the SVG (`cleanSvg`, `placeSvg`), which needs no layout.
 import { cleanup, render, waitFor } from '@testing-library/preact';
+// Mermaid's own d3, to count the ticks its Gantt axis draws.
+import { timeDay, timeHour, timeMinute, timeMonth, timeSecond, timeWeek } from 'd3';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import type { DiagramStrings } from '../../src/chat/protocol';
 import { focusedDiagram, toggleDiagram } from '../../src/webview/diagram';
@@ -26,6 +28,7 @@ import {
   type DiagramResult,
   diagramTheme,
   elementsOf,
+  frontMatterOf,
   ganttTicks,
   ganttWithin,
   hasSettings,
@@ -660,6 +663,56 @@ describe('the limits of every diagram type (SPEC-CHAT-10)', () => {
       // No `excludes`: nothing counted, nothing to note.
       expect(await within('  dateFormat YYYY-MM-DD', task)).toBe(true);
     }, 30_000);
+
+    it('the first Gantt chart is parsed again only if it filled the lists of excluded days', async () => {
+      /** A stand-in for Mermaid: a new Gantt data object, whose parse calls the setters given. */
+      const standIn = (excludes: string, includes: string) => {
+        let parses = 0;
+        const lists = { excludes: [] as string[], includes: [] as string[] };
+        const db: GanttDb = {
+          setExcludes: (text) => (lists.excludes = text.split(',')),
+          setIncludes: (text) => (lists.includes = text.split(',')),
+          getExcludes: () => lists.excludes,
+          getIncludes: () => lists.includes,
+        };
+        const api = {
+          mermaidAPI: {
+            getDiagramFromText: () => {
+              parses++;
+              lists.excludes = [];
+              lists.includes = [];
+              if (excludes !== '') db.setExcludes?.(excludes);
+              if (includes !== '') db.setIncludes?.(includes);
+              return Promise.resolve({ type: 'gantt', db });
+            },
+          },
+        } as unknown as Parameters<typeof parseDiagram>[0];
+        return { api, db, parses: () => parses };
+      };
+      const plain = standIn('', '');
+      await parseDiagram(plain.api, 'gantt');
+      expect(plain.parses()).toBe(1);
+      expect(ganttWithin(plain.db)).toBe(true);
+      const excluded = standIn('weekends,2026-12-24', '');
+      await parseDiagram(excluded.api, 'gantt');
+      expect(excluded.parses()).toBe(2);
+      expect(excluded.db.getExcludes?.()).toEqual([]);
+      expect(ganttWithin(excluded.db)).toBe(true);
+      const included = standIn('', '2026-12-26');
+      await parseDiagram(included.api, 'gantt');
+      expect(included.parses()).toBe(2);
+      expect(included.db.getIncludes?.()).toEqual([]);
+      // Several in both lists: parsed again once, both lists emptied.
+      const several = standIn('weekends,2026-12-24,2026-12-31', '2026-12-26,2027-01-02');
+      await parseDiagram(several.api, 'gantt');
+      expect(several.parses()).toBe(2);
+      expect(several.db.getExcludes?.()).toEqual([]);
+      expect(several.db.getIncludes?.()).toEqual([]);
+      expect(ganttWithin(several.db)).toBe(true);
+      // Once replaced, every later chart is parsed once.
+      await parseDiagram(excluded.api, 'gantt');
+      expect(excluded.parses()).toBe(3);
+    });
   });
 });
 
@@ -801,6 +854,128 @@ describe("a diagram's own settings are ignored (SPEC-CHAT-10, Mermaid itself)", 
     expect(hasSettings('---\ntitle: config\n---\nflowchart TD\n  A --> B')).toBe(false);
     // No closing line: no front matter.
     expect(hasSettings('---\nconfig:\n  look: neo\nflowchart TD')).toBe(false);
+    // Settings that are empty: Mermaid takes nothing, the notice shows all the same (over-marked).
+    expect(hasSettings('---\nconfig: {}\n---\nflowchart TD')).toBe(true);
+    // A front matter of 0 lines, and a very long one.
+    expect(hasSettings('---\n\n---\nflowchart TD')).toBe(false);
+    const long = `---\n${'title: x\n'.repeat(5_000)}config:\n  look: neo\n---\nflowchart TD`;
+    expect(hasSettings(long)).toBe(true);
+  });
+
+  // Mermaid's own reading of each source: with only its default `secure` keys, `parse` gives the
+  // settings it took from the directives and the front matter.
+  it.each([
+    ['no settings', 'flowchart TD\n  A --> B', false],
+    ['a title', '---\ntitle: Plan\n---\nflowchart TD\n  A --> B', false],
+    ['`config:` in a quoted title', '---\ntitle: "config: x"\n---\nflowchart TD\n  A --> B', false],
+    [
+      '`displayMode:` in a quoted title',
+      "---\ntitle: 'displayMode: compact'\n---\nflowchart TD\n  A --> B",
+      false,
+    ],
+    [
+      '`config:` in a block text',
+      '---\ntitle: |\n  config: x\n---\nflowchart TD\n  A --> B',
+      false,
+    ],
+    ['`config:` in a flow mapping value', '---\n{"title": "config: x"}\n---\nflowchart TD', false],
+    ['`config: null`', '---\nconfig: null\n---\nflowchart TD\n  A --> B', false],
+    ['`config:` with nothing', '---\nconfig:\n---\nflowchart TD\n  A --> B', false],
+    ['a front matter `config`', '---\nconfig:\n  look: neo\n---\nflowchart TD\n  A --> B', true],
+    [
+      'an indented front matter',
+      '  ---\n  config:\n    look: neo\n  ---\nflowchart TD\n  A --> B',
+      true,
+    ],
+    [
+      'a front matter indented by a tab',
+      '\t---\n\tconfig:\n\t  look: neo\n\t---\nflowchart TD\n  A --> B',
+      true,
+    ],
+    [
+      'a front matter whose lines are deeper than its fences',
+      '  ---\n    config:\n      look: neo\n  ---\nflowchart TD\n  A --> B',
+      true,
+    ],
+    ['a flow mapping', '---\n{"config": {"look": "neo"}}\n---\nflowchart TD\n  A --> B', true],
+    [
+      '`displayMode`',
+      '---\ndisplayMode: compact\n---\ngantt\n  dateFormat YYYY-MM-DD\n  a :a, 2000-01-01, 1d',
+      true,
+    ],
+    ['`%%{init}%%`', '%%{init: {"look": "neo"}}%%\nflowchart TD\n  A --> B', true],
+    ['`%%{wrap}%%`', '%%{wrap}%%\nsequenceDiagram\n  A->>B: hi', true],
+    ['a name that ends in `init`', '%%{myinit: {"look": "neo"}}%%\nflowchart TD\n  A --> B', true],
+    ['`INIT` in capitals', '%%{INIT: {"look": "neo"}}%%\nflowchart TD\n  A --> B', false],
+    [
+      'a directive after a front matter',
+      '---\ntitle: Plan\n---\n%%{init: {"look": "neo"}}%%\nflowchart TD\n  A --> B',
+      true,
+    ],
+    [
+      'a doubled quote in a quoted flow mapping value',
+      "---\n{title: 'it''s, config: x', a: 1}\n---\nflowchart TD\n  A --> B",
+      false,
+    ],
+    // YAML this module does not read: the loose match, toward the notice.
+    [
+      'an explicit key `? config`',
+      '---\n? config\n: {look: neo}\n---\nflowchart TD\n  A --> B',
+      true,
+    ],
+    [
+      'an apostrophe in a plain value of a flow mapping',
+      "---\n{title: it's, config: {look: neo}}\n---\nflowchart TD\n  A --> B",
+      true,
+    ],
+    [
+      'a comment in a flow mapping',
+      '---\n{\n  # a comment\n  config: {look: neo}\n}\n---\nflowchart TD\n  A --> B',
+      true,
+    ],
+    ['a tagged key', '---\n!!str config: {look: neo}\n---\nflowchart TD\n  A --> B', true],
+    ['an anchored mapping', '---\n&a {config: {look: neo}}\n---\nflowchart TD\n  A --> B', true],
+    ['an escaped key', '---\n"\\x63onfig": {look: neo}\n---\nflowchart TD\n  A --> B', true],
+  ])(
+    '%s: the notice as Mermaid reads the source',
+    async (_, source, settings) => {
+      const api = (await import('mermaid')).default;
+      api.initialize({ startOnLoad: false, securityLevel: 'strict' });
+      const parsed = await api.mermaidAPI.parse(source);
+      const taken = configKeys(parsed.config).length > 0;
+      // Back to this module's configuration.
+      await mermaid();
+      expect(taken, 'Mermaid took settings').toBe(settings);
+      expect(hasSettings(source)).toBe(settings);
+    },
+    30_000,
+  );
+
+  it('the front matter as Mermaid finds it: indentation, its fences, its end', () => {
+    expect(frontMatterOf('---\ntitle: a\n---\nflowchart TD')).toEqual({
+      indent: '',
+      body: 'title: a',
+      length: 17,
+    });
+    expect(frontMatterOf('  ---\n  title: a\n  ---\nflowchart TD')?.indent).toBe('  ');
+    // The closing fence in another indentation, a blank line first, the end without a line break.
+    expect(frontMatterOf('  ---\n  title: a\n---\nflowchart TD')).toBeUndefined();
+    expect(frontMatterOf('\n---\ntitle: a\n---\nflowchart TD')).toBeUndefined();
+    expect(frontMatterOf('---\ntitle: a\n---')).toBeUndefined();
+    // The first closing fence, not the last.
+    expect(frontMatterOf('---\na: 1\n---\nb\n---\nc')?.body).toBe('a: 1');
+  });
+
+  it('compares the whole configuration with the site configuration read once per render', () => {
+    const api = (config: unknown, site: unknown) =>
+      ({
+        mermaidAPI: { getConfig: () => config, getSiteConfig: () => site },
+      }) as unknown as Parameters<typeof settingsIgnored>[0];
+    expect(settingsIgnored(api({ a: { b: 1 } }, { a: { b: 1 } }))).toBe(true);
+    expect(settingsIgnored(api({ a: { b: 1 } }, { a: { b: 2 } }))).toBe(false);
+    expect(settingsIgnored(api({ a: { b: 1 }, c: 1 }, { a: { b: 1 } }))).toBe(false);
+    // The snapshot, not the site configuration now: a change of the site since is seen too.
+    expect(settingsIgnored(api({ a: 2 }, { a: 2 }), { a: 1 })).toBe(false);
   });
 
   it('every key of a configuration, at any depth, once', () => {
@@ -818,9 +993,11 @@ describe("a diagram's own settings are ignored (SPEC-CHAT-10, Mermaid itself)", 
     const hours = (count: number) => `  a :a, 2000-01-01 00:00, ${String(count)}h`;
     expect(await ticks('  tickInterval 1hour', hours(MAX_GANTT_TICKS - 1))).toBe(MAX_GANTT_TICKS);
     expect(await ticks('  tickInterval 1hour', hours(MAX_GANTT_TICKS))).toBe(MAX_GANTT_TICKS + 1);
-    expect(await ticks('  tickInterval 2hour', hours(MAX_GANTT_TICKS))).toBe(
-      MAX_GANTT_TICKS / 2 + 1,
-    );
+    // More than one unit: d3 keeps the hours of each day that are a multiple of 2, so at most one
+    // more a day.
+    const two = await ticks('  tickInterval 2hour', hours(MAX_GANTT_TICKS));
+    expect(two).toBeGreaterThanOrEqual(MAX_GANTT_TICKS / 2 + 1);
+    expect(two).toBeLessThan(MAX_GANTT_TICKS / 2 + MAX_GANTT_TICKS / 23 + 10);
     // No interval, or one Mermaid does not read: Mermaid chooses about 10.
     expect(await ticks(hours(MAX_GANTT_TICKS * 10))).toBe(0);
     expect(await ticks('  tickInterval 0day', hours(MAX_GANTT_TICKS * 10))).toBe(0);
@@ -828,7 +1005,105 @@ describe("a diagram's own settings are ignored (SPEC-CHAT-10, Mermaid itself)", 
     expect(await ticks('  tickInterval 1day', '  a :a, 2000-01-01 00:00, 9800d')).toBeGreaterThan(
       9800,
     );
+    // Untrimmed, as Mermaid matches it: with a space or a tab after it, or two spaces before it,
+    // it is no interval of the chart's own, and Mermaid draws about 10 ticks of its own.
+    const over = hours(MAX_GANTT_TICKS * 10);
+    expect(await ticks('  tickInterval 1hour ', over)).toBe(0);
+    expect(await ticks('  tickInterval 1hour\t', over)).toBe(0);
+    expect(await ticks('  tickInterval  1hour', over)).toBe(0);
+    expect(await ticks('  tickInterval\t1hour', hours(MAX_GANTT_TICKS - 1))).toBe(MAX_GANTT_TICKS);
+    // At the cap with a padded interval: drawn with Mermaid's ticks.
+    expect(await ticks('  tickInterval 1hour  ', hours(MAX_GANTT_TICKS))).toBe(0);
+    // No interval of the chart's own: the site's (Mermaid's `gantt.tickInterval`), if it has one.
+    const chart = ['gantt', '  dateFormat YYYY-MM-DD HH:mm', over].join('\n');
+    const { db } = await parseDiagram(api, chart);
+    expect(ganttTicks(db, '1hour')).toBe(MAX_GANTT_TICKS * 10 + 1);
+    expect(ganttTicks(db, undefined)).toBe(0);
   }, 30_000);
+
+  /** The ticks Mermaid's axis draws (d3's `scale.ticks(interval)`), from the first start to the last end. */
+  const D3_UNITS = {
+    second: timeSecond,
+    minute: timeMinute,
+    hour: timeHour,
+    day: timeDay,
+    week: timeWeek,
+    month: timeMonth,
+  } as const;
+  const drawn = (interval: string, start: Date, end: Date) => {
+    const [, every = '', unit = ''] = /^(\d+)(\w+)$/.exec(interval) ?? [];
+    const range = D3_UNITS[unit as keyof typeof D3_UNITS].every(Number(every));
+    return range?.range(start, new Date(end.getTime() + 1)).length ?? 0;
+  };
+  const span = (db: unknown) => {
+    const times = (db as GanttDb & { getTasks: () => { startTime: Date; endTime: Date }[] })
+      .getTasks()
+      .flatMap((task) => [task.startTime.getTime(), task.endTime.getTime()]);
+    return [new Date(Math.min(...times)), new Date(Math.max(...times))] as const;
+  };
+
+  // d3 keeps the units whose number in their hour, day, month or year is a multiple of n: `59minute`
+  // draws minutes 0 and 59 of every hour, about twice what the interval alone gives, at the cap.
+  it.each([
+    ['59minute', '2000-01-01 00:00', '2000-02-11 22:00'],
+    ['23hour', '2000-01-01 00:00', '2002-08-15 09:00'],
+    ['30day', '2000-01-01 00:00', '2078-08-22 00:00'],
+    ['11month', '2000-01-01 00:00', '2842-06-01 00:00'],
+  ])(
+    '`tickInterval %s` from %s to %s: over the cap, as Mermaid draws it',
+    async (interval, from, to) => {
+      const api = (await import('mermaid')).default;
+      const { db } = await parseDiagram(
+        api,
+        [
+          'gantt',
+          '  dateFormat YYYY-MM-DD HH:mm',
+          `  tickInterval ${interval}`,
+          `  a :a, ${from}, ${to}`,
+        ].join('\n'),
+      );
+      const [start, end] = span(db);
+      const count = drawn(interval, start, end);
+      expect(count).toBeGreaterThan(MAX_GANTT_TICKS);
+      expect(ganttTicks(db)).toBeGreaterThanOrEqual(count);
+    },
+    30_000,
+  );
+
+  it('never fewer ticks than Mermaid draws: every unit, intervals of 1 to 90, any span', () => {
+    // A fixed sequence of starts and spans, from none to several periods (a year of months).
+    let seed = 419;
+    const next = () => (seed = (seed * 1_103_515_245 + 12_345) % 2 ** 31) / 2 ** 31;
+    const base = new Date(2000, 0, 1).getTime();
+    const LENGTH = {
+      second: 1_000,
+      minute: 60_000,
+      hour: 3_600_000,
+      day: 86_400_000,
+      week: 604_800_000,
+      month: 2_629_746_000,
+    };
+    let checked = 0;
+    for (const unit of Object.keys(D3_UNITS) as (keyof typeof D3_UNITS)[]) {
+      for (const every of [1, 2, 3, 7, 11, 13, 23, 30, 59, 90]) {
+        for (let run = 0; run < 12; run++) {
+          const start = new Date(base + Math.floor(next() * 30 * 365 * 86_400_000));
+          const end = new Date(start.getTime() + Math.floor(next() * every * 40 * LENGTH[unit]));
+          const interval = `${String(every)}${unit}`;
+          const db = {
+            getTickInterval: () => interval,
+            getTasks: () => [{ startTime: start, endTime: end }],
+          };
+          expect(
+            ganttTicks(db),
+            `${interval} from ${start.toISOString()} to ${end.toISOString()}`,
+          ).toBeGreaterThanOrEqual(drawn(interval, start, end));
+          checked++;
+        }
+      }
+    }
+    expect(checked).toBe(6 * 10 * 12);
+  });
 });
 
 describe('the SVG is cleaned before it is placed (F11, SPEC-CHAT-10 AC-5)', () => {
