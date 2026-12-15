@@ -229,7 +229,7 @@ export async function openChat(
 /**
  * Every colour the browser computed for every element of the page and its `::before`, `::after`,
  * `::placeholder` and `::marker`: the colour, the background, the colours of borders and outlines
- * that are drawn, of the text decoration, shadows and gradients. What the style sheets set and
+ * that are drawn, of the text decoration, shadows, gradients and filters (`drop-shadow()`). What the style sheets set and
  * what the browser's own style sheet adds both show here.
  */
 async function collectColours(page: Page): Promise<Found[]> {
@@ -285,6 +285,8 @@ async function collectColours(page: Page): Promise<Found[]> {
         add(name, 'box-shadow', style.boxShadow);
         add(name, 'text-shadow', style.textShadow);
         add(name, 'background-image', style.backgroundImage);
+        add(name, 'filter', style.filter);
+        add(name, 'backdrop-filter', style.getPropertyValue('backdrop-filter'));
       }
     }
     return rows;
