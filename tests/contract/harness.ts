@@ -1,18 +1,34 @@
 // Starts a released OpenCode binary the way the extension does (SPEC-INST-03): one private
 // `serve --stdio --port 0` per test, a random password, its own database, isolated HOME and XDG
 // directories, and the mock LLM as the only configured provider. Stopped by closing stdin.
+//
+// No test reaches a real provider (#404). Three layers: `assertMockOnly` refuses a start whose
+// config does not pin the mock; the backstop (`BACKSTOP`) sends every request to a host other
+// than the loopback names to a closed local port; a guard (`StepGuard`) fails the test when a
+// step ended that the mock LLM did not serve; all three live in `guard.ts`, which the integration
+// suite shares (#411). The pinned ripgrep of the run comes first on OpenCode's PATH
+// (`openCodePath`), so OpenCode never needs to download one.
 import { type ChildProcessWithoutNullStreams, spawn } from 'node:child_process';
 import { randomBytes } from 'node:crypto';
-import { mkdirSync, mkdtempSync, readFileSync, realpathSync, rmSync, writeFileSync } from 'node:fs';
+import { existsSync, mkdirSync, mkdtempSync, realpathSync, rmSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
-import { join } from 'node:path';
+import { delimiter, join } from 'node:path';
 import { createInterface } from 'node:readline';
+import { inject } from 'vitest';
+import {
+  assertBackstop,
+  assertMockOnly,
+  BACKSTOP,
+  jsonObject,
+  KEY_VARIABLE,
+  MODEL,
+  PROVIDER,
+  StepGuard,
+} from './guard';
 import { type MockLlm, startMockLlm } from './mock-llm';
 
-export const PROVIDER = 'mock';
-export const MODEL = 'mock-model';
-/** The variable the mock provider reads its API key from; the mock ignores the value. */
-export const KEY_VARIABLE = 'MOCK_LLM_API_KEY';
+// The shared checks of #404, for the tests that import them from here.
+export { assertBackstop, assertMockOnly, BACKSTOP, KEY_VARIABLE, MODEL, PROVIDER };
 
 /** A directory with the isolated HOME, XDG directories and workspace of one or more instances. */
 export interface Sandbox {
@@ -29,6 +45,15 @@ export interface Sandbox {
 const sandboxes = new Set<Sandbox>();
 const instances = new Set<Instance>();
 const mocks = new Set<MockLlm>();
+/** The mock LLM whose URL the sandbox's user config has (`prepare`, `writeUserConfig`). */
+const mockOfSandbox = new WeakMap<Sandbox, MockLlm>();
+/** The mock LLM of each instance the harness started: its turns must go there. */
+const mockOfInstance = new WeakMap<Instance, MockLlm>();
+/**
+ * Steps a provider other than the mock may have served (#404): what the guard of each instance
+ * found. `cleanUp` fails the test for them; the event streams of the instance reject at once.
+ */
+const violations: string[] = [];
 
 export function createSandbox(): Sandbox {
   // The real path: macOS links /var to /private/var, the Windows runner's temp has 8.3 short names.
@@ -85,6 +110,7 @@ export function writeUserConfig(
     ...extra,
   };
   writeFileSync(join(dir, 'opencode.json'), JSON.stringify(config, null, 2));
+  mockOfSandbox.set(sandbox, mock);
 }
 
 export interface StartOptions {
@@ -145,10 +171,21 @@ export interface EventStream {
 
 const READY_MS = 15_000;
 
+/**
+ * OpenCode's PATH: the ripgrep of this run first (contract tests, `setup.ts`), so OpenCode does not
+ * download one, which the backstop would block (#404); then the PATH of the test process.
+ */
+export function openCodePath(): string | undefined {
+  const ripgrep: string | undefined = inject('ripgrep');
+  const path = process.env.PATH;
+  if (ripgrep === undefined) return path;
+  return path ? `${ripgrep}${delimiter}${path}` : ripgrep;
+}
+
 /** The environment of the extension's spawn (SPEC-INST-03), isolated to the sandbox. */
 function environment(sandbox: Sandbox, password: string, db: string | null) {
   const env: Record<string, string | undefined> = {
-    PATH: process.env.PATH,
+    PATH: openCodePath(),
     HOME: sandbox.home,
     XDG_CONFIG_HOME: sandbox.config,
     XDG_DATA_HOME: sandbox.data,
@@ -160,6 +197,7 @@ function environment(sandbox: Sandbox, password: string, db: string | null) {
     // No network: the model catalog bundled with the binary is enough for the mock provider.
     OPENCODE_DISABLE_MODELS_FETCH: '1',
     [KEY_VARIABLE]: 'mock-key',
+    ...BACKSTOP,
     ...(process.platform === 'win32' ? windowsEnvironment(sandbox) : {}),
   };
   if (db !== null) env.OPENCODE_DB = db;
@@ -188,96 +226,82 @@ function windowsEnvironment(sandbox: Sandbox): Record<string, string | undefined
   };
 }
 
-const isObject = (value: unknown): value is Record<string, any> =>
-  typeof value === 'object' && value !== null && !Array.isArray(value);
-
-/** JSONC as JSON: comments outside strings removed, then commas before `}` or `]`. */
-function withoutComments(text: string): string {
-  let out = '';
-  for (let at = 0; at < text.length; at += 1) {
-    const char = text[at]!;
-    if (char === '"') {
-      // A string, escapes included, as it is.
-      let end = at + 1;
-      while (end < text.length && text[end] !== '"') end += text[end] === '\\' ? 2 : 1;
-      out += text.slice(at, end + 1);
-      at = end;
-    } else if (char === '/' && text[at + 1] === '/') {
-      while (at < text.length && text[at] !== '\n') at += 1;
-      out += '\n';
-    } else if (char === '/' && text[at + 1] === '*') {
-      at = text.indexOf('*/', at + 2);
-      if (at < 0) return '';
-      at += 1;
-    } else {
-      out += char;
-    }
-  }
-  return out.replace(/,(\s*[}\]])/g, '$1');
-}
-
-/** The JSON (or JSONC) object of `text`, or undefined for anything else. */
-function jsonObject(text: string | undefined): Record<string, any> | undefined {
-  if (text === undefined) return undefined;
-  try {
-    const value: unknown = JSON.parse(withoutComments(text));
-    return isObject(value) ? value : undefined;
-  } catch {
-    return undefined;
-  }
-}
-
-/** A config layer that sets the mock as provider (on this machine) and a mock model as default. */
-const pinsMock = (config: Record<string, any> | undefined): boolean =>
-  typeof config?.model === 'string' &&
-  config.model.startsWith(`${PROVIDER}/`) &&
-  /^http:\/\/(127\.0\.0\.1|localhost)[:/]/.test(
-    String(config.providers?.[PROVIDER]?.settings?.baseURL ?? ''),
-  );
+const LOOPBACK = /^https?:\/\/(127\.\d+\.\d+\.\d+|localhost|\[::1\])(:\d+)?(\/|$)/;
 
 /**
- * Throws unless the mock LLM is the model of the start: no test may reach another model (#389: a
- * probe that set OPENCODE_CONFIG_DIR hid the user config, and OpenCode's keyless default provider
- * answered). Either OPENCODE_CONFIG_CONTENT, the highest layer, pins the mock provider and a mock
- * model, or the sandbox's user config does and nothing hides it or ranks above it with a model:
- * no OPENCODE_CONFIG_DIR, no OPENCODE_CONFIG, HOME and XDG_CONFIG_HOME of the sandbox, and an
- * OPENCODE_CONFIG_CONTENT without `model` or providers. Runs before the spawn, so a refused start
- * sends nothing.
+ * Throws unless OpenCode can reach no model but providers on this machine: the check of
+ * `startWithoutMock`. OPENCODE_CONFIG_CONTENT, the highest layer, enables only providers it defines
+ * itself, each with a loopback `baseURL`, and sets a model of one of them; no user or project config
+ * and no OPENCODE_CONFIG_DIR or OPENCODE_CONFIG adds to it.
  */
-export function assertMockOnly(sandbox: Sandbox, env: Record<string, string | undefined>): void {
-  const content = jsonObject(env.OPENCODE_CONFIG_CONTENT);
-  if (pinsMock(content)) return;
+export function assertLocalProvidersOnly(
+  sandbox: Sandbox,
+  env: Record<string, string | undefined>,
+  cwd: string,
+): void {
   const refuse = (why: string) => {
-    throw new Error(
-      `refusing to start OpenCode: ${why}; pin the mock provider and model in OPENCODE_CONFIG_CONTENT`,
-    );
+    throw new Error(`refusing to start OpenCode without the mock: ${why}`);
   };
-  // A CONTENT that is no object OpenCode drops (P4 of probes-instructions.test.ts).
-  for (const key of ['model', 'providers', 'disabled_providers', 'enabled_providers']) {
-    if (content?.[key] !== undefined) refuse(`OPENCODE_CONFIG_CONTENT sets \`${key}\``);
+  const content = jsonObject(env.OPENCODE_CONFIG_CONTENT);
+  const enabled: unknown = content?.enabled_providers;
+  if (!Array.isArray(enabled) || enabled.length === 0) {
+    refuse('OPENCODE_CONFIG_CONTENT enables no list of providers (`enabled_providers`)');
+  }
+  for (const id of enabled as unknown[]) {
+    const provider = content?.providers?.[String(id)];
+    const baseURL = String(provider?.settings?.baseURL ?? provider?.options?.baseURL ?? '');
+    if (!LOOPBACK.test(baseURL)) {
+      refuse(`the enabled provider ${JSON.stringify(id)} has no loopback baseURL`);
+    }
+  }
+  const model = String(content?.model ?? '');
+  if (!(enabled as unknown[]).some((id) => model.startsWith(`${String(id)}/`))) {
+    refuse('OPENCODE_CONFIG_CONTENT sets no model of an enabled provider');
   }
   for (const key of ['OPENCODE_CONFIG_DIR', 'OPENCODE_CONFIG']) {
-    if (env[key] !== undefined) refuse(`${key} hides or outranks the user config`);
+    if (env[key] !== undefined) refuse(`${key} adds a config layer`);
   }
   if (env.HOME !== sandbox.home) refuse('HOME is not the sandbox home');
   if (env.XDG_CONFIG_HOME !== sandbox.config) refuse('XDG_CONFIG_HOME is not the sandbox config');
-  let user: Record<string, any> | undefined;
-  try {
-    user = jsonObject(readFileSync(join(sandbox.config, 'opencode', 'opencode.json'), 'utf8'));
-  } catch {
-    user = undefined;
+  for (const file of [
+    join(sandbox.config, 'opencode', 'opencode.json'),
+    join(sandbox.config, 'opencode', 'opencode.jsonc'),
+    join(cwd, 'opencode.json'),
+    join(cwd, 'opencode.jsonc'),
+  ]) {
+    if (existsSync(file)) refuse(`${file} adds a config layer`);
   }
-  if (!pinsMock(user)) refuse('the user config has no mock provider and mock model');
 }
 
 export async function startOpencode(options: StartOptions): Promise<Instance> {
+  return launch(options, (env) => assertMockOnly(options.sandbox, env));
+}
+
+/**
+ * Starts OpenCode without the mock LLM, for the proof of the backstop (#404) only: every provider
+ * it can use must be on this machine (`assertLocalProvidersOnly`), and the backstop stays on. Its
+ * turns are guarded like those of `startOpencode`: none may end a step.
+ */
+export async function startWithoutMock(options: StartOptions): Promise<Instance> {
+  return launch(options, (env) =>
+    assertLocalProvidersOnly(options.sandbox, env, options.cwd ?? options.sandbox.work),
+  );
+}
+
+async function launch(
+  options: StartOptions,
+  check: (env: Record<string, string | undefined>) => void,
+): Promise<Instance> {
   const { binary, sandbox } = options;
   const password = randomBytes(32).toString('base64url');
   const db = options.db === undefined ? join(sandbox.root, 'ext.db') : options.db;
   mkdirSync(join(sandbox.root, 'tmp'), { recursive: true });
   const env = { ...environment(sandbox, password, db), ...options.env };
   for (const key of Object.keys(env)) if (env[key] === undefined) delete env[key];
-  assertMockOnly(sandbox, env);
+  // Both before the spawn, so a refused start sends nothing.
+  assertBackstop(env);
+  check(env);
+  const mock = mockOfSandbox.get(sandbox);
   const child = spawn(binary, ['serve', '--stdio', '--port', '0', ...(options.args ?? [])], {
     cwd: options.cwd ?? sandbox.work,
     env,
@@ -317,6 +341,7 @@ export async function startOpencode(options: StartOptions): Promise<Instance> {
   });
   const authorization = `Basic ${Buffer.from(`opencode:${password}`).toString('base64')}`;
   const streams = new Set<EventStream>();
+  const guard = new StepGuard(mock, (violation) => violations.push(violation));
 
   const instance: Instance = {
     url,
@@ -346,7 +371,7 @@ export async function startOpencode(options: StartOptions): Promise<Instance> {
       return { status: response.status, body: parsed as any };
     },
     events: async () => {
-      const stream = await connectEvents(url, authorization);
+      const stream = await connectEvents(url, authorization, guard);
       streams.add(stream);
       return stream;
     },
@@ -360,7 +385,16 @@ export async function startOpencode(options: StartOptions): Promise<Instance> {
       return code;
     },
   };
+  // Registered before the guard connects, so `cleanUp` stops it also when that fails.
   instances.add(instance);
+  if (mock) mockOfInstance.set(instance, mock);
+  // A stream of its own that checks every step against the mock, also when the test opens none.
+  try {
+    streams.add(await connectEvents(url, authorization, guard, true));
+  } catch (error) {
+    child.kill('SIGKILL');
+    throw error;
+  }
   return instance;
 }
 
@@ -373,12 +407,30 @@ export async function startOpencode(options: StartOptions): Promise<Instance> {
  */
 const STREAM_DELAY_MS = Number(process.env.CONTRACT_STREAM_DELAY_MS) || 0;
 
-async function connectEvents(url: string, authorization: string): Promise<EventStream> {
+/**
+ * An event stream of the instance. The `guard` sees every event as it arrives; `guarding` marks
+ * the instance's own stream that feeds it (the streams of the test only read its verdict).
+ */
+async function connectEvents(
+  url: string,
+  authorization: string,
+  guard: StepGuard,
+  guarding = false,
+): Promise<EventStream> {
   const controller = new AbortController();
-  const response = await fetch(`${url}/api/event`, {
-    headers: { authorization, accept: 'text/event-stream' },
-    signal: controller.signal,
-  });
+  // Only the answer has a deadline; the stream itself stays open.
+  const timer = setTimeout(() => {
+    controller.abort(new Error(`GET /api/event: no answer within ${String(READY_MS)} ms`));
+  }, READY_MS);
+  let response: Response;
+  try {
+    response = await fetch(`${url}/api/event`, {
+      headers: { authorization, accept: 'text/event-stream' },
+      signal: controller.signal,
+    });
+  } finally {
+    clearTimeout(timer);
+  }
   if (!response.ok || !response.body) {
     throw new Error(`GET /api/event: HTTP ${String(response.status)}`);
   }
@@ -407,12 +459,14 @@ async function connectEvents(url: string, authorization: string): Promise<EventS
           } catch {
             event = { type: '(unparsed)', data };
           }
+          // As it arrives, never delayed: the guard compares it with the mock's count of now.
+          if (guarding) guard.see(event);
           const deliver = () => {
             events.push(event);
             for (const wake of waiters) wake();
           };
           // Timers of one delay fire in the order they were set, so the order stays.
-          if (STREAM_DELAY_MS > 0) setTimeout(deliver, STREAM_DELAY_MS);
+          if (STREAM_DELAY_MS > 0 && !guarding) setTimeout(deliver, STREAM_DELAY_MS);
           else deliver();
         }
       }
@@ -420,6 +474,9 @@ async function connectEvents(url: string, authorization: string): Promise<EventS
       // Aborted by close() or the server ended.
     }
   })();
+  guard.onViolation(() => {
+    for (const wake of waiters) wake();
+  });
   return {
     events,
     close: () => controller.abort(),
@@ -427,6 +484,12 @@ async function connectEvents(url: string, authorization: string): Promise<EventS
     waitFor: (what, match, { ms = 20_000, from = 0 } = {}) =>
       new Promise((resolve, reject) => {
         const check = () => {
+          if (guard.violation !== undefined) {
+            waiters.delete(check);
+            clearTimeout(timer);
+            reject(new Error(`${guard.violation}; while waiting for: ${what}`));
+            return true;
+          }
           const found = events.slice(from).find(match);
           if (!found) return false;
           waiters.delete(check);
@@ -444,7 +507,10 @@ async function connectEvents(url: string, authorization: string): Promise<EventS
   };
 }
 
-/** Stops every instance and removes every sandbox of the test; call it in `afterEach`. */
+/**
+ * Stops every instance and removes every sandbox of the test; call it in `afterEach`. Then fails
+ * the test if a guard found a step that the mock LLM did not serve (#404).
+ */
 export async function cleanUp(): Promise<void> {
   await Promise.all([...instances].map((instance) => instance.stop(2000)));
   await Promise.all([...mocks].map((mock) => mock.close()));
@@ -453,6 +519,13 @@ export async function cleanUp(): Promise<void> {
     rmSync(sandbox.root, { recursive: true, force: true, maxRetries: 3, retryDelay: 100 });
   }
   sandboxes.clear();
+  const found = violations.splice(0);
+  if (found.length > 0) throw new Error(found.join('\n'));
+}
+
+/** What the guards found so far, emptied: for the test of the guard itself (backstop.test.ts). */
+export function takeViolations(): string[] {
+  return violations.splice(0);
 }
 
 /** Polls `check` until it returns a value other than undefined. */
@@ -527,7 +600,10 @@ export function executionEnd(
   );
 }
 
-/** Sends a prompt and waits until the execution it starts has ended. */
+/**
+ * Sends a prompt and waits until the execution it starts has ended. A turn that succeeded with a
+ * step that ended while the mock LLM served no request fails: another provider answered (#404).
+ */
 export async function runTurn(
   instance: Instance,
   stream: EventStream,
@@ -535,9 +611,20 @@ export async function runTurn(
   text: string,
   extra: Record<string, unknown> = {},
 ): Promise<OpenCodeEvent> {
+  const mock = mockOfInstance.get(instance);
+  const served = mock?.served() ?? 0;
   const from = stream.mark();
   await prompt(instance, sessionID, { text, ...extra });
-  return executionEnd(stream, sessionID, { from });
+  const end = await executionEnd(stream, sessionID, { from });
+  const steps = eventsOf(stream, sessionID, from).filter(
+    (event) => event.type === 'session.step.ended',
+  ).length;
+  if (end.type === 'session.execution.succeeded' && steps > 0 && (mock?.served() ?? 0) === served) {
+    throw new Error(
+      `#404 guard: the turn of ${sessionID} ended ${String(steps)} steps, but the mock LLM served no request`,
+    );
+  }
+  return end;
 }
 
 /** Events of one session, optionally from an index on. */

@@ -1,6 +1,7 @@
 // A local OpenAI-compatible chat completions server for the contract tests (SPEC-DIST-04). It
 // answers with scripted streams: text, reasoning, tool calls (a subagent call is a tool call of
-// `subagent`), fixed usage, provider errors, a half answer and "hang" and "stall" modes. It logs every request.
+// `subagent`), fixed usage, provider errors, a half answer and "hang" and "stall" modes. It logs every
+// request and counts the model requests it served (`served`, #404).
 //
 // Each request takes the first scripted reply whose `when` matches it; a reply without `when`
 // matches any request. Requests that match no reply get `DEFAULT_REPLY`. Title requests (OpenCode
@@ -118,6 +119,12 @@ export interface MockLlm {
   requests: LoggedRequest[];
   /** Requests other than title requests. */
   turns: () => LoggedRequest[];
+  /**
+   * How many model requests other than title requests it took so far (a title is no step); a count
+   * of its own, so it stays right if a test empties `requests`. The harness checks it against the
+   * steps OpenCode ends: a step the mock did not serve went to another provider (#404).
+   */
+  served: () => number;
   script: (...replies: Reply[]) => void;
   /** Scripted replies not taken yet. */
   pending: () => number;
@@ -129,6 +136,7 @@ export interface MockLlm {
 export async function startMockLlm(): Promise<MockLlm> {
   const queue: Reply[] = [];
   const requests: LoggedRequest[] = [];
+  let served = 0;
   const open = new Set<ServerResponse>();
 
   const server = createServer((req, res) => {
@@ -170,6 +178,7 @@ export async function startMockLlm(): Promise<MockLlm> {
       aborted: false,
     };
     requests.push(logged);
+    if (!logged.title) served += 1;
     res.on('close', () => {
       open.delete(res);
       if (!res.writableFinished) logged.aborted = true;
@@ -339,6 +348,7 @@ export async function startMockLlm(): Promise<MockLlm> {
     url: `http://127.0.0.1:${String(port)}/v1`,
     requests,
     turns: () => requests.filter((request) => !request.title),
+    served: () => served,
     script: (...replies) => {
       queue.push(...replies);
     },

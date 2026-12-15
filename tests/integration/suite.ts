@@ -8,7 +8,9 @@
 // which writes and deletes files through the real VS Code. The driver runs it; run.mjs bundles
 // both into the run directory. Phase 1 is a session; phase 2 starts VS Code again on the same
 // profile: the chat editors come back, the session that worked is interrupted (SPEC-INST-07, -09).
-// Each phase ends by quitting VS Code.
+// Each phase ends by quitting VS Code. The guard of #411 (`guard.ts`) talks to OpenCode itself: it
+// checks the environment of every instance the extension started before the suite sends anything,
+// watches its steps, and the last checks of phase 2 send a turn to a provider other than the mock.
 import assert from 'node:assert/strict';
 import {
   existsSync,
@@ -30,6 +32,7 @@ import type { Change } from '../../src/review/manager';
 import type { FileDiff } from '../../src/store/model';
 import { vscodeOpenEditorsHost } from '../../src/review/openEditorsHost';
 import type { CheckResult } from '../smoke/results.mjs';
+import { type GuardedInstance, guardInstance, instanceStarts, type StreamEvent } from './guard';
 import {
   EDIT,
   EDITED,
@@ -38,6 +41,7 @@ import {
   type MockLog,
   OPENCODE_VERSION,
   PROMPTS,
+  STRAY,
 } from './shared.mjs';
 
 /** The chat editors per group at the end of phase 1, for phase 2. */
@@ -103,7 +107,7 @@ function ownLog(): string {
 
 function mockLog(): MockLog {
   const file = join(DIR, FILES.mockLog);
-  if (!existsSync(file)) return { turns: [], released: false };
+  if (!existsSync(file)) return { turns: [], released: false, served: 0 };
   return JSON.parse(readFileSync(file, 'utf8')) as MockLog;
 }
 
@@ -168,7 +172,30 @@ async function instanceRuns(): Promise<void> {
     ),
   );
   await until('the connection is up', () => ownLog().includes('Connected to OpenCode'));
+  await guardStarts();
 }
+
+/** The guarded instances of this phase, by pid (#411). */
+const guarded = new Map<number, GuardedInstance>();
+
+/** The isolated HOME of the run (`assertMockOnly`). */
+const HOME = { home: join(DIR, 'home'), config: join(DIR, 'home', '.config') };
+
+/**
+ * #411: guards each instance of this phase's "OpenCode" log not guarded yet: its environment must
+ * have the backstop and pin the mock LLM, checked before the suite sends anything; then its steps
+ * are checked against the mock's count of served requests.
+ */
+async function guardStarts(): Promise<void> {
+  for (const start of instanceStarts(ownLog())) {
+    if (guarded.has(start.pid)) continue;
+    guarded.set(start.pid, await guardInstance(start, HOME, () => mockLog().served));
+  }
+}
+
+/** The first violation a guard of this phase found, if any. */
+const violation = () =>
+  [...guarded.values()].map(({ guard }) => guard.violation).find((found) => found !== undefined);
 
 /** SPEC-INST-02 AC-2: opening the OpenCode view container starts the instance. */
 async function viewStartsInstance(): Promise<void> {
@@ -823,6 +850,88 @@ function workingOneInterrupted(): Promise<void> {
   );
 }
 
+/** The first event at or after index `from` of the session `id` that `match` takes. */
+const eventOf = (
+  events: readonly StreamEvent[],
+  from: number,
+  id: string,
+  match: (event: StreamEvent) => boolean,
+) => events.slice(from).find((event) => event.data?.sessionID === id && match(event));
+
+const executionEnded = (event: StreamEvent) =>
+  /^session\.execution\.(succeeded|failed|interrupted)$/.test(event.type);
+
+/**
+ * #411: a request to a provider other than the mock cannot leave the machine. A turn of a new
+ * session on the stray provider (`STRAY`, at a recorder of the runner on 127.0.0.2, which is not in
+ * NO_PROXY) goes to the closed proxy of the backstop: OpenCode is refused at once and only
+ * retries, no step ends, and the guard names the step on the stray provider. The runner checks that
+ * the recorder got no connection: the refusal came from the proxy.
+ */
+async function strayStaysLocal(): Promise<void> {
+  const [instance] = guarded.values();
+  assert.ok(instance, 'no instance is guarded');
+  const directory = vscode.workspace.workspaceFolders?.[0]?.uri.fsPath;
+  assert.ok(directory, 'no workspace folder');
+  const { client, events, guard } = instance;
+  const created = (await client.request('POST', '/api/session', {
+    body: { location: { directory } },
+  })) as { data: { id: string } };
+  const id = created.data.id;
+  await client.request('POST', `/api/session/${id}/model`, {
+    body: { model: { providerID: STRAY.provider, id: STRAY.model } },
+  });
+  const from = events.length;
+  await client.request('POST', `/api/session/${id}/prompt`, { body: { text: STRAY.prompt } });
+  const attempt = (event: StreamEvent) =>
+    event.type === 'session.retry.scheduled' || executionEnded(event);
+  await until(
+    'the turn on the stray provider is retried or ends',
+    () => eventOf(events, from, id, attempt) !== undefined,
+    10,
+  );
+  const first = eventOf(events, from, id, attempt);
+  assert.ok(first);
+  assert.equal(first.type, 'session.retry.scheduled', JSON.stringify(first));
+  assert.equal(first.data?.error?.type, 'provider.transport', JSON.stringify(first));
+  assert.match(String(first.data?.error?.message), /ECONNREFUSED/);
+  await client.request('POST', `/api/session/${id}/interrupt`);
+  await until(
+    'the turn on the stray provider is interrupted',
+    () => eventOf(events, from, id, executionEnded)?.type === 'session.execution.interrupted',
+    10,
+  );
+  assert.equal(
+    eventOf(events, from, id, (event) => event.type === 'session.step.ended'),
+    undefined,
+    'a step on the stray provider ended',
+  );
+  // The violation this check made on purpose; the guard checks the next steps again.
+  assert.equal(
+    guard.take(),
+    `#404 guard: a step of ${id} started on the provider ${STRAY.provider}, not the mock`,
+  );
+}
+
+/**
+ * #411: every instance of this phase was guarded from its start (its environment had the backstop
+ * and pinned the mock LLM), and no step ran on another provider or ended without a model request at
+ * the mock.
+ */
+function guardHolds(): Promise<void> {
+  const starts = instanceStarts(ownLog());
+  assert.ok(starts.length > 0, 'the "OpenCode" log names no instance');
+  for (const { pid } of starts) {
+    assert.ok(guarded.has(pid), `OpenCode (pid ${String(pid)}) was not guarded`);
+  }
+  assert.equal(violation(), undefined);
+  return Promise.resolve();
+}
+
+/** The name of the check of `guardHolds`, the last of each phase. */
+const GUARD_HOLDS =
+  'OpenCode had the backstop and the mock pinned; every step ran on the mock LLM, which served it (#411)';
+
 type Check = [name: string, check: () => Promise<void>];
 
 /** The checks of each phase; the network test (SPEC-PLAT-05 AC-1) is the runner's. */
@@ -860,6 +969,7 @@ const CHECKS: Record<string, Check[]> = {
       'a third chat editor in a group works when VS Code quits (SPEC-INST-07, -09)',
       thirdEditorWorks,
     ],
+    [GUARD_HOLDS, guardHolds],
   ],
   '2': [
     ['after a restart OpenCode starts again without a command (SPEC-INST-09)', startsByItself],
@@ -871,6 +981,11 @@ const CHECKS: Record<string, Check[]> = {
       'the session that worked when VS Code quit is interrupted (SPEC-INST-07 AC-1)',
       workingOneInterrupted,
     ],
+    [
+      'a turn on a provider other than the mock is refused by the backstop, no step ends (#411)',
+      strayStaysLocal,
+    ],
+    [GUARD_HOLDS, guardHolds],
   ],
 };
 
@@ -897,6 +1012,9 @@ export async function run(): Promise<void> {
     save();
     try {
       await within(120, 'the check', check());
+      // #411: a step the mock did not serve fails the check it came in, and the rest do not run.
+      const found = violation();
+      if (found !== undefined) throw new Error(found);
       results[index] = { name, status: 'passed' };
     } catch (error) {
       const text = error instanceof Error ? (error.stack ?? error.message) : String(error);

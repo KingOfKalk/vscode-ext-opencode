@@ -473,6 +473,11 @@
         "command": "opencode.instructions.dismissNewerDefault",
         "title": "%command.instructions.dismissNewerDefault.title%",
         "category": "OpenCode"
+      },
+      {
+        "command": "opencode.instructions.showCombined",
+        "title": "%command.instructions.showCombined.title%",
+        "category": "OpenCode"
       }
     ],
     "keybindings": [
@@ -703,6 +708,11 @@
           "command": "opencode.instructions.edit",
           "when": "view == opencode.sessions",
           "group": "instructions@1"
+        },
+        {
+          "command": "opencode.instructions.showCombined",
+          "when": "view == opencode.sessions",
+          "group": "instructions@2"
         }
       ],
       "commandPalette": [

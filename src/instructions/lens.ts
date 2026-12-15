@@ -42,6 +42,15 @@ const levelTitle = (level: Level): string => {
 const note = (range: vscode.Range, title: string): vscode.CodeLens =>
   new vscode.CodeLens(range, { title, command: '' });
 
+/** "Show combined" (SPEC-CFG-06, #394): the combined client instructions, read-only. */
+const showCombined = (range: vscode.Range): vscode.CodeLens =>
+  new vscode.CodeLens(range, {
+    title: t('Show combined'),
+    command: COMMANDS.instructionsShowCombined,
+    arguments: [],
+    tooltip: t('Open what the agent gets from all four levels together (read-only).'),
+  });
+
 const action = (
   range: vscode.Range,
   title: string,
@@ -104,12 +113,18 @@ export class InstructionLenses implements vscode.CodeLensProvider, vscode.Dispos
     if (level === undefined) return [];
     const range = new vscode.Range(0, 0, 0, 0);
     if (level === 'shipped') {
-      return [note(range, t('The shipped default client instructions (read-only)'))];
+      return [
+        note(range, t('The shipped default client instructions (read-only)')),
+        showCombined(range),
+      ];
     }
     const { settings } = this.deps;
     const title = levelTitle(level);
     if (level === 'project' && !this.deps.trusted()) {
-      return [note(range, `${title} · ${t('Not used: the workspace is not trusted')}`)];
+      return [
+        note(range, `${title} · ${t('Not used: the workspace is not trusted')}`),
+        showCombined(range),
+      ];
     }
     const enabled = settings.flag(ENABLED_SETTINGS[level]);
     const lenses = [
@@ -121,6 +136,7 @@ export class InstructionLenses implements vscode.CodeLensProvider, vscode.Dispos
         [level, !enabled],
         toggleText(level, enabled),
       ),
+      showCombined(range),
     ];
     if (level === 'default') {
       const override = settings.text(TEXT_SETTINGS.defaultOverride);

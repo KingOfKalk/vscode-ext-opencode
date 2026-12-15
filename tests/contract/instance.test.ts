@@ -8,9 +8,16 @@ import { createInterface } from 'node:readline';
 import { build } from 'esbuild';
 import { afterEach, describe, expect, it } from 'vitest';
 import { checkBinary } from '../../src/instance/binary';
-import { type RunningInstance, type SpawnOptions, spawnInstance } from '../../src/instance/process';
+import {
+  instanceEnvironment,
+  type RunningInstance,
+  type SpawnOptions,
+  spawnInstance,
+} from '../../src/instance/process';
 import { databasePath } from '../../src/instance/workspace';
 import {
+  assertBackstop,
+  assertMockOnly,
   cleanUp,
   cliEnvironment,
   eventually,
@@ -45,7 +52,24 @@ function options(binary: string, sandbox: Sandbox, work = sandbox.work): SpawnOp
   };
 }
 
-async function start(spawnOptions: SpawnOptions): Promise<RunningInstance> {
+/**
+ * The start checks of the contract harness (#404) on the environment the spawn code builds from
+ * `spawnOptions`: the backstop is on and the mock is the model. Before every spawn, so a refused
+ * start sends nothing.
+ */
+function assertStart(sandbox: Sandbox, spawnOptions: SpawnOptions): void {
+  const env = instanceEnvironment(spawnOptions.env, {
+    password: '',
+    db: spawnOptions.db,
+    logLevel: spawnOptions.logLevel,
+    configContent: spawnOptions.configContent,
+  });
+  assertBackstop(env);
+  assertMockOnly(sandbox, env);
+}
+
+async function start(sandbox: Sandbox, spawnOptions: SpawnOptions): Promise<RunningInstance> {
+  assertStart(sandbox, spawnOptions);
   mkdirSync(join(spawnOptions.db, '..'), { recursive: true });
   const instance = await spawnInstance(spawnOptions);
   running.add(instance);
@@ -100,9 +124,21 @@ describe.each(TARGETS)('OpenCode $version', ({ binary, version }) => {
     ).toEqual({ ok: true, path: binary, shell: false, version, verdict: 'supported' });
   });
 
+  it('refuses a start that changes the backstop or hides the mock, before the spawn (#404)', async () => {
+    const { sandbox } = await prepare();
+    const base = options(binary, sandbox);
+    await expect(
+      start(sandbox, { ...base, env: { ...base.env, HTTP_PROXY: 'http://127.0.0.1:3128' } }),
+    ).rejects.toThrow('refusing to start OpenCode: HTTP_PROXY is "http://127.0.0.1:3128"');
+    await expect(
+      start(sandbox, { ...base, env: { ...base.env, OPENCODE_CONFIG_DIR: sandbox.root } }),
+    ).rejects.toThrow('refusing to start OpenCode');
+    expect(running.size).toBe(0);
+  });
+
   it('SPEC-INST-03 AC-1: answers 401 without and 200 with the password; /api/info has the checked version', async () => {
     const { sandbox } = await prepare();
-    const instance = await start(options(binary, sandbox));
+    const instance = await start(sandbox, options(binary, sandbox));
     expect(new URL(instance.url).hostname).toBe('127.0.0.1');
     expect(instance.version).toBe(version);
     expect((await fetch(`${instance.url}/api/info`)).status).toBe(401);
@@ -112,7 +148,7 @@ describe.each(TARGETS)('OpenCode $version', ({ binary, version }) => {
   it('SPEC-INST-03 AC-2: keeps its database under the extension storage only', async () => {
     const { sandbox } = await prepare();
     const spawnOptions = options(binary, sandbox);
-    const instance = await start(spawnOptions);
+    const instance = await start(sandbox, spawnOptions);
     await session(instance, sandbox.work);
     expect(spawnOptions.db.startsWith(join(sandbox.root, 'storage'))).toBe(true);
     expect(statSync(spawnOptions.db).size).toBeGreaterThan(0);
@@ -121,7 +157,7 @@ describe.each(TARGETS)('OpenCode $version', ({ binary, version }) => {
 
   it('SPEC-INST-03 AC-3: a shell tool running `env` sees no password', async () => {
     const { mock, sandbox } = await prepare();
-    const instance = await start(options(binary, sandbox));
+    const instance = await start(sandbox, options(binary, sandbox));
     const id = await session(instance, sandbox.work);
     mock.script(
       {
@@ -142,6 +178,7 @@ describe.each(TARGETS)('OpenCode $version', ({ binary, version }) => {
   it('SPEC-INST-05 AC-1: SIGKILL of the parent ends OpenCode and its shell children within 1 s', async () => {
     const { mock, sandbox } = await prepare();
     const spawnOptions = options(binary, sandbox);
+    assertStart(sandbox, spawnOptions);
     mkdirSync(join(spawnOptions.db, '..'), { recursive: true });
     const script = join(sandbox.root, 'parent.mjs');
     await build({
@@ -210,8 +247,8 @@ describe.each(TARGETS)('OpenCode $version', ({ binary, version }) => {
     const first = options(binary, sandbox);
     const second = options(binary, sandbox, other);
     expect(second.db).not.toBe(first.db);
-    const a = await start(first);
-    const b = await start(second);
+    const a = await start(sandbox, first);
+    const b = await start(sandbox, second);
     expect(new URL(a.url).port).not.toBe(new URL(b.url).port);
     expect(a.password).not.toBe(b.password);
     expect((await api(b, 'GET', '/api/info')).status).toBe(200);
@@ -226,7 +263,7 @@ describe.each(TARGETS)('OpenCode $version', ({ binary, version }) => {
 
   it("FR-CFG-03: uses the provider of the user's OpenCode config", async () => {
     const { mock, sandbox } = await prepare();
-    const instance = await start(options(binary, sandbox));
+    const instance = await start(sandbox, options(binary, sandbox));
     const at = `?location[directory]=${encodeURIComponent(sandbox.work)}`;
     const provider = await eventually('the configured provider is listed', async () => {
       const providers = await api(instance, 'GET', `/api/provider${at}`);
@@ -246,7 +283,7 @@ describe.each(TARGETS)('OpenCode $version', ({ binary, version }) => {
   it('SPEC-INST-13 AC-1: OpenCode log lines reach the server log', async () => {
     const { sandbox } = await prepare();
     const lines: string[] = [];
-    const instance = await start({
+    const instance = await start(sandbox, {
       ...options(binary, sandbox),
       onLine: (line) => lines.push(line),
     });

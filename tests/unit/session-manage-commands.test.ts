@@ -541,7 +541,7 @@ describe('session management commands', () => {
     beforeEach(() => add('a', 'A'));
 
     it('lists Rename, Compact, Saved approvals, Client instructions and Delete, and runs the one chosen with the session ID', async () => {
-      mock.pick = (items) => items[4];
+      mock.pick = (items) => items[5];
       await run('opencode.session.actions', 'a');
       expect(mock.quickPicks).toHaveLength(1);
       expect(mock.quickPicks[0]?.options).toEqual({ placeHolder: 'Session actions' });
@@ -559,6 +559,12 @@ describe('session management commands', () => {
           command: 'opencode.instructions.edit',
           global: true,
         },
+        {
+          label: '$(preview) Show combined client instructions',
+          description: undefined,
+          command: 'opencode.instructions.showCombined',
+          global: true,
+        },
         { label: '$(trash) Delete...', description: undefined, command: 'opencode.session.delete' },
       ]);
       expect(mock.executed).toEqual([['opencode.session.delete', 'a']]);
@@ -570,6 +576,7 @@ describe('session management commands', () => {
         'opencode.session.compact',
         'opencode.approvals.show',
         'opencode.instructions.edit',
+        'opencode.instructions.showCombined',
         'opencode.session.delete',
       ]);
     });
@@ -578,6 +585,12 @@ describe('session management commands', () => {
       mock.pick = (items) => items[3];
       await run('opencode.session.actions', 'a');
       expect(mock.executed).toEqual([['opencode.instructions.edit']]);
+    });
+
+    it('runs Show combined client instructions without the session ID too (#394)', async () => {
+      mock.pick = (items) => items[4];
+      await run('opencode.session.actions', 'a');
+      expect(mock.executed).toEqual([['opencode.instructions.showCombined']]);
     });
 
     it('says why Compact does not work now, while the session works, but still lists it', async () => {

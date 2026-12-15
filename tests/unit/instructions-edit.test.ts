@@ -156,33 +156,40 @@ const run = (id: string, ...args: unknown[]) => {
   return handler(...args) as Promise<void>;
 };
 
+/** An item of the Quick Pick: a level, the separator or "Show combined" (#394). */
+type PickItem = LevelItem | { combined: true; label: string; description?: string; kind?: number };
+
 /** The Quick Pick of `opencode.instructions.edit`, once its items are there. */
 async function openPick() {
   await run(COMMANDS.instructionsEdit);
   const pick = mock.quickPickWidgets.at(-1) as unknown as {
-    items: readonly LevelItem[];
-    selectedItems: readonly LevelItem[];
+    items: readonly PickItem[];
+    selectedItems: readonly unknown[];
     visible: boolean;
     accept(): void;
     triggerItemButton(item: LevelItem, button: unknown): void;
   };
   expect(pick.visible).toBe(true);
+  // The four levels, a separator and "Show combined" (#394).
+  expect(pick.items.slice(4).map((item) => item.label)).toEqual(['', '$(preview) Show combined']);
   return pick;
 }
 
-const itemOf = (items: readonly LevelItem[], level: string) => {
-  const item = items.find((each) => each.level === level);
+const itemOf = (items: readonly PickItem[], level: string): LevelItem => {
+  const item = items.find((each): each is LevelItem => 'level' in each && each.level === level);
   if (!item) throw new Error(`no item ${level}`);
   return item;
 };
 
-const shown = (items: readonly LevelItem[]) =>
-  items.map((item) => ({
-    label: item.label,
-    description: item.description,
-    detail: item.detail,
-    buttons: item.buttons.map((button) => button.tooltip),
-  }));
+const shown = (items: readonly PickItem[]) =>
+  items
+    .filter((item): item is LevelItem => 'level' in item)
+    .map((item) => ({
+      label: item.label,
+      description: item.description,
+      detail: item.detail,
+      buttons: item.buttons.map((button) => button.tooltip),
+    }));
 
 const until = (check: () => void) => vi.waitFor(check, { timeout: 5_000, interval: 20 });
 const combined = () => readFileSync(join(storage, 'instructions', 'combined.md'), 'utf8');
@@ -447,6 +454,23 @@ describe('opencode.instructions.edit: the Quick Pick of the levels (decision 4a)
         buttons: ['Turn off: saved in the workspace settings (.vscode/settings.json)'],
       },
     ]);
+  });
+
+  it('SPEC-CFG-06 (#394): the last entry is "Show combined", after a separator; Enter on it hides the list and runs the command without an argument', async () => {
+    setup();
+    const pick = await openPick();
+    expect(pick.items.at(-2)).toMatchObject({ label: '', kind: -1 });
+    const last = pick.items.at(-1);
+    expect(last).toEqual({
+      label: '$(preview) Show combined',
+      description: 'What the agent gets from all levels together (read-only)',
+      combined: true,
+    });
+    pick.selectedItems = [last];
+    pick.accept();
+    expect(pick.visible).toBe(false);
+    expect(mock.executed).toEqual([[COMMANDS.instructionsShowCombined]]);
+    expect(mock.quickPickWidgets.at(-1)).toBe(pick);
   });
 
   it('empty, 1-line, many-line and 1 MiB levels; the token warning from 32 KiB (not one byte below)', async () => {
@@ -899,6 +923,7 @@ describe('the CodeLens line of a level editor', () => {
     expect(await lenses(settingUri('default'))).toEqual([
       ['Default client instructions · On', '', []],
       ['Turn off', COMMANDS.instructionsSetEnabled, ['default', false]],
+      ['Show combined', COMMANDS.instructionsShowCombined, []],
       ['The shipped default: saving a change makes it your own.', '', []],
     ]);
     mock.settings.set(SETTINGS.instructionsDefaultOverride, 'MINE');
@@ -906,6 +931,7 @@ describe('the CodeLens line of a level editor', () => {
     expect(await lenses(settingUri('default'))).toEqual([
       ['Default client instructions · On', '', []],
       ['Turn off', COMMANDS.instructionsSetEnabled, ['default', false]],
+      ['Show combined', COMMANDS.instructionsShowCombined, []],
       ['Reset', COMMANDS.instructionsReset, []],
       ['$(info) A newer default is available', '', []],
       ['Compare', COMMANDS.instructionsCompareDefault, []],
@@ -925,6 +951,7 @@ describe('the CodeLens line of a level editor', () => {
     expect((await lenses(settingUri('default'))).map(([title]) => title)).toEqual([
       'Default client instructions · On',
       'Turn off',
+      'Show combined',
       'Reset',
     ]);
   });
@@ -936,6 +963,7 @@ describe('the CodeLens line of a level editor', () => {
     expect(await lenses(workspaceFile)).toEqual([
       ['Workspace client instructions · Off', '', []],
       ['Turn on', COMMANDS.instructionsSetEnabled, ['workspace', true]],
+      ['Show combined', COMMANDS.instructionsShowCombined, []],
     ]);
     // Where the switch goes: the workspace settings, in a folder `.vscode/settings.json`.
     const provider = mock.codeLensProviders[0]?.provider as vscode.CodeLensProvider;
@@ -949,6 +977,7 @@ describe('the CodeLens line of a level editor', () => {
     expect(await tooltips(workspaceFile)).toEqual([
       undefined,
       'Turn on: saved in the workspace settings (.vscode/settings.json)',
+      'Open what the agent gets from all four levels together (read-only).',
     ]);
     expect((await tooltips(settingUri('user')))[1]).toBe('Turn off');
     const projectFile = Uri.file(join(root, PROJECT_FILE));
@@ -957,15 +986,17 @@ describe('the CodeLens line of a level editor', () => {
       '',
       [],
     ]);
-    expect(await lenses(projectFile, 'x'.repeat(LONG_LEVEL_BYTES - 1))).toHaveLength(2);
+    expect(await lenses(projectFile, 'x'.repeat(LONG_LEVEL_BYTES - 1))).toHaveLength(3);
     mock.trusted = false;
     expect(await lenses(projectFile)).toEqual([
       ['Project client instructions · Not used: the workspace is not trusted', '', []],
+      ['Show combined', COMMANDS.instructionsShowCombined, []],
     ]);
     expect(await lenses(Uri.file(join(root, 'README.md')))).toEqual([]);
     expect(await lenses(Uri.file(join(box, 'elsewhere', PROJECT_FILE)))).toEqual([]);
     expect(await lenses(settingUri('shipped'))).toEqual([
       ['The shipped default client instructions (read-only)', '', []],
+      ['Show combined', COMMANDS.instructionsShowCombined, []],
     ]);
   });
 });

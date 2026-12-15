@@ -1,12 +1,13 @@
 // The mock LLM of the Integration job, in the runner process (outside VS Code): the one of the
 // contract tests (SPEC-DIST-04), scripted for the session of suite.ts, behind a small proxy that
-// sees when an answer went out to its end, and the user config that makes it OpenCode's only
-// provider. It writes its turn log to the run directory, where the suite reads it: the test
-// observes no state of the extension but logs, tabs, commands and this log (decision 7 of #14).
-import { mkdirSync, renameSync, writeFileSync } from 'node:fs';
+// sees when an answer went out to its end, and OpenCode's config that pins it as the model (#411).
+// It writes its turn log to the run directory, where the suite reads it: the test observes no
+// state of the extension but logs, tabs, commands and this log (decision 7 of #14).
+import { renameSync, writeFileSync } from 'node:fs';
 import { createServer, request } from 'node:http';
 import type { AddressInfo } from 'node:net';
 import { join } from 'node:path';
+import { KEY_VARIABLE, MODEL, PROVIDER } from '../contract/guard';
 import {
   afterTool,
   both,
@@ -16,42 +17,50 @@ import {
   type Reply,
   startMockLlm,
 } from '../contract/mock-llm';
-import { EDIT, EDITED, FILES, HANGING, type MockLog, type MockTurn, PROMPTS } from './shared.mjs';
+import {
+  EDIT,
+  EDITED,
+  FILES,
+  HANGING,
+  type MockLog,
+  type MockTurn,
+  PROMPTS,
+  STRAY,
+} from './shared.mjs';
 
-const PROVIDER = 'mock';
-const MODEL = 'mock-model';
-/** The variable the mock provider reads its API key from; the mock ignores the value. */
-export const KEY_VARIABLE = 'MOCK_LLM_API_KEY';
+// For run.mjs, which loads this bundle: the backstop and the start checks of #404.
+export { assertBackstop, assertMockOnly, BACKSTOP, KEY_VARIABLE } from '../contract/guard';
 
 const KEYS = Object.keys(PROMPTS) as (keyof typeof PROMPTS)[];
 
 /**
- * The user config of OpenCode in the isolated HOME: the mock as provider and default model, and
- * the only provider OpenCode may use.
+ * OpenCode's `OPENCODE_CONFIG_CONTENT`, the highest config layer, which the extension passes on
+ * with its own keys added (SPEC-CFG-01): the mock as provider and default model, and the stray
+ * provider of the backstop's proof at `strayUrl` (`STRAY`) as the only other provider OpenCode may
+ * use (#411).
  */
-export function writeOpencodeConfig(home: string, url: string): void {
-  const dir = join(home, '.config', 'opencode');
-  mkdirSync(dir, { recursive: true });
-  const config = {
-    providers: {
-      [PROVIDER]: {
-        name: 'Mock LLM',
-        env: [KEY_VARIABLE],
-        package: '@opencode/ai/providers/openai-compatible',
-        settings: { baseURL: url },
-        models: {
-          [MODEL]: {
-            name: 'Mock model',
-            cost: { input: 1, output: 10 },
-            limit: { context: 100_000, output: 4096 },
-          },
-        },
+export function opencodeConfig(url: string, strayUrl: string): string {
+  const provider = (name: string, baseURL: string, model: string) => ({
+    name,
+    env: [KEY_VARIABLE],
+    package: '@opencode/ai/providers/openai-compatible',
+    settings: { baseURL },
+    models: {
+      [model]: {
+        name: `${name} model`,
+        cost: { input: 1, output: 10 },
+        limit: { context: 100_000, output: 4096 },
       },
     },
-    enabled_providers: [PROVIDER],
+  });
+  return JSON.stringify({
+    providers: {
+      [PROVIDER]: provider('Mock', url, MODEL),
+      [STRAY.provider]: provider('Stray', strayUrl, STRAY.model),
+    },
+    enabled_providers: [PROVIDER, STRAY.provider],
     model: `${PROVIDER}/${MODEL}`,
-  };
-  writeFileSync(join(dir, 'opencode.json'), JSON.stringify(config, null, 2));
+  });
 }
 
 export interface IntegrationMock {
@@ -118,6 +127,9 @@ export async function startIntegrationMock(dir: string): Promise<IntegrationMock
         new URL(incoming.url ?? '/', upstream.origin),
         { method: incoming.method, headers: incoming.headers },
         (answer) => {
+          // The turn log has the request before OpenCode gets a byte of its answer, so before a step
+          // it serves can end: the guard of the suite compares with its count (#411).
+          write();
           outgoing.writeHead(answer.statusCode ?? 502, answer.headers);
           answer.pipe(outgoing);
         },
@@ -151,7 +163,7 @@ export async function startIntegrationMock(dir: string): Promise<IntegrationMock
       released = true;
       release();
     }
-    const log: MockLog = { turns, released };
+    const log: MockLog = { turns, released, served: mock.served() };
     const text = JSON.stringify(log);
     if (text === written) return;
     // Renamed: the suite never reads half a file.
