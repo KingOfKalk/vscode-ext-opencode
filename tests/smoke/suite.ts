@@ -12,7 +12,7 @@ import {
   MAX_OPEN_ALL,
   parseBefore,
 } from '../../src/review/documents';
-import { type CheckResult, VIEW_CHECK } from './results.mjs';
+import { type CheckResult, VIEW_CHECK, webviewModules } from './results.mjs';
 
 /** The suite is in `driver/` of the directory that run.mjs made for this run. */
 const DIR = dirname(__dirname);
@@ -260,12 +260,34 @@ async function nativeDiffEditor(): Promise<void> {
   );
 }
 
+/**
+ * SPEC-CHAT-11, F10 of issue 390: the chat editor's bundle as installed. main.js and every module
+ * it imports, statically or with `import()` (Mermaid and its diagram types, as chunks), are files of
+ * dist/webview, the chat editor's only local resource root; every chunk is imported by one. That the
+ * webview loads them under its content security policy is not visible from here (the extension host
+ * sees neither the webview's DOM nor its console, and a chat editor needs a session of a running
+ * OpenCode): the E2E tests load the same bundle under the same policy.
+ */
+function webviewModulesShip(): Promise<void> {
+  const { modules, missing, unused } = webviewModules(
+    join(extension().extensionPath, 'dist', 'webview'),
+  );
+  assert.deepEqual(missing, [], 'modules the chat editor imports that are not installed');
+  assert.deepEqual(unused, [], 'chunks no module imports');
+  assert.ok(
+    modules.some((file) => /^chunks\/mermaid/i.test(file)),
+    `no Mermaid chunk among ${JSON.stringify(modules)}`,
+  );
+  return Promise.resolve();
+}
+
 const CHECKS: [name: string, check: () => Promise<void>][] = [
   ['is installed from the .vsix', installed],
   ['activates on startup without OpenCode installed (SPEC-INST-02)', activatesOnStartup],
   ['starts no OpenCode process (SPEC-INST-02 AC-1)', startsNoProcess],
   ['activates when its command runs', activates],
   ['registers its commands', commandListed],
+  ['ships every module the chat editor imports (SPEC-CHAT-11)', webviewModulesShip],
   ['has the built-in command vscode.changes (ADR-4)', changesCommand],
   [
     'opens the "before" side of a change in vscode.diff and vscode.changes, 4 and 500 files; awkward paths round-trip (SPEC-CHG-04)',

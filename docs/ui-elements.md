@@ -197,6 +197,24 @@ A code block with line numbers. Copy shows while the pointer is over the block; 
 | `chat.code-text` | Code text | code | the code (`code`) | – |
 | `chat.code-token` | Code token | code text | a highlighted token, with its `hljs-*` classes | – |
 
+### Diagram
+
+A Mermaid diagram (SPEC-CHAT-10): a fenced block with the language `mermaid`, drawn in the theme's colours; below it one still being written, and one Mermaid could not parse.
+
+![A drawn diagram, one still being written and an invalid one](ui/answer-diagram.png)
+
+| ID | Name | Where | What for | States |
+| --- | --- | --- | --- | --- |
+| `chat.diagram` | Diagram | text or reasoning | the block of a `mermaid` fence: the header, a notice, and the drawn diagram or its source. `writing`: the fence is still open; `rendering`: closed, not drawn yet (drawn when it comes into view), its source shows; `rendered`: drawn; `invalid`: Mermaid could not parse it; `too-large`: over the limits (50,000 characters, 2,000 statements, 400 nodes and edges of any type, a Gantt chart's date format over 64 characters or over 100 entries of `excludes` and `includes` or its axis over 1,000 ticks, a render still on its way after 20 s) | `writing`, `rendering`, `rendered`, `invalid`, `too-large` |
+| `chat.diagram-header` | Diagram header | top of a diagram | the language, "Copied", Copy source and Show source | – |
+| `chat.diagram-language` | Language | diagram header | "Mermaid" | – |
+| `chat.diagram-copy` | Copy source | diagram header | an icon button named "Copy source": runs `opencode.chat.copyCode` with exactly the fenced content. Shown as Copy of a code block (`chat.copy-code`), with "Copied" (`chat.copy-status`) and the check mark (`chat.copy-icon`) | `copied` |
+| `chat.diagram-toggle` | Show source | diagram header, drawn diagrams only | an icon button named "Show source", a toggle (`aria-pressed`): runs `opencode.chat.toggleDiagramSource`; pressed, the source shows instead of the diagram | `pressed` |
+| `chat.diagram-toggle-icon` | Show source icon | Show source | the codicon `code` | – |
+| `chat.diagram-notice` | Diagram notice | below the header; under the drawing of a Gantt chart with `excludes` or of a diagram with settings of its own | "Diagram is still being written.", "Diagram could not be rendered: <message>" (the parser's message as text, cut after 500 characters) or "This diagram is too large to draw."; under a drawn Gantt chart with `excludes`, "Excluded days (excludes) are not shown."; under a drawn diagram with a `%%{init}%%` (or `%%{initialize}%%`, `%%{wrap}%%`) directive or a front matter `config`, "Diagram settings (init) are ignored." (neither with Show source) | – |
+| `chat.diagram-svg` | Drawn diagram | diagram | the SVG, cleaned before it is placed (no script, no `on*`, no link out of it, no CSS or ID that reaches outside it), an image (`role="img"`) named by the diagram's `accTitle` and `accDescr`, else "Diagram". As wide as drawn up to the answer's width, then it scrolls sideways; as high as drawn, rounded up to the grid unit | – |
+| `chat.diagram-source` | Diagram source | diagram | the source (`pre`; scrolls sideways): while the fence is open, until it is drawn, when it is invalid or too large, and while Show source is pressed | – |
+
 ### Thinking
 
 The agent's reasoning: a button with text, a plain row without.
@@ -1173,7 +1191,8 @@ Rendered by VS Code: Command Palette, menus and buttons (SPEC-SES-06).
 | `command.opencode.session.quickPick` | OpenCode: Show Sessions | Command Palette, Status Bar item | a Quick Pick of the sessions, waiting for you first; opens the chosen one, with what waits focused (SPEC-SES-04) | – |
 | `command.opencode.guide.open` | OpenCode: Open User Guide | welcome content only | opens a section of the user guide | – |
 | `command.opencode.chat.close` | OpenCode: Close Chat Editor | Command Palette in a chat editor, deleted notice | closes a chat editor | – |
-| `command.opencode.chat.copyCode` | OpenCode: Copy Code | Command Palette in a chat editor, Copy of a code block | copies a code block; from the Command Palette the one with the focus, else the last | – |
+| `command.opencode.chat.copyCode` | OpenCode: Copy Code | Command Palette in a chat editor, Copy of a code block, Copy source of a diagram | copies a code block or the source of a diagram; from the Command Palette the one with the focus, else the last | – |
+| `command.opencode.chat.toggleDiagramSource` | OpenCode: Switch Between Diagram and Its Source | Command Palette in a chat editor, Show source of a diagram | shows the source of a Mermaid diagram instead of the diagram, or the diagram again; from the Command Palette the diagram with the focus | – |
 | `command.opencode.chat.toggleBlock` | OpenCode: Expand or Collapse Block | Command Palette in a chat editor, Thinking, tool and unknown part buttons | expands or collapses a block; from the Command Palette the one with the focus | – |
 | `command.opencode.chat.showAll` | OpenCode: Show All Output | Command Palette in a chat editor, Show all | shows the whole output of a tool call; from the Command Palette the one with the focus | – |
 | `command.opencode.review.openDiff` | OpenCode: Open Changed File in Diff Editor | Command Palette in a chat editor, Open diff | opens a changed file under an answer in VS Code's diff editor: the content before the agent's change (`opencode-before:`, served from OpenCode's patch) against the file now (SPEC-CHG-04, FR-CHG-02); from the Command Palette the row with the focus. A file outside every workspace folder opens nothing, with a message | – |

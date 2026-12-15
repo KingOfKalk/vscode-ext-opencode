@@ -1,0 +1,73 @@
+/*
+ * Mermaid diagrams (SPEC-CHAT-10): a box like a code block (code.css), with the language, Copy
+ * source and Show source in its header, then a notice, and the drawn diagram or its source. On the
+ * grid (#132): the drawn diagram's box is as high as the SVG and a horizontal scroll bar, rounded
+ * up to the grid unit (diagram.tsx sets the height, which only the script knows); it scrolls
+ * sideways when the diagram is wider than the answer.
+ */
+
+/*
+ * The colours Mermaid draws with (mermaid.ts reads them when it renders): only the theme's
+ * --vscode-* variables. The diagram sits on the code block's background; nodes take the editor's
+ * background, their borders the contrast border (high contrast) or the focus border; the colour
+ * scales of pie charts, mind maps, timelines and git graphs take VS Code's chart colours.
+ */
+:root {
+  --oc-diagram-background: var(--vscode-textCodeBlock-background);
+  --oc-diagram-foreground: var(--vscode-foreground);
+  --oc-diagram-node: var(--vscode-editor-background);
+  --oc-diagram-border: var(--vscode-contrastBorder, var(--vscode-focusBorder));
+  --oc-diagram-accent: var(--vscode-focusBorder);
+  --oc-diagram-muted: var(--vscode-textCodeBlock-background);
+  --oc-diagram-error: var(--vscode-charts-red);
+  --oc-diagram-scale-0: var(--vscode-charts-blue);
+  --oc-diagram-scale-1: var(--vscode-charts-green);
+  --oc-diagram-scale-2: var(--vscode-charts-yellow);
+  --oc-diagram-scale-3: var(--vscode-charts-orange);
+  --oc-diagram-scale-4: var(--vscode-charts-purple);
+  --oc-diagram-scale-5: var(--vscode-charts-red);
+}
+
+/* Show source is always shown (Copy source only on hover, as on a code block). */
+.oc-diagram-toggle[data-oc-state='pressed'] {
+  border-color: var(--vscode-focusBorder);
+}
+
+.oc-diagram-notice {
+  margin: 0;
+  padding: var(--oc-inner-gap) var(--oc-box-padding-in-border) 0;
+  color: var(--vscode-descriptionForeground);
+  overflow-wrap: anywhere;
+}
+
+.oc-diagram-source {
+  padding: var(--oc-inner-gap) var(--oc-box-padding-in-border) var(--oc-box-padding-in-border);
+}
+
+.oc-diagram-svg {
+  padding: var(--oc-inner-gap) var(--oc-box-padding-in-border) var(--oc-box-padding-in-border);
+  overflow-x: auto;
+  overflow-y: hidden;
+  color: var(--vscode-foreground);
+  /* Nothing of the diagram is drawn outside its box, also not a label placed `fixed` (NFR-SEC-06). */
+  contain: paint;
+
+  & > svg {
+    display: block;
+    max-width: none;
+  }
+}
+
+/* Where Mermaid lays a diagram out (mermaid.ts, `stage`): off the page, hidden, clipped, and the
+   containing block of anything `fixed` in a label, so nothing of it covers the page (NFR-SEC-06). */
+.oc-diagram-stage {
+  position: fixed;
+  top: 0;
+  left: -200%;
+  width: 100%;
+  height: 100%;
+  overflow: hidden;
+  contain: strict;
+  pointer-events: none;
+  visibility: hidden;
+}

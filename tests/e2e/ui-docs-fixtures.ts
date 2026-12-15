@@ -322,6 +322,30 @@ export const ANSWER_CODE: Step[] = [
   },
 ];
 
+/** Mermaid diagrams (SPEC-CHAT-10): one drawn, one Mermaid cannot parse, one still being written. */
+export const ANSWER_DIAGRAM: Step[] = [
+  {
+    label: 'three diagrams',
+    message: init({
+      session: session(DONE),
+      messages: [
+        user('msg_1', 'Draw the release flow'),
+        assistant('msg_2', [
+          text(
+            'The flow:\n\n```mermaid\nflowchart LR\n  A[Merge] --> B{CI green?}\n  B -->|Yes| C[Release]\n  B -->|No| D[Fix]\n```\n\nThis one has an error:\n\n```mermaid\nflowchart TD\n  A[unclosed --> B\n```\n',
+          ),
+          text('And the next one:\n\n```mermaid\nsequenceDiagram\n  CI->>Bot: done', 'streaming'),
+        ]),
+      ],
+    }),
+    act: async (page) => {
+      const blocks = page.locator('[data-oc-id="chat.diagram"]');
+      await expect(blocks.nth(0)).toHaveAttribute('data-oc-state', 'rendered', { timeout: 30_000 });
+      await expect(blocks.nth(1)).toHaveAttribute('data-oc-state', 'invalid', { timeout: 30_000 });
+    },
+  },
+];
+
 /** Thinking, open, and a Thinking row without text. */
 export const REASONING: Step[] = [
   send(

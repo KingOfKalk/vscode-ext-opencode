@@ -62,7 +62,10 @@ export function hostOptions(dev) {
 
 /**
  * The chat editor webview (ADR-3): an ES module for the browser, its style sheet and the codicon
- * font, all in dist/webview, the only local resource root of a chat editor (SPEC-CHAT-11).
+ * font, all in dist/webview, the only local resource root of a chat editor (SPEC-CHAT-11). Code
+ * splitting (SPEC-CHAT-10, issue 390): what the page imports with `import()` (Mermaid, and each of
+ * its diagram types) goes into chunks in dist/webview/chunks, loaded when a diagram first needs
+ * them; until then the page loads `main.js` alone.
  * @param {boolean} dev
  * @returns {import('esbuild').BuildOptions}
  */
@@ -71,10 +74,17 @@ export function webviewOptions(dev) {
     entryPoints: [join(ROOT, 'src/webview/main.tsx')],
     outdir: join(ROOT, 'dist/webview'),
     bundle: true,
+    splitting: true,
+    entryNames: '[name]',
+    // scripts/check-vsix.mjs takes the files of this pattern, and no other file in chunks/.
+    chunkNames: 'chunks/[name]-[hash]',
     platform: 'browser',
     format: 'esm',
     // Webviews run in VS Code's Electron, or in the browser of VS Code for the Web and Codespaces.
-    target: 'es2022',
+    // ES2024 and Chromium 128, of VS Code 1.95.0, the minimum: esbuild writes no syntax either lacks
+    // (Mermaid 12 is built for ES2024). The APIs the bundle calls are checked against Chromium 128
+    // by hand (issue 390); esbuild does not add what a browser lacks.
+    target: ['es2024', 'chrome128'],
     jsx: 'automatic',
     jsxImportSource: 'preact',
     loader: { '.ttf': 'file' },

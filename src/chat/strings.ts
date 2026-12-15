@@ -22,6 +22,18 @@ export function chatStrings(t: Translate): ChatStrings {
     copy: t('Copy code'),
     copied: t('Copied'),
     plainText: t('Text'),
+    // The Mermaid diagrams (SPEC-CHAT-10, #390).
+    diagram: {
+      language: t('Mermaid'),
+      name: t('Diagram'),
+      showSource: t('Show source'),
+      copySource: t('Copy source'),
+      writing: t('Diagram is still being written.'),
+      invalid: t('Diagram could not be rendered: {0}', '{0}'),
+      tooLarge: t('This diagram is too large to draw.'),
+      excludes: t('Excluded days (excludes) are not shown.'),
+      settings: t('Diagram settings (init) are ignored.'),
+    },
     toolStatus: {
       streaming: t('Preparing'),
       running: t('Running'),

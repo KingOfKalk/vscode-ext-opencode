@@ -174,6 +174,11 @@ describe('chat editor styles (SPEC-CHAT-17)', () => {
       'mirror.style.setProperty(property, computed.getPropertyValue(property));',
       'mirror.style.width = `${String(field.clientWidth)}px`;',
     ];
+    // And the drawn diagram's box (diagram.tsx, SPEC-CHAT-10): its height, the SVG's and a scroll
+    // bar's rounded up to the grid unit, which only the script knows.
+    const diagram = 'diagram.tsx';
+    const diagramStyle =
+      'element.style.height = `calc(round(up, ${total}, var(--oc-grid)) - ${String(bar)}px)`;';
     const spacer =
       /style=\{\{ height: `\$\{String\((drawn\.before|drawn\.after|item\.gap)\)\}px` \}\}/g;
     // The dev tools (SPEC-DIST-06) style their overlay from the script, in the dev build only;
@@ -188,6 +193,10 @@ describe('chat editor styles (SPEC-CHAT-17)', () => {
           expect(code, file).toContain(statement);
           rest = rest.replace(statement, '');
         }
+      }
+      if (file === diagram) {
+        expect(code, file).toContain(diagramStyle);
+        rest = rest.replace(diagramStyle, '');
       }
       expect(rest, file).not.toMatch(/\bstyle=|\.style\b/);
       // Text is never set as HTML (SPEC-CHAT-03 AC-3).

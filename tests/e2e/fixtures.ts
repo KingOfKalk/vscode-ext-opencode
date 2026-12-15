@@ -342,7 +342,7 @@ export const QUESTION: ViewPending = {
   ],
 };
 
-const waiting = (pending: ViewPending[]): ViewSession =>
+export const waiting = (pending: ViewPending[]): ViewSession =>
   session({
     status: 'waiting-permission',
     statusText: 'Waiting for permission',
@@ -365,7 +365,7 @@ export const hostCommand = (
   );
 
 /** The n-th permission request of a list: its own tool, target and patterns. */
-const card = (n: number): ViewPending => ({
+export const card = (n: number): ViewPending => ({
   id: `per_${String(n)}`,
   kind: 'permission',
   text: `shell npm run task-${String(n)}`,
@@ -1477,6 +1477,77 @@ const hostSends = (page: Page, message: HostMessage) =>
   page.evaluate((data) => {
     window.dispatchEvent(new MessageEvent('message', { data }));
   }, message);
+
+/** The Mermaid source of the drawn diagram of the `diagram` fixture (SPEC-CHAT-10, issue 390). */
+export const DIAGRAM_SOURCE =
+  'flowchart LR\n  A[Read the file] --> B{Tests pass?}\n  B -->|Yes| C[Done]\n  B -->|No| D[Fix it]';
+
+const diagramAnswer: ViewMessage = {
+  id: 'msg_diagram',
+  role: 'assistant',
+  parts: [
+    {
+      kind: 'text',
+      text: `The flow:\n\n\`\`\`mermaid\n${DIAGRAM_SOURCE}\n\`\`\`\n\nAnd one that is wrong:\n\n\`\`\`mermaid\nflowchart TD\n  A[unclosed --> B\n\`\`\``,
+      state: 'done',
+    },
+    { kind: 'text', text: 'Next:\n\n```mermaid\nflowchart TD\n  A --> B', state: 'streaming' },
+  ],
+};
+
+/** Waits until the first diagram is drawn and the second is found invalid. */
+async function diagramsDrawn(page: Page): Promise<void> {
+  const blocks = page.locator('[data-oc-id="chat.diagram"]');
+  await expect(blocks.nth(0)).toHaveAttribute('data-oc-state', 'rendered', { timeout: 30_000 });
+  await expect(blocks.nth(1)).toHaveAttribute('data-oc-state', 'invalid', { timeout: 30_000 });
+  await expect(blocks.nth(2)).toHaveAttribute('data-oc-state', 'writing');
+}
+
+/**
+ * Mermaid diagrams (SPEC-CHAT-10, issue 390): a drawn one, an invalid one, one still being written;
+ * then the drawn one shows its source (Show source, run back by the host).
+ */
+const diagram: Fixture = {
+  name: 'diagram',
+  steps: [
+    {
+      label: 'a drawn diagram, an invalid one and one being written',
+      message: init({ messages: [user('msg_0', 'Draw the flow'), diagramAnswer] }),
+      act: diagramsDrawn,
+      shows: diagramsDrawn,
+    },
+    {
+      label: 'Copy source was clicked',
+      act: async (page) => {
+        const copy = page.locator('[data-oc-id="chat.diagram-copy"]').first();
+        await copy.click();
+        await expect(copy).toHaveAttribute('data-oc-state', 'copied');
+      },
+    },
+    {
+      label: 'the drawn diagram shows its source',
+      act: async (page) => {
+        const block = await page
+          .locator('[data-oc-id="chat.diagram"]')
+          .first()
+          .getAttribute('data-diagram');
+        await hostSends(page, {
+          type: 'run',
+          protocol: PROTOCOL,
+          action: 'toggleDiagramSource',
+          block: block ?? '',
+        });
+      },
+      shows: async (page) => {
+        await expect(page.locator('[data-oc-id="chat.diagram-toggle"]')).toHaveAttribute(
+          'aria-pressed',
+          'true',
+        );
+        await expect(page.locator('[data-oc-id="chat.diagram-source"]')).toHaveCount(3);
+      },
+    },
+  ],
+};
 
 /** Expands the tool calls named `names`: what a click on their button does through the host. */
 export async function expandTools(page: Page, names: string[]): Promise<void> {
@@ -5536,6 +5607,7 @@ export const FIXTURES: Fixture[] = [
   connection,
   history,
   quotes,
+  diagram,
   colours,
   stepSpacing,
   approval,

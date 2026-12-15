@@ -19,7 +19,8 @@ import type { Theme } from './themes';
 
 /** The origin of the webview resources: what `webview.cspSource` and `asWebviewUri` give in VS Code. */
 export const ORIGIN = 'https://webview.test';
-const DIST = join(__dirname, '..', '..', 'dist', 'webview');
+/** The release bundle of the page, as `npm run build` writes it. */
+export const DIST = join(__dirname, '..', '..', 'dist', 'webview');
 /** The bundle with the fake completion sources (global-setup.ts). */
 const DIST_E2E = join(__dirname, '..', '..', 'dist', 'webview-e2e');
 
@@ -168,9 +169,9 @@ export async function openChat(
       await route.fulfill({ contentType: 'text/html', body: html });
       return;
     }
-    // Only the files of dist/webview, by name: no path leaves it.
+    // Only the files of dist/webview and its chunks (Mermaid, issue 390), by name: no path leaves it.
     const name = url.pathname.slice(1);
-    if (!/^[\w.-]+$/.test(name) || !(extname(name) in TYPES)) {
+    if (!/^(chunks\/)?[\w.-]+$/.test(name) || !(extname(name) in TYPES)) {
       await route.fulfill({ status: 404 });
       return;
     }

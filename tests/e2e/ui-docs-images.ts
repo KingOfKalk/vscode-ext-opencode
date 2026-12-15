@@ -156,6 +156,13 @@ export const IMAGES: Shot[] = [
     width: 560,
   },
   {
+    name: 'answer-diagram',
+    state: 'a drawn diagram, an invalid one and one still being written',
+    steps: states.ANSWER_DIAGRAM,
+    scope: 'chat.assistant-message',
+    width: 560,
+  },
+  {
     name: 'reasoning',
     state: 'reasoning with text, open, and one without text',
     steps: states.REASONING,

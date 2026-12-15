@@ -1,11 +1,13 @@
 import { describe, expect, it } from 'vitest';
 import {
+  CHUNK,
   OPTIONAL_FILES,
   REQUIRED_FILES,
   TAB_ICONS,
   buildCommitProblem,
   compareListing,
   parseArgs,
+  splitChunks,
 } from '../../scripts/check-vsix.mjs';
 
 describe('compareListing', () => {
@@ -197,5 +199,59 @@ describe('parseArgs', () => {
     ['--develop', 'a.vsix'],
   ])('rejects %j', (...args) => {
     expect(parseArgs(args)).toBeUndefined();
+  });
+});
+
+// Issue 390: the chunks of the webview (Mermaid), named by esbuild with a hash.
+describe('splitChunks', () => {
+  const chunk = (name: string) => `extension/dist/webview/chunks/${name}.js`;
+
+  it('takes 1 and many chunks out of the listing, and leaves the rest', () => {
+    const one = [...REQUIRED_FILES, chunk('mermaid.core-ABCDEFGH')];
+    expect(splitChunks(one)).toEqual({
+      chunks: [chunk('mermaid.core-ABCDEFGH')],
+      rest: REQUIRED_FILES,
+      problems: [],
+    });
+    const many = Array.from({ length: 150 }, (_, index) =>
+      chunk(`chunk-${String(index).padStart(8, '0')}`),
+    );
+    const split = splitChunks([...REQUIRED_FILES, ...many, 'extension/dist/webview/chunks/']);
+    expect(split.chunks).toHaveLength(150);
+    expect(split.problems).toEqual([]);
+    expect(compareListing(split.rest, REQUIRED_FILES, OPTIONAL_FILES)).toEqual({
+      missing: [],
+      unexpected: [],
+    });
+  });
+
+  it('fails without any chunk: a build without code splitting or without Mermaid', () => {
+    expect(splitChunks(REQUIRED_FILES).problems).toEqual([
+      'missing: extension/dist/webview/chunks/*.js',
+    ]);
+  });
+
+  it('fails on any other file in chunks/', () => {
+    const listing = [
+      ...REQUIRED_FILES,
+      chunk('chunk-ABCDEFGH'),
+      'extension/dist/webview/chunks/chunk-ABCDEFGH.js.map',
+      'extension/dist/webview/chunks/a.js',
+      'extension/dist/webview/chunks/sub/chunk-ABCDEFGH.js',
+    ];
+    const split = splitChunks(listing);
+    expect(split.problems).toEqual([
+      'unexpected: extension/dist/webview/chunks/chunk-ABCDEFGH.js.map',
+      'unexpected: extension/dist/webview/chunks/a.js',
+      'unexpected: extension/dist/webview/chunks/sub/chunk-ABCDEFGH.js',
+    ]);
+    expect(split.rest).toEqual(REQUIRED_FILES);
+  });
+
+  it('matches only the pattern of scripts/build-options.mjs', () => {
+    expect(CHUNK.test(chunk('chunk-ABCDEFGH'))).toBe(true);
+    expect(CHUNK.test(chunk('flowDiagram-v2-Z9Y8X7W6'))).toBe(true);
+    expect(CHUNK.test('extension/dist/webview/chunk-ABCDEFGH.js')).toBe(false);
+    expect(CHUNK.test(chunk('chunk-abcdefgh'))).toBe(false);
   });
 });

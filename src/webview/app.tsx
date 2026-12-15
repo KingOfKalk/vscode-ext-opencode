@@ -32,6 +32,7 @@ import { CHANGE_OF, changeRef, discardBlock, openDiffBlock, TURN_OF } from './ch
 import { rowReviews, TASK_OF } from './taskResult';
 import { CHANGES_PANEL_ID, ChangesPanel } from './changesPanel';
 import { postCommand } from './commands';
+import { focusedDiagram, toggleDiagram } from './diagram';
 import { elementProps } from './elements';
 import { type HistoryControls, History } from './history';
 import { CODE_OF, FILE_OF, type MarkdownContext, plainText } from './markdown';
@@ -1032,6 +1033,14 @@ export function App(props: Props) {
             copy: strings.copy,
             copied: strings.copied,
             copyCode: (text) => postCommand(api, sessionID, WEBVIEW_ACTIONS.copyCode, { text }),
+            // SPEC-CHAT-10: the diagrams, if the host sent their texts.
+            diagram: strings.diagram && {
+              strings: strings.diagram,
+              copied: strings.copied,
+              copy: (text) => postCommand(api, sessionID, WEBVIEW_ACTIONS.copyCode, { text }),
+              toggle: (block) =>
+                postCommand(api, sessionID, WEBVIEW_ACTIONS.toggleDiagramSource, { block }),
+            },
           }
         : undefined,
     [strings, sessionID, api],
@@ -1102,7 +1111,7 @@ export function App(props: Props) {
       state,
     ],
   );
-  // The language and the theme kind (for the diagrams of a later sub-issue) go on the page.
+  // The language and the theme kind (the diagrams watch it, SPEC-CHAT-10) go on the page.
   useSignalEffect(() => {
     document.documentElement.lang = state.language.value;
     if (state.theme.value) document.body.dataset.theme = state.theme.value;
@@ -1486,6 +1495,10 @@ function run(
       }
       return;
     }
+    // SPEC-CHAT-10: the diagram the button named, else the focused one; none focused, nothing.
+    case 'toggleDiagramSource':
+      toggleDiagram(typeof message.block === 'string' ? message.block : focusedDiagram());
+      return;
   }
 }
 
