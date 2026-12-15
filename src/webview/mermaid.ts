@@ -765,28 +765,199 @@ function sameConfig(a: unknown, b: unknown): boolean {
 
 /**
  * Whether the configuration Mermaid applies now is its site's, the one of `initialize`: after it
- * parsed or rendered a diagram, nothing of the diagram's own settings is left in it.
+ * parsed or rendered a diagram, nothing of the diagram's own settings is left in it. The whole
+ * configuration, not only the keys a diagram's directives name: Mermaid derives other keys from
+ * them (a `theme` gives `themeVariables`; `look`, `layout` and `theme` of a type's section go to
+ * the top), and its own `setConfig` calls change keys no directive names. `site`: the site's
+ * configuration, read once per render (`getSiteConfig` copies all of it on every call).
  */
-export function settingsIgnored(api: Pick<MermaidApi, 'mermaidAPI'>): boolean {
-  return sameConfig(api.mermaidAPI.getConfig(), api.mermaidAPI.getSiteConfig());
+export function settingsIgnored(
+  api: Pick<MermaidApi, 'mermaidAPI'>,
+  site: unknown = api.mermaidAPI.getSiteConfig(),
+): boolean {
+  return sameConfig(api.mermaidAPI.getConfig(), site);
 }
 
-/** A diagram's settings, as Mermaid finds them: a directive anywhere, a front matter `config`. */
-const DIRECTIVE = /%%\{\s*(?:init|initialize|wrap)\b/i;
-const FRONT_MATTER_SETTINGS = /(?:^|[\s{,])["']?(?:config|displayMode)["']?\s*:/m;
+/**
+ * The directives with settings, as Mermaid 12.4.1 reads them (`detectInit`, `detectDirective`):
+ * `%%{` and a name that ends in `init` or `initialize`, or is `wrap`, in this case.
+ */
+const DIRECTIVE = /%%\{\s*(?:\w*(?:init|initialize)|wrap)\b/;
+
+/** Whether a character is white space (`\s`); a line break. */
+const isSpace = (char: string | undefined) => char !== undefined && /\s/.test(char);
+const isBreak = (char: string | undefined) => char === '\n' || char === '\r';
 
 /**
- * Whether a diagram has settings of its own, which are ignored: a `%%{init}%%`, `%%{initialize}%%`
- * or `%%{wrap}%%` directive, or a front matter `config` (or `displayMode`): the lines from a first
- * line `---` to the last line `---`, as Mermaid reads it. For the notice only; that they are
- * ignored is `secure`'s, and `settingsIgnored` checks it.
+ * A diagram's front matter as Mermaid 12.4.1 finds it (`matchFrontMatter`, after it made every line
+ * break `\n`): a first line `---`, indented by spaces or tabs only, up to the next line of the same
+ * indentation and `---`; `length`: up to the end of that line. Undefined if there is none.
+ */
+export function frontMatterOf(
+  text: string,
+): { indent: string; body: string; length: number } | undefined {
+  let cursor = 0;
+  while (cursor < text.length && isSpace(text[cursor]) && !isBreak(text[cursor])) cursor++;
+  const indent = text.slice(0, cursor);
+  if (!text.startsWith('---', cursor)) return undefined;
+  const openingEnds: number[] = [];
+  for (let at = cursor + 3; at < text.length && isSpace(text[at]); at++) {
+    if (isBreak(text[at])) openingEnds.push(at);
+  }
+  const first = openingEnds[0];
+  if (first === undefined) return undefined;
+  const fence = `${indent}---`;
+  /** The last line break of the white space from `from` on, or -1. */
+  const lastBreak = (from: number) => {
+    let found = -1;
+    for (let at = from; at < text.length && isSpace(text[at]); at++) {
+      if (isBreak(text[at])) found = at;
+    }
+    return found;
+  };
+  const closingEnd = (at: number) =>
+    isBreak(text[at]) && text.startsWith(fence, at + 1) ? lastBreak(at + 1 + fence.length) : -1;
+  let lastClosing = -1;
+  for (let at = first + 1; at < text.length; at++) {
+    if (closingEnd(at) !== -1) lastClosing = at;
+  }
+  if (lastClosing === -1) return undefined;
+  const openingEnd = openingEnds.filter((end) => end < lastClosing).at(-1) ?? first;
+  for (let at = openingEnd + 1; at <= lastClosing; at++) {
+    const end = closingEnd(at);
+    if (end !== -1) return { indent, body: text.slice(openingEnd + 1, at), length: end + 1 };
+  }
+  return undefined;
+}
+
+/** A value without its comment (` # …`), unless it is quoted. */
+const valueOf = (value: string) =>
+  (/^\s*["']/.test(value) ? value : value.replace(/(^|\s)#.*$/, '')).trim();
+
+/**
+ * Whether a value of the front matter is one Mermaid takes (`if (parsed.config)`): not empty,
+ * `null`, `~`, `false`, a zero or an empty string (YAML's JSON schema). Anything else counts.
+ */
+const takes = (value: string) =>
+  !/^(?:|~|null|Null|NULL|false|False|FALSE|[-+]?0+(?:\.0*)?|[-+]?\.0+|""|'')$/.test(
+    valueOf(value),
+  );
+
+/** A top-level `config` or `displayMode` of a flow mapping (`{…}`), and its value. */
+const FLOW_SETTING = /^\s*(["']?)(?:config|displayMode)\1\s*:([\s\S]*)$/;
+/** The same as a line of a block mapping, at the mapping's indentation. */
+const BLOCK_SETTING = /^(["']?)(?:config|displayMode)\1[^\S\n]*:(?=\s|$)(.*)$/;
+
+/**
+ * The top-level entries of the flow mapping that starts at `from` (`{`), split at `,`. A quote
+ * opens a string only where a value or key starts (`it's` is plain text). Undefined where this
+ * reading stops short: a comment (` #`), a string or the mapping left open.
+ */
+function flowEntries(text: string, from: number): string[] | undefined {
+  const entries: string[] = [];
+  let depth = 0;
+  let quote: string | undefined;
+  let start = from + 1;
+  /** The last character that is not white space, outside strings. */
+  let last = '';
+  for (let at = from; at < text.length; at++) {
+    const char = text[at] ?? '';
+    if (quote !== undefined) {
+      if (char === '\\' && quote === '"') at++;
+      else if (char === "'" && quote === "'" && text[at + 1] === "'") at++;
+      else if (char === quote) {
+        quote = undefined;
+        last = char;
+      }
+      continue;
+    }
+    if (/\s/.test(char)) continue;
+    if ((char === '"' || char === "'") && '{[,:'.includes(last)) quote = char;
+    else if (char === '#' && /\s/.test(text[at - 1] ?? '')) return undefined;
+    else if (char === '{' || char === '[') depth++;
+    else if (char === '}' || char === ']') {
+      if (depth === 1) {
+        entries.push(text.slice(start, at));
+        return entries;
+      }
+      depth--;
+    } else if (char === ',' && depth === 1) {
+      entries.push(text.slice(start, at));
+      start = at + 1;
+    }
+    last = char;
+  }
+  return undefined;
+}
+
+/**
+ * YAML this reading does not follow: an explicit key (`? config`), a tag (`!!str config`), an
+ * anchor or alias (`&a {config: …}`), an escape in a double-quoted string (`"\x63onfig"`).
+ */
+const UNREAD_YAML = /(?:^|[\s{[,:])(?:\?(?:\s|$)|!|[&*][^\s,[\]{}])|"[^"\n]*\\/m;
+
+/**
+ * Where the YAML is beyond this reading: `config` or `displayMode` anywhere before a `:`, or any
+ * escaped double-quoted key. The notice shows rather than miss one (over-marked).
+ */
+const LOOSE_SETTING =
+  /(?:^|[\s{,?!&*])["']?(?:config|displayMode)["']?\s*:|"[^"\n]*\\[^"\n]*"\s*:/m;
+
+/** The indentation of a line (spaces). */
+const indentOf = (line: string) => line.length - line.trimStart().length;
+
+/**
+ * Whether the YAML of a front matter has a top-level `config` or `displayMode` that Mermaid takes:
+ * a key of its mapping, block or flow, never text in a value (`title: "config: x"`). YAML beyond
+ * this reading (`UNREAD_YAML`, a comment or an open string in a flow mapping) falls back to
+ * `LOOSE_SETTING`.
+ */
+function frontMatterSettings(yaml: string): boolean {
+  if (UNREAD_YAML.test(yaml)) return LOOSE_SETTING.test(yaml);
+  const lines = yaml.split('\n');
+  const content = (line: string) => line.trim() !== '' && !line.trimStart().startsWith('#');
+  const first = lines.findIndex(content);
+  const head = lines[first];
+  if (head === undefined) return false;
+  const base = indentOf(head);
+  if (head.trimStart().startsWith('{')) {
+    const from = lines.slice(0, first).reduce((sum, line) => sum + line.length + 1, 0) + base;
+    const entries = flowEntries(yaml, from);
+    if (!entries) return LOOSE_SETTING.test(yaml);
+    return entries.some((entry) => {
+      const value = FLOW_SETTING.exec(entry)?.[2];
+      return value !== undefined && takes(value);
+    });
+  }
+  return lines.some((line, index) => {
+    if (!content(line) || indentOf(line) !== base) return false;
+    const value = BLOCK_SETTING.exec(line.slice(base))?.[2];
+    if (value === undefined) return false;
+    if (valueOf(value) !== '') return takes(value);
+    // `config:` with its value on the next lines: deeper, or a list at the same indentation.
+    const next = lines.slice(index + 1).find(content);
+    if (next === undefined) return false;
+    return indentOf(next) > base || (indentOf(next) === base && /^-(\s|$)/.test(next.trimStart()));
+  });
+}
+
+/**
+ * Whether a diagram has settings of its own, which are ignored: a directive `%%{init}%%`,
+ * `%%{initialize}%%` or `%%{wrap}%%` after the front matter, or a front matter (`frontMatterOf`)
+ * with a top-level `config` or `displayMode`, its lines without the front matter's indentation, as
+ * Mermaid 12.4.1 reads them (`extractFrontMatter`). For the notice only; that they are ignored is
+ * `secure`'s, and `settingsIgnored` checks it.
  */
 export function hasSettings(source: string): boolean {
-  if (DIRECTIVE.test(source)) return true;
-  const lines = source.split(/\r\n|\r|\n/);
-  if (lines[0]?.trim() !== '---') return false;
-  const end = lines.findLastIndex((line, index) => index > 0 && line.trim() === '---');
-  return end > 0 && FRONT_MATTER_SETTINGS.test(lines.slice(1, end).join('\n'));
+  const text = source.replace(/\r\n?/g, '\n');
+  const front = frontMatterOf(text);
+  if (DIRECTIVE.test(front ? text.slice(front.length) : text)) return true;
+  if (!front) return false;
+  const yaml = front.body
+    .split('\n')
+    .map((line) => (line.startsWith(front.indent) ? line.slice(front.indent.length) : line))
+    .join('\n');
+  return frontMatterSettings(yaml);
 }
 
 /** The configuration of Mermaid for a theme (SPEC-CHAT-10); `defaults`: Mermaid's own. */
@@ -1055,12 +1226,21 @@ function ganttResolved(db: unknown): boolean {
   );
 }
 
-/** Parses a source; a Gantt chart without its excluded days, which are counted. */
+/** Whether a list of a Gantt chart's data is empty. */
+const emptyList = (list: unknown) => Array.isArray(list) && list.length === 0;
+
+/**
+ * Parses a source; a Gantt chart without its excluded days, which are counted. The first Gantt
+ * chart is parsed before its setters are replaced: again only if it filled the lists (it had
+ * `excludes` or `includes`); empty lists have nothing to count, nothing to step through.
+ */
 export async function parseDiagram(api: MermaidApi, source: string) {
   ganttEntries.excludes = 0;
   ganttEntries.includes = 0;
   const diagram = await api.mermaidAPI.getDiagramFromText(source);
-  if (diagram.type !== 'gantt' || !plainGantt(diagram.db as GanttDb)) return diagram;
+  const db = diagram.db as GanttDb;
+  if (diagram.type !== 'gantt' || !plainGantt(db)) return diagram;
+  if (emptyList(db.getExcludes?.()) && emptyList(db.getIncludes?.())) return diagram;
   ganttEntries.excludes = 0;
   ganttEntries.includes = 0;
   return api.mermaidAPI.getDiagramFromText(source);
@@ -1096,15 +1276,39 @@ const TICK_UNITS: Record<string, number> = {
 };
 
 /**
+ * The shortest period in which d3's units of more than one (`timeHour.every(n)`, Mermaid's axis)
+ * count again from 0: they keep the units whose number within it (`getMinutes()`, …) is a multiple
+ * of n, so each period starts with a tick of its own (`59minute`: minutes 0 and 59 of every hour).
+ * A week counts from 1970 and a millisecond from 0: no period.
+ */
+const TICK_PERIODS: Record<string, number> = {
+  second: 60_000,
+  minute: 3_600_000,
+  hour: 23 * 3_600_000,
+  day: 28 * 24 * 3_600_000,
+  month: 365 * 24 * 3_600_000,
+};
+const YEAR = 365 * 24 * 3_600_000;
+
+/** A `tickInterval` as Mermaid 12.4.1 matches it (its Gantt renderer), untrimmed. */
+const TICK_INTERVAL = /^([1-9]\d*)(millisecond|second|minute|hour|day|week|month)$/;
+
+/**
  * The ticks of a parsed Gantt chart's axis, at most (0: Mermaid chooses about 10): its
  * `tickInterval`, as Mermaid reads it, over its dates, from the first start to the last end.
+ * Mermaid keeps the text after `tickInterval ` as it is and matches it untrimmed, its site's
+ * `gantt.tickInterval` (`configured`) when the chart has none: `1day ` (a space after it) is no
+ * interval of its own, and Mermaid draws its own ticks.
+ *
+ * An upper bound, never fewer than Mermaid draws: a unit at its shortest (a day of 23 hours, a
+ * month of 28 days), and for n > 1 of a unit that counts again in each period (`TICK_PERIODS`)
+ * one more tick per period, two more at the ends, and two more a year for the clock changes (a
+ * local hour cut to 30 minutes starts its minutes again).
  */
-export function ganttTicks(db: unknown): number {
+export function ganttTicks(db: unknown, configured?: unknown): number {
   const data = db as { getTickInterval?: () => unknown; getTasks?: () => unknown };
-  const text = data.getTickInterval?.();
-  const interval = /^([1-9]\d*)(millisecond|second|minute|hour|day|week|month)$/.exec(
-    typeof text === 'string' ? text.trim() : '',
-  );
+  const text = data.getTickInterval?.() || configured;
+  const interval = TICK_INTERVAL.exec(typeof text === 'string' ? text : '');
   if (!interval) return 0;
   const tasks = data.getTasks?.();
   if (!Array.isArray(tasks) || tasks.length === 0) return 0;
@@ -1114,8 +1318,13 @@ export function ganttTicks(db: unknown): number {
     ),
   );
   const span = Math.max(...times) - Math.min(...times);
-  const step = Number(interval[1]) * (TICK_UNITS[interval[2] ?? ''] ?? 1);
-  return Number.isFinite(span) ? Math.floor(span / step) + 1 : Number.POSITIVE_INFINITY;
+  if (!Number.isFinite(span)) return Number.POSITIVE_INFINITY;
+  const every = Number(interval[1]);
+  const unit = interval[2] ?? '';
+  const ticks = Math.floor(span / (every * (TICK_UNITS[unit] ?? 1))) + 1;
+  const period = TICK_PERIODS[unit];
+  if (every <= 1 || period === undefined) return ticks;
+  return ticks + Math.floor(span / period) + 2 + 2 * (Math.floor(span / YEAR) + 1);
 }
 
 /**
@@ -1141,6 +1350,8 @@ const mermaidRenderer: DiagramRenderer = async (source, theme) => {
   hookStrip();
   const api = await mermaid();
   api.initialize(configuration(theme, api.mermaidAPI.defaultConfig));
+  // The site's configuration as `initialize` left it: what each check compares with.
+  const site = api.mermaidAPI.getSiteConfig();
   const settings = hasSettings(source);
   // Parsed once to count what Mermaid would lay out, before it lays it out: the layout of every
   // type runs in the page and blocks it while it runs (SPEC-CHAT-10, the limits).
@@ -1157,13 +1368,16 @@ const mermaidRenderer: DiagramRenderer = async (source, theme) => {
     if (diagram.type === 'gantt' && !ganttResolved(diagram.db)) {
       return { kind: 'invalid', message: GANTT_UNRESOLVED };
     }
-    if (diagram.type === 'gantt' && ganttTicks(diagram.db) > MAX_GANTT_TICKS) {
+    if (
+      diagram.type === 'gantt' &&
+      ganttTicks(diagram.db, site.gantt?.tickInterval) > MAX_GANTT_TICKS
+    ) {
       return { kind: 'too-large' };
     }
     // Then as Mermaid renders it, with the diagram's settings applied: none may be left. Within
     // the limits only (a second parse); after the counts of the Gantt entries were read.
     await api.mermaidAPI.parse(source);
-    if (!settingsIgnored(api)) return { kind: 'invalid', message: SETTINGS_KEPT };
+    if (!settingsIgnored(api, site)) return { kind: 'invalid', message: SETTINGS_KEPT };
   } catch (error) {
     const message = messageOf(error);
     return isTooLargeMessage(message) ? { kind: 'too-large' } : { kind: 'invalid', message };
@@ -1177,7 +1391,7 @@ const mermaidRenderer: DiagramRenderer = async (source, theme) => {
   try {
     const { svg } = await api.mermaidAPI.render(id, source, container);
     // Drawn with the site's settings only, or not at all.
-    if (!settingsIgnored(api)) return { kind: 'invalid', message: SETTINGS_KEPT };
+    if (!settingsIgnored(api, site)) return { kind: 'invalid', message: SETTINGS_KEPT };
     // One token for every render: the IDs are made unique when the SVG is placed.
     const tokenised = svg.replaceAll(id, ID_TOKEN);
     return {
