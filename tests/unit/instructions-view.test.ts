@@ -1,8 +1,9 @@
 // The combined client instructions view (SPEC-CFG-06, FR-CFG-17; #394) with the stand-in `vscode`
 // and the real writer on a temporary folder: the text below the rule equals the combined file byte
-// for byte (AC-1) for no, one and all levels, an untrusted and a too large level and a 1 MiB
-// combined text; the document follows the writer live; the CodeLens carries the commands of #393
-// by ID; the document is a content provider's (read-only); the logs hold no instruction text.
+// for byte (AC-1) for no, one and all levels, an untrusted and a too large level, the levels at
+// the limit and one left out to stay within 512 KiB (#427); the document follows the writer live;
+// the CodeLens carries the commands of #393 by ID; the document is a content provider's
+// (read-only); the logs hold no instruction text.
 import { mkdirSync, mkdtempSync, readFileSync, realpathSync, rmSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { dirname, join } from 'node:path';
@@ -14,7 +15,7 @@ import {
   LARGE_COMBINED_BYTES,
   SHIPPED_DEFAULT,
 } from '../../src/instructions/client';
-import { LEVELS, NO_INSTRUCTIONS } from '../../src/instructions/combined';
+import { LEVELS, NO_INSTRUCTIONS, OPENCODE_MAX_BYTES } from '../../src/instructions/combined';
 import {
   COMBINED_SCHEME,
   combinedUri,
@@ -185,11 +186,11 @@ describe('the combined view: what OpenCode reads (SPEC-CFG-06 AC-1)', () => {
     expect(textBelowRule(text)).toBe(combinedFile());
   });
 
-  it('one level too large (above 1 MiB): left out and says why', async () => {
+  it('one level too large (above 128 KiB): left out and says why', async () => {
     write(storagePath('workspace.md'), 'x'.repeat(MAX_LEVEL_BYTES + 1));
     await create().prepare(true);
     const text = await document();
-    expect(levelLine(text, 2)).toBe('- Workspace: on, left out (file larger than 1 MB)');
+    expect(levelLine(text, 2)).toBe('- Workspace: on, left out (larger than 128 KB)');
     expect(text).not.toContain('xxxx');
     expect(textBelowRule(text)).toBe(combinedFile());
   });
@@ -203,7 +204,7 @@ describe('the combined view: what OpenCode reads (SPEC-CFG-06 AC-1)', () => {
     expect(textBelowRule(text)).toBe(combinedFile());
   });
 
-  it('a 1 MiB combined text: equal to the file, byte for byte; the size and the large mark in the header', async () => {
+  it('a level at the limit (128 KiB): equal to the file, byte for byte; the size and the large mark in the header', async () => {
     const line = `${'0123456789'.repeat(9)}\n`;
     const level = line.repeat(Math.floor(MAX_LEVEL_BYTES / line.length));
     expect(Buffer.byteLength(level)).toBeLessThanOrEqual(MAX_LEVEL_BYTES);
@@ -214,21 +215,40 @@ describe('the combined view: what OpenCode reads (SPEC-CFG-06 AC-1)', () => {
     expect(Buffer.byteLength(file)).toBeGreaterThan(MAX_LEVEL_BYTES - 1000);
     expect(textBelowRule(text)).toBe(file);
     expect(text).toMatch(
-      /\nSize: 1 MB, 11,\d{3} lines\. Above 100 KB: a model with a small context may not take it\.\n/,
+      /\nSize: 1\d\d(\.\d)? KB, 1,\d{3} lines\. Above 100 KB: a model with a small context may not take it\.\n/,
     );
     expect(LARGE_COMBINED_BYTES).toBe(100 * 1024);
   });
 
-  it('twice that (2 MiB: the user setting and the workspace file): still the file, byte for byte', async () => {
+  it('the three levels at the limit (the user setting, the workspace and the project file): still the file, byte for byte, below 512 KiB', async () => {
     const line = `${'0123456789'.repeat(9)}\n`;
     const level = line.repeat(Math.floor(MAX_LEVEL_BYTES / line.length));
     write(storagePath('workspace.md'), level);
+    write(join(root, PROJECT_FILE), level);
     mock.settings.set(SETTINGS.instructionsUser, level);
     await create().prepare(true);
     const text = await document();
-    expect(Buffer.byteLength(combinedFile())).toBeGreaterThan(2 * 1000 * 1000);
+    expect(Buffer.byteLength(combinedFile())).toBeGreaterThan(3 * 130 * 1000);
+    expect(Buffer.byteLength(combinedFile())).toBeLessThan(OPENCODE_MAX_BYTES);
     expect(textBelowRule(text)).toBe(combinedFile());
-    expect(text).toContain('Size: 2 MB, ');
+    expect(text).toMatch(/\nSize: 3\d\d(\.\d)? KB, /);
+    for (const index of [1, 2, 3]) expect(levelLine(text, index)).toMatch(/: on$/);
+  });
+
+  it('a default override at the limit with the three others at the limit: the project level is left out and says why', async () => {
+    const level = `${'y'.repeat(MAX_LEVEL_BYTES - 1)}\n`;
+    mock.settings.set(SETTINGS.instructionsDefaultOverride, level);
+    mock.settings.set(SETTINGS.instructionsUser, level);
+    write(storagePath('workspace.md'), level);
+    write(join(root, PROJECT_FILE), level.replaceAll('y', 'p'));
+    await create().prepare(true);
+    const text = await document();
+    expect(levelLine(text, 3)).toBe(
+      '- Project: on, left out (all levels together larger than 512 KB)',
+    );
+    expect(Buffer.byteLength(combinedFile())).toBeLessThanOrEqual(OPENCODE_MAX_BYTES);
+    expect(combinedFile()).not.toContain('pppp');
+    expect(textBelowRule(text)).toBe(combinedFile());
   });
 
   it('a text that holds the rule itself: the first rule ends the header, the whole text is below it', async () => {

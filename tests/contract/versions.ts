@@ -24,3 +24,16 @@ export function targets(run: string = inject('run')): Target[] {
 }
 
 export const TARGETS = targets();
+
+/**
+ * Whether `version` is `since` or later (plain `X.Y.Z`): for behaviour that changed between two
+ * tested versions, named by the OpenCode release that changed it.
+ */
+export function atLeast(version: string, since: string): boolean {
+  const a = version.split('.').map(Number);
+  const b = since.split('.').map(Number);
+  for (let i = 0; i < 3; i++) {
+    if ((a[i] ?? 0) !== (b[i] ?? 0)) return (a[i] ?? 0) > (b[i] ?? 0);
+  }
+  return true;
+}

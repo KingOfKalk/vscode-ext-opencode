@@ -95,7 +95,12 @@ describe.each(TARGETS)('OpenCode $version: model and agent pickers', ({ binary, 
     try {
       await until('the lists are there', () => {
         const { agents, models } = pickers.state;
-        return agents.some((agent) => agent.name === 'plan') && models.models.length >= 2;
+        // The second model itself, not any two: 2.4.6 and later also list OpenCode's own free
+        // models (#427).
+        return (
+          agents.some((agent) => agent.name === 'plan') &&
+          models.models.some((model) => model.id === SECOND)
+        );
       });
       const id = await newSession(setup);
       store.registerOpenSessions(() => [id]);
@@ -107,6 +112,15 @@ describe.each(TARGETS)('OpenCode $version: model and agent pickers', ({ binary, 
       // Read-your-write; the events may come after the calls return (#41).
       await eventually('the store shows the switch', () =>
         sessionChoice(store, id).model?.id === SECOND && sessionChoice(store, id).agent === 'plan'
+          ? true
+          : undefined,
+      );
+      // The label comes from the pickers' list, which is read again on every catalog event: the
+      // view is built once the list holds the model (#427: a CI run of 2.5.1 built it without).
+      await eventually('the pickers list the second model', () =>
+        pickers.state.models.models.some(
+          (model) => model.providerID === PROVIDER && model.id === SECOND,
+        )
           ? true
           : undefined,
       );
