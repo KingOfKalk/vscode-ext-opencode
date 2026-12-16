@@ -460,6 +460,31 @@ test.describe('a chat with 0, 1 and 1,000 messages', () => {
     expect(after.id).not.toBe(before.id === 'body' ? '' : 'body');
     expect(chat.errors).toEqual([]);
   });
+
+  test('Jump to latest goes away while it has the focus: the focus goes to the history, not to the page', async ({
+    page,
+  }) => {
+    test.setTimeout(120_000);
+    const chat = await open(page, conversation(60));
+    const history = page.locator('[data-oc-id="chat.history"]');
+    const jump = page.locator('[data-oc-id="chat.jump-to-latest"]');
+    // The user scrolled up: "Jump to latest" shows.
+    await history.evaluate((element) => {
+      element.scrollTop -= 3000;
+      element.dispatchEvent(new WheelEvent('wheel', { deltaY: -100 }));
+    });
+    await expect(jump).toBeVisible();
+    await tabTo(page, jump, { back: true });
+    await expectFocusOn(page, jump, 'Jump to latest');
+    // The history reaches its end by other means (the answer grows, or the wheel): the button goes.
+    await history.evaluate((element) => {
+      element.scrollTop = element.scrollHeight;
+      element.dispatchEvent(new WheelEvent('wheel', { deltaY: 100 }));
+    });
+    await expect(jump).toHaveCount(0);
+    await expectFocusShown(page, 'after Jump to latest went away');
+    expect(chat.errors).toEqual([]);
+  });
 });
 
 test.describe('3 pending cards in a row', () => {
