@@ -189,7 +189,7 @@ describe('serverLineLevel (SPEC-INST-13)', () => {
   });
 });
 
-describe('redact: more shapes (#431, review of #442)', () => {
+describe('redact: more shapes (#447)', () => {
   it.each([
     // Spaces round `=` and `:`.
     ['password = hunter22 next', `password = ${REDACTED} next`],
