@@ -426,9 +426,16 @@ Run **OpenCode: Collect Bug Report**. It opens a report in a new, unsaved Markdo
 - the state of the server, the connection, the model providers and the number of your sessions;
 - the last 2,000 lines of each log channel (fewer if they are very long: the report stays under 1 MB).
 
-It has no prompts, answers, tool input or output, file contents, credentials or configuration values. Your home folder shows as `~`, the workspace as `<workspace>` and the extension's storage as `<storage>`; passwords and keys are replaced by `[REDACTED]`, as in the log. Read it before you share it, and delete anything you do not want to share: it is an ordinary editor.
+It has no prompts, answers, tool input or output, file contents, credentials or configuration values. Paths and names are replaced by placeholders:
 
-- **Copy** copies the text as it is in the editor now, your changes included.
+- `~`: your home folder;
+- `<workspace>`: the first workspace folder; `<folder 2>`, `<folder 3>` and so on: the other workspace folders;
+- `<storage>` and `<global-storage>`: the extension's storage for this workspace and for all of them;
+- `<remote>`: the host or container name of a remote window (as in `vscode-remote://<remote>/…`).
+
+Passwords, keys, tokens, cookies and the user name and password in a URL are replaced by `[REDACTED]`, as in the log. The report is in English, but a log line may carry an error message in your display language, and such a message can name details such as a file name or a server address. Read the report before you share it, and delete anything you do not want to share: it is an ordinary editor.
+
+- **Copy** copies the text as it is in the editor now, your changes included. If you closed the editor, nothing is copied: collect the report again.
 - **Open Issue Page** copies it too and opens the bug report form of the extension's GitHub repository in your browser; paste the report into the field **Bug report**. An issue takes at most 65,536 characters: for a longer report, save the editor as a file and attach the file to the issue instead.
 
 The extension sends nothing itself: the report leaves your machine only if you paste or attach it.
