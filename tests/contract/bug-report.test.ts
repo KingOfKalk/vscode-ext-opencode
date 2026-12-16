@@ -10,7 +10,7 @@ import { LogRing } from '../../src/log/ring';
 import { FormBroker } from '../../src/permissions/forms';
 import { format } from '../unit/l10n-format';
 import { cleanUp } from './harness';
-import { afterTool, both, fromUser, notAfterTool } from './mock-llm';
+import { afterTool, both, fromUser, notAfterTool, TITLE } from './mock-llm';
 import { closeStacks, connect, idle, newSession, type Setup, until } from './stack';
 import { TARGETS } from './versions';
 
@@ -24,7 +24,17 @@ const PROMPT = 'REPORT secret plan 7f3c';
 const INPUT = 'secret input 91d2';
 const ANSWER = 'secret answer 4b8e';
 const FORM_ANSWER = 'secret form answer c06a';
-const MARKERS = ['secret plan', '7f3c', 'secret input', '91d2', 'secret answer', '4b8e', 'c06a'];
+/** The session title the model wrote: in real use it sums up the prompt. */
+const MARKERS = [
+  'secret plan',
+  '7f3c',
+  'secret input',
+  '91d2',
+  'secret answer',
+  '4b8e',
+  'c06a',
+  TITLE,
+];
 
 /** The report of the stack as it is now, as collectReport of src/diagnostics/command.ts builds it. */
 function reportOf(setup: Setup, rings: { extension: LogRing; server: LogRing }, version: string) {
@@ -82,7 +92,7 @@ function reportOf(setup: Setup, rings: { extension: LogRing; server: LogRing }, 
 }
 
 describe.each(TARGETS)('OpenCode $version: bug report', ({ binary, version }) => {
-  it('SPEC-PLAT-04 AC-1, NFR-REL-06: at trace, no prompt, tool input or output, answer or form answer in the log tails or the report', async () => {
+  it('SPEC-PLAT-04 AC-1, NFR-REL-06: at trace, no prompt, tool input or output, answer, form answer or session title in the log tails or the report', async () => {
     const rings = { extension: new LogRing(), server: new LogRing() };
     const setup = await connect(binary, version, { rings });
     const { store, mock, connection } = setup;
