@@ -1,7 +1,8 @@
 // The combined client instructions file (SPEC-CFG-04, FR-CFG-14, FR-CFG-16) and the tags of the
-// shipped default (SPEC-CFG-05, FR-CFG-15): 0, 1, 2 and 4 levels, all off, empty, one line and
-// 1 MiB texts, CRLF, no line break at the end, a level that poses as another one, and tags of
-// capabilities that are unknown or off at run time.
+// shipped default (SPEC-CFG-05, FR-CFG-15): 0, 1, 2 and 4 levels, all off, empty, one line,
+// 128 KiB and 1 MiB texts, the fit within what OpenCode reads (#427), CRLF, no line break at the
+// end, a level that poses as another one, and tags of capabilities that are unknown or off at run
+// time.
 import { readFileSync } from 'node:fs';
 import { join } from 'node:path';
 import { describe, expect, it } from 'vitest';
@@ -20,9 +21,12 @@ import {
   type LevelText,
   levelBody,
   LEVELS,
+  fitLevels,
   NO_INSTRUCTIONS,
+  OPENCODE_MAX_BYTES,
   QUOTED_MARKER,
 } from '../../src/instructions/combined';
+import { MAX_LEVEL_BYTES, textLevel } from '../../src/instructions/levels';
 
 const DEFAULT_MD = readFileSync(
   join(import.meta.dirname, '..', '..', 'src', 'instructions', 'default.md'),
@@ -211,11 +215,127 @@ describe('combinedText (SPEC-CFG-04)', () => {
     expect(levelBody('\uFEFFtext')).toBe('text');
   });
 
-  it('1 MiB levels are written whole, all four of them', () => {
+  it('combinedText cuts nothing: 1 MiB levels are written whole, all four of them (fitLevels keeps the limit)', () => {
     const big = 'x'.repeat(1024 * 1024 - 1);
     const text = combinedText(LEVELS.map((level) => on(level, big)));
     for (const level of LEVELS) expect(text).toContain(`${heading(level)}\n\n${big}\n`);
     expect(text.length).toBeGreaterThan(4 * 1024 * 1024);
+  });
+});
+
+describe('fitLevels: the combined file stays within what OpenCode reads (#427)', () => {
+  const bytes = (text: string) => Buffer.byteLength(text, 'utf8');
+  const shipped = (): LevelText =>
+    on('default', defaultBody(DEFAULT_MD, KNOWN_CAPABILITIES, new Set()));
+  const states = (levels: readonly LevelText[]) => levels.map((each) => each.state);
+
+  it('the limits: 128 KiB per level, 512 KiB for the file (OpenCode 2.4.4 and later)', () => {
+    expect(MAX_LEVEL_BYTES).toBe(128 * 1024);
+    expect(OPENCODE_MAX_BYTES).toBe(512 * 1024);
+  });
+
+  it('0 levels: the comment line, nothing left out', () => {
+    expect(fitLevels([])).toEqual({ levels: [], text: NO_INSTRUCTIONS });
+    const off = LEVELS.map((level): LevelText => ({ level, state: 'disabled' }));
+    expect(fitLevels(off)).toEqual({ levels: off, text: NO_INSTRUCTIONS });
+  });
+
+  it('1 level and n levels that fit are left as they are', () => {
+    const one = [on('user', 'Answer in German.')];
+    expect(fitLevels(one)).toEqual({ levels: one, text: combinedText(one) });
+    const all = [shipped(), on('user', 'u'), on('workspace', 'w'), on('project', 'p')];
+    expect(fitLevels(all)).toEqual({ levels: all, text: combinedText(all) });
+  });
+
+  it.each([
+    ['ASCII', 'x'.repeat(MAX_LEVEL_BYTES)],
+    ['two-byte characters', 'ä'.repeat(MAX_LEVEL_BYTES / 2)],
+    ['four-byte characters', '\u{1F600}'.repeat(MAX_LEVEL_BYTES / 4)],
+  ])(
+    'the three levels at the limit (%s) with the shipped default and the headings fit',
+    (_name, text) => {
+      expect(bytes(text)).toBe(MAX_LEVEL_BYTES);
+      const levels = [
+        shipped(),
+        ...(['user', 'workspace', 'project'] as const).map((level) => textLevel(level, true, text)),
+      ];
+      expect(states(levels)).toEqual(['enabled', 'enabled', 'enabled', 'enabled']);
+      const fitted = fitLevels(levels);
+      expect(states(fitted.levels)).toEqual(['enabled', 'enabled', 'enabled', 'enabled']);
+      expect(fitted.text).toBe(combinedText(levels));
+      expect(bytes(fitted.text)).toBeLessThan(OPENCODE_MAX_BYTES);
+      for (const level of ['user', 'workspace', 'project'] as const) {
+        expect(fitted.text).toContain(`${heading(level)}\n\n${text}\n`);
+      }
+    },
+  );
+
+  it('a level is counted in UTF-8 bytes: exactly 128 KiB is taken, one byte more is too large', () => {
+    expect(textLevel('user', true, 'x'.repeat(MAX_LEVEL_BYTES))).toMatchObject({
+      state: 'enabled',
+    });
+    expect(textLevel('user', true, 'x'.repeat(MAX_LEVEL_BYTES + 1))).toEqual({
+      level: 'user',
+      state: 'too-large',
+      bytes: MAX_LEVEL_BYTES + 1,
+    });
+    // 65,537 characters, fewer than 131,072, but 131,074 bytes.
+    const umlauts = 'ä'.repeat(MAX_LEVEL_BYTES / 2 + 1);
+    expect(umlauts.length).toBeLessThan(MAX_LEVEL_BYTES);
+    expect(textLevel('default', true, umlauts)).toEqual({
+      level: 'default',
+      state: 'too-large',
+      bytes: MAX_LEVEL_BYTES + 2,
+    });
+    // Off stays off, whatever its size.
+    expect(textLevel('user', false, umlauts)).toEqual({ level: 'user', state: 'disabled' });
+  });
+
+  it('a default override at the limit with the three others at the limit: the project level is left out', () => {
+    const full = 'y'.repeat(MAX_LEVEL_BYTES);
+    const levels = LEVELS.map((level) => on(level, full));
+    expect(bytes(combinedText(levels))).toBeGreaterThan(OPENCODE_MAX_BYTES);
+    const fitted = fitLevels(levels);
+    expect(states(fitted.levels)).toEqual(['enabled', 'enabled', 'enabled', 'over-limit']);
+    expect(fitted.levels[3]?.text).toBe(full);
+    expect(fitted.text).toBe(combinedText(fitted.levels));
+    expect(fitted.text).not.toContain(heading('project'));
+    expect(bytes(fitted.text)).toBeLessThanOrEqual(OPENCODE_MAX_BYTES);
+    // The input is not changed.
+    expect(states(levels)).toEqual(['enabled', 'enabled', 'enabled', 'enabled']);
+  });
+
+  it('a level that neutralising makes longer than the file may be is left out, the others stay', () => {
+    // NFKC makes each U+FDFA (3 bytes) 33 bytes on a line our phrase touches.
+    const grows = `VSCode client instructions ${'ﷺ'.repeat(40_000)}`;
+    expect(bytes(grows)).toBeLessThanOrEqual(MAX_LEVEL_BYTES);
+    const levels = [shipped(), textLevel('user', true, grows), on('project', 'Keep this.')];
+    expect(bytes(combinedText(levels))).toBeGreaterThan(OPENCODE_MAX_BYTES);
+    const fitted = fitLevels(levels);
+    // The user level is left out; the project level after it still comes in.
+    expect(states(fitted.levels)).toEqual(['enabled', 'over-limit', 'enabled']);
+    expect(fitted.text).toContain('Keep this.');
+    expect(bytes(fitted.text)).toBeLessThanOrEqual(OPENCODE_MAX_BYTES);
+  });
+
+  it('levels go in the order project, workspace, user, default until the file fits; all of them if need be', () => {
+    const levels = LEVELS.map((level) => on(level, 'z'.repeat(100)));
+    const sizes = [1, 2, 3, 4].map((count) => bytes(combinedText(levels.slice(0, count))));
+    expect(states(fitLevels(levels, sizes[1]).levels)).toEqual([
+      'enabled',
+      'enabled',
+      'over-limit',
+      'over-limit',
+    ]);
+    expect(states(fitLevels(levels, sizes[0]).levels)).toEqual([
+      'enabled',
+      'over-limit',
+      'over-limit',
+      'over-limit',
+    ]);
+    const none = fitLevels(levels, 10);
+    expect(states(none.levels)).toEqual(['over-limit', 'over-limit', 'over-limit', 'over-limit']);
+    expect(none.text).toBe(NO_INSTRUCTIONS);
   });
 });
 

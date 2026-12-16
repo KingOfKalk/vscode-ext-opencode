@@ -166,7 +166,7 @@ Status: "specified" = covered by spec items with acceptance criteria; "extension
 | FR-CFG-13 | Must | SPEC-CFG-09 | specified |
 | FR-CFG-14 | Must | SPEC-CFG-04 | specified; the writer (500 ms, atomic, only on change) and the notice in the chat built in v0.8.0 (#391; `tests/unit/instructions-writer.test.ts`, `tests/unit/instructions-notice.test.ts`, `tests/contract/instructions.test.ts`) |
 | FR-CFG-15 | Must | SPEC-CFG-05 | specified; the capability registry and its test built in v0.8.0 (#391; `tests/unit/instructions-combined.test.ts`) |
-| FR-CFG-16 | Must | SPEC-CFG-04, SPEC-INST-10 | specified; the project file read only while trusted, inside the session folder, a regular file of at most 1 MB, built in v0.8.0 (#391; `tests/unit/instructions-levels.test.ts`, `tests/contract/instructions.test.ts`); created only on the user's command after a modal, never while untrusted, through a symbolic link or out of the folder, checked again at write time (#393; `tests/unit/instructions-edit.test.ts`) |
+| FR-CFG-16 | Must | SPEC-CFG-04, SPEC-INST-10 | specified; the project file read only while trusted, inside the session folder, a regular file of at most 128 KB (1 MB until #427), built in v0.8.0 (#391; `tests/unit/instructions-levels.test.ts`, `tests/contract/instructions.test.ts`); created only on the user's command after a modal, never while untrusted, through a symbolic link or out of the folder, checked again at write time (#393; `tests/unit/instructions-edit.test.ts`) |
 | FR-UI-01 | Must | SPEC-PLAT-02, SPEC-SES-06, SPEC-SUB-04 | specified |
 | FR-UI-02 | Must | SPEC-CHAT-17, SPEC-PLAT-01 | specified |
 | FR-UI-03 | Should | SPEC-CHAT-19 | specified |
@@ -205,9 +205,9 @@ Status: "specified" = covered by spec items with acceptance criteria; "extension
 | NFR-PERF-01 | Should | SPEC-API-10 | specified (beyond v1 scope) |
 | NFR-PERF-02 | Should | SPEC-API-10, SPEC-CHAT-03 | specified (beyond v1 scope) |
 | NFR-PERF-03 | Should | SPEC-INST-02 | specified (beyond v1 scope) |
-| NFR-COMP-01 | Must | SPEC-DIST-04, SPEC-INST-01 | specified |
-| NFR-COMP-04 | Must | SPEC-DIST-04 | specified |
-| NFR-COMP-02 | Must | SPEC-API-01, SPEC-API-03, SPEC-API-08, SPEC-CHAT-04, SPEC-DIST-04 | specified |
+| NFR-COMP-01 | Must | SPEC-DIST-04, SPEC-INST-01 | specified; v1.0.0 tests 2.4.1, 2.4.6 and 2.5.1, range `>=2.4.1 <2.6.0` (#427; the contract tests on all three) |
+| NFR-COMP-04 | Must | SPEC-DIST-04 | specified; v1.0.0 pins 2.4.1, 2.4.6 and 2.5.1 with their npm integrity (#427) |
+| NFR-COMP-02 | Must | SPEC-API-01, SPEC-API-03, SPEC-API-08, SPEC-CHAT-04, SPEC-DIST-04 | specified; the version differences of 2.4.4 to 2.5.1 recorded in the specs ("Version difference (#427)") and tested per version |
 | NFR-COMP-03 | Must | SPEC-API-02, SPEC-API-07 | specified |
 | NFR-UX-01 | Must | SPEC-PLAT-02 (NFR-UX-01.1), SPEC-PLAT-03 (NFR-UX-01.2), SPEC-PLAT-03 (NFR-UX-01.3) | specified |
 | NFR-UX-02 | Must | SPEC-CHAT-17, SPEC-PLAT-01 | specified |

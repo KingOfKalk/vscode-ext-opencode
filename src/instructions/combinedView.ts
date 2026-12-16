@@ -46,7 +46,9 @@ function stateText(state: LevelState): string {
     case 'untrusted':
       return t('on, left out (workspace not trusted)');
     case 'too-large':
-      return t('on, left out (file larger than 1 MB)');
+      return t('on, left out (larger than 128 KB)');
+    case 'over-limit':
+      return t('on, left out (all levels together larger than 512 KB)');
     case 'unreadable':
       return t('on, left out (file cannot be read)');
   }

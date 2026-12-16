@@ -7,8 +7,8 @@ import * as vscode from 'vscode';
 import type { Logger } from '../log/logger';
 import { KNOWN_CAPABILITIES, TODO_CAPABILITY } from './capabilities';
 import {
-  combinedText,
   defaultBody,
+  fitLevels,
   type Level,
   LEVELS,
   type LevelState,
@@ -21,6 +21,7 @@ import {
   type FileRead,
   type LevelSources,
   PROJECT_FOLDER_GLOB,
+  type ReadLevels,
   PROJECT_GLOB,
   readLevels,
   TEXT_SETTINGS,
@@ -79,6 +80,20 @@ const UNKNOWN_STATES: LevelStates = {
   project: 'empty',
 };
 
+/** The warning of a level above 128 KiB (F14, #427). */
+function largeMessage(level: Level): string {
+  switch (level) {
+    case 'default':
+      return t('The default instructions are larger than 128 KB and are left out.');
+    case 'user':
+      return t('The user instructions are larger than 128 KB and are left out.');
+    case 'workspace':
+      return t('The workspace instructions are larger than 128 KB and are left out.');
+    case 'project':
+      return t('The project instructions are larger than 128 KB and are left out.');
+  }
+}
+
 const statesOf = (levels: readonly LevelText[]): LevelStates => {
   const states = { ...UNKNOWN_STATES } as Record<Level, LevelState>;
   for (const each of levels) states[each.level] = each.state;
@@ -106,8 +121,10 @@ export class ClientInstructions implements vscode.Disposable {
   /** Capabilities that are off at run time (F15): `todo` while the todo tool is off. */
   private off = new Set<string>();
   private shipped: Promise<string> | undefined;
-  /** The file levels already warned about as too large, until they are not any more. */
+  /** The levels already warned about as too large, until they are not any more. */
   private readonly warnedLarge = new Set<Level>();
+  /** Levels were already left out to stay within what OpenCode reads (#427), until none is. */
+  private warnedOverLimit = false;
   /** The file levels already warned about as not read in time, until they are read again. */
   private readonly warnedSlowLevel = new Set<Level>();
   /** A start already went on without the file because the write took too long. */
@@ -272,19 +289,33 @@ export class ClientInstructions implements vscode.Disposable {
     };
   }
 
+  /**
+   * The levels as the combined file takes them (#427): the default level's body with the
+   * capabilities of the last start (`defaultBody`), then fitted to what OpenCode reads, so a level
+   * that does not fit is `over-limit`. `read` keeps the levels as read, for what the commands show;
+   * the Quick Pick and the file name the same levels as left out.
+   */
+  async fittedLevels(
+    sources?: LevelSources,
+  ): Promise<{ read: ReadLevels; levels: LevelText[]; text: string }> {
+    const read = await readLevels(sources ?? (await this.sources()));
+    const bodies = read.levels.map((level) =>
+      level.level === 'default' && level.text !== undefined
+        ? { ...level, text: defaultBody(level.text, KNOWN_CAPABILITIES, this.off) }
+        : level,
+    );
+    return { read, ...fitLevels(bodies) };
+  }
+
   /** The text of the combined file now. Logs the level states, never a text. */
   private async compute(): Promise<string> {
-    const { levels, files } = await readLevels(await this.sources());
-    for (const level of levels) {
-      if (level.level === 'default' && level.text !== undefined) {
-        level.text = defaultBody(level.text, KNOWN_CAPABILITIES, this.off);
-      }
-    }
+    const { read, levels, text } = await this.fittedLevels();
     this.lastStates = statesOf(levels);
-    this.report('workspace', files.workspace);
-    this.report('project', files.project);
+    for (const level of levels) this.reportLarge(level);
+    this.report('workspace', read.files.workspace);
+    this.report('project', read.files.project);
+    this.reportOverLimit(levels);
     this.deps.logger.debug(`Client instruction levels: ${describeLevels(levels)}`);
-    const text = combinedText(levels);
     const bytes = Buffer.byteLength(text);
     if (bytes > LARGE_COMBINED_BYTES) {
       this.deps.logger.warn(
@@ -294,13 +325,9 @@ export class ClientInstructions implements vscode.Disposable {
     return text;
   }
 
-  /**
-   * A file level that is left out: logged; one above 1 MiB (F14) or one whose read did not end in
-   * time also shown, once until it is read again.
-   */
+  /** A file level that could not be read: logged; one whose read did not end in time also shown. */
   private report(level: 'workspace' | 'project', read: FileRead | undefined): void {
     const slow = read?.kind === 'unreadable' && read.reason === TIMED_OUT;
-    if (read?.kind !== 'too-large') this.warnedLarge.delete(level);
     if (!slow) this.warnedSlowLevel.delete(level);
     if (read?.kind === 'unreadable') {
       this.deps.logger.warn(`The ${level} instructions are left out: ${read.reason}`);
@@ -313,16 +340,41 @@ export class ClientInstructions implements vscode.Disposable {
           : t('The workspace instructions could not be read in time and are left out.'),
       );
     }
-    if (read?.kind !== 'too-large') return;
+  }
+
+  /**
+   * A level above 128 KiB (F14, #427): logged, and shown once until it is not too large any more.
+   * A setting level counts too (a text saved by an older version, or written by hand).
+   */
+  private reportLarge(level: LevelText): void {
+    if (level.state !== 'too-large') {
+      this.warnedLarge.delete(level.level);
+      return;
+    }
     this.deps.logger.warn(
-      `The ${level} instructions are left out: ${String(read.size)} bytes, more than 1 MiB`,
+      `The ${level.level} instructions are left out: ${String(level.bytes)} bytes, more than 128 KiB`,
     );
-    if (this.warnedLarge.has(level)) return;
-    this.warnedLarge.add(level);
+    if (this.warnedLarge.has(level.level)) return;
+    this.warnedLarge.add(level.level);
+    void vscode.window.showWarningMessage(largeMessage(level.level));
+  }
+
+  /** Levels left out so the file stays within what OpenCode reads (#427): logged, shown once. */
+  private reportOverLimit(levels: readonly LevelText[]): void {
+    const left = levels.filter((each) => each.state === 'over-limit').map((each) => each.level);
+    if (left.length === 0) {
+      this.warnedOverLimit = false;
+      return;
+    }
+    this.deps.logger.warn(
+      `The ${left.join(', ')} instructions are left out: all levels together are more than 512 KiB, which OpenCode does not read`,
+    );
+    if (this.warnedOverLimit) return;
+    this.warnedOverLimit = true;
     void vscode.window.showWarningMessage(
-      level === 'project'
-        ? t('The project instructions are larger than 1 MB and are left out.')
-        : t('The workspace instructions are larger than 1 MB and are left out.'),
+      t(
+        'The client instructions are larger than 512 KB together, more than OpenCode reads: some levels are left out. Show Combined Client Instructions names them.',
+      ),
     );
   }
 
