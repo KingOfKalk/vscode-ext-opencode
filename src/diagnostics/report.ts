@@ -57,7 +57,10 @@ export function logLevelName(level: number | undefined): string {
   );
 }
 
-/** A name of VS Code's (`appHost`, `appName`): letters, digits, spaces, `.`, `-`; at most 60. */
+/**
+ * A name of VS Code's (`appHost`, `appName`, the OS release, the display language): letters, digits,
+ * spaces, `.`, `-`, `(` and `)` stay, any other character becomes `?`; at most 60 characters.
+ */
 export function productName(value: string | undefined): string {
   if (value === undefined || value === '') return 'unknown';
   const cleaned = value.replace(/[^\p{L}\p{N} .()-]/gu, '?').slice(0, 60);
@@ -193,11 +196,11 @@ export function fitTail(
 
 /** A section's lines, cut to its limits. */
 function sectionLines(section: ReportSection, clean: (text: string) => string): string[] {
-  if (section.lines.length === 0) return [clean(cutLine(section.empty, FACT_MAX_CHARS))];
+  if (section.lines.length === 0) return [cutLine(clean(section.empty), FACT_MAX_CHARS)];
   const out: string[] = [];
   let used = 0;
   for (const line of section.lines.slice(0, SECTION_MAX_LINES)) {
-    const shown = `- ${clean(cutLine(line, FACT_MAX_CHARS))}`;
+    const shown = `- ${cutLine(clean(line), FACT_MAX_CHARS)}`;
     const size = bytesOf(shown) + 1;
     if (used + size > SECTION_MAX_BYTES) break;
     used += size;
@@ -228,7 +231,7 @@ export function buildReport(facts: ReportFacts, options: ReportOptions): Report 
   const maxBytes = options.maxBytes ?? REPORT_MAX_BYTES;
   const clean = (text: string) => options.redact(options.shorten(text));
   const fact = (label: string, value: string) =>
-    `- ${label}: ${clean(cutLine(value, FACT_MAX_CHARS))}`;
+    `- ${label}: ${cutLine(clean(value), FACT_MAX_CHARS)}`;
   const { extension, opencode, environment, state } = facts;
 
   const head: string[] = [`> ${options.reviewLine}`, ''];
@@ -272,7 +275,7 @@ export function buildReport(facts: ReportFacts, options: ReportOptions): Report 
     '',
     ...(facts.settings.length === 0
       ? ['All OpenCode settings have their defaults.']
-      : facts.settings.map((line) => `- ${clean(cutLine(line, FACT_MAX_CHARS))}`)),
+      : facts.settings.map((line) => `- ${cutLine(clean(line), FACT_MAX_CHARS)}`)),
     '',
     '## State',
     '',
@@ -294,7 +297,7 @@ export function buildReport(facts: ReportFacts, options: ReportOptions): Report 
     '',
   );
   for (const section of facts.sections ?? []) {
-    head.push(`## ${clean(cutLine(section.title, 100))}`, '', ...sectionLines(section, clean), '');
+    head.push(`## ${cutLine(clean(section.title), 100)}`, '', ...sectionLines(section, clean), '');
   }
 
   const headText = head.join('\n');
