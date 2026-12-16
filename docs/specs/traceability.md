@@ -215,7 +215,7 @@ Status: "specified" = covered by spec items with acceptance criteria; "extension
 | NFR-REL-02 | Must | SPEC-PLAT-04 | specified |
 | NFR-DIST-01 | Could | - | extension point (distribution-docs-testing) |
 | NFR-DIST-02 | Must | SPEC-DIST-01 | specified |
-| NFR-DIST-03 | Must | SPEC-DIST-02 | specified |
+| NFR-DIST-03 | Must | SPEC-DIST-02 | specified; listed under the categories AI and Chat, built in v1.0.0 (issue 438; `tests/unit/manifest.test.ts`) |
 | NFR-DOC-01 | Must | SPEC-DIST-03 | specified |
 | NFR-DOC-02 | Must | SPEC-DIST-03 | specified |
 | NFR-DOC-03 | Should | SPEC-DIST-03 | specified (pulled in: delivered with v0.2.0, PR #39) |
