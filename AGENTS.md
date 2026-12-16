@@ -40,7 +40,7 @@ The owner agreed these rules; every change to what the extension shows or decide
 - Over-mark, never under-mark (SPEC-CHG-10): when it is not known whether something changed or still needs review, show it as changed or needing review.
 - A permission or review card never allows or saves what it did not show (`listingOf`, shared by the card and the host).
 - A held key never answers a card (#135): answer commands and buttons wait until the card or what it answers has been shown.
-- Tool rows label their parts "Input" and "Output".
+- Tool rows label their parts "Input:" and "Output:", with the colon (#437).
 - Every list, count and text is built and tested empty, with one, with many and very large (e.g. 0, 1, 50 and 10,000 entries; a 1-line and a 50,000-line diff; a very long title). Issues name these cases, and tests cover them.
 
 ## Specs
