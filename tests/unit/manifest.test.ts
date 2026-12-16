@@ -52,6 +52,7 @@ interface Manifest {
   license: string;
   main: string;
   extensionKind: string[];
+  categories: string[];
   engines: { vscode: string; node: string };
   devDependencies: Record<string, string>;
   scripts: Record<string, string>;
@@ -88,6 +89,50 @@ const nls = JSON.parse(
 /** The English text of a `%key%` value of package.json. */
 const english = (value: string | undefined) => nls[/^%(.+)%$/.exec(value ?? '')?.[1] ?? ''];
 
+/**
+ * `EXTENSION_CATEGORIES` of VS Code 1.95.0, the minimum (`engines.vscode`), copied from
+ * `src/vs/platform/extensions/common/extensions.ts` at tag 1.95.0 of github.com/microsoft/vscode.
+ * The manifest reference page of the VS Code docs lists fewer (no "AI", no "Chat").
+ */
+const VSCODE_1_95_CATEGORIES = [
+  'AI',
+  'Azure',
+  'Chat',
+  'Data Science',
+  'Debuggers',
+  'Extension Packs',
+  'Education',
+  'Formatters',
+  'Keymaps',
+  'Language Packs',
+  'Linters',
+  'Machine Learning',
+  'Notebooks',
+  'Programming Languages',
+  'SCM Providers',
+  'Snippets',
+  'Testing',
+  'Themes',
+  'Visualization',
+  'Other',
+];
+
+/** The categories the extension is listed under (SPEC-DIST-02, #438). */
+const WANTED_CATEGORIES = ['AI', 'Chat'];
+
+/** What is wrong with the `categories` of a manifest; empty if nothing is. */
+function categoryProblems(categories: readonly string[]): string[] {
+  const problems = categories
+    .filter((category) => !VSCODE_1_95_CATEGORIES.includes(category))
+    .map((category) => `unknown in VS Code 1.95.0: ${category}`);
+  if (categories.length === 0) problems.push('no category');
+  if (categories.includes('Other')) problems.push('Other is not wanted');
+  if (JSON.stringify([...categories].sort()) !== JSON.stringify(WANTED_CATEGORIES)) {
+    problems.push(`expected exactly ${WANTED_CATEGORIES.join(' and ')}`);
+  }
+  return problems;
+}
+
 describe('package.json manifest', () => {
   it('has the extension ID KingOfKalk.vscode-ext-opencode', () => {
     expect(`${pkg.publisher}.${pkg.name}`).toBe('KingOfKalk.vscode-ext-opencode');
@@ -103,6 +148,30 @@ describe('package.json manifest', () => {
   it('runs in the workspace, from the one bundle', () => {
     expect(pkg.extensionKind).toEqual(['workspace']);
     expect(pkg.main).toBe('./dist/extension.js');
+  });
+
+  it('is listed under the categories AI and Chat, and not under Other (SPEC-DIST-02, #438)', () => {
+    expect(pkg.categories).toEqual(['AI', 'Chat']);
+    expect(categoryProblems(pkg.categories)).toEqual([]);
+    // Both are valid at the minimum VS Code, so the .vsix installs there.
+    expect(minimumVersion(pkg.engines.vscode)).toBe('1.95.0');
+  });
+
+  it.each([
+    [[], ['no category', 'expected exactly AI and Chat']],
+    [['Other'], ['Other is not wanted', 'expected exactly AI and Chat']],
+    [
+      ['AI', 'Chat', 'Other'],
+      ['Other is not wanted', 'expected exactly AI and Chat'],
+    ],
+    [['AI'], ['expected exactly AI and Chat']],
+    [
+      ['AI', 'Chat', 'Bots'],
+      ['unknown in VS Code 1.95.0: Bots', 'expected exactly AI and Chat'],
+    ],
+    [['AI', 'Chat'], []],
+  ])('judges the categories %j: %j', (categories, problems) => {
+    expect(categoryProblems(categories)).toEqual(problems);
   });
 
   it('pins engines.vscode to @types/vscode', () => {
