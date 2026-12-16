@@ -16,7 +16,8 @@
     "node": "^26"
   },
   "categories": [
-    "Other"
+    "AI",
+    "Chat"
   ],
   "extensionKind": [
     "workspace"
