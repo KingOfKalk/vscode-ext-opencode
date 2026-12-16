@@ -205,9 +205,9 @@ Status: "specified" = covered by spec items with acceptance criteria; "extension
 | NFR-PERF-01 | Should | SPEC-API-10 | specified (beyond v1 scope) |
 | NFR-PERF-02 | Should | SPEC-API-10, SPEC-CHAT-03 | specified (beyond v1 scope) |
 | NFR-PERF-03 | Should | SPEC-INST-02 | specified (beyond v1 scope) |
-| NFR-COMP-01 | Must | SPEC-DIST-04, SPEC-INST-01 | specified |
-| NFR-COMP-04 | Must | SPEC-DIST-04 | specified |
-| NFR-COMP-02 | Must | SPEC-API-01, SPEC-API-03, SPEC-API-08, SPEC-CHAT-04, SPEC-DIST-04 | specified |
+| NFR-COMP-01 | Must | SPEC-DIST-04, SPEC-INST-01 | specified; v1.0.0 tests 2.4.1, 2.4.6 and 2.5.1, range `>=2.4.1 <2.6.0` (#427; the contract tests on all three) |
+| NFR-COMP-04 | Must | SPEC-DIST-04 | specified; v1.0.0 pins 2.4.1, 2.4.6 and 2.5.1 with their npm integrity (#427) |
+| NFR-COMP-02 | Must | SPEC-API-01, SPEC-API-03, SPEC-API-08, SPEC-CHAT-04, SPEC-DIST-04 | specified; the version differences of 2.4.4 to 2.5.1 recorded in the specs ("Version difference (#427)") and tested per version |
 | NFR-COMP-03 | Must | SPEC-API-02, SPEC-API-07 | specified |
 | NFR-UX-01 | Must | SPEC-PLAT-02 (NFR-UX-01.1), SPEC-PLAT-03 (NFR-UX-01.2), SPEC-PLAT-03 (NFR-UX-01.3) | specified |
 | NFR-UX-02 | Must | SPEC-CHAT-17, SPEC-PLAT-01 | specified |

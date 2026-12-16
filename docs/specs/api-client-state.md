@@ -6,7 +6,7 @@ version: "0.1"
 status: draft
 author: KingOfKalk
 created: 2026-11-29
-updated: 2026-12-14
+updated: 2026-12-16
 language: en
 derived_from:
   prd: ../prd/prd-opencode-vscode-extension.md
@@ -179,7 +179,7 @@ The store derives one display status per session (glossary "Session status"), hi
 **Traces:** NFR-REL-01
 
 - Durable content (messages, parts, tool results) is stored by OpenCode in its DB and survives any crash.
-- Live-only content: text, reasoning and tool-input deltas of a step that has not ended. The store keeps the accumulated delta text per part. If the instance ends while a part is still streaming (the instance manager reports Restarting, Stopped or Failed), the store keeps that text, marks the part and its message `incomplete` and sets every server status to idle; a resync keeps the longer of the streamed and the saved text, and keeps a half answer that was never saved. If only the stream dropped (the instance runs on), deltas were missed: the text streamed so far is dropped, because appending later deltas to it would glue text ("Hel" + "ld" for "Hello world"), and the part is marked `gap` until its `.ended` event brings the whole text. A part that is first seen as a delta, or in a history read mid-step, is `gap` too; after the resync it is shown under the durable history with the note "Incomplete: OpenCode stopped before this was saved." until the session receives a new message. Then only the note goes: the answer stays ended (no streaming state, no busy state, Thinking collapsed) and a resync still keeps it if it was never saved.
+- Live-only content: text, reasoning and tool-input deltas of a step that has not ended. The store keeps the accumulated delta text per part. If the instance ends while a part is still streaming (the instance manager reports Restarting, Stopped or Failed), the store keeps that text, marks the part and its message `incomplete` and sets every server status to idle; a resync keeps the longer of the streamed and the saved text, and keeps a half answer that was never saved. If only the stream dropped (the instance runs on), deltas were missed: the text streamed so far is dropped, because appending later deltas to it would glue text ("Hel" + "ld" for "Hello world"), and the part is marked `gap` until its `.ended` event brings the whole text. A part that is first seen as a delta, or in a history read mid-step, is `gap` too (**version difference, #427:** from 2.4.5 on, [opencode#68097](https://github.com/anomalyco/opencode/pull/68097), a history read mid-step holds the text streamed so far, so the part has that text and no `gap`, and later deltas are appended to it; `.ended` brings the whole text on every version; contract `store` "keeps no messages of a session without an editor, and loads its history, marked as having a gap, when the editor opens mid-turn", 2.4.1 against 2.4.6 and 2.5.1); after the resync it is shown under the durable history with the note "Incomplete: OpenCode stopped before this was saved." until the session receives a new message. Then only the note goes: the answer stays ended (no streaming state, no busy state, Thinking collapsed) and a resync still keeps it if it was never saved.
 - If the extension host crashes, the webview's own state (SPEC-CHAT-06) holds the rendered history of the open chat editors, so the restored editor shows it at once, then replaces it with the resynced history.
 
 **Acceptance criteria**

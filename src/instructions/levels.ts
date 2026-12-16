@@ -9,7 +9,7 @@
 // - workspace: `<storageUri>/instructions/workspace.md`, the workspace storage (not committed);
 // - project: `.opencode/vscode-instructions.md` in the session root folder (committable), read only
 //   in a trusted workspace, only when its real path is inside the folder and it is a regular file
-//   of at most 1 MiB (F14, FR-CFG-16).
+//   of at most 128 KiB (F14, FR-CFG-16).
 import { join, posix } from 'node:path';
 import { type BoundedRead, readBounded } from '../instance/boundedRead';
 import { SETTINGS } from '../ids';
@@ -41,8 +41,14 @@ export const PROJECT_FOLDER_GLOB = '**/.opencode';
 /** The workspace level's file and the combined file, below the folder `instructions` of a storage. */
 export const WORKSPACE_FILE = 'workspace.md';
 
-/** A level file above this size is left out (F14): "larger than 1 MB". */
-export const MAX_LEVEL_BYTES = 1024 * 1024;
+/**
+ * A level above this size is left out (F14): "larger than 128 KB". A file level is not read; a
+ * setting level (the user level, the default override) is left out the same way, so a text saved
+ * by an older version or written into settings.json by hand counts too. 128 KiB, so the three
+ * levels at the limit with the shipped default stay below what OpenCode reads (owner decision of
+ * 2026-12-16 on #427, `OPENCODE_MAX_BYTES` in combined.ts).
+ */
+export const MAX_LEVEL_BYTES = 128 * 1024;
 
 /** What reading a level file gave (`readBounded`). */
 export type FileRead = BoundedRead;
@@ -61,9 +67,14 @@ export function readLevelFile(
   return readBounded(path, { max: MAX_LEVEL_BYTES, inside, timeoutMs });
 }
 
-/** A level whose text came from a setting or the shipped file. */
+/**
+ * A level whose text came from a setting or the shipped file. Above `MAX_LEVEL_BYTES` (UTF-8 bytes,
+ * not characters) it is left out, as a file of that size is.
+ */
 export function textLevel(level: Level, enabled: boolean, text: string): LevelText {
   if (!enabled) return { level, state: 'disabled' };
+  const bytes = Buffer.byteLength(text, 'utf8');
+  if (bytes > MAX_LEVEL_BYTES) return { level, state: 'too-large', bytes };
   return text.trim() === '' ? { level, state: 'empty' } : { level, state: 'enabled', text };
 }
 
@@ -74,7 +85,7 @@ export function fileLevel(level: Level, enabled: boolean, read: FileRead): Level
     case 'missing':
       return { level, state: 'empty' };
     case 'too-large':
-      return { level, state: 'too-large' };
+      return { level, state: 'too-large', bytes: read.size };
     case 'unreadable':
       return { level, state: 'unreadable' };
     case 'text':

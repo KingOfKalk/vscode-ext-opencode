@@ -3,7 +3,7 @@
 // Pick of the levels, the editors (virtual files of the settings, the workspace and project files),
 // On/Off, Reset, "A newer default is available", the project file's guards (a symbolic link, a
 // swap after the confirmation, untrusted, no folder) and an extension update.
-// 0, 1, n and very large: empty, 1-line, many-line and 1 MiB levels; a 2,000-character first line;
+// 0, 1, n and very large: empty, 1-line, many-line and 128 KiB levels; a 2,000-character first line;
 // 32 KiB, the token warning; no folder, one folder, two folders (the first is the session root).
 import {
   existsSync,
@@ -221,7 +221,7 @@ afterEach(() => {
 });
 
 describe('edit.ts (pure)', () => {
-  it('lineCount: 0 for empty and white space, 1, n, CR, CRLF, trailing line breaks, 1 MiB', () => {
+  it('lineCount: 0 for empty and white space, 1, n, CR, CRLF, trailing line breaks, 128 KiB', () => {
     expect(lineCount('')).toBe(0);
     expect(lineCount(' \n\t\n')).toBe(0);
     expect(lineCount('one')).toBe(1);
@@ -241,7 +241,7 @@ describe('edit.ts (pure)', () => {
     expect(firstLine(`${long}\nsecond`)).toBe(long);
   });
 
-  it('firstLine is linear: a 1 MiB line of unclosed comment starts takes well under 100 ms', () => {
+  it('firstLine is linear: a 128 KiB line of unclosed comment starts takes well under 100 ms', () => {
     expect(firstLine('a <!-- b --> c <!-- d')).toBe('a  c <!-- d');
     expect(firstLine('<!---->x<!-- -->')).toBe('x');
     const opens = '<!--'.repeat(MAX_LEVEL_BYTES / 4);
@@ -342,7 +342,7 @@ describe('the project file guard (FR-CFG-16, F14)', () => {
     expect(readFileSync(path, 'utf8')).toBe(PROJECT_HEADER);
   });
 
-  it('an existing file (1 MiB) is never written again', async () => {
+  it('an existing file (128 KiB) is never written again', async () => {
     const path = join(root, PROJECT_FILE);
     const big = 'x'.repeat(MAX_LEVEL_BYTES);
     write(path, big);
@@ -473,10 +473,10 @@ describe('opencode.instructions.edit: the Quick Pick of the levels (decision 4a)
     expect(mock.quickPickWidgets.at(-1)).toBe(pick);
   });
 
-  it('empty, 1-line, many-line and 1 MiB levels; the token warning from 32 KiB (not one byte below)', async () => {
+  it('empty, 1-line, many-line and 128 KiB levels; the token warning from 32 KiB (not one byte below)', async () => {
     write(join(storage, 'instructions', 'workspace.md'), ' \n\n');
     mock.settings.set(SETTINGS.instructionsUser, 'Answer in English.');
-    // 65,536 lines of 16 bytes: exactly 1 MiB.
+    // 8,192 lines of 16 bytes: exactly 128 KiB.
     write(join(root, PROJECT_FILE), `${'x'.repeat(15)}\n`.repeat(MAX_LEVEL_BYTES / 16));
     mock.settings.set(
       SETTINGS.instructionsDefaultOverride,
@@ -492,9 +492,9 @@ describe('opencode.instructions.edit: the Quick Pick of the levels (decision 4a)
       description: 'On · 1 line',
       detail: 'Answer in English.',
     });
-    // Exactly 1 MiB is read; it is long.
+    // Exactly 128 KiB is read; it is long.
     expect(itemOf(items, 'project')).toMatchObject({
-      description: 'On · 65536 lines',
+      description: 'On · 8192 lines',
       detail: '$(warning) Long instructions cost tokens in every request.',
     });
     // One byte below 32 KiB: no warning.
@@ -516,14 +516,31 @@ describe('opencode.instructions.edit: the Quick Pick of the levels (decision 4a)
     ]);
   });
 
-  it('a project file above 1 MiB says so and can still be opened', async () => {
+  it('a project file above 128 KiB says so and can still be opened', async () => {
     write(join(root, PROJECT_FILE), 'x'.repeat(MAX_LEVEL_BYTES + 1));
     setup();
     const pick = await openPick();
-    expect(itemOf(pick.items, 'project').description).toBe('Too large: more than 1 MB, left out');
+    expect(itemOf(pick.items, 'project').description).toBe('Too large: more than 128 KB, left out');
     pick.selectedItems = [itemOf(pick.items, 'project')];
     pick.accept();
     await until(() => expect(opened).toEqual([Uri.file(join(root, PROJECT_FILE)).toString()]));
+  });
+
+  it('#427: a user setting above 128 KiB says so; with all four levels at the limit the project level is left out and says why', async () => {
+    mock.settings.set(SETTINGS.instructionsUser, 'u'.repeat(MAX_LEVEL_BYTES + 1));
+    setup();
+    let items = (await openPick()).items;
+    expect(itemOf(items, 'user').description).toBe('Too large: more than 128 KB, left out');
+    const level = `${'y'.repeat(MAX_LEVEL_BYTES - 1)}\n`;
+    mock.settings.set(SETTINGS.instructionsDefaultOverride, level);
+    mock.settings.set(SETTINGS.instructionsUser, level);
+    write(join(storage, 'instructions', 'workspace.md'), level);
+    write(join(root, PROJECT_FILE), level);
+    items = (await openPick()).items;
+    expect(itemOf(items, 'workspace').description).toBe('On · 1 line');
+    expect(itemOf(items, 'project').description).toBe(
+      'Left out: all levels together are larger than 512 KB',
+    );
   });
 
   it('a 2,000-character first line is cut cleanly after 80 characters; hidden characters and icons show as text', async () => {
@@ -828,7 +845,7 @@ describe('the virtual files of the settings (decision 2a)', () => {
     expect(mock.settings.get(SETTINGS.instructionsUser)).toBe('ä');
   });
 
-  it('the user level: saved into its setting (empty removes it), 1 MiB taken, one byte more refused', async () => {
+  it('the user level: saved into its setting (empty removes it), 128 KiB taken, one byte more refused', async () => {
     setup();
     await save('/user-instructions.md', 'USER TEXT');
     expect(mock.settings.get(SETTINGS.instructionsUser)).toBe('USER TEXT');
@@ -840,7 +857,7 @@ describe('the virtual files of the settings (decision 2a)', () => {
     expect(mock.settings.get(SETTINGS.instructionsUser)).toBe(big);
     await expect(save('/user-instructions.md', `${big}u`)).rejects.toMatchObject({
       code: 'NoPermissions',
-      message: 'The client instructions are larger than 1 MB and were not saved.',
+      message: 'The client instructions are larger than 128 KB and were not saved.',
     });
     expect(mock.settings.get(SETTINGS.instructionsUser)).toBe(big);
     expect(lines.join('\n')).not.toContain('USER TEXT');

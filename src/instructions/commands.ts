@@ -15,7 +15,7 @@ import type { Logger } from '../log/logger';
 import { plural } from '../plural';
 import { pickText } from '../ui/safeText';
 import type { ClientInstructions } from './client';
-import type { Level } from './combined';
+import { fitLevels, type Level } from './combined';
 import {
   createProjectFile,
   createWorkspaceFile,
@@ -169,7 +169,9 @@ export function stateText(view: LevelView): string {
     case 'no-folder':
       return t('Not available: no folder is open');
     case 'too-large':
-      return t('Too large: more than 1 MB, left out');
+      return t('Too large: more than 128 KB, left out');
+    case 'over-limit':
+      return t('Left out: all levels together are larger than 512 KB');
     case 'unreadable':
       return t('Not used: the file cannot be read');
   }
@@ -290,10 +292,12 @@ export class InstructionCommands {
   async views(): Promise<LevelView[]> {
     const { instructions, storage, settings } = this.deps;
     const sources = await instructions.sources();
-    const { levels, files } = await readLevels(sources);
+    const read = await readLevels(sources);
+    // Levels that do not fit what OpenCode reads are left out, as in the combined file (#427).
+    const { levels } = fitLevels(read.levels);
     return levelViews({
       levels,
-      files,
+      files: read.files,
       enabled: sources.enabled,
       defaultOverride: settings.text(TEXT_SETTINGS.defaultOverride),
       storage: sources.workspaceFile !== undefined,
