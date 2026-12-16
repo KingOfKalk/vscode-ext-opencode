@@ -1080,12 +1080,12 @@
     "markdown-it": "15.0.3",
     "mermaid": "12.4.1",
     "openapi-typescript": "7.13.0",
-    "preact": "11.2.0",
-    "prettier": "3.10.1",
+    "preact": "11.3.0",
+    "prettier": "3.10.2",
     "stylelint": "18.2.0",
     "stylelint-order": "9.0.0",
     "typescript": "6.0.3",
-    "typescript-eslint": "8.74.0",
+    "typescript-eslint": "8.75.0",
     "vitest": "5.1.2"
   },
   "overrides": {
