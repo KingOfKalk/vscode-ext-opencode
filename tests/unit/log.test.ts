@@ -188,3 +188,79 @@ describe('serverLineLevel (SPEC-INST-13)', () => {
     expect(serverLineLevel('panic: something')).toBe('info');
   });
 });
+
+describe('redact: more shapes (#431, review of #442)', () => {
+  it.each([
+    // Spaces round `=` and `:`.
+    ['password = hunter22 next', `password = ${REDACTED} next`],
+    ['password : hunter22', `password : ${REDACTED}`],
+    ['aws_secret_access_key = wJalrXUtnFEMIK7MDENGbPxRfiCY', `aws_secret_access_key = ${REDACTED}`],
+    ['aws_secret_access_key=wJalrXUtnFEMIK7MDENGbPxRfiCY', `aws_secret_access_key=${REDACTED}`],
+    // YAML and JS with quoted values.
+    ['apiKey: "abc def"', `apiKey: ${REDACTED}`],
+    ["{ password: 'hunter 22' }", `{ password: ${REDACTED} }`],
+    ["{ 'apiKey': 'abc' }", `{ 'apiKey': "${REDACTED}" }`],
+    // A whole quoted value with spaces.
+    ["token='abc def ghi' next=1", `token=${REDACTED} next=1`],
+    ['token = "abc def ghi"', `token = ${REDACTED}`],
+    // The user info of a URL.
+    [
+      'clone https://user:pw123@example.com/repo.git',
+      `clone https://${REDACTED}@example.com/repo.git`,
+    ],
+    ['ssh://git@example.com/x', `ssh://${REDACTED}@example.com/x`],
+    // Forge and cloud tokens by prefix.
+    ['ghu_abcdefghijklmnopqrstuvwxyz0123456789', REDACTED],
+    ['ghs_abcdefghijklmnopqrstuvwxyz0123456789', REDACTED],
+    ['ghr_abcdefghijklmnopqrstuvwxyz0123456789', REDACTED],
+    ['ghp_abcdefghijklmnopqrstuvwxyz0123456789', REDACTED],
+    ['gho_abcdefghijklmnopqrstuvwxyz0123456789', REDACTED],
+    ['github_pat_11ABCDEFG0123456789_abcdefghij', REDACTED],
+    ['used glpat-abcdefghijklmnopqrst here', `used ${REDACTED} here`],
+    ['id AKIAIOSFODNN7EXAMPLE end', `id ${REDACTED} end`],
+    // Cookie headers, the whole value.
+    ['Cookie: session=abc; theme=dark', `Cookie: ${REDACTED}`],
+    ['set-cookie: sid=xyz; Path=/; HttpOnly\nnext line', `set-cookie: ${REDACTED}\nnext line`],
+    ['{"cookie":"sid=1"}', `{"cookie":"${REDACTED}"}`],
+    // OAuth query parameters.
+    [
+      'GET /cb?code=4/0AX4XfWh&state=s1&access_token=at1&refresh_token=rt1&client_secret=cs1',
+      `GET /cb?code=${REDACTED}&state=s1&access_token=${REDACTED}&refresh_token=${REDACTED}&client_secret=${REDACTED}`,
+    ],
+  ])('redacts %s', (input, output) => {
+    expect(redact(input)).toBe(output);
+  });
+
+  it.each([
+    'process exited with code=1 signal=null',
+    'https://example.com/a@b',
+    'user@example.com wrote',
+    'cookies: 3',
+    'the tokens = 120 used',
+    'keyboard: us',
+    'AKIA',
+    'ghp_short',
+    '{"maxTokens": 4096}',
+  ])('keeps %s', (line) => {
+    expect(redact(line)).toBe(line);
+  });
+
+  it('is idempotent: a redacted line stays as it is', () => {
+    const line =
+      'password = "a b" Cookie: x=1\ntoken=abc https://u:p@h/ ghp_abcdefghijklmnopqrstuvwxyz01';
+    expect(redact(redact(line))).toBe(redact(line));
+  });
+
+  it.each([
+    ['dotted', 'a.'.repeat(100_000)],
+    ['a key name', `${'k'.repeat(200_000)}=x`],
+    ['spaces after a key', `token${' '.repeat(200_000)}x`],
+    ['an open quote', `token="${'a'.repeat(200_000)}`],
+    ['schemes', 'a://'.repeat(50_000)],
+    ['a long word', 'x'.repeat(200_000)],
+  ])('runs in linear time on a line of 200,000 characters: %s', (_name, line) => {
+    const start = performance.now();
+    redact(line);
+    expect(performance.now() - start).toBeLessThan(1_000);
+  });
+});
