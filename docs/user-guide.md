@@ -45,7 +45,7 @@ The example on `main` names the latest release; to update, change the two versio
 | | Versions |
 | --- | --- |
 | Minimum | 2.4.1 |
-| Tested | 2.4.1, 2.4.2, 2.4.3 (range `>=2.4.1 <2.5.0`) |
+| Tested | 2.4.1, 2.4.6, 2.5.1 (range `>=2.4.1 <2.6.0`) |
 
 - An older version does not start: the extension shows the version it found and the minimum.
 - A newer version starts, with a warning once per version: some features may not work.

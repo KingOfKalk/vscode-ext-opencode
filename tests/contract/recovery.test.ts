@@ -9,7 +9,7 @@ import { CONTINUE_PROMPT } from '../../src/chat/actions';
 import { cleanUp } from './harness';
 import { afterTool, both, fromUser, notAfterTool, TITLE, type ToolCall } from './mock-llm';
 import { closeStacks, connect, idle, newSession, type Setup, until } from './stack';
-import { TARGETS } from './versions';
+import { atLeast, TARGETS } from './versions';
 
 const subagentCall = (prompt: string): ToolCall => ({
   name: 'subagent',
@@ -121,19 +121,26 @@ describe.each(TARGETS)(
       expect(store.session(id)?.outcome).toBe('interrupted');
       expect(store.displayStatus(id)).toBe('cancelled');
       await until('the running set is empty', () => recovery.runningIds.length === 0);
-      // OpenCode writes neither `time.idle` nor `outcome` for this turn: its record looks like a
-      // cut-off turn. The stopped set has it, so after a restart (the running set is empty, only
-      // the fallback could mark it) the session is not interrupted.
+      // Up to 2.4.4 OpenCode writes neither `time.idle` nor `outcome` for this turn: its record
+      // looks like a cut-off turn. The stopped set has it, so after a restart (the running set is
+      // empty, only the fallback could mark it) the session is not interrupted and shows idle.
+      // From 2.4.5 on the turn settles as a user stop and writes `time.idle` and the outcome
+      // (#427): after the restart it is not interrupted either and still shows "Cancelled".
       await until('the stopped set has the session', () => recovery.stoppedIds.has(id));
       await manager.restart();
       await until('connected to the new instance', () => connection.state === 'connected', 30_000);
       await checked(setup, 2);
       const record = store.session(id);
       expect(record?.time.busy).toBeDefined();
-      expect(record?.time.idle).toBeUndefined();
-      expect(record?.outcome).toBeUndefined();
+      if (atLeast(version, '2.4.5')) {
+        expect(record?.time.idle).toBeGreaterThanOrEqual(record?.time.busy ?? Infinity);
+        expect(record?.outcome).toBe('interrupted');
+      } else {
+        expect(record?.time.idle).toBeUndefined();
+        expect(record?.outcome).toBeUndefined();
+      }
       expect(store.hasFlag(id, 'interrupted')).toBe(false);
-      expect(store.displayStatus(id)).toBe('idle');
+      expect(store.displayStatus(id)).toBe(atLeast(version, '2.4.5') ? 'cancelled' : 'idle');
     });
 
     it('SPEC-INST-07: the running set lost (an empty stored set), the fallback still marks the root that worked', async () => {

@@ -581,7 +581,7 @@ jobs:
           fi
 
   # The .vsix in a real VS Code with a real OpenCode and the mock LLM (SPEC-DIST-05), with the
-  # network test of the extension host (SPEC-PLAT-05 AC-1). OpenCode 2.4.3 in the latest stable
+  # network test of the extension host (SPEC-PLAT-05 AC-1). The newest tested OpenCode in the latest stable
   # VS Code only (decision 9 of #14): Contract covers the other versions, Smoke the minimum VS Code.
   integration:
     name: Integration
