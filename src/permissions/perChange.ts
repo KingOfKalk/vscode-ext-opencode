@@ -644,14 +644,20 @@ export class PerChangeRules {
    * when they could not be written, and the mode is not either. Writes nothing once the switch no
    * longer wants "per change" (M2), nor where `only` refuses the metadata as read (a give-back
    * whose session got another mode meanwhile, #379: then the state of its syncs stays as it is,
-   * M6, and so it does when such a write fails, #382). Resolves whether a `PATCH` went.
+   * M6, and so it does when such a write fails, #382). Resolves whether a `PATCH` went. `fresh`: a
+   * switch of the user, whose `only` refuses an older switch's write only (#385): the state of the
+   * syncs is reset first, as without `only`.
    */
-  async enter(sessionID: string, only?: (metadata: unknown) => boolean): Promise<boolean> {
+  async enter(
+    sessionID: string,
+    only?: (metadata: unknown) => boolean,
+    fresh = only === undefined,
+  ): Promise<boolean> {
     const reset = () => {
       this.contested.delete(sessionID);
       this.attempts.delete(sessionID);
     };
-    if (only === undefined) reset();
+    if (fresh) reset();
     // With `only`, the state of its syncs is reset only by a write that went through or found the
     // rules right: one refused or failed leaves it (#382, n2, n6).
     const result = await this.run(sessionID, () => this.writeRules(sessionID, 'enter', only));
