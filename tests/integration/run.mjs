@@ -14,6 +14,7 @@ import { build } from 'esbuild';
 import dgram from 'node:dgram';
 import { execFileSync } from 'node:child_process';
 import {
+  chmodSync,
   cpSync,
   existsSync,
   mkdirSync,
@@ -62,6 +63,8 @@ const CACHE = process.env.VSCODE_TEST_CACHE ?? join(ROOT, '.vscode-test');
 const TIMEOUT_MS = 5 * 60_000;
 /** How long OpenCode may take to end after VS Code ended. */
 const INSTANCE_END_MS = 5000;
+/** How long the start of OpenCode waits for the recorder of the driver at most (`holdingBinary`). */
+const HOLD_MS = 10_000;
 
 /** @type {Set<import('node:child_process').ChildProcess>} */
 const children = new Set();
@@ -217,12 +220,48 @@ async function endInstances(pids) {
 }
 
 /**
+ * The OpenCode the extension starts (`opencode.binaryPath`): a script that holds the start of the
+ * server until the driver has written its recorder state of the phase (#370), then replaces itself
+ * with the real binary (`exec`: same process, same group, same environment). In phase 2 the
+ * restored Sessions view activates the extension before `*` activates the driver, by a few
+ * milliseconds locally and by up to a second on a slow runner; without the hold, the instance
+ * could run, and be connected to, before the recording started. `--version` (the check of the
+ * extension) is not held. The hold ends after `HOLD_MS` whatever happens, so a driver that never
+ * records fails the phase at `recorderProblems`, not by a timeout of the extension.
+ * @param {string} dir the run directory
+ * @param {string} binary the real OpenCode
+ * @returns {string} the path of the script
+ */
+function holdingBinary(dir, binary) {
+  const quote = (/** @type {string} */ text) => `'${text.replaceAll("'", `'\\''`)}'`;
+  const file = join(dir, 'opencode-held');
+  const script = [
+    '#!/bin/sh',
+    'set -eu',
+    `real=${quote(binary)}`,
+    `state=${quote(join(dir, 'recorder-'))}"$(cat ${quote(join(dir, FILES.phase))})".json`,
+    'if [ "${1:-}" != "--version" ]; then',
+    '  waited=0',
+    `  while [ ! -e "$state" ] && [ "$waited" -lt ${String(HOLD_MS / 100)} ]; do`,
+    '    sleep 0.1',
+    '    waited=$((waited + 1))',
+    '  done',
+    'fi',
+    'exec "$real" "$@"',
+    '',
+  ].join('\n');
+  writeFileSync(file, script);
+  chmodSync(file, 0o755);
+  return file;
+}
+
+/**
  * The problems of the driver's recording in one phase: it must have written every record, and
  * started in time. In phase 1 before the extension activated and checked for an instance. In
  * phase 2 the restored Sessions view activates the extension, which checks at once, before `*`
- * activates the driver (local runs: 17 ms after "checking"); there the recording must have
- * started before the instance ran, since its address is known only from then: no connection to it
- * is missed, but one elsewhere in those first milliseconds would be. Phase 1 runs the same code
+ * activates the driver; there the recording must have started before the instance ran, since its
+ * address is known only from then: no connection to it is missed (`holdingBinary` fixes the
+ * order), but one elsewhere in those first milliseconds would be. Phase 1 runs the same code
  * from the start.
  * @param {RecorderState | undefined} state
  * @param {string} ownLog the "OpenCode" log of the phase
@@ -343,7 +382,11 @@ async function main() {
   mkdirSync(join(profile, 'User'), { recursive: true });
   // The workspace is a Git repository for OpenCode's snapshots (SPEC-CHG-08); the Git extension
   // of VS Code stays off, as it was in a folder without one.
-  const settings = { ...QUIET_SETTINGS, 'git.enabled': false, 'opencode.binaryPath': opencode };
+  const settings = {
+    ...QUIET_SETTINGS,
+    'git.enabled': false,
+    'opencode.binaryPath': holdingBinary(dir, opencode),
+  };
   writeFileSync(join(profile, 'User', 'settings.json'), JSON.stringify(settings));
   // Nothing of OpenCode's own variables or of real providers' credentials gets in.
   const isolated = withoutCredentials(cleanEnv(home));
