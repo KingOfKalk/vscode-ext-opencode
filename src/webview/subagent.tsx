@@ -412,7 +412,7 @@ export function SubagentBlock({
               id={domId(promptKey)}
             >
               <p {...elementProps('chat.subagent-prompt-label')} class="oc-detail-label">
-                {texts.prompt}
+                {`${texts.prompt}:`}
               </p>
               {block.prompt === '' ? (
                 <p {...elementProps('chat.subagent-prompt-empty')} class="oc-note oc-subagent-cut">

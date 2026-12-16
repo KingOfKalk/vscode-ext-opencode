@@ -352,6 +352,25 @@ describe('the subagent block (SPEC-SUB-02, FR-SUB-01, FR-SUB-02)', () => {
       expect(button.getAttribute('aria-controls')).toBe(one('chat.subagent-details').id);
     });
 
+    it('#437: the label ends in a colon and reads before the text: "Prompt: Look at the repository."', async () => {
+      await open([message(call({ prompt: 'Look at the repository.' }))]);
+      await toggle('msg_2/prompt/call_s');
+      const label = one('chat.subagent-prompt-label');
+      expect(label.textContent).toBe('Prompt:');
+      expect(label.nextElementSibling).toBe(one('chat.subagent-prompt'));
+      expect(`${label.textContent} ${one('chat.subagent-prompt').textContent}`).toBe(
+        'Prompt: Look at the repository.',
+      );
+    });
+
+    it('#437: an empty prompt and a very long one keep the colon on the label', async () => {
+      await open([message(call({ prompt: '' }))]);
+      await toggle('msg_2/prompt/call_s');
+      expect(one('chat.subagent-prompt-label').textContent).toBe('Prompt:');
+      await host(init([message(call({ prompt: 'word '.repeat(10_000), promptMore: 1000 }))]));
+      expect(one('chat.subagent-prompt-label').textContent).toBe('Prompt:');
+    });
+
     it('0: no prompt at all has no button; an empty prompt says so; 1 more line is singular', async () => {
       await open([message(call())]);
       expect(byId('chat.subagent-prompt-toggle')).toHaveLength(0);
@@ -717,6 +736,8 @@ describe('the subagent block (SPEC-SUB-02, FR-SUB-01, FR-SUB-02)', () => {
       );
       expect(one('chat.subagent-open').textContent).toBe(texts?.open);
       expect(one('chat.subagent-prompt-toggle').textContent).toBe('Prompt anzeigen');
+      await toggle('msg_2/prompt/call_s');
+      expect(one('chat.subagent-prompt-label').textContent).toBe('Prompt:');
       expect(one('chat.subagent-result-toggle').textContent).toBe(texts?.showResult);
       expect(one('chat.subagent-earlier').textContent).toContain('Frühere Ergebnisse (2)');
       expect(one('chat.subagent-result-label').textContent).toContain(german.subagentStatus.done);
