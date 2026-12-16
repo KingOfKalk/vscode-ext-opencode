@@ -2,7 +2,7 @@
 // (paths.ts), the settings (settings.ts) and the report (report.ts): what may leave the machine,
 // and the size limits.
 import { describe, expect, it } from 'vitest';
-import { pathShortener, shortenPaths, spellings } from '../../src/diagnostics/paths';
+import { pathShortener, shortenPaths, spellings, uriEncoded } from '../../src/diagnostics/paths';
 import {
   buildReport,
   fenceFor,
@@ -18,7 +18,7 @@ import {
 } from '../../src/diagnostics/report';
 import { describeValue, MAX_SETTINGS, settingLines } from '../../src/diagnostics/settings';
 import { Logger, type LogSink } from '../../src/log/logger';
-import { REDACTED } from '../../src/log/redact';
+import { REDACTED, redact } from '../../src/log/redact';
 import {
   cutLine,
   LogRing,
@@ -261,14 +261,54 @@ describe('shortenPaths (NFR-REL-06)', () => {
       'C:\\Users\\A B',
       'C:/Users/A B',
       'C:\\\\Users\\\\A B',
-      '/c%3A/Users/A B',
+      '/c:/Users/A B',
       '/C:/Users/A B',
-      'C:\\Users\\A%20B',
       'C:/Users/A%20B',
-      'C:\\\\Users\\\\A%20B',
+      'C%3A/Users/A%20B',
+      '/c:/Users/A%20B',
       '/c%3A/Users/A%20B',
       '/C:/Users/A%20B',
+      '/C%3A/Users/A%20B',
     ]);
+  });
+
+  it('encodes a path as VS Code writes a URI: all but A-Z a-z 0-9 - . _ ~ / as UTF-8 %XX', () => {
+    expect(uriEncoded('/home/jürgen/my proj (1)/a~b_c.d-e')).toBe(
+      '/home/j%C3%BCrgen/my%20proj%20%281%29/a~b_c.d-e',
+    );
+    expect(uriEncoded('/c:/x')).toBe('/c%3A/x');
+    expect(uriEncoded('/😀')).toBe('/%F0%9F%98%80');
+  });
+
+  it.each([
+    ['file:///home/j%C3%BCrgen/x', 'file://~/x'],
+    ['file:///home/j%c3%bcrgen/x', 'file://~/x'],
+    ['/home/jürgen/x', '~/x'],
+    ['file:///home/j%C3%BCrgen/my%20proj%20%281%29/a.ts', 'file://<workspace>/a.ts'],
+    ['file:///home/j%C3%BCrgen/my%20proj%20(1)/a.ts', 'file://<workspace>/a.ts'],
+    ['in /home/jürgen/my proj (1)/a.ts', 'in <workspace>/a.ts'],
+    ['/home/j%C3%BCrgen%C3%BC/x', '/home/j%C3%BCrgen%C3%BC/x'],
+    ['vscode-remote://ssh-remote%2Bmy-host/home/jürgen/x', 'vscode-remote://<remote>~/x'],
+    [
+      'vscode-remote://dev-container%2B7b22686f7374506174682233a7d/home/j%C3%BCrgen/x',
+      'vscode-remote://<remote>~/x',
+    ],
+    ['authority ssh-remote+build.example.com ready', 'authority ssh-remote+<remote> ready'],
+  ])('percent-encoded and remote: %s', (input, output) => {
+    const roots = [
+      { path: '/home/jürgen', label: '~' },
+      { path: '/home/jürgen/my proj (1)', label: '<workspace>' },
+    ];
+    expect(shortenPaths(input, roots)).toBe(output);
+  });
+
+  it.each([
+    ['/c%3A/Users/Max%20M%C3%BCller/x', '~/x'],
+    ['file:///c%3a/users/max%20m%c3%bcller/x', 'file://~/x'],
+    ['C:\\Users\\Max Müller\\x', '~\\x'],
+    ['XC:\\Users\\Max Müller\\x', 'XC:\\Users\\Max Müller\\x'],
+  ])('Windows, percent-encoded and after a letter: %s', (input, output) => {
+    expect(shortenPaths(input, [{ path: 'C:\\Users\\Max Müller', label: '~' }])).toBe(output);
   });
 
   it('shortens 0, 1 and 1,000 occurrences, and a line of 100,000 characters, with one pattern', () => {
@@ -673,5 +713,30 @@ describe('buildReport (NFR-REL-06)', () => {
     );
     expect(report).toContain('path=~/a');
     expect(report).toContain('~\\x');
+  });
+});
+
+describe('buildReport: redaction before the cut (review of #442)', () => {
+  it('a prefixed token (sk-, ghp_) across the 500-character cut of a fact or a section line is still redacted', () => {
+    // Cut first, 7 characters of the key and 13 of the token would be left after their prefixes: too short to be found.
+    // Redacted first, both lines fit in 500 characters with the whole marker.
+    const pad = (n: number) => 'p'.repeat(n);
+    const report = buildReport(
+      facts({
+        settings: [`${pad(489)} sk-ant-api03-abcdefghijklmnopqrstuvwxyz0123`],
+        sections: [
+          {
+            title: 'MCP servers',
+            empty: '',
+            lines: [`${pad(477)} sent ghp_abcdefghijklmnopqrstuvwxyz0123`],
+          },
+        ],
+      }),
+      { ...options, redact: (text) => redact(text) },
+    ).text;
+    for (const fragment of ['sk-ant', 'ghp_', 'abcdef']) {
+      expect(report).not.toContain(fragment);
+    }
+    expect(report.match(/\[REDACTED\]/g)?.length).toBe(2);
   });
 });
