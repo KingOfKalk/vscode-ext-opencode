@@ -21,6 +21,7 @@ import {
   type FileRead,
   type LevelSources,
   PROJECT_FOLDER_GLOB,
+  type ReadLevels,
   PROJECT_GLOB,
   readLevels,
   TEXT_SETTINGS,
@@ -288,16 +289,27 @@ export class ClientInstructions implements vscode.Disposable {
     };
   }
 
+  /**
+   * The levels as the combined file takes them (#427): the default level's body with the
+   * capabilities of the last start (`defaultBody`), then fitted to what OpenCode reads, so a level
+   * that does not fit is `over-limit`. `read` keeps the levels as read, for what the commands show;
+   * the Quick Pick and the file name the same levels as left out.
+   */
+  async fittedLevels(
+    sources?: LevelSources,
+  ): Promise<{ read: ReadLevels; levels: LevelText[]; text: string }> {
+    const read = await readLevels(sources ?? (await this.sources()));
+    const bodies = read.levels.map((level) =>
+      level.level === 'default' && level.text !== undefined
+        ? { ...level, text: defaultBody(level.text, KNOWN_CAPABILITIES, this.off) }
+        : level,
+    );
+    return { read, ...fitLevels(bodies) };
+  }
+
   /** The text of the combined file now. Logs the level states, never a text. */
   private async compute(): Promise<string> {
-    const read = await readLevels(await this.sources());
-    for (const level of read.levels) {
-      if (level.level === 'default' && level.text !== undefined) {
-        level.text = defaultBody(level.text, KNOWN_CAPABILITIES, this.off);
-      }
-    }
-    // #427: never above what OpenCode reads; levels that do not fit are left out.
-    const { levels, text } = fitLevels(read.levels);
+    const { read, levels, text } = await this.fittedLevels();
     this.lastStates = statesOf(levels);
     for (const level of levels) this.reportLarge(level);
     this.report('workspace', read.files.workspace);

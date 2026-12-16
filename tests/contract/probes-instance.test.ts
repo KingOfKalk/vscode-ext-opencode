@@ -75,7 +75,7 @@ const credentials = async (instance: Instance) =>
     label: entry.label,
   }));
 
-describe.each(TARGETS)('OpenCode $version', ({ binary, version }) => {
+describe.each(TARGETS)('OpenCode $version', ({ binary }) => {
   describe('SPEC-INST-13: server logs', () => {
     it('writes nothing to stderr without --print-logs', async () => {
       const { lines } = await logLevels(binary, []);
@@ -229,9 +229,9 @@ describe.each(TARGETS)('OpenCode $version', ({ binary, version }) => {
       `/api/agent?location[directory]=${encodeURIComponent(sandbox.work)}`,
     );
     const build = (loaded.body.data as any[]).find((agent) => agent.id === 'build');
-    // The base policy first; the only rules that ask are for .env files (2.4.3 alone adds one for
-    // skills pinned by digest, which 2.4.4 drops again). Plugins may append more rules (browser)
-    // once they have loaded.
+    // The base policy first; the only rules that ask are for .env files (2.4.3, no longer tested,
+    // added one for skills pinned by digest, which 2.4.4 drops again). Plugins may append more
+    // rules (browser) once they have loaded.
     expect((build.permissions as unknown[])[0]).toEqual({
       action: '*',
       resource: '*',
@@ -242,9 +242,7 @@ describe.each(TARGETS)('OpenCode $version', ({ binary, version }) => {
       { action: 'read', resource: '*.env', effect: 'ask' },
       { action: 'read', resource: '*.env.*', effect: 'ask' },
     ]);
-    expect(asking.filter((entry) => entry.action === 'skill')).toEqual(
-      version === '2.4.3' ? [{ action: 'skill', resource: '*@sha256:*', effect: 'ask' }] : [],
-    );
+    expect(asking.filter((entry) => entry.action === 'skill')).toEqual([]);
     // The config's top-level rules come after the built-in ones (probes-per-change P3).
     expect(build.permissions).toContainEqual(rule);
     expect(

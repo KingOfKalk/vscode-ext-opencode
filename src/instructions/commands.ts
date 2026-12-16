@@ -15,7 +15,7 @@ import type { Logger } from '../log/logger';
 import { plural } from '../plural';
 import { pickText } from '../ui/safeText';
 import type { ClientInstructions } from './client';
-import { fitLevels, type Level } from './combined';
+import type { Level } from './combined';
 import {
   createProjectFile,
   createWorkspaceFile,
@@ -32,7 +32,7 @@ import {
   sha256,
 } from './edit';
 import { InstructionLenses, toggleText } from './lens';
-import { ENABLED_SETTINGS, readLevels, TEXT_SETTINGS } from './levels';
+import { ENABLED_SETTINGS, TEXT_SETTINGS } from './levels';
 import { SETTING_SCHEME, SettingFiles, type SettingStore, settingUri } from './settingFiles';
 
 const t = vscode.l10n.t;
@@ -80,7 +80,7 @@ export function vscodeSettings(): Settings {
 }
 
 export interface InstructionCommandDeps {
-  instructions: Pick<ClientInstructions, 'sources' | 'shippedDefault' | 'root'>;
+  instructions: Pick<ClientInstructions, 'sources' | 'shippedDefault' | 'root' | 'fittedLevels'>;
   /** The workspace storage (`context.storageUri`), undefined in a window without a folder. */
   storage: string | undefined;
   settings: Settings;
@@ -292,9 +292,13 @@ export class InstructionCommands {
   async views(): Promise<LevelView[]> {
     const { instructions, storage, settings } = this.deps;
     const sources = await instructions.sources();
-    const read = await readLevels(sources);
-    // Levels that do not fit what OpenCode reads are left out, as in the combined file (#427).
-    const { levels } = fitLevels(read.levels);
+    // Levels that do not fit what OpenCode reads are left out, the same as in the combined file
+    // (#427); the text shown is the level as read.
+    const { read, levels: fitted } = await instructions.fittedLevels(sources);
+    const levels = read.levels.map((level) => {
+      const state = fitted.find((each) => each.level === level.level)?.state;
+      return state === 'over-limit' ? { ...level, state } : level;
+    });
     return levelViews({
       levels,
       files: read.files,

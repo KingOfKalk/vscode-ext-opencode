@@ -25,6 +25,7 @@ import { execFileSync } from 'node:child_process';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import type * as vscode from 'vscode';
 import { COMMANDS, SETTINGS } from '../../src/ids';
+import { TODO_CAPABILITY } from '../../src/instructions/capabilities';
 import { ClientInstructions, SHIPPED_DEFAULT } from '../../src/instructions/client';
 import {
   InstructionCommands,
@@ -541,6 +542,35 @@ describe('opencode.instructions.edit: the Quick Pick of the levels (decision 4a)
     expect(itemOf(items, 'project').description).toBe(
       'Left out: all levels together are larger than 512 KB',
     );
+  });
+
+  it('#427: the Quick Pick fits the default level as the file does, without its capability tags and with the todo tool on or off', async () => {
+    // 128 KiB as read: 1,024 lines with a todo tag and 1,024 without, 64 bytes each. In the file
+    // the tags are gone (todo on) or the tagged lines are (todo off), so all four levels fit; as
+    // read they would not, and the project level would be left out.
+    const tagged = `<!-- cap:${TODO_CAPABILITY} --> ${'t'.repeat(45)}\n`;
+    const plain = `${'p'.repeat(63)}\n`;
+    const override = (tagged + plain).repeat(1_024);
+    expect(Buffer.byteLength(override)).toBe(MAX_LEVEL_BYTES);
+    const level = `${'y'.repeat(MAX_LEVEL_BYTES - 1)}\n`;
+    mock.settings.set(SETTINGS.instructionsDefaultOverride, override);
+    mock.settings.set(SETTINGS.instructionsUser, level);
+    write(join(storage, 'instructions', 'workspace.md'), level);
+    write(join(root, PROJECT_FILE), level);
+    setup();
+    for (const todo of [true, false]) {
+      await client?.prepare(todo);
+      const file = combined();
+      expect(file).toContain('## VSCode client instructions: project');
+      expect(file.includes('t'.repeat(45))).toBe(todo);
+      expect(file).not.toContain('cap:');
+      const items = (await openPick()).items;
+      for (const name of ['default', 'user', 'workspace', 'project']) {
+        expect(itemOf(items, name).description).not.toMatch(/left out/i);
+      }
+      expect(itemOf(items, 'project').description).toBe('On · 1 line');
+      expect((await client?.snapshot())?.states.project).toBe('enabled');
+    }
   });
 
   it('a 2,000-character first line is cut cleanly after 80 characters; hidden characters and icons show as text', async () => {
