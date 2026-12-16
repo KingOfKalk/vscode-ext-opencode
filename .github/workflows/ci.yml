@@ -753,6 +753,34 @@ jobs:
             exit 1
           fi
           npm run test:smoke -- --vscode "$VSCODE_VERSION" --report "$RUNNER_TEMP/smoke-stable.json" "${files[0]}"
+      # TRIAL, remove with the finding (#433): the latest stable VS Code did not answer on macOS with
+      # the flags of the first runs. Other flag sets, each on its own, to see which one the
+      # runner needs; their results are in the summary, not in the status of the job.
+      - name: Smoke trial, macOS, with --disable-gpu
+        id: trial-gpu
+        if: ${{ !cancelled() && runner.os == 'macOS' && steps.setup.outcome == 'success' }}
+        continue-on-error: true
+        env:
+          VSCODE_VERSION: ${{ steps.vscode.outputs.stable }}
+          VSCODE_FLAGS_ADD: --disable-gpu
+        run: npm run test:smoke -- --vscode "$VSCODE_VERSION" --report "$RUNNER_TEMP/smoke-trial-gpu.json" vscode-ext-opencode-*.vsix
+      - name: Smoke trial, macOS, without the occlusion feature
+        id: trial-feature
+        if: ${{ !cancelled() && runner.os == 'macOS' && steps.setup.outcome == 'success' }}
+        continue-on-error: true
+        env:
+          VSCODE_VERSION: ${{ steps.vscode.outputs.stable }}
+          VSCODE_FLAGS_DROP: --disable-features=MacWebContentsOcclusion
+        run: npm run test:smoke -- --vscode "$VSCODE_VERSION" --report "$RUNNER_TEMP/smoke-trial-feature.json" vscode-ext-opencode-*.vsix
+      - name: Smoke trial, macOS, with the flags of the first runs
+        id: trial-first
+        if: ${{ !cancelled() && runner.os == 'macOS' && steps.setup.outcome == 'success' }}
+        continue-on-error: true
+        env:
+          VSCODE_VERSION: ${{ steps.vscode.outputs.stable }}
+          VSCODE_FLAGS_ADD: --disable-gpu
+          VSCODE_FLAGS_DROP: --disable-features=MacWebContentsOcclusion
+        run: npm run test:smoke -- --vscode "$VSCODE_VERSION" --report "$RUNNER_TEMP/smoke-trial-first.json" vscode-ext-opencode-*.vsix
       - name: Job summary
         if: ${{ !cancelled() }}
         env:
@@ -760,6 +788,9 @@ jobs:
           VERSION_OUTCOME: ${{ steps.vscode.outcome }}
           MIN_OUTCOME: ${{ steps.smoke-min.outcome }}
           STABLE_OUTCOME: ${{ steps.smoke-stable.outcome }}
+          TRIAL_GPU: ${{ steps.trial-gpu.outcome }}
+          TRIAL_FEATURE: ${{ steps.trial-feature.outcome }}
+          TRIAL_FIRST: ${{ steps.trial-first.outcome }}
           LABEL: ${{ matrix.label }}
           MIN: ${{ steps.vscode.outputs.min }}
           STABLE: ${{ steps.vscode.outputs.stable }}
@@ -789,6 +820,10 @@ jobs:
               --report "$RUNNER_TEMP/smoke-$leg.json" --root "$root" \
               --outcome "$outcome" --step "$step" >> "$GITHUB_STEP_SUMMARY" || status=1
           done
+          if [ "$RUNNER_OS" = macOS ]; then
+            printf '\n### Trials (macOS, stable)\n\n- with --disable-gpu: %s\n- without MacWebContentsOcclusion: %s\n- both changed back (first runs): %s\n' \
+              "$TRIAL_GPU" "$TRIAL_FEATURE" "$TRIAL_FIRST" >> "$GITHUB_STEP_SUMMARY"
+          fi
           exit "$status"
 
   # The .vsix in the latest stable VS Code on Windows and macOS with a real OpenCode (the windows-x64
