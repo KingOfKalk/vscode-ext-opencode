@@ -75,7 +75,7 @@ Status: "specified" = covered by spec items with acceptance criteria; "extension
 | FR-CON-13 | Must | SPEC-API-04 | specified |
 | FR-CON-14 | Must | SPEC-INST-08 (FR-CON-14.1), SPEC-INST-08 (FR-CON-14.2) | specified |
 | FR-CHAT-01 | Must | SPEC-CHAT-01 | specified |
-| FR-CHAT-02 | Must | SPEC-CHAT-04 | specified; the diffs in the rows of `edit` and `patch` built in v0.5.0 (#234; `tests/unit/chat-tool-diffs.test.ts`, `tests/webview/tool-diffs.test.tsx`, the `tool-diffs` E2E fixture, the tool-row checks of `tests/e2e/diff-scroll.spec.ts`) |
+| FR-CHAT-02 | Must | SPEC-CHAT-04 | specified; the labels of the details column end in a colon, built in v1.0.0 (#437; `tests/webview/rendering.test.tsx`, `tests/webview/subagent-block.test.tsx`); the diffs in the rows of `edit` and `patch` built in v0.5.0 (#234; `tests/unit/chat-tool-diffs.test.ts`, `tests/webview/tool-diffs.test.tsx`, the `tool-diffs` E2E fixture, the tool-row checks of `tests/e2e/diff-scroll.spec.ts`) |
 | FR-CHAT-03 | Must | SPEC-CHAT-03 | specified |
 | FR-CHAT-04 | Must | SPEC-CHAT-04 | specified |
 | FR-CHAT-05 | Must | SPEC-CHAT-07 | specified |
@@ -215,7 +215,7 @@ Status: "specified" = covered by spec items with acceptance criteria; "extension
 | NFR-REL-02 | Must | SPEC-PLAT-04 | specified |
 | NFR-DIST-01 | Could | - | extension point (distribution-docs-testing) |
 | NFR-DIST-02 | Must | SPEC-DIST-01 | specified |
-| NFR-DIST-03 | Must | SPEC-DIST-02 | specified |
+| NFR-DIST-03 | Must | SPEC-DIST-02 | specified; listed under the categories AI and Chat, built in v1.0.0 (issue 438; `tests/unit/manifest.test.ts`) |
 | NFR-DOC-01 | Must | SPEC-DIST-03 | specified |
 | NFR-DOC-02 | Must | SPEC-DIST-03 | specified |
 | NFR-DOC-03 | Should | SPEC-DIST-03 | specified (pulled in: delivered with v0.2.0, PR #39) |

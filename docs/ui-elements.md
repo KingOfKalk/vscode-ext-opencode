@@ -260,12 +260,12 @@ Closed calls in each state, calls open, file links in a tool row and in text (SP
 | `chat.tool-file-link` | Tool file link | tool row, between the tool button and the end of the row | opens the file the call works on (`read`, `edit`, `write`, the first file of `patch`), named "Open <file>": runs `opencode.chat.openFile` (SPEC-CHAT-12). Tab order: tool button, then this link. The end of the row follows it, so every time ends on the common right edge (issue 275) | – |
 | `chat.tool-file-icon` | Tool file icon | tool file link | the codicon `go-to-file` | – |
 | `chat.tool-details` | Tool details | expanded tool call | input, output and error in one panel, a row each, the labels on the left | – |
-| `chat.tool-input-label` | Input label | tool details | "Input" | – |
+| `chat.tool-input-label` | Input label | tool details | "Input:" | – |
 | `chat.tool-input` | Input | tool details | the input as JSON | – |
-| `chat.tool-output-label` | Output label | tool details | "Output" | – |
+| `chat.tool-output-label` | Output label | tool details | "Output:" | – |
 | `chat.tool-output` | Output | tool details | the result, cut after 200 lines | – |
 | `chat.tool-show-all` | Show all | below a cut output | shows all lines: runs `opencode.chat.showAll` | – |
-| `chat.tool-error-label` | Error label | tool details | "Error" | – |
+| `chat.tool-error-label` | Error label | tool details | "Error:" | – |
 | `chat.tool-error` | Error | tool details | the error of a failed call | – |
 | `chat.tool-lines` | Lines changed by the call | end of the tool button row of an `edit` or `patch` call | the lines the call added and removed in all its files, "+3 −1", before the status (decision 8 of #16); its name is the tool button's | – |
 | `chat.tool-added` | Lines added | line counts of a tool call or of a file of its diffs | "+3" | – |
@@ -326,7 +326,7 @@ The block of a `subagent` call in its parent's stream (SPEC-SUB-02, FR-SUB-01, F
 | `chat.subagent-note` | Subagent note | below the row | "The subagent's session was deleted." or the call's own error message (a call that failed without a child) | `deleted`, `error` |
 | `chat.subagent-prompt-toggle` | Prompt button | subagent block, when the call has a prompt | "Show prompt" and "Hide prompt": runs `opencode.chat.toggleBlock` | `expanded` |
 | `chat.subagent-details` | Prompt panel | expanded prompt button | the label and the prompt | – |
-| `chat.subagent-prompt-label` | Prompt label | prompt panel | "Prompt" | – |
+| `chat.subagent-prompt-label` | Prompt label | prompt panel | "Prompt:" | – |
 | `chat.subagent-prompt` | Prompt | prompt panel | the prompt as plain text | – |
 | `chat.subagent-prompt-empty` | No prompt text | prompt panel | "No prompt text": the call's prompt is empty | – |
 | `chat.subagent-prompt-more` | More prompt lines | prompt panel | "N more lines": what the host's cut left out | – |
