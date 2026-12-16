@@ -308,7 +308,9 @@ export type LevelKind =
   /** A window without a folder: no workspace and no project level. */
   | 'no-folder'
   | 'too-large'
-  | 'unreadable';
+  | 'unreadable'
+  /** On, with text, but left out so the combined file stays within what OpenCode reads (#427). */
+  | 'over-limit';
 
 export interface LevelView {
   level: Level;
@@ -391,8 +393,10 @@ export function levelViews(sources: ViewSources): LevelView[] {
         return {
           ...view,
           kind: 'too-large',
-          bytes: read?.kind === 'too-large' ? read.size : MAX_LEVEL_BYTES + 1,
+          bytes: read?.kind === 'too-large' ? read.size : (found.bytes ?? MAX_LEVEL_BYTES + 1),
         };
+      case 'over-limit':
+        return { ...view, kind: 'over-limit' };
       case 'unreadable':
         return {
           ...view,

@@ -9,7 +9,7 @@ Early development. The extension finds and starts its own OpenCode server, lists
 ## Requirements
 
 - VS Code 1.95 or newer.
-- OpenCode 2.4.1 or newer; tested with the range `>=2.4.1 <2.5.0`. A newer version starts with a warning.
+- OpenCode 2.4.1 or newer; tested with the range `>=2.4.1 <2.6.0`. A newer version starts with a warning.
 - OpenCode on the `PATH`, or its path in the setting `opencode.binaryPath`. In a DevContainer, OpenCode is installed inside the container.
 
 ## Install

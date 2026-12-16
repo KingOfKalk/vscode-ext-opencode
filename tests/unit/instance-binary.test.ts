@@ -27,7 +27,7 @@ const check = (env: Record<string, string>, configured = FAKE, timeoutMs?: numbe
     env: { ...process.env, ...env },
     timeoutMs,
     minimum: '2.4.1',
-    tested: '>=2.4.1 <2.5.0',
+    tested: '>=2.4.1 <2.6.0',
   });
 
 describe('resolveBinary', () => {
@@ -94,10 +94,10 @@ describe('checkBinary', () => {
     );
   });
 
-  it('SPEC-INST-01 AC-3: 2.5.0 passes as newer than the tested range', async () => {
-    expect(await check({ FAKE_VERSION: '2.5.0' })).toMatchObject({
+  it('SPEC-INST-01 AC-3: 2.6.0 passes as newer than the tested range', async () => {
+    expect(await check({ FAKE_VERSION: '2.6.0' })).toMatchObject({
       ok: true,
-      version: '2.5.0',
+      version: '2.6.0',
       verdict: 'newer',
     });
   });

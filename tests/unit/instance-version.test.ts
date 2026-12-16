@@ -59,8 +59,8 @@ describe('versionVerdict (SPEC-INST-01)', () => {
     expect(versionVerdict('2.3.2', '2.4.1', '>=2.4.1 <2.5.0')).toBe('tooOld');
   });
 
-  it('starts a version above the tested range with a warning (AC-3: 2.5.0)', () => {
-    expect(versionVerdict('2.5.0', '2.4.1', '>=2.4.1 <2.5.0')).toBe('newer');
+  it('starts a version above the tested range with a warning (AC-3: 2.6.0)', () => {
+    expect(versionVerdict('2.6.0', '2.4.1', '>=2.4.1 <2.6.0')).toBe('newer');
   });
 
   it('accepts the tested versions', () => {

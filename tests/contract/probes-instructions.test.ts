@@ -44,7 +44,8 @@ import {
   subagentCall,
 } from './mock-llm';
 import { asked, CHILD_PREFIX, childRequests, git, requireGit, settle } from './subagents';
-import { TARGETS } from './versions';
+import { OPENCODE_MAX_BYTES } from '../../src/instructions/combined';
+import { atLeast, TARGETS } from './versions';
 
 afterEach(cleanUp);
 
@@ -114,6 +115,10 @@ async function untilRequest(
 
 const carrying = (marker: string) => (request: LoggedRequest) => request.text.includes(marker);
 
+/** A text of exactly `bytes` bytes: `start`, ASCII filler, `end` (#427: around OpenCode's 512 KiB). */
+const sized = (start: string, end: string, bytes: number) =>
+  `${start}${'z'.repeat(bytes - start.length - end.length)}${end}`;
+
 /**
  * Sends turns in session `id` for `ms`, 100 ms apart, and resolves their model requests: for a
  * check that something does not come within ten times the watcher's delay. Such a check can pass
@@ -133,7 +138,7 @@ async function turnsFor(world: World, id: string, ms: number): Promise<LoggedReq
   return found;
 }
 
-describe.each(TARGETS)('OpenCode $version', ({ binary }) => {
+describe.each(TARGETS)('OpenCode $version', ({ binary, version }) => {
   // -----------------------------------------------------------------------------------------------
   // P1: the sources and their order
   // -----------------------------------------------------------------------------------------------
@@ -584,7 +589,7 @@ describe.each(TARGETS)('OpenCode $version', ({ binary }) => {
     ]);
   });
 
-  it('P2, P3 (FR-CFG-14): 1 MB written while the instance runs reaches the next requests whole, as an update of 1 MB', async () => {
+  it('P2, P3 (FR-CFG-14): 512 KiB written while the instance runs reaches the next requests whole, as an update of 512 KiB', async () => {
     let ours = '';
     const { id, world, stream } = await startWith(
       binary,
@@ -595,13 +600,43 @@ describe.each(TARGETS)('OpenCode $version', ({ binary }) => {
       },
       { big: true },
     );
-    const big = `BIG-START ${'z'.repeat(1024 * 1024)} BIG-END\n`;
+    const big = sized('BIG-START ', ' BIG-END\n', OPENCODE_MAX_BYTES);
     writeFileSync(ours, big);
-    const { request, from } = await untilRequest(world, id, 'the 1 MB update', carrying('BIG-END'));
+    const { request, from } = await untilRequest(
+      world,
+      id,
+      'the 512 KiB update',
+      carrying('BIG-END'),
+    );
     expect(updatesIn(request).at(-1)).toBe(wrapped(changedText(section(ours, big))));
     expect(instructionEvents(stream, id, from)[0]?.data.text).toHaveLength(
       changedText(section(ours, big)).length,
     );
+  });
+
+  it('P2 (#427): a file that grows above 512 KiB while the instance runs: up to 2.4.3 the update has it whole; from 2.4.4 on the file no longer applies', async () => {
+    let ours = '';
+    const { id, world } = await startWith(
+      binary,
+      (sandbox) => {
+        ours = join(sandbox.root, 'combined.md');
+        writeFileSync(ours, 'V1-MARK\n');
+        return { instructions: [ours] };
+      },
+      { big: true },
+    );
+    const big = sized('BIG-START ', ' BIG-END\n', OPENCODE_MAX_BYTES + 1);
+    writeFileSync(ours, big);
+    const { request } = await untilRequest(world, id, 'the update', (r) => updatesIn(r).length > 0);
+    if (atLeast(version, '2.4.4')) {
+      // Skipped as if it were gone: it was the only file, so the whole section goes.
+      expect(updatesIn(request).at(-1)).toBe(
+        wrapped('Previously loaded instructions no longer apply.'),
+      );
+      expect(request.text).not.toContain('BIG-END');
+    } else {
+      expect(updatesIn(request).at(-1)).toBe(wrapped(changedText(section(ours, big))));
+    }
   });
 
   it('P2 (SPEC-CFG-04, FR-CFG-14): in a running turn, a change the watcher saw reaches the next step of the same turn as a `<system-update>` after the tool result', async () => {
@@ -788,14 +823,31 @@ describe.each(TARGETS)('OpenCode $version', ({ binary }) => {
     expect(systemOf(mock.turns()[0])).toContain('GB-MARK');
   });
 
+  it('P3: a file of exactly 512 KiB is not cut: the whole text is in the system prompt', async () => {
+    let ours = '';
+    const text = sized('MARK-START ', ' MARK-END\n', OPENCODE_MAX_BYTES);
+    const { mock, first } = await startWith(
+      binary,
+      (sandbox) => {
+        ours = join(sandbox.root, 'combined.md');
+        writeFileSync(ours, text);
+        return { instructions: [ours] };
+      },
+      { big: true },
+    );
+    expect(first.type).toBe('session.execution.succeeded');
+    expect(systemOf(mock.turns()[0])).toContain(section(ours, text));
+  });
+
   it.each([
+    { size: '512 KiB + 1 byte', bytes: OPENCODE_MAX_BYTES + 1 },
     { size: '1 MB', bytes: 1024 * 1024 },
     { size: '10 MB', bytes: 10 * 1024 * 1024 },
   ])(
-    'P3: a file of $size is not cut: the whole text is in the system prompt',
+    'P3 (#427): a file of $size is whole in the system prompt up to 2.4.3 and skipped whole from 2.4.4 on',
     async ({ bytes }) => {
       let ours = '';
-      const text = `MARK-START ${'y'.repeat(bytes)} MARK-END\n`;
+      const text = sized('MARK-START ', ' MARK-END\n', bytes);
       const { mock, first } = await startWith(
         binary,
         (sandbox) => {
@@ -806,7 +858,12 @@ describe.each(TARGETS)('OpenCode $version', ({ binary }) => {
         { big: true },
       );
       expect(first.type).toBe('session.execution.succeeded');
-      expect(systemOf(mock.turns()[0])).toContain(section(ours, text));
+      if (atLeast(version, '2.4.4')) {
+        expect(systemOf(mock.turns()[0])).not.toContain(`Instructions from: ${ours}`);
+        expect(mock.turns()[0]?.text).not.toContain('MARK-START');
+      } else {
+        expect(systemOf(mock.turns()[0])).toContain(section(ours, text));
+      }
     },
   );
 

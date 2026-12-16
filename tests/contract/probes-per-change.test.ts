@@ -36,7 +36,7 @@ import {
   type ToolCall,
 } from './mock-llm';
 import { gate, git, record, repo, settle } from './subagents';
-import { TARGETS } from './versions';
+import { atLeast, TARGETS } from './versions';
 
 afterEach(cleanUp);
 
@@ -218,7 +218,7 @@ function files(sandbox: Sandbox, entries: Record<string, string | Buffer>): void
 const NOT_UTF8 = (path: string) =>
   `failed: Unable to edit ${path}: file is not valid UTF-8. It was left unchanged because rewriting it as text would replace every byte that is not UTF-8 with U+FFFD; change it with a tool that preserves its bytes, or convert it to UTF-8 first`;
 
-describe.each(TARGETS)('OpenCode $version', ({ binary }) => {
+describe.each(TARGETS)('OpenCode $version', ({ binary, version }) => {
   async function start(config: Record<string, unknown> = {}) {
     const { mock, sandbox } = await prepare({ config });
     addPatchModel(sandbox);
@@ -847,9 +847,10 @@ describe.each(TARGETS)('OpenCode $version', ({ binary }) => {
       edit('a.txt', 'alpha', 'beta'),
     ]);
     expect((await reply(instance, found[0]!.request, { decision: 'reject' })).status).toBe(204);
+    // The reason is `shutdown` up to 2.4.4, `user` (as for a Stop) from 2.4.5 on (#427).
     expect(await executionEnd(stream, session.id, { from })).toMatchObject({
       type: 'session.execution.interrupted',
-      data: { reason: 'shutdown' },
+      data: { reason: atLeast(version, '2.4.5') ? 'user' : 'shutdown' },
     });
     expect(callsOf(stream, session.id, from)[0]?.failed?.error).toEqual({
       type: 'aborted',

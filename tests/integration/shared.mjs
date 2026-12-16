@@ -2,8 +2,8 @@
 // driver and suite (in the extension host) share: the files of a run directory, the canaries and
 // the prompts.
 
-/** The only OpenCode version of the Integration job (decision 9 of #14). */
-export const OPENCODE_VERSION = '2.4.3';
+/** The only OpenCode version of the Integration job (decision 9 of #14): the newest tested one. */
+export const OPENCODE_VERSION = '2.5.1';
 
 /** The two phases: the session, and the same profile after VS Code closed and started again. */
 export const PHASES = /** @type {const} */ ([1, 2]);
