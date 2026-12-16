@@ -145,9 +145,8 @@ describe('cleanEnv on Windows', () => {
 });
 
 describe('vscodeFlags', () => {
-  it('keeps the window of a run nobody watches from being taken for hidden, off Linux', () => {
-    const linux = vscodeFlags('/p', '/e', 'linux');
-    expect(linux).toEqual([
+  it('Linux: what a container needs', () => {
+    expect(vscodeFlags('/p', '/e', 'linux', {})).toEqual([
       '--user-data-dir=/p',
       '--extensions-dir=/e',
       '--no-sandbox',
@@ -155,14 +154,37 @@ describe('vscodeFlags', () => {
       '--disable-dev-shm-usage',
       '--password-store=basic',
     ]);
-    const mac = vscodeFlags('/p', '/e', 'darwin');
-    expect(mac).toEqual(
-      expect.arrayContaining([...linux, '--disable-backgrounding-occluded-windows']),
-    );
-    expect(mac).not.toContain('--disable-features=CalculateNativeWinOcclusion');
-    expect(vscodeFlags('C:\\p', 'C:\\e', 'win32')).toContain(
-      '--disable-features=CalculateNativeWinOcclusion',
-    );
+  });
+
+  it('keeps the window of a run nobody watches from being taken for hidden, off Linux', () => {
+    const mac = vscodeFlags('/p', '/e', 'darwin', {});
+    expect(mac).toContain('--disable-backgrounding-occluded-windows');
+    expect(mac).toContain('--disable-features=MacWebContentsOcclusion');
+    // The GPU of the runner is used on macOS.
+    expect(mac).not.toContain('--disable-gpu');
+    const win = vscodeFlags('C:\\p', 'C:\\e', 'win32', {});
+    expect(win).toContain('--disable-features=CalculateNativeWinOcclusion');
+    expect(win).toContain('--disable-gpu');
+    expect(win).not.toContain('--disable-features=MacWebContentsOcclusion');
+  });
+
+  it('VSCODE_FLAGS_DROP takes flags out, VSCODE_FLAGS_ADD puts flags in: none, one, many', () => {
+    expect(
+      vscodeFlags('/p', '/e', 'linux', { VSCODE_FLAGS_DROP: '', VSCODE_FLAGS_ADD: ' ' }),
+    ).toEqual(vscodeFlags('/p', '/e', 'linux', {}));
+    expect(
+      vscodeFlags('/p', '/e', 'linux', {
+        VSCODE_FLAGS_DROP: '--disable-gpu  --no-sandbox',
+        VSCODE_FLAGS_ADD: '--a --b=1',
+      }),
+    ).toEqual([
+      '--user-data-dir=/p',
+      '--extensions-dir=/e',
+      '--disable-dev-shm-usage',
+      '--password-store=basic',
+      '--a',
+      '--b=1',
+    ]);
   });
 });
 

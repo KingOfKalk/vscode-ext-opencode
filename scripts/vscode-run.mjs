@@ -66,17 +66,24 @@ export function makeRunDir(prefix, platform = process.platform) {
  * short: VS Code does not start with a profile under a long one. On Windows and macOS the window
  * has no user in front of it: Chromium would take it for hidden or covered and stop its renderer
  * (no animation frames, throttled timers), and every command that waits for an editor to open
- * would time out; these flags keep it running.
+ * would time out; these flags keep it running. macOS draws with the GPU of the runner (the latest
+ * stable VS Code did not answer with `--disable-gpu` there, the minimum did).
+ * `VSCODE_FLAGS_DROP` and `VSCODE_FLAGS_ADD` (space separated) take flags out and put others in,
+ * to find which ones a system needs.
  * @param {string} profile
  * @param {string} extensions
  * @param {string} [platform] `process.platform`
+ * @param {NodeJS.ProcessEnv} [env]
  */
-export function vscodeFlags(profile, extensions, platform = process.platform) {
+export function vscodeFlags(profile, extensions, platform = process.platform, env = process.env) {
+  const words = (/** @type {string | undefined} */ text) =>
+    (text ?? '').split(/\s+/).filter(Boolean);
+  const drop = words(env.VSCODE_FLAGS_DROP);
   return [
     `--user-data-dir=${profile}`,
     `--extensions-dir=${extensions}`,
     '--no-sandbox',
-    '--disable-gpu',
+    ...(platform === 'darwin' ? [] : ['--disable-gpu']),
     '--disable-dev-shm-usage',
     '--password-store=basic',
     ...(platform === 'linux'
@@ -85,9 +92,13 @@ export function vscodeFlags(profile, extensions, platform = process.platform) {
           '--disable-renderer-backgrounding',
           '--disable-backgrounding-occluded-windows',
           '--disable-background-timer-throttling',
-          ...(platform === 'win32' ? ['--disable-features=CalculateNativeWinOcclusion'] : []),
+          platform === 'win32'
+            ? '--disable-features=CalculateNativeWinOcclusion'
+            : '--disable-features=MacWebContentsOcclusion',
         ]),
-  ];
+  ]
+    .filter((flag) => !drop.includes(flag))
+    .concat(words(env.VSCODE_FLAGS_ADD));
 }
 
 /**

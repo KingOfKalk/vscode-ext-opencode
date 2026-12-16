@@ -314,6 +314,7 @@ async function sideBySide(): Promise<void> {
 async function openAgainFocuses(): Promise<void> {
   const activeGroup = () => chatTabs().find(({ active }) => active)?.group;
   const groups: (vscode.ViewColumn | undefined)[] = [];
+  const trail: string[] = [];
   for (const row of ['list.focusFirst', 'list.focusLast']) {
     const before = activeGroup();
     await execute(`${VIEWS.sessions}.focus`);
@@ -325,11 +326,14 @@ async function openAgainFocuses(): Promise<void> {
     while (activeGroup() === before && Date.now() < end) await sleep(100);
     assert.equal(chatTabs().length, 2, `a second tab opened: ${describeTabs()}`);
     groups.push(activeGroup());
+    trail.push(
+      `${row}: group ${String(before)} before, ${String(activeGroup())} after, tabs ${describeTabs()}`,
+    );
   }
   assert.equal(
     new Set(groups).size,
     2,
-    `the two rows did not focus the two chat editors: groups ${groups.join(', ')}`,
+    `the two rows did not focus the two chat editors: groups ${groups.join(', ')}; ${trail.join('; ')}`,
   );
 }
 
