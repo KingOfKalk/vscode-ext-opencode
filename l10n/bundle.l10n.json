@@ -1058,5 +1058,13 @@
   "Show combined": "Show combined",
   "What the agent gets from all levels together (read-only)": "What the agent gets from all levels together (read-only)",
   "Open what the agent gets from all four levels together (read-only).": "Open what the agent gets from all four levels together (read-only).",
-  "Show combined client instructions": "Show combined client instructions"
+  "Show combined client instructions": "Show combined client instructions",
+  "Review this before you share it. It has no prompts, answers or file contents.": "Review this before you share it. It has no prompts, answers or file contents.",
+  "Review the bug report in the editor, then copy it or open the issue page.": "Review the bug report in the editor, then copy it or open the issue page.",
+  "Open Issue Page": "Open Issue Page",
+  "The bug report is on the clipboard.": "The bug report is on the clipboard.",
+  "The bug report is on the clipboard, but it is longer than an issue takes (65,536 characters): save it as a file and attach it to the issue.": "The bug report is on the clipboard, but it is longer than an issue takes (65,536 characters): save it as a file and attach it to the issue.",
+  "The bug report is on the clipboard: paste it into the issue form.": "The bug report is on the clipboard: paste it into the issue form.",
+  "The bug report could not be collected.": "The bug report could not be collected.",
+  "The bug report could not be copied.": "The bug report could not be copied."
 }

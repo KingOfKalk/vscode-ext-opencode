@@ -1,0 +1,39 @@
+name: Bug report
+description: Something in the extension does not work as it should.
+labels: [bug]
+body:
+  - type: markdown
+    attributes:
+      value: |
+        Thank you for the report. Please do not paste prompts, answers, file contents, API keys or other secrets.
+  - type: textarea
+    id: what-happened
+    attributes:
+      label: What happened
+      description: What did you see?
+    validations:
+      required: true
+  - type: textarea
+    id: steps
+    attributes:
+      label: Steps to reproduce
+      description: What did you do, step by step?
+      placeholder: |
+        1. Open a chat editor
+        2. ...
+    validations:
+      required: false
+  - type: textarea
+    id: expected
+    attributes:
+      label: What you expected
+    validations:
+      required: false
+  - type: textarea
+    id: report
+    attributes:
+      label: Bug report
+      description: |
+        Run **OpenCode: Collect Bug Report** in VS Code, review the report, then paste it here. If it is longer than an issue takes, save it as a file and attach it instead. It has no prompts, answers or file contents; check it for anything else you do not want to share.
+    validations:
+      required: false

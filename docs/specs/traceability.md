@@ -222,7 +222,7 @@ Status: "specified" = covered by spec items with acceptance criteria; "extension
 | NFR-REL-03 | Must | SPEC-PLAT-04, SPEC-INST-13 | specified |
 | NFR-REL-04 | Must | SPEC-INST-13 | specified |
 | NFR-REL-05 | Should | - | not planned (owner, 2026-12-02; i18n-a11y-logging) |
-| NFR-REL-06 | Should | - | extension point (i18n-a11y-logging), planned for v1.0.0 (#20) |
+| NFR-REL-06 | Should | SPEC-PLAT-04 | specified; built in v1.0.0 (#431; `tests/unit/bug-report.test.ts`, `tests/unit/bug-report-command.test.ts`, `tests/contract/bug-report.test.ts`) |
 | NFR-REL-07 | Must | SPEC-DIST-03 (NFR-REL-07.3), SPEC-INST-05 (NFR-REL-07.1), SPEC-INST-14 (NFR-REL-07.1), SPEC-INST-14 (NFR-REL-07.2), SPEC-INST-14 (NFR-REL-07.3) | specified |
 
 ## Errata

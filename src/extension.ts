@@ -61,6 +61,7 @@ import { pickEntries, WaitClock } from './ui/sessionOverview';
 import { SessionsView } from './ui/sessionsView';
 import { Throttle } from './ui/throttle';
 import { buildCommit, extensionVersionLabel, serverVersion, versionMessage } from './version';
+import { registerBugReport } from './diagnostics/command';
 
 const t = vscode.l10n.t;
 
@@ -879,6 +880,23 @@ export function activate(context: vscode.ExtensionContext): void {
       );
       // Not awaited: the promise ends only when the user closes the message.
       void showVersion(message, instance.logger);
+    }),
+  );
+  // Collect Bug Report (NFR-REL-06, #431): versions, environment, settings, state and the log
+  // tails, shortened and redacted, in a document to review; the extension sends nothing.
+  context.subscriptions.push(
+    ...registerBugReport({
+      manager: instance.manager,
+      connection: instance.connection,
+      providers: instance.providers,
+      store: instance.store,
+      logger: instance.logger,
+      rings: instance.rings,
+      logLevel: () => instance.logLevel,
+      serverLogLevel: () => instance.serverLogLevel,
+      rootFolder: () => instance.rootFolder(),
+      extension: { version, commit, dev: __DEV__, packageJSON: context.extension.packageJSON },
+      storage: { workspace: context.storageUri?.fsPath, global: context.globalStorageUri.fsPath },
     }),
   );
   // The dev commands (SPEC-DIST-06): in the dev build only, never in a release.

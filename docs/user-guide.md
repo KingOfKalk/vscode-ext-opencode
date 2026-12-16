@@ -416,6 +416,23 @@ To report a problem, run **OpenCode: Show Version** and choose **Copy**: it copi
 - **OpenCode server not started**: no server has started in this window yet. **(not running)** after the server version: the version OpenCode reported when it was last checked; the server does not run now.
 - After installing another `.vsix`, reload the window (**Developer: Reload Window**). Until then the window runs the build from before, and Show Version and the first line of the "OpenCode" log name that one.
 
+### Collect a bug report
+
+Run **OpenCode: Collect Bug Report**. It opens a report in a new, unsaved Markdown editor:
+
+- the versions of the extension, OpenCode and VS Code, and the tested OpenCode versions;
+- the environment: local, dev-container, ssh-remote, wsl, codespaces or other; desktop or web; the operating system; the number of workspace folders; whether the workspace is trusted; the log levels;
+- the OpenCode settings you changed. Switches, numbers and choices show their value; text such as your client instructions or the binary path shows only "set" and its length;
+- the state of the server, the connection, the model providers and the number of your sessions;
+- the last 2,000 lines of each log channel (fewer if they are very long: the report stays under 1 MB).
+
+It has no prompts, answers, tool input or output, file contents, credentials or configuration values. Your home folder shows as `~`, the workspace as `<workspace>` and the extension's storage as `<storage>`; passwords and keys are replaced by `[REDACTED]`, as in the log. Read it before you share it, and delete anything you do not want to share: it is an ordinary editor.
+
+- **Copy** copies the text as it is in the editor now, your changes included.
+- **Open Issue Page** copies it too and opens the bug report form of the extension's GitHub repository in your browser; paste the report into the field **Bug report**. An issue takes at most 65,536 characters: for a longer report, save the editor as a file and attach the file to the issue instead.
+
+The extension sends nothing itself: the report leaves your machine only if you paste or attach it.
+
 ### OpenCode was not found or is too old
 
 The error offers three actions: **Open install guide** (this page), **Set path** (opens the `opencode.binaryPath` setting) and **Retry**. Install or update OpenCode, or point the setting at the binary, then choose **Retry** or run **OpenCode: Retry Starting the Server**.

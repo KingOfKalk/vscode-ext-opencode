@@ -15,7 +15,8 @@ import {
 import { InstanceManager } from '../../src/instance/manager';
 import { spawnInstance } from '../../src/instance/process';
 import { type Persisted, SessionRecovery } from '../../src/instance/recovery';
-import { Logger } from '../../src/log/logger';
+import { Logger, type LogSink, serverLineLevel } from '../../src/log/logger';
+import { type LogRing, teeSink } from '../../src/log/ring';
 import type { AssistantMessage } from '../../src/store/model';
 import { RevertGate } from '../../src/review/revertGate';
 import { SessionStore } from '../../src/store/store';
@@ -139,6 +140,8 @@ export interface Setup {
   revertGate: RevertGate;
   /** Send, Stop, Retry and Continue, as the chat editors run them. */
   actions: ChatActionRunner;
+  /** The logger's redaction, with the instance passwords (the bug report, #431). */
+  redact: (text: string) => string;
 }
 
 /** A workspace state value in memory. */
@@ -182,6 +185,11 @@ export async function connect(
      * answer (#404). Without it, the start is refused unless the mock is the model.
      */
     withoutMock?: boolean;
+    /**
+     * The log tails of the bug report (NFR-REL-06, #431), filled as host.ts fills them at log level
+     * trace: every line of the logger, and each server line redacted; OpenCode logs at `DEBUG`.
+     */
+    rings?: { extension: LogRing; server: LogRing };
   } = {},
 ): Promise<Setup> {
   const { mock, sandbox } = await prepare(options.config ? { config: options.config } : {});
@@ -202,13 +210,15 @@ export async function connect(
   assertBackstop(env);
   if (!options.withoutMock) assertMockOnly(sandbox, env);
   const lines: string[] = [];
-  const logger = new Logger({
+  const sink: LogSink = {
     trace: (m) => lines.push(`trace ${m}`),
     debug: (m) => lines.push(`debug ${m}`),
     info: (m) => lines.push(`info ${m}`),
     warn: (m) => lines.push(`warn ${m}`),
     error: (m) => lines.push(`error ${m}`),
-  });
+  };
+  const { rings } = options;
+  const logger = new Logger(rings ? teeSink(sink, rings.extension, () => 1) : sink);
   const db = join(sandbox.root, 'storage', 'opencode.db');
   mkdirSync(join(db, '..'), { recursive: true });
   // As host.ts: the recovery comes after the manager and the connection, which call it.
@@ -232,9 +242,15 @@ export async function connect(
         cwd: sandbox.work,
         db,
         env,
-        logLevel: 'INFO',
+        logLevel: rings ? 'DEBUG' : 'INFO',
         password,
         signal,
+        ...(rings
+          ? {
+              onLine: (line: string) =>
+                rings.server.push(serverLineLevel(line), logger.redact(line)),
+            }
+          : {}),
       });
     },
     log: logger,
@@ -317,6 +333,7 @@ export async function connect(
     },
     revertGate,
     actions,
+    redact: (text) => logger.redact(text),
     second: () => {
       const instance = manager.instance;
       if (!instance) throw new Error('no instance');

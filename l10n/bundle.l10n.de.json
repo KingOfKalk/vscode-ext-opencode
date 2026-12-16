@@ -1058,5 +1058,13 @@
   "Show combined": "Kombiniert anzeigen",
   "What the agent gets from all levels together (read-only)": "Das, was der Agent aus allen Ebenen zusammen erhält (schreibgeschützt)",
   "Open what the agent gets from all four levels together (read-only).": "Öffnet das, was der Agent aus allen vier Ebenen zusammen erhält (schreibgeschützt).",
-  "Show combined client instructions": "Kombinierte Clientanweisungen anzeigen"
+  "Show combined client instructions": "Kombinierte Clientanweisungen anzeigen",
+  "Review this before you share it. It has no prompts, answers or file contents.": "Prüfen Sie dies, bevor Sie es teilen. Es enthält keine Prompts, Antworten oder Dateiinhalte.",
+  "Review the bug report in the editor, then copy it or open the issue page.": "Prüfen Sie den Fehlerbericht im Editor, und kopieren Sie ihn dann oder öffnen Sie die Issue-Seite.",
+  "Open Issue Page": "Issue-Seite öffnen",
+  "The bug report is on the clipboard.": "Der Fehlerbericht ist in der Zwischenablage.",
+  "The bug report is on the clipboard, but it is longer than an issue takes (65,536 characters): save it as a file and attach it to the issue.": "Der Fehlerbericht ist in der Zwischenablage, ist aber länger, als ein Issue aufnimmt (65.536 Zeichen): Speichern Sie ihn als Datei und hängen Sie sie an das Issue an.",
+  "The bug report is on the clipboard: paste it into the issue form.": "Der Fehlerbericht ist in der Zwischenablage: Fügen Sie ihn in das Issue-Formular ein.",
+  "The bug report could not be collected.": "Der Fehlerbericht konnte nicht erstellt werden.",
+  "The bug report could not be copied.": "Der Fehlerbericht konnte nicht kopiert werden."
 }

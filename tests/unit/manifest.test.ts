@@ -345,6 +345,7 @@ describe('commands', () => {
         'OpenCode',
       ],
       ['opencode.instructions.showCombined', 'Show Combined Client Instructions', 'OpenCode'],
+      ['opencode.bugReport.collect', 'Collect Bug Report', 'OpenCode'],
     ]);
   });
 

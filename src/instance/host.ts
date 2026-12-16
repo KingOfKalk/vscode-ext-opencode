@@ -20,6 +20,7 @@ import {
   WORKSPACE_STATE,
 } from '../ids';
 import { Logger, serverLineLevel } from '../log/logger';
+import { LogRing, shows, teeSink } from '../log/ring';
 import { plural } from '../plural';
 import { SessionOpeners } from '../sessions/actions';
 import { modelLimits } from '../store/model';
@@ -91,6 +92,11 @@ export class InstanceHost implements vscode.Disposable {
   readonly recovery: SessionRecovery;
   /** The client instructions and their combined file (SPEC-CFG-03, SPEC-CFG-04). */
   readonly instructions: ClientInstructions;
+  /**
+   * The last lines of "OpenCode" and of "OpenCode Server" as the channels show them, already
+   * redacted, for the bug report (NFR-REL-06): VS Code cannot read a log channel back.
+   */
+  readonly rings = { extension: new LogRing(), server: new LogRing() };
   /** The problem with a user's `OPENCODE_CONFIG_CONTENT` was shown (F1): once per window. */
   private warnedContent = false;
   private readonly channel: vscode.LogOutputChannel;
@@ -99,7 +105,9 @@ export class InstanceHost implements vscode.Disposable {
 
   constructor(private readonly context: vscode.ExtensionContext) {
     this.channel = vscode.window.createOutputChannel('OpenCode', { log: true });
-    this.logger = new Logger(this.channel);
+    this.logger = new Logger(
+      teeSink(this.channel, this.rings.extension, () => this.channel.logLevel),
+    );
     this.manager = new InstanceManager({
       isTrusted: () => vscode.workspace.isTrusted,
       check: (signal) => this.check(signal),
@@ -281,6 +289,16 @@ export class InstanceHost implements vscode.Disposable {
     this.server?.dispose();
   }
 
+  /** `vscode.LogLevel` of "OpenCode" (the bug report). */
+  get logLevel(): number {
+    return this.channel.logLevel;
+  }
+
+  /** `vscode.LogLevel` of "OpenCode Server", undefined before it exists (the bug report). */
+  get serverLogLevel(): number | undefined {
+    return this.server?.logLevel;
+  }
+
   /** "OpenCode Server" exists only once the extension uses its own instance (SPEC-INST-13). */
   private serverChannel(): vscode.LogOutputChannel {
     this.server ??= vscode.window.createOutputChannel('OpenCode Server', { log: true });
@@ -337,7 +355,12 @@ export class InstanceHost implements vscode.Disposable {
       logLevel: opencodeLogLevel(this.channel.logLevel),
       configContent: config.built.value,
       signal,
-      onLine: (line) => server[serverLineLevel(line)](this.logger.redact(line)),
+      onLine: (line) => {
+        const level = serverLineLevel(line);
+        const redacted = this.logger.redact(line);
+        server[level](redacted);
+        if (shows(server.logLevel, level)) this.rings.server.push(level, redacted);
+      },
     });
     void this.checkConfig(instance, cwd, config);
     return instance;

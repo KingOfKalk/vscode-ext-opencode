@@ -432,6 +432,12 @@ export const COMMANDS = {
    * a header with each level and its state, and below it exactly the text OpenCode reads.
    */
   instructionsShowCombined: 'opencode.instructions.showCombined',
+  /**
+   * NFR-REL-06, SPEC-PLAT-04 (#431): collects the bug report (versions, environment, settings that
+   * differ from their defaults, state, the log tails; shortened and redacted) into an untitled
+   * Markdown document to review, with Copy and Open Issue Page. The extension sends nothing.
+   */
+  bugReportCollect: 'opencode.bugReport.collect',
 } as const;
 
 /** The webview panels (SPEC-CHAT-01). */

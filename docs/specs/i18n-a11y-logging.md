@@ -11,8 +11,8 @@ language: en
 derived_from:
   prd: ../prd/prd-opencode-vscode-extension.md
   prd_version: "0.6"
-traces: [NFR-UX-01, NFR-UX-02, FR-UI-02, NFR-REL-02, NFR-REL-03, NFR-SEC-03, NFR-SEC-04]
-extension_points: [NFR-REL-05, NFR-REL-06]
+traces: [NFR-UX-01, NFR-UX-02, FR-UI-02, NFR-REL-02, NFR-REL-03, NFR-SEC-03, NFR-SEC-04, NFR-REL-06]
+extension_points: [NFR-REL-05]
 relates_to: [overview.md, chat-editor.md, state-machines.md]
 ---
 
@@ -66,7 +66,7 @@ What the live regions announce on each change of a session's status: [state-mach
 
 ## SPEC-PLAT-04 Extension log channel
 
-**Traces:** NFR-REL-02, NFR-REL-03
+**Traces:** NFR-REL-02, NFR-REL-03, NFR-REL-06
 
 - `window.createOutputChannel("OpenCode", {log: true})` gives a `LogOutputChannel` that follows VSCode's log level for the extension (Developer: Set Log Level) with trace, debug, info, warning, error.
 - Logged: instance lifecycle, API calls (method, route, status, duration) at debug, events by type at trace, errors with stack at error.
@@ -74,11 +74,22 @@ What the live regions announce on each change of a session's status: [state-mach
 - A redaction helper removes the password and any value of keys named like `key`, `token`, `secret`, `password`, `authorization` before writing a line.
 - Commands `opencode.logs.show` and `opencode.logs.showServer` (SPEC-INST-13).
 - The dev build (SPEC-DIST-06) writes IDs, statuses, counts, types and sizes only, through an allowlist: its protocol log and its store dump never contain a prompt, an answer, a tool's input or output, a target, a title, a path or an error message.
-- Extension points: NFR-REL-05 (Should; `opencode.debugLog.enabled` logs full traffic with a visible warning in the Status Bar) is not planned (owner decision 2026-12-02, roadmap #12); NFR-REL-06 (Should) "Collect bug report" bundles logs and versions with redaction.
+- Extension points: NFR-REL-05 (Should; `opencode.debugLog.enabled` logs full traffic with a visible warning in the Status Bar) is not planned (owner decision 2026-12-02, roadmap #12). NFR-REL-06 (Should) "Collect bug report" is an item since v1.0.0, see below.
+- **Collect Bug Report** (`opencode.bugReport.collect`, NFR-REL-06; decision 6 (a) of #20): one Markdown report the user reviews before it goes anywhere. Prompts are never in it, so the PRD's "unless the user opts in" needs no opt-in.
+
+**How v1.0.0 builds it** (#431; `src/log/ring.ts` the log tails, `src/diagnostics/report.ts` the report, `src/diagnostics/paths.ts` the path shortening, `src/diagnostics/settings.ts` the settings, `src/diagnostics/command.ts` the command):
+
+- **Log tails:** VS Code cannot read a `LogOutputChannel` back, so the host keeps the last 2,000 lines of "OpenCode" and of "OpenCode Server" in memory from activation on (a ring each; the oldest line goes first, a line is cut at 2,000 characters with a count of the rest). Only redacted lines come in: the logger's sink is teed after its redaction, and each server line is redacted before its channel and its ring get it. A ring keeps only the lines its channel shows at its log level. Nothing is written to disk.
+- **The report** (English, like the log; only the review line at the top follows the display language): versions (extension and build commit, OpenCode of `/api/info` and of `--version` with its verdict, the tested range, VS Code and its product name); environment (`remoteName` as local, dev-container (also `attached-container`), ssh-remote, wsl, codespaces or other, never the raw name of another remote; `uiKind`, `appHost`, OS, release and arch of the extension host, the number of workspace folders, trust, display language, the log levels of both channels); every `opencode.*` setting that differs from its default with its scope; state (instance state, the last failure by kind and its numbers only, never its detail, output, stderr, path or URL; the last exit's code and signal; connection; provider check; sessions: main, subagents, running, waiting, held changes); more sections from a provider (the MCP servers follow with the Status view, #428, by name and state); the two log tails in fences longer than any backtick run in them.
+- **Settings:** a value is shown only if it cannot hold free text: a boolean, a finite number, or a string listed in the setting's `enum`. Any other value is "set, N characters" (strings), "set, N entries" (arrays) or "set"; `opencode.binaryPath` is "set" with whether it resolved. So `opencode.instructions.user` and `opencode.instructions.defaultOverride*` never show their text.
+- **Shortening and redaction:** every part is shortened, then redacted with the instance passwords, before it is measured; the whole text is redacted once more at the end. Shortened: the home folder to `~`, the session root folder to `<workspace>`, further workspace folders to `<folder N>` (at most 50), the workspace storage to `<storage>` and the global storage to `<global-storage>`, each also by its real path; as a whole path segment only (`/home/al` leaves `/home/alice`), in each spelling logs use (`\` and `/`, JSON's `\\`, a `file:` URI's `/c%3A/…` and `/C:/…`, `%20` for spaces), Windows and UNC paths in any case.
+- **Sizes:** the report stays under 1,000,000 bytes (UTF-8). A fact is cut at 500 characters, a section at 1,000 lines and 100,000 bytes, at most 200 settings. The two tails share what is left: half each, and what one does not need the other gets; the newest lines are kept, with "N earlier lines left out". If the last redaction makes the text longer than the limit, it is cut with a note.
+- **The command:** opens the report as an untitled Markdown document (the user may edit it) and a notification with **Copy** and **Open Issue Page**. Copy puts what the document holds now on the clipboard (the collected text once it is closed) and offers Open Issue Page; Open Issue Page copies it too and opens the repository's issue form (`.github/ISSUE_TEMPLATE/bug.yml`, a field for the report) in the browser. A report longer than an issue takes (65,536 characters) is to be saved and attached. The extension sends nothing; the log names the size and the line counts only.
 
 **Acceptance criteria**
 
 - AC-1 Given log level trace and a session with a prompt "secret plan", then the "OpenCode" channel does not contain "secret plan".
+- AC-2 Given log level trace, a prompt "secret plan", a tool call with input "secret input" and a form answer, then neither log tail nor the bug report contains them (`tests/contract/bug-report.test.ts`, every tested OpenCode version); the instance password, a provider key, `Authorization: Bearer …`, a token in a URL and a JSON `apiKey` are redacted and the home and workspace paths shortened (`tests/unit/bug-report.test.ts`).
 
 ## SPEC-PLAT-05 Credentials and telemetry
 

@@ -479,6 +479,11 @@
         "command": "opencode.instructions.showCombined",
         "title": "%command.instructions.showCombined.title%",
         "category": "OpenCode"
+      },
+      {
+        "command": "opencode.bugReport.collect",
+        "title": "%command.bugReport.collect.title%",
+        "category": "OpenCode"
       }
     ],
     "keybindings": [
