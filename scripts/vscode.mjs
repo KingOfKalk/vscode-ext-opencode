@@ -3,7 +3,7 @@
 // Windows (x64, arm64: the .zip "archive" build) and macOS (arm64, x64: the .zip of the app).
 import { spawnSync } from 'node:child_process';
 import { createHash } from 'node:crypto';
-import { createReadStream, createWriteStream, existsSync } from 'node:fs';
+import { createReadStream, createWriteStream, existsSync, readdirSync } from 'node:fs';
 import { mkdir, mkdtemp, rename, rm } from 'node:fs/promises';
 import { basename, join } from 'node:path';
 import { Readable } from 'node:stream';
@@ -92,14 +92,36 @@ export function vscodeExecutable(dir, platform = process.platform, exists = exis
 }
 
 /**
- * The command line interface of VS Code (a script that runs with `ELECTRON_RUN_AS_NODE=1`).
+ * The command line interface of VS Code (a script that runs with `ELECTRON_RUN_AS_NODE=1`). The
+ * Windows build of a recent VS Code keeps its files in a folder named after the commit
+ * (`<dir>/<commit>/resources/app/out/cli.js`, next to `Code.exe`), the older ones in `<dir>`
+ * itself: the first that has the script.
  * @param {string} dir
  * @param {string} [platform] `process.platform`
+ * @param {(file: string) => boolean} [exists]
+ * @param {(dir: string) => string[]} [list] the names in a directory
  */
-export function vscodeCli(dir, platform = process.platform) {
-  return platform === 'darwin'
-    ? join(dir, 'Visual Studio Code.app', 'Contents', 'Resources', 'app', 'out', 'cli.js')
-    : join(dir, 'resources', 'app', 'out', 'cli.js');
+export function vscodeCli(
+  dir,
+  platform = process.platform,
+  exists = existsSync,
+  list = (folder) => readdirSync(folder),
+) {
+  if (platform === 'darwin') {
+    return join(dir, 'Visual Studio Code.app', 'Contents', 'Resources', 'app', 'out', 'cli.js');
+  }
+  const own = join(dir, 'resources', 'app', 'out', 'cli.js');
+  if (platform !== 'win32' || exists(own)) return own;
+  let names = /** @type {string[]} */ ([]);
+  try {
+    names = list(dir);
+  } catch {
+    // No directory: the error that follows names `own`.
+  }
+  const found = names
+    .map((name) => join(dir, name, 'resources', 'app', 'out', 'cli.js'))
+    .find(exists);
+  return found ?? own;
 }
 
 /**

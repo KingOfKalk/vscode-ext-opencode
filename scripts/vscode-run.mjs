@@ -63,11 +63,15 @@ export function makeRunDir(prefix, platform = process.platform) {
 
 /**
  * The flags VS Code needs in a container, with its own profile and extensions. Both paths must be
- * short: VS Code does not start with a profile under a long one.
+ * short: VS Code does not start with a profile under a long one. On Windows and macOS the window
+ * has no user in front of it: Chromium would take it for hidden or covered and stop its renderer
+ * (no animation frames, throttled timers), and every command that waits for an editor to open
+ * would time out; these flags keep it running.
  * @param {string} profile
  * @param {string} extensions
+ * @param {string} [platform] `process.platform`
  */
-export function vscodeFlags(profile, extensions) {
+export function vscodeFlags(profile, extensions, platform = process.platform) {
   return [
     `--user-data-dir=${profile}`,
     `--extensions-dir=${extensions}`,
@@ -75,6 +79,14 @@ export function vscodeFlags(profile, extensions) {
     '--disable-gpu',
     '--disable-dev-shm-usage',
     '--password-store=basic',
+    ...(platform === 'linux'
+      ? []
+      : [
+          '--disable-renderer-backgrounding',
+          '--disable-backgrounding-occluded-windows',
+          '--disable-background-timer-throttling',
+          ...(platform === 'win32' ? ['--disable-features=CalculateNativeWinOcclusion'] : []),
+        ]),
   ];
 }
 

@@ -766,6 +766,8 @@ jobs:
         run: |
           # Vitest-style names with forward slashes, also on Windows.
           root="$(node -p "process.cwd().split(require('node:path').sep).join('/')")"
+          # Both legs get a summary, also when the first has none to write (no report).
+          status=0
           for leg in min stable; do
             if [ "$leg" = min ]; then
               outcome="$MIN_OUTCOME"
@@ -785,8 +787,9 @@ jobs:
             done
             node scripts/ci-summary.mjs test --title "Smoke ($LABEL, VS Code $version)" \
               --report "$RUNNER_TEMP/smoke-$leg.json" --root "$root" \
-              --outcome "$outcome" --step "$step" >> "$GITHUB_STEP_SUMMARY"
+              --outcome "$outcome" --step "$step" >> "$GITHUB_STEP_SUMMARY" || status=1
           done
+          exit "$status"
 
   # The .vsix in the latest stable VS Code on Windows and macOS with a real OpenCode (the windows-x64
   # or darwin-arm64 binary of the newest tested version) and the mock LLM, with the network test of

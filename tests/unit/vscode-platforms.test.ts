@@ -10,7 +10,7 @@ import {
   vscodeCli,
   vscodeExecutable,
 } from '../../scripts/vscode.mjs';
-import { cleanEnv, makeRunDir, needsXvfb } from '../../scripts/vscode-run.mjs';
+import { cleanEnv, makeRunDir, needsXvfb, vscodeFlags } from '../../scripts/vscode-run.mjs';
 import { findFiles } from '../smoke/results.mjs';
 
 describe('archiveSuffix', () => {
@@ -58,6 +58,54 @@ describe('where VS Code is', () => {
     expect(vscodeCli('/v', 'win32')).toBe(join('/v', 'resources/app/out/cli.js'));
   });
 
+  it('Windows: a recent build keeps its files in a folder named after the commit', () => {
+    const inCommit = join('/v', 'b0a88f1ae0', 'resources/app/out/cli.js');
+    expect(
+      vscodeCli(
+        '/v',
+        'win32',
+        (file) => file === inCommit,
+        () => ['Code.exe', 'appx', 'b0a88f1ae0'],
+      ),
+    ).toBe(inCommit);
+    // The old layout wins when it is there; none at all: the old path, for the error message.
+    expect(
+      vscodeCli(
+        '/v',
+        'win32',
+        () => true,
+        () => ['x'],
+      ),
+    ).toBe(join('/v', 'resources/app/out/cli.js'));
+    expect(
+      vscodeCli(
+        '/v',
+        'win32',
+        () => false,
+        () => [],
+      ),
+    ).toBe(join('/v', 'resources/app/out/cli.js'));
+    expect(
+      vscodeCli(
+        '/v',
+        'win32',
+        () => false,
+        () => {
+          throw new Error('ENOENT');
+        },
+      ),
+    ).toBe(join('/v', 'resources/app/out/cli.js'));
+    // Linux never looks into subfolders.
+    expect(
+      vscodeCli(
+        '/v',
+        'linux',
+        () => false,
+        () => ['b0a88f1ae0'],
+      ),
+    ).toBe(join('/v', 'resources/app/out/cli.js'));
+  });
+
   it('macOS: inside the app, as Code, or as Electron in an older build', () => {
     const macos = join('/v', 'Visual Studio Code.app/Contents/MacOS');
     expect(vscodeExecutable('/v', 'darwin', () => true)).toBe(join(macos, 'Code'));
@@ -93,6 +141,28 @@ describe('cleanEnv on Windows', () => {
       PATH: '/bin',
       HOME: '/run/home',
     });
+  });
+});
+
+describe('vscodeFlags', () => {
+  it('keeps the window of a run nobody watches from being taken for hidden, off Linux', () => {
+    const linux = vscodeFlags('/p', '/e', 'linux');
+    expect(linux).toEqual([
+      '--user-data-dir=/p',
+      '--extensions-dir=/e',
+      '--no-sandbox',
+      '--disable-gpu',
+      '--disable-dev-shm-usage',
+      '--password-store=basic',
+    ]);
+    const mac = vscodeFlags('/p', '/e', 'darwin');
+    expect(mac).toEqual(
+      expect.arrayContaining([...linux, '--disable-backgrounding-occluded-windows']),
+    );
+    expect(mac).not.toContain('--disable-features=CalculateNativeWinOcclusion');
+    expect(vscodeFlags('C:\\p', 'C:\\e', 'win32')).toContain(
+      '--disable-features=CalculateNativeWinOcclusion',
+    );
   });
 });
 
