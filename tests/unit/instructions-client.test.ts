@@ -18,6 +18,7 @@ import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import type * as vscode from 'vscode';
 import { SETTINGS } from '../../src/ids';
 import { ClientInstructions, SHIPPED_DEFAULT } from '../../src/instructions/client';
+import { OPENCODE_MAX_BYTES } from '../../src/instructions/combined';
 import { MAX_LEVEL_BYTES, PROJECT_FILE } from '../../src/instructions/levels';
 import { Logger } from '../../src/log/logger';
 import { mock, Uri } from './vscode-mock';
@@ -171,20 +172,69 @@ describe('ClientInstructions', () => {
     await until(() => expect(combined()).toContain('PROJECT-TEXT'));
   });
 
-  it('F14: a project file above 1 MiB is left out, shown once, and again after it was small', async () => {
+  it('F14: a project file above 128 KiB is left out, shown once, and again after it was small', async () => {
     write(join(root, PROJECT_FILE), 'x'.repeat(MAX_LEVEL_BYTES + 1));
     const one = create();
     await one.prepare(true);
     await one.writer.writeNow();
     const shown = () =>
       mock.notifications.filter(({ message }) =>
-        message.includes('The project instructions are larger than 1 MB'),
+        message.includes('The project instructions are larger than 128 KB'),
       );
     expect(shown()).toHaveLength(1);
     expect(combined()).not.toContain('xxxx');
     write(join(root, PROJECT_FILE), 'small');
     await one.writer.writeNow();
     write(join(root, PROJECT_FILE), 'y'.repeat(MAX_LEVEL_BYTES + 1));
+    await one.writer.writeNow();
+    expect(shown()).toHaveLength(2);
+  });
+
+  it('F14 (#427): a user setting above 128 KiB in UTF-8 bytes (one saved by an older version) is left out, shown once; exactly 128 KiB is taken', async () => {
+    // 65,537 characters of two bytes each: fewer characters than the limit, more bytes.
+    mock.settings.set(SETTINGS.instructionsUser, 'ä'.repeat(MAX_LEVEL_BYTES / 2 + 1));
+    const one = create();
+    await one.prepare(true);
+    await one.writer.writeNow();
+    const shown = () =>
+      mock.notifications.filter(({ message }) =>
+        message.includes('The user instructions are larger than 128 KB'),
+      );
+    expect(shown()).toHaveLength(1);
+    expect(combined()).not.toContain('ää');
+    mock.settings.set(SETTINGS.instructionsUser, 'ä'.repeat(MAX_LEVEL_BYTES / 2));
+    await one.writer.writeNow();
+    expect(combined()).toContain('ä'.repeat(MAX_LEVEL_BYTES / 2));
+    expect(shown()).toHaveLength(1);
+  });
+
+  it('#427: levels that together pass 512 KiB are left out, the project level first, shown once until they fit again', async () => {
+    const level = `${'y'.repeat(MAX_LEVEL_BYTES - 1)}\n`;
+    mock.settings.set(SETTINGS.instructionsDefaultOverride, level);
+    mock.settings.set(SETTINGS.instructionsUser, level);
+    write(join(box, 'storage', 'instructions', 'workspace.md'), level);
+    write(join(root, PROJECT_FILE), level.replaceAll('y', 'p'));
+    const one = create();
+    await one.prepare(true);
+    await one.writer.writeNow();
+    const shown = () =>
+      mock.notifications.filter(({ message }) =>
+        message.includes('The client instructions are larger than 512 KB together'),
+      );
+    expect(shown()).toHaveLength(1);
+    expect(Buffer.byteLength(combined())).toBeLessThanOrEqual(OPENCODE_MAX_BYTES);
+    expect(combined()).not.toContain('pppp');
+    expect((await one.snapshot()).states).toEqual({
+      default: 'enabled',
+      user: 'enabled',
+      workspace: 'enabled',
+      project: 'over-limit',
+    });
+    // Fits again: nothing is shown; too much once more: shown again.
+    write(join(root, PROJECT_FILE), 'small');
+    await one.writer.writeNow();
+    expect(combined()).toContain('small');
+    write(join(root, PROJECT_FILE), level);
     await one.writer.writeNow();
     expect(shown()).toHaveLength(2);
   });

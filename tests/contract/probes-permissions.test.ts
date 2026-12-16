@@ -22,7 +22,7 @@ import {
   startOpencode,
 } from './harness';
 import { afterTool, both, fromUser, type MockLlm, notAfterTool, type ToolCall } from './mock-llm';
-import { TARGETS } from './versions';
+import { atLeast, TARGETS } from './versions';
 
 afterEach(cleanUp);
 
@@ -82,7 +82,7 @@ const failedCall = (stream: EventStream, request: any) =>
     (event) => event.type === 'session.tool.failed' && event.data.id === request.source.id,
   );
 
-describe.each(TARGETS)('OpenCode $version', ({ binary }) => {
+describe.each(TARGETS)('OpenCode $version', ({ binary, version }) => {
   /** An instance whose sandbox has `.env`, `.env.local` and `sub/.env`. */
   async function start(config: Record<string, unknown> = {}) {
     const { mock, sandbox } = await prepare({ config });
@@ -107,19 +107,28 @@ describe.each(TARGETS)('OpenCode $version', ({ binary }) => {
     const from = stream.mark();
     expect((await reply(instance, first, { decision: 'reject' })).status).toBe(204);
     const end = await executionEnd(stream, session.id, { from });
-    // `shutdown`, not `user` as for a Stop.
+    // Up to 2.4.4 `shutdown`, not `user` as for a Stop; from 2.4.5 on `user`, as for a Stop
+    // (#427). The extension does not read the reason.
     expect(end).toMatchObject({
       type: 'session.execution.interrupted',
-      data: { sessionID: session.id, reason: 'shutdown' },
+      data: { sessionID: session.id, reason: atLeast(version, '2.4.5') ? 'user' : 'shutdown' },
     });
+    // Up to 2.4.4 both requests are replied `reject`; from 2.4.5 on only the one answered, and the
+    // other is withdrawn without `permission.replied` and its call ends as by a Stop (#427). The
+    // store withdraws every pending request of a session whose execution ends `interrupted`, so
+    // both cards go; it shows the error message as OpenCode sends it.
+    const since245 = atLeast(version, '2.4.5');
     expect(replies(stream, session.id, from)).toEqual([
       { sessionID: session.id, requestID: first.id, reply: 'reject' },
-      { sessionID: session.id, requestID: second.id, reply: 'reject' },
+      ...(since245 ? [] : [{ sessionID: session.id, requestID: second.id, reply: 'reject' }]),
     ]);
     for (const request of [first, second]) {
       expect((await failedCall(stream, request)).data.error).toEqual({
         type: 'aborted',
-        message: 'The user declined this tool call',
+        message:
+          since245 && request === second
+            ? 'Tool execution interrupted'
+            : 'The user declined this tool call',
       });
     }
     expect(mock.turns().some(both(fromUser('DENY'), afterTool))).toBe(false);
@@ -900,9 +909,10 @@ describe.each(TARGETS)('OpenCode $version', ({ binary }) => {
       const from = stream.mark();
       expect((await instance.api('DELETE', path)).status).toBe(204);
       const end = await executionEnd(stream, session.id, { from });
+      // `shutdown` up to 2.4.4, `user` from 2.4.5 on (#427).
       expect(end).toMatchObject({
         type: 'session.execution.interrupted',
-        data: { reason: 'shutdown' },
+        data: { reason: atLeast(version, '2.4.5') ? 'user' : 'shutdown' },
       });
       const failed = eventsOf(stream, session.id, from).find(
         (event) => event.type === 'session.tool.failed' && event.data.id === form.metadata.tool.id,

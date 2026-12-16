@@ -12,7 +12,7 @@
 //   retyped; Reset and Turn off are the ways back. With a new override, the SHA-256 of the shipped
 //   default it was made from goes into `opencode.instructions.defaultOverrideBase`, for "A newer
 //   default is available".
-// - A save above 1 MiB or not in UTF-8 is refused, as a level file above that size is left out
+// - A save above 128 KiB or not in UTF-8 is refused, as a level file above that size is left out
 //   (F14) and other bytes would be corrupted in the setting.
 // - Logs name the level and the size, never the text.
 import * as vscode from 'vscode';
@@ -150,7 +150,7 @@ export class SettingFiles implements vscode.FileSystemProvider, vscode.Disposabl
     if (file === 'shipped') throw vscode.FileSystemError.NoPermissions(uri);
     if (content.byteLength > MAX_LEVEL_BYTES) {
       throw vscode.FileSystemError.NoPermissions(
-        t('The client instructions are larger than 1 MB and were not saved.'),
+        t('The client instructions are larger than 128 KB and were not saved.'),
       );
     }
     const text = decode(content);

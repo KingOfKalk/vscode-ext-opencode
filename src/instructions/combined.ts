@@ -10,17 +10,53 @@ export type Level = (typeof LEVELS)[number];
 /**
  * The state of a level (SPEC-CFG-06): `enabled` (its text is in the file), `disabled` (its setting
  * is off), `empty` (no text, or no file), `untrusted` (the project level in an untrusted workspace,
- * FR-CFG-16), `too-large` (a file above 1 MiB), `unreadable` (a file that cannot be read, or one
- * that is not where it may be: F14).
+ * FR-CFG-16), `too-large` (a level above 128 KiB, F14), `unreadable` (a file that cannot be read,
+ * or one that is not where it may be: F14), `over-limit` (left out so the combined file stays
+ * within `OPENCODE_MAX_BYTES`: `fitLevels`).
  */
 export type LevelState =
-  'enabled' | 'disabled' | 'empty' | 'untrusted' | 'too-large' | 'unreadable';
+  'enabled' | 'disabled' | 'empty' | 'untrusted' | 'too-large' | 'unreadable' | 'over-limit';
 
 export interface LevelText {
   level: Level;
   state: LevelState;
-  /** The level's text; only read for `enabled`. */
+  /** The level's text; read for `enabled`, kept for `over-limit`. */
   text?: string;
+  /** The size of a `too-large` level in UTF-8 bytes. */
+  bytes?: number;
+}
+
+/**
+ * The largest instruction file OpenCode reads: from 2.4.4 on a larger one is skipped without a
+ * word (`SessionInstructions.MAX_BYTES`, `packages/core/src/session/instructions.ts`, v2.4.4 to
+ * v2.5.1; 2.4.1 to 2.4.3 read any size). The combined file never goes above it (#427).
+ */
+export const OPENCODE_MAX_BYTES = 512 * 1024;
+
+/**
+ * The combined file within `max` bytes (#427). With the per-level limit of 128 KiB the three
+ * levels at the limit and the shipped default fit; a default override at the limit with the three
+ * others, or a text that neutralising makes longer, may not. Then the levels are taken in the
+ * order of the file (default, user, workspace, project), each only if the file with it still
+ * fits; one that does not is set to `over-limit` (its text kept for the views). So the last
+ * levels go first, and a later small level still comes in after a large one was left out. Pure.
+ */
+export function fitLevels(
+  levels: readonly LevelText[],
+  max: number = OPENCODE_MAX_BYTES,
+): { levels: LevelText[]; text: string } {
+  const fitted = levels.map((each) => ({ ...each }));
+  const text = combinedText(fitted);
+  if (Buffer.byteLength(text, 'utf8') <= max) return { levels: fitted, text };
+  const taken: LevelText[] = [];
+  for (const level of LEVELS) {
+    for (const found of fitted.filter((each) => each.level === level)) {
+      if (found.state !== 'enabled') continue;
+      if (Buffer.byteLength(combinedText([...taken, found]), 'utf8') <= max) taken.push(found);
+      else found.state = 'over-limit';
+    }
+  }
+  return { levels: fitted, text: combinedText(taken) };
 }
 
 /** The heading of a level in the combined file. */

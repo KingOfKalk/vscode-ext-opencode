@@ -18,7 +18,7 @@ import { format } from '../unit/l10n-format';
 import { cleanUp, eventually, KEY_VARIABLE, MODEL, PROVIDER, type Sandbox, sleep } from './harness';
 import { afterTool, both, ERRORS, fromUser, notAfterTool, TITLE, USAGE } from './mock-llm';
 import { closeStacks, connect, idle, lastAssistant, newSession, type Setup, until } from './stack';
-import { TARGETS } from './versions';
+import { atLeast, TARGETS } from './versions';
 
 afterEach(async () => {
   await closeStacks();
@@ -164,10 +164,17 @@ describe.each(TARGETS)('OpenCode $version: client, stream and store', ({ binary,
     await connection.loadHistory(id);
     const messages = store.messages(id);
     expect(messages.map((message) => message.kind)).toEqual(['user', 'assistant']);
-    // What streamed before the editor opened is not in the history yet: the part says so.
-    expect(lastAssistant(setup, id).parts).toMatchObject([
-      { kind: 'text', state: 'streaming', gap: true },
-    ]);
+    // Up to 2.4.4 what streamed before the editor opened is not in the history yet: the part says
+    // so. From 2.4.5 on the history has the text streamed so far, so there is no gap (#427).
+    if (atLeast(version, '2.4.5')) {
+      const [part] = lastAssistant(setup, id).parts;
+      expect(part).toMatchObject({ kind: 'text', state: 'streaming', text: 'Streaming now' });
+      expect(part).not.toHaveProperty('gap');
+    } else {
+      expect(lastAssistant(setup, id).parts).toMatchObject([
+        { kind: 'text', state: 'streaming', gap: true },
+      ]);
+    }
     mock.release();
     await until('the turn ended', idle(setup, id));
   });

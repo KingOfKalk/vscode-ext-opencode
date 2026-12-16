@@ -32,7 +32,7 @@ import {
   sha256,
 } from './edit';
 import { InstructionLenses, toggleText } from './lens';
-import { ENABLED_SETTINGS, readLevels, TEXT_SETTINGS } from './levels';
+import { ENABLED_SETTINGS, TEXT_SETTINGS } from './levels';
 import { SETTING_SCHEME, SettingFiles, type SettingStore, settingUri } from './settingFiles';
 
 const t = vscode.l10n.t;
@@ -80,7 +80,7 @@ export function vscodeSettings(): Settings {
 }
 
 export interface InstructionCommandDeps {
-  instructions: Pick<ClientInstructions, 'sources' | 'shippedDefault' | 'root'>;
+  instructions: Pick<ClientInstructions, 'sources' | 'shippedDefault' | 'root' | 'fittedLevels'>;
   /** The workspace storage (`context.storageUri`), undefined in a window without a folder. */
   storage: string | undefined;
   settings: Settings;
@@ -169,7 +169,9 @@ export function stateText(view: LevelView): string {
     case 'no-folder':
       return t('Not available: no folder is open');
     case 'too-large':
-      return t('Too large: more than 1 MB, left out');
+      return t('Too large: more than 128 KB, left out');
+    case 'over-limit':
+      return t('Left out: all levels together are larger than 512 KB');
     case 'unreadable':
       return t('Not used: the file cannot be read');
   }
@@ -290,10 +292,16 @@ export class InstructionCommands {
   async views(): Promise<LevelView[]> {
     const { instructions, storage, settings } = this.deps;
     const sources = await instructions.sources();
-    const { levels, files } = await readLevels(sources);
+    // Levels that do not fit what OpenCode reads are left out, the same as in the combined file
+    // (#427); the text shown is the level as read.
+    const { read, levels: fitted } = await instructions.fittedLevels(sources);
+    const levels = read.levels.map((level) => {
+      const state = fitted.find((each) => each.level === level.level)?.state;
+      return state === 'over-limit' ? { ...level, state } : level;
+    });
     return levelViews({
       levels,
-      files,
+      files: read.files,
       enabled: sources.enabled,
       defaultOverride: settings.text(TEXT_SETTINGS.defaultOverride),
       storage: sources.workspaceFile !== undefined,

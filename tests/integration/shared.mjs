@@ -2,8 +2,8 @@
 // driver and suite (in the extension host) share: the files of a run directory, the canaries and
 // the prompts.
 
-/** The only OpenCode version of the Integration job (decision 9 of #14). */
-export const OPENCODE_VERSION = '2.4.3';
+/** The only OpenCode version of the Integration job (decision 9 of #14): the newest tested one. */
+export const OPENCODE_VERSION = '2.5.1';
 
 /**
  * How long the start of OpenCode waits for the recorder of the driver at most (the launcher of

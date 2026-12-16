@@ -1,5 +1,5 @@
 // The four client instruction levels (SPEC-CFG-03) and the project file's guards (F14, FR-CFG-16):
-// trusted only, its real path inside the session root folder, a regular file of at most 1 MiB.
+// trusted only, its real path inside the session root folder, a regular file of at most 128 KiB.
 import { execFileSync } from 'node:child_process';
 import { mkdirSync, mkdtempSync, realpathSync, rmSync, symlinkSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
@@ -53,7 +53,7 @@ const sources = (extra: Partial<LevelSources> = {}): LevelSources => ({
 });
 
 describe('readLevelFile (F14)', () => {
-  it('a missing file is missing; a file of 1 line, 0 bytes and exactly 1 MiB is read', async () => {
+  it('a missing file is missing; a file of 1 line, 0 bytes and exactly 128 KiB is read', async () => {
     const file = join(root, PROJECT_FILE);
     expect(await readLevelFile(file, root)).toEqual({ kind: 'missing' });
     write(file, 'One line');
@@ -65,7 +65,7 @@ describe('readLevelFile (F14)', () => {
     expect(read.kind === 'text' && read.text.length).toBe(MAX_LEVEL_BYTES);
   });
 
-  it('1 MiB + 1 byte is too large', async () => {
+  it('128 KiB + 1 byte is too large', async () => {
     const file = join(root, PROJECT_FILE);
     write(file, 'x'.repeat(MAX_LEVEL_BYTES + 1));
     expect(await readLevelFile(file, root)).toEqual({
@@ -185,7 +185,7 @@ describe('readLevels (SPEC-CFG-03, FR-CFG-16)', () => {
   it('a too large project file is left out with its state; the other levels stay', async () => {
     write(join(root, PROJECT_FILE), 'x'.repeat(MAX_LEVEL_BYTES + 1));
     const { levels, files } = await readLevels(sources({ user: 'USER' }));
-    expect(levels[3]).toEqual({ level: 'project', state: 'too-large' });
+    expect(levels[3]).toEqual({ level: 'project', state: 'too-large', bytes: MAX_LEVEL_BYTES + 1 });
     expect(files.project).toEqual({ kind: 'too-large', size: MAX_LEVEL_BYTES + 1 });
     expect(combinedText(levels)).toContain('USER');
   });
