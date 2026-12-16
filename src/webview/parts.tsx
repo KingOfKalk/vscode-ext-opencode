@@ -411,7 +411,7 @@ function ToolBlock({
       {open && (
         <div {...elementProps('chat.tool-details')} class="oc-tool-details" id={domId(block)}>
           <p {...elementProps('chat.tool-input-label')} class="oc-detail-label">
-            {strings.toolInput}
+            {`${strings.toolInput}:`}
           </p>
           <pre {...elementProps('chat.tool-input')} class="oc-code">
             {part.gap && <Gap label={strings.gap} />}
@@ -420,7 +420,7 @@ function ToolBlock({
           {part.output !== undefined && (
             <>
               <p {...elementProps('chat.tool-output-label')} class="oc-detail-label">
-                {strings.toolOutput}
+                {`${strings.toolOutput}:`}
               </p>
               <pre {...elementProps('chat.tool-output')} class="oc-code">
                 {cut ? lines.slice(0, OUTPUT_LINES).join('\n') : part.output}
@@ -441,7 +441,7 @@ function ToolBlock({
           {part.error !== undefined && (
             <>
               <p {...elementProps('chat.tool-error-label')} class="oc-detail-label">
-                {strings.toolError}
+                {`${strings.toolError}:`}
               </p>
               <pre {...elementProps('chat.tool-error')} class="oc-code oc-failure-text">
                 {part.error}

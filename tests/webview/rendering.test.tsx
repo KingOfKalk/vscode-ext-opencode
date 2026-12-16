@@ -13,6 +13,7 @@ import type {
 } from '../../src/chat/protocol';
 import { PROTOCOL, WEBVIEW_ACTIONS } from '../../src/chat/protocol';
 import { chatStrings } from '../../src/chat/strings';
+import de from '../../l10n/bundle.l10n.de.json';
 import hljs from 'highlight.js/lib/common';
 import MarkdownIt from 'markdown-it';
 import { start } from '../../src/webview/app';
@@ -689,9 +690,84 @@ describe('history rendering', () => {
       expect(button.getAttribute('aria-expanded')).toBe('true');
       const details = document.getElementById(button.getAttribute('aria-controls') ?? '');
       expect(details).not.toBeNull();
-      expect(within(details as HTMLElement).getByText('Input')).toBeTruthy();
+      expect(within(details as HTMLElement).getByText('Input:')).toBeTruthy();
       expect(within(details as HTMLElement).getByText(/"path": "src\/a.ts"/)).toBeTruthy();
       expect(within(details as HTMLElement).getByText('1: export const a = 1;')).toBeTruthy();
+    });
+
+    describe('#437: every label of the detail column ends in a colon', () => {
+      const LABELS = ['chat.tool-input-label', 'chat.tool-output-label', 'chat.tool-error-label'];
+      /** The label texts shown in the details of the one tool block, by element ID. */
+      const labels = () =>
+        Object.fromEntries(
+          LABELS.map((id) => [id, root.querySelector(`[data-oc-id="${id}"]`)?.textContent]),
+        );
+
+      it('a call with an input only shows "Input:" and no other label', async () => {
+        await show([assistant('msg_1', [tool({ output: undefined })])]);
+        await click(screen.getByRole('button', { name: /^read src\/a.ts/ }));
+        expect(labels()).toEqual({ 'chat.tool-input-label': 'Input:' });
+      });
+
+      it('a call with an input and an output shows "Input:" and "Output:"', async () => {
+        await show([assistant('msg_1', [tool()])]);
+        await click(screen.getByRole('button', { name: /^read src\/a.ts/ }));
+        expect(labels()).toEqual({
+          'chat.tool-input-label': 'Input:',
+          'chat.tool-output-label': 'Output:',
+        });
+      });
+
+      it('a failed call shows "Input:" and "Error:", and the label reads before its text', async () => {
+        await show([
+          assistant('msg_1', [
+            tool({
+              name: 'shell',
+              target: 'npm test',
+              status: 'error',
+              output: undefined,
+              error: 'exit 1',
+            }),
+          ]),
+        ]);
+        await click(screen.getByRole('button', { name: /^shell npm test/ }));
+        expect(labels()).toEqual({
+          'chat.tool-input-label': 'Input:',
+          'chat.tool-error-label': 'Error:',
+        });
+        const label = root.querySelector('[data-oc-id="chat.tool-error-label"]');
+        expect(label?.nextElementSibling?.getAttribute('data-oc-id')).toBe('chat.tool-error');
+        expect(`${label?.textContent} ${label?.nextElementSibling?.textContent}`).toBe(
+          'Error: exit 1',
+        );
+      });
+
+      it('a call with an empty output and a very long output keeps the colon', async () => {
+        await show([assistant('msg_1', [tool({ output: '' })])]);
+        await click(screen.getByRole('button', { name: /^read src\/a.ts/ }));
+        expect(labels()['chat.tool-output-label']).toBe('Output:');
+        const long = Array.from({ length: 1000 }, (_, index) => `line ${String(index)}`).join('\n');
+        await patch([assistant('msg_1', [tool({ output: long })])]);
+        expect(labels()['chat.tool-output-label']).toBe('Output:');
+      });
+
+      it('German: "Eingabe:", "Ausgabe:" and "Fehler:", from the same texts plus the colon', async () => {
+        const german = chatStrings((key, ...args) =>
+          ((de as Record<string, string>)[key] ?? key).replace(/\{(\d+)\}/g, (_, index: string) =>
+            String(args[Number(index)]),
+          ),
+        );
+        await show([assistant('msg_1', [tool({ status: 'error', error: 'exit 1' })])], {
+          language: 'de',
+          strings: german,
+        });
+        await click(screen.getByRole('button', { name: /^read src\/a.ts/ }));
+        expect(labels()).toEqual({
+          'chat.tool-input-label': 'Eingabe:',
+          'chat.tool-output-label': 'Ausgabe:',
+          'chat.tool-error-label': 'Fehler:',
+        });
+      });
     });
 
     it('shows a shell call with its command, running and then failed with its error', async () => {
@@ -712,7 +788,7 @@ describe('history rendering', () => {
       ]);
       const button = screen.getByRole('button', { name: 'shell npm test, Failed, 2.5 s' });
       await click(button);
-      expect(screen.getByText('Error')).toBeTruthy();
+      expect(screen.getByText('Error:')).toBeTruthy();
       expect(screen.getByText('exit 1')).toBeTruthy();
     });
 
