@@ -10,7 +10,7 @@
 // - Permission broker, review manager, instance manager: `setFlag()` for the client-only state.
 // No VS Code API here: the unit tests drive it with plain objects.
 import type { ApiEvent } from '../api/events';
-import { isRecord, type Json, str } from '../api/json';
+import { isRecord, type Json, num, str } from '../api/json';
 import {
   type CompactedContext,
   type FormRequest,
@@ -33,6 +33,7 @@ import {
   type SubagentResult,
   type ToolPart,
 } from './model';
+import { coveredDeltas, type Overlap } from './overlap';
 import { reduce } from './reduce';
 import { isNewestCall, resultsOfCall } from './subagentResults';
 import { type DisplayStatus, displayStatus, WAITING_STATUSES } from './status';
@@ -44,6 +45,7 @@ import {
   isUnnamed,
   type MessageLog,
   noteKey,
+  overlapKey,
   type RunningTurn,
   type SavedFiles,
   StoreState,
@@ -684,14 +686,7 @@ export class SessionStore {
    * comes late: a request it asks is not counted as live (#368).
    */
   applyEvent(event: ApiEvent, options: { replayed?: boolean } = {}): void {
-    if (event.id !== undefined) {
-      if (this.seen.has(event.id)) return;
-      this.seen.add(event.id);
-      if (this.seen.size > SEEN_EVENTS) {
-        const oldest = this.seen.values().next().value;
-        if (oldest !== undefined) this.seen.delete(oldest);
-      }
-    }
+    if (event.id !== undefined && !this.remember(event.id)) return;
     this.state.replaying = options.replayed === true;
     let outcome: ReturnType<typeof reduce>;
     try {
@@ -706,6 +701,101 @@ export class SessionStore {
       this.log.debug(`Ignored events of the unknown type ${event.type}`);
     }
     this.flush();
+  }
+
+  /** Notes an event ID as seen, the oldest going past `SEEN_EVENTS`; false if it was seen. */
+  private remember(id: string): boolean {
+    if (this.seen.has(id)) return false;
+    this.seen.add(id);
+    if (this.seen.size > SEEN_EVENTS) {
+      const oldest = this.seen.values().next().value;
+      if (oldest !== undefined) this.seen.delete(oldest);
+    }
+    return true;
+  }
+
+  /**
+   * Reduces the events that waited while a history or snapshot was read (the events of a history
+   * load, a resync's buffer), in order, right after it: each as `applyEvent` with `replayed`. From
+   * OpenCode 2.4.5 on the read holds the text a part streamed so far, so the deltas of that text
+   * that waited too are skipped and no text shows twice (#444, SPEC-API-09).
+   */
+  replay(events: readonly ApiEvent[]): void {
+    this.batch(() => {
+      try {
+        const skipped = this.heldDeltas(events);
+        for (const event of events) {
+          if (!skipped.has(event)) this.applyEvent(event, { replayed: true });
+          else if (event.id !== undefined) this.remember(event.id);
+        }
+      } finally {
+        this.state.overlaps.clear();
+      }
+    });
+  }
+
+  /**
+   * The replayed deltas whose text the read holds already (`coveredDeltas`). A part where that
+   * cannot be told loses its text and is marked `gap`, and its deltas all apply.
+   */
+  private heldDeltas(events: readonly ApiEvent[]): Set<ApiEvent> {
+    const skipped = new Set<ApiEvent>();
+    const { overlaps } = this.state;
+    if (overlaps.size === 0) return skipped;
+    interface Run {
+      sessionID: string;
+      messageID: string;
+      kind: 'text' | 'reasoning';
+      ordinal: number;
+      overlap: Overlap;
+      events: ApiEvent[];
+      deltas: string[];
+    }
+    const runs = new Map<string, Run>();
+    const ids = new Set<string>();
+    for (const event of events) {
+      const kind =
+        event.type === 'session.text.delta'
+          ? 'text'
+          : event.type === 'session.reasoning.delta'
+            ? 'reasoning'
+            : undefined;
+      if (kind === undefined) continue;
+      // `applyEvent` ignores an event seen before, also a second copy in the list.
+      if (event.id !== undefined) {
+        if (this.seen.has(event.id) || ids.has(event.id)) continue;
+        ids.add(event.id);
+      }
+      const sessionID = str(event.data.sessionID);
+      const messageID = str(event.data.assistantMessageID);
+      const ordinal = num(event.data.ordinal);
+      const delta = str(event.data.delta);
+      if (sessionID === undefined || messageID === undefined) continue;
+      if (ordinal === undefined || delta === undefined) continue;
+      const key = overlapKey(messageID, kind, ordinal);
+      const overlap = overlaps.get(sessionID)?.get(key);
+      if (!overlap) continue;
+      const id = `${sessionID}/${key}`;
+      let run = runs.get(id);
+      if (!run) {
+        run = { sessionID, messageID, kind, ordinal, overlap, events: [], deltas: [] };
+        runs.set(id, run);
+      }
+      run.events.push(event);
+      run.deltas.push(delta);
+    }
+    for (const run of runs.values()) {
+      const covered = coveredDeltas(run.overlap, run.deltas);
+      if (covered === undefined) {
+        this.log.debug(
+          `The replayed ${run.kind} deltas do not fit the text of the history: shown with a gap (${String(run.deltas.length)} deltas)`,
+        );
+        this.state.dropHeldText(run.sessionID, run.messageID, run.kind, run.ordinal);
+        continue;
+      }
+      for (const event of run.events.slice(0, covered)) skipped.add(event);
+    }
+    return skipped;
   }
 
   /**

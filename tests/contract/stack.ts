@@ -90,9 +90,14 @@ export async function until(what: string, check: () => boolean, ms = 20_000): Pr
 /** `fetch` with a switch: cut every open event stream, and refuse new connections while blocked. */
 export class Network {
   blocked = false;
+  /** A request whose URL it answers with a promise waits for it before it goes out (#444). */
+  hold: ((url: URL) => Promise<void> | undefined) | undefined;
   private readonly cuts = new Set<AbortController>();
 
   readonly fetch: typeof fetch = async (input, init) => {
+    if (this.blocked) throw new TypeError('network cut');
+    const held = this.hold?.(new URL(input instanceof Request ? input.url : String(input)));
+    if (held) await held;
     if (this.blocked) throw new TypeError('network cut');
     const cut = new AbortController();
     this.cuts.add(cut);
