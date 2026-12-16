@@ -12,6 +12,8 @@ Needs VS Code 1.95 or newer (also in a DevContainer or other remote window).
 2. Download `vscode-ext-opencode-X.Y.Z.vsix` from the latest [GitHub release](https://github.com/KingOfKalk/vscode-ext-opencode/releases).
 3. Install it: `code --install-extension vscode-ext-opencode-X.Y.Z.vsix`, or in VS Code run **Extensions: Install from VSIX...**.
 
+The extension is in the categories "AI" and "Chat".
+
 ### DevContainer (and Remote-SSH, WSL, Codespaces)
 
 The extension runs where the workspace is: in a DevContainer it runs inside the container, and so does OpenCode. Nothing runs on your local machine.
