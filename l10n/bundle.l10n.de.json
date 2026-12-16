@@ -1066,5 +1066,6 @@
   "The bug report is on the clipboard, but it is longer than an issue takes (65,536 characters): save it as a file and attach it to the issue.": "Der Fehlerbericht ist in der Zwischenablage, ist aber länger, als ein Issue aufnimmt (65.536 Zeichen): Speichern Sie ihn als Datei und hängen Sie sie an das Issue an.",
   "The bug report is on the clipboard: paste it into the issue form.": "Der Fehlerbericht ist in der Zwischenablage: Fügen Sie ihn in das Issue-Formular ein.",
   "The bug report could not be collected.": "Der Fehlerbericht konnte nicht erstellt werden.",
-  "The bug report could not be copied.": "Der Fehlerbericht konnte nicht kopiert werden."
+  "The bug report could not be copied.": "Der Fehlerbericht konnte nicht kopiert werden.",
+  "The report editor was closed. Collect the report again.": "Der Editor mit dem Bericht wurde geschlossen. Erstellen Sie den Bericht erneut."
 }

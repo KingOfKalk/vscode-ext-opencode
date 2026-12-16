@@ -1066,5 +1066,6 @@
   "The bug report is on the clipboard, but it is longer than an issue takes (65,536 characters): save it as a file and attach it to the issue.": "The bug report is on the clipboard, but it is longer than an issue takes (65,536 characters): save it as a file and attach it to the issue.",
   "The bug report is on the clipboard: paste it into the issue form.": "The bug report is on the clipboard: paste it into the issue form.",
   "The bug report could not be collected.": "The bug report could not be collected.",
-  "The bug report could not be copied.": "The bug report could not be copied."
+  "The bug report could not be copied.": "The bug report could not be copied.",
+  "The report editor was closed. Collect the report again.": "The report editor was closed. Collect the report again."
 }

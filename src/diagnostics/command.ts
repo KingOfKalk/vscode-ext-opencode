@@ -250,10 +250,9 @@ export function registerBugReport(deps: BugReportDeps): vscode.Disposable[] {
 }
 
 async function collectAndShow(deps: BugReportDeps, exits: ExitRecorder): Promise<void> {
-  let report: string;
   let document: vscode.TextDocument;
   try {
-    report = await collectReport(deps, exits);
+    const report = await collectReport(deps, exits);
     document = await vscode.workspace.openTextDocument({ language: 'markdown', content: report });
     await vscode.window.showTextDocument(document, { preview: false });
   } catch (error) {
@@ -261,8 +260,16 @@ async function collectAndShow(deps: BugReportDeps, exits: ExitRecorder): Promise
     void vscode.window.showErrorMessage(t('The bug report could not be collected.'));
     return;
   }
-  // What the user sees and may have edited; the collected text once the document is closed.
-  const text = () => (document.isClosed ? report : document.getText());
+  // What the editor holds now, with the user's edits. Once it is closed (closed without saving, or
+  // saved under a name, which closes the untitled document) the edits are out of reach: nothing is
+  // copied, never the text as collected, which may hold what the user took out.
+  const text = (): string | undefined => {
+    if (!document.isClosed) return document.getText();
+    void vscode.window.showWarningMessage(
+      t('The report editor was closed. Collect the report again.'),
+    );
+    return undefined;
+  };
   const url = issueFormUrl(deps.extension.packageJSON);
   const copy = t('Copy');
   const open = t('Open Issue Page');
@@ -272,7 +279,8 @@ async function collectAndShow(deps: BugReportDeps, exits: ExitRecorder): Promise
     ...actions,
   );
   if (picked === copy) {
-    if (!(await toClipboard(text(), deps.logger))) return;
+    const edited = text();
+    if (edited === undefined || !(await toClipboard(edited, deps.logger))) return;
     if (url === undefined) return;
     picked = await vscode.window.showInformationMessage(
       t('The bug report is on the clipboard.'),
@@ -281,7 +289,7 @@ async function collectAndShow(deps: BugReportDeps, exits: ExitRecorder): Promise
   }
   if (picked !== open || url === undefined) return;
   const copied = text();
-  if (!(await toClipboard(copied, deps.logger))) return;
+  if (copied === undefined || !(await toClipboard(copied, deps.logger))) return;
   await vscode.env.openExternal(vscode.Uri.parse(url));
   void vscode.window.showInformationMessage(
     copied.length > ISSUE_MAX_CHARS

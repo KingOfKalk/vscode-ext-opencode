@@ -184,18 +184,81 @@ describe('Collect Bug Report (NFR-REL-06)', () => {
     );
   });
 
-  it('a closed document: the collected report; a report over 65,536 characters: save and attach', async () => {
+  it('a report over 65,536 characters: save and attach', async () => {
     const extension = new LogRing();
     for (let i = 0; i < 2_000; i++) extension.push('info', `line ${String(i)} ${'z'.repeat(100)}`);
-    mock.answer = (_message, items) => {
-      if (opened[0]) opened[0].isClosed = true;
-      return items.includes('Open Issue Page') ? 'Open Issue Page' : undefined;
-    };
+    mock.answer = (_message, items) =>
+      items.includes('Open Issue Page') ? 'Open Issue Page' : undefined;
     await run(deps({ rings: { extension, server: new LogRing() } }));
     expect(opened[0]?.text.length).toBeGreaterThan(ISSUE_MAX_CHARS);
     expect(mock.clipboard).toBe(opened[0]?.text);
     expect(mock.notifications.at(-1)?.message).toBe(
       'The bug report is on the clipboard, but it is longer than an issue takes (65,536 characters): save it as a file and attach it to the issue.',
+    );
+  });
+
+  it.each(['Copy', 'Open Issue Page'])(
+    'edited, then closed (Save As or Don’t Save): %s copies nothing, never the collected text, and says so',
+    async (action) => {
+      mock.answer = (_message, items) => {
+        const document = opened[0];
+        if (document && items.includes(action)) {
+          document.text = 'the user took the name out';
+          document.isClosed = true;
+          return action;
+        }
+        return undefined;
+      };
+      await run();
+      expect(mock.clipboard).toBe('');
+      expect(mock.external).toEqual([]);
+      expect(mock.notifications.at(-1)).toEqual({
+        kind: 'warning',
+        message: 'The report editor was closed. Collect the report again.',
+        items: [],
+      });
+    },
+  );
+
+  it('edited, then Copy, then edited again and Open Issue Page: each copies the latest text', async () => {
+    mock.answer = (_message, items) => {
+      const document = opened[0];
+      if (!document) return undefined;
+      if (items.includes('Copy')) {
+        document.text = 'first edit';
+        return 'Copy';
+      }
+      if (items.includes('Open Issue Page')) {
+        expect(mock.clipboard).toBe('first edit');
+        document.text = 'second edit';
+        return 'Open Issue Page';
+      }
+      return undefined;
+    };
+    await run();
+    expect(mock.clipboard).toBe('second edit');
+    expect(mock.external).toHaveLength(1);
+  });
+
+  it('closed after Copy: Open Issue Page opens nothing and the clipboard keeps the edited text', async () => {
+    mock.answer = (_message, items) => {
+      const document = opened[0];
+      if (!document) return undefined;
+      if (items.includes('Copy')) {
+        document.text = 'edited';
+        return 'Copy';
+      }
+      if (items.includes('Open Issue Page')) {
+        document.isClosed = true;
+        return 'Open Issue Page';
+      }
+      return undefined;
+    };
+    await run();
+    expect(mock.clipboard).toBe('edited');
+    expect(mock.external).toEqual([]);
+    expect(mock.notifications.at(-1)?.message).toBe(
+      'The report editor was closed. Collect the report again.',
     );
   });
 
@@ -325,6 +388,7 @@ describe('the facts of the report (NFR-REL-06)', () => {
       'The bug report is on the clipboard: paste it into the issue form.',
       'The bug report could not be collected.',
       'The bug report could not be copied.',
+      'The report editor was closed. Collect the report again.',
     ]) {
       expect(de[key], key).toBeTruthy();
       expect(de[key], key).not.toBe(key);
