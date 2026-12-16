@@ -72,7 +72,7 @@ What the live regions announce on each change of a session's status: [state-mach
 
 - `window.createOutputChannel("OpenCode", {log: true})` gives a `LogOutputChannel` that follows VSCode's log level for the extension (Developer: Set Log Level) with trace, debug, info, warning, error.
 - Logged: instance lifecycle, API calls (method, route, status, duration) at debug, events by type at trace, errors with stack at error.
-- **Not logged by default:** prompt text, model output, file contents, tool inputs and outputs, form answers, the instance password, credentials. Routes are logged with IDs but without query values that contain user text.
+- A redaction helper removes the password and any value of keys named like `key`, `token`, `secret`, `password`, `authorization`, `cookie` (also with spaces round `=` or `:`, and whole quoted values) before writing a line, plus the user info of a URL (`https://user:password@host`), cookie headers, the OAuth `code` of a query, credentials of an auth scheme (`Basic`, `Bearer`) and provider and forge tokens by their prefixes (`sk-`, `xai-`, `ghp_`, `gho_`, `ghu_`, `ghs_`, `ghr_`, `github_pat_`, `glpat-`, `AIza`, AWS `AKIA` and `ASIA` key IDs). Every pattern runs in linear time on a long line (issue #447; `tests/unit/log.test.ts`).
 - A redaction helper removes the password and any value of keys named like `key`, `token`, `secret`, `password`, `authorization` before writing a line.
 - Commands `opencode.logs.show` and `opencode.logs.showServer` (SPEC-INST-13).
 - The dev build (SPEC-DIST-06) writes IDs, statuses, counts, types and sizes only, through an allowlist: its protocol log and its store dump never contain a prompt, an answer, a tool's input or output, a target, a title, a path or an error message.
