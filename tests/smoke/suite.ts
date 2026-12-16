@@ -1,6 +1,7 @@
 // Runs in the extension host of a real VS Code, next to the installed .vsix. Bundled by run.mjs
 // into the temporary directory of the run.
 import assert from 'node:assert/strict';
+import { execFileSync } from 'node:child_process';
 import { readdirSync, readFileSync, renameSync, writeFileSync } from 'node:fs';
 import { dirname, join, sep } from 'node:path';
 import * as vscode from 'vscode';
@@ -51,10 +52,13 @@ function extension(): vscode.Extension<unknown> {
   return found;
 }
 
+/** Windows paths differ in case (VS Code writes the drive letter in lower case). */
+const comparable = (path: string) => (process.platform === 'win32' ? path.toLowerCase() : path);
+
 function installed(): Promise<void> {
   const { extensionPath } = extension();
   assert.ok(
-    extensionPath.startsWith(`${EXTENSIONS}${sep}`),
+    comparable(extensionPath).startsWith(comparable(`${EXTENSIONS}${sep}`)),
     `${extensionPath} is not in the extensions directory of this run (${EXTENSIONS})`,
   );
   return Promise.resolve();
@@ -72,8 +76,38 @@ async function activatesOnStartup(): Promise<void> {
   await until('the extension is active', () => extension().isActive, 30);
 }
 
-/** The command lines of the child processes of this extension host. */
+/**
+ * The command lines of the child processes of this extension host. Linux: /proc; macOS: `ps`;
+ * Windows: the process table through PowerShell. A listing that fails fails the check, which would
+ * pass without one.
+ */
 function childProcesses(): string[] {
+  if (process.platform === 'win32') {
+    const listing = execFileSync(
+      'powershell.exe',
+      [
+        '-NoProfile',
+        '-NonInteractive',
+        '-Command',
+        `Get-CimInstance Win32_Process -Filter 'ParentProcessId=${String(process.pid)}' | ForEach-Object { $_.CommandLine }`,
+      ],
+      { encoding: 'utf8', timeout: 30_000, windowsHide: true },
+    );
+    return listing
+      .split(/\r?\n/)
+      .map((line) => line.trim())
+      .filter((line) => line !== '');
+  }
+  if (process.platform === 'darwin') {
+    const listing = execFileSync('ps', ['-A', '-o', 'ppid=,command='], {
+      encoding: 'utf8',
+      timeout: 30_000,
+    });
+    return listing.split('\n').flatMap((line) => {
+      const match = /^\s*(\d+)\s+(.*)$/.exec(line);
+      return match?.[2] !== undefined && Number(match[1]) === process.pid ? [match[2]] : [];
+    });
+  }
   const found: string[] = [];
   for (const entry of readdirSync('/proc')) {
     if (!/^\d+$/.test(entry)) continue;

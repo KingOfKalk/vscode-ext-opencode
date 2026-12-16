@@ -1,4 +1,5 @@
-// Integration tests (SPEC-DIST-05): the .vsix in a real VS Code under Xvfb, with a real OpenCode
+// Integration tests (SPEC-DIST-05): the .vsix in a real VS Code (Linux: under Xvfb; Windows and
+// macOS: on their desktop), with a real OpenCode
 // (OPENCODE_VERSION of shared.mjs) and the mock LLM of the contract tests, in an isolated HOME and
 // environment. driver.ts runs in the extension host: it records the connections of the extension
 // host (SPEC-PLAT-05 AC-1), runs the canaries in phase 1, runs suite.ts, which drives the extension
@@ -18,7 +19,6 @@ import {
   cpSync,
   existsSync,
   mkdirSync,
-  mkdtempSync,
   readFileSync,
   rmSync,
   writeFileSync,
@@ -29,11 +29,18 @@ import { setTimeout as sleep } from 'node:timers/promises';
 import { pathToFileURL } from 'node:url';
 import { parseArgs } from 'node:util';
 import { cacheDir, ensureOpencode } from '../../scripts/opencode.mjs';
-import { describeFailure, ensureVscode, resolveVersion } from '../../scripts/vscode.mjs';
+import {
+  describeFailure,
+  ensureVscode,
+  resolveVersion,
+  vscodeExecutable,
+} from '../../scripts/vscode.mjs';
 import {
   cleanEnv,
   installVsix,
   killGroup,
+  makeRunDir,
+  needsXvfb,
   QUIET_FLAGS,
   QUIET_SETTINGS,
   run,
@@ -51,6 +58,7 @@ import {
   readOwnLog,
   withoutCredentials,
 } from './results.mjs';
+import { launcherKind, launcherName, nodeScript, shScript } from './launcher.mjs';
 import { CANARIES, EDITED, FILES, OPENCODE_VERSION, PHASES, TAGGED_CANARIES } from './shared.mjs';
 
 /** @typedef {import('../smoke/results.mjs').CheckResult} CheckResult */
@@ -63,8 +71,6 @@ const CACHE = process.env.VSCODE_TEST_CACHE ?? join(ROOT, '.vscode-test');
 const TIMEOUT_MS = 5 * 60_000;
 /** How long OpenCode may take to end after VS Code ended. */
 const INSTANCE_END_MS = 5000;
-/** How long the start of OpenCode waits for the recorder of the driver at most (`holdingBinary`). */
-const HOLD_MS = 10_000;
 
 /** @type {Set<import('node:child_process').ChildProcess>} */
 const children = new Set();
@@ -99,7 +105,8 @@ function runVscode(command, args, env) {
     vscode.once('error', reject);
     vscode.once('exit', (code, signal) => {
       clearTimeout(timer);
-      killGroup(vscode.pid);
+      // Not on Windows: the process is gone, and its PID may belong to another one by now.
+      if (process.platform !== 'win32') killGroup(vscode.pid);
       children.delete(vscode);
       resolve({ ending: signal ?? `exit ${String(code)}`, output });
     });
@@ -111,8 +118,9 @@ function runVscode(command, args, env) {
  * need one, and without them no step names the files it changed (SPEC-CHG-08). No user or system
  * Git config is read.
  * @param {string} workspace
+ * @param {string} emptyConfig an empty file, the "global" Git config (`/dev/null` is no file on Windows)
  */
-function repository(workspace) {
+function repository(workspace, emptyConfig) {
   for (const { name, before } of Object.values(EDITED))
     writeFileSync(join(workspace, name), before);
   const git = (/** @type {string[]} */ ...args) =>
@@ -121,7 +129,7 @@ function repository(workspace) {
       ['-c', 'user.name=Integration', '-c', 'user.email=integration@example.invalid', ...args],
       {
         cwd: workspace,
-        env: { ...process.env, GIT_CONFIG_NOSYSTEM: '1', GIT_CONFIG_GLOBAL: '/dev/null' },
+        env: { ...process.env, GIT_CONFIG_NOSYSTEM: '1', GIT_CONFIG_GLOBAL: emptyConfig },
         stdio: 'ignore',
       },
     );
@@ -174,7 +182,20 @@ async function startStrayRecorder() {
     connections += 1;
     socket.destroy();
   });
-  await new Promise((resolve) => server.listen(0, '127.0.0.2', () => resolve(undefined)));
+  await new Promise((resolve, reject) => {
+    server.once('error', (error) => {
+      const { code } = /** @type {NodeJS.ErrnoException} */ (error);
+      reject(
+        code === 'EADDRNOTAVAIL'
+          ? new Error(
+              'this machine has no 127.0.0.2; on macOS add it: sudo ifconfig lo0 alias 127.0.0.2 up',
+              { cause: error },
+            )
+          : error,
+      );
+    });
+    server.listen(0, '127.0.0.2', () => resolve(undefined));
+  });
   const { port } = /** @type {import('node:net').AddressInfo} */ (server.address());
   return {
     url: `http://127.0.0.2:${String(port)}/v1`,
@@ -188,6 +209,16 @@ async function startStrayRecorder() {
  * @param {number} pid
  */
 function running(pid) {
+  // /proc shows a zombie; elsewhere a signal of 0 only asks whether the process is there (the
+  // instances are children of init or launchd by now, which reap them).
+  if (process.platform !== 'linux') {
+    try {
+      process.kill(pid, 0);
+      return true;
+    } catch (error) {
+      return /** @type {NodeJS.ErrnoException} */ (error).code === 'EPERM';
+    }
+  }
   try {
     const stat = readFileSync(`/proc/${String(pid)}/stat`, 'utf8');
     // "pid (name) state …": the name may hold spaces and parentheses.
@@ -210,7 +241,8 @@ async function endInstances(pids) {
   while (pids.some(running) && Date.now() < end) await sleep(100);
   const left = pids.filter(running);
   for (const pid of pids) {
-    killGroup(pid);
+    // Windows may have given the PID of an instance that ended to another process.
+    if (process.platform !== 'win32' || left.includes(pid)) killGroup(pid);
     instances.delete(pid);
   }
   return left.map(
@@ -220,37 +252,34 @@ async function endInstances(pids) {
 }
 
 /**
- * The OpenCode the extension starts (`opencode.binaryPath`): a script that holds the start of the
- * server until the driver has written its recorder state of the phase (#370), then replaces itself
- * with the real binary (`exec`: same process, same group, same environment). In phase 2 the
- * restored Sessions view activates the extension before `*` activates the driver, by a few
- * milliseconds locally and by up to a second on a slow runner; without the hold, the instance
- * could run, and be connected to, before the recording started. `--version` (the check of the
- * extension) is not held. The hold ends after `HOLD_MS` whatever happens, so a driver that never
- * records fails the phase at `recorderProblems`, not by a timeout of the extension.
+ * The OpenCode the extension starts (`opencode.binaryPath`): a launcher that holds the start of the
+ * server until the driver has written its recorder state of the phase (#370), then starts the
+ * real binary. In phase 2 the restored Sessions view activates the extension before `*` activates
+ * the driver, by a few milliseconds locally and by up to a second on a slow runner; without the
+ * hold, the instance could run, and be connected to, before the recording started. `--version`
+ * (the check of the extension) is not held. The hold ends after `HOLD_MS` whatever happens, so a
+ * driver that never records fails the phase at `recorderProblems`, not by a timeout of the
+ * extension. Linux: an sh script that `exec`s the binary (same process, group and environment;
+ * the guard reads the environment from /proc). macOS and Windows (and Linux with
+ * INTEGRATION_LAUNCHER=node): `hold.mjs`, which also writes the environment of the instance for the
+ * guard, started by an sh script (macOS) or a `.cmd` (Windows; the extension ends its tree).
  * @param {string} dir the run directory
  * @param {string} binary the real OpenCode
- * @returns {string} the path of the script
+ * @returns {string} the path of the launcher
  */
 function holdingBinary(dir, binary) {
-  const quote = (/** @type {string} */ text) => `'${text.replaceAll("'", `'\\''`)}'`;
-  const file = join(dir, 'opencode-held');
-  const script = [
-    '#!/bin/sh',
-    'set -eu',
-    `real=${quote(binary)}`,
-    `state=${quote(join(dir, 'recorder-'))}"$(cat ${quote(join(dir, FILES.phase))})".json`,
-    'if [ "${1:-}" != "--version" ]; then',
-    '  waited=0',
-    `  while [ ! -e "$state" ] && [ "$waited" -lt ${String(HOLD_MS / 100)} ]; do`,
-    '    sleep 0.1',
-    '    waited=$((waited + 1))',
-    '  done',
-    'fi',
-    'exec "$real" "$@"',
-    '',
-  ].join('\n');
-  writeFileSync(file, script);
+  const file = join(dir, launcherName());
+  writeFileSync(
+    file,
+    launcherKind() === 'sh'
+      ? shScript({ dir, binary })
+      : nodeScript({
+          node: process.execPath,
+          hold: join(ROOT, 'tests/integration/hold.mjs'),
+          dir,
+          binary,
+        }),
+  );
   chmodSync(file, 0o755);
   return file;
 }
@@ -368,17 +397,21 @@ async function main() {
   if (!existsSync(vsix)) throw new Error(`${vsix} does not exist`);
   const version = await resolveVersion(values.vscode, manifest.engines.vscode);
   const opencode = await ensureOpencode(OPENCODE_VERSION, cacheDir());
-  const display = await startXvfb({ onSpawn: (child) => children.add(child) });
+  const display = needsXvfb()
+    ? await startXvfb({ onSpawn: (child) => children.add(child) })
+    : undefined;
   const vscode = await ensureVscode(version, CACHE);
 
-  // Not os.tmpdir(): VS Code does not start with a profile under a long path.
-  const dir = mkdtempSync('/tmp/vsi-');
+  // A short path: VS Code does not start with a profile under a long one.
+  const dir = makeRunDir('vsi-');
   const extensions = join(dir, 'extensions');
   const profile = join(dir, 'profile');
   const home = join(dir, 'home');
   const workspace = join(dir, 'workspace');
   for (const folder of [extensions, home, workspace]) mkdirSync(folder);
-  repository(workspace);
+  const emptyConfig = join(dir, 'gitconfig');
+  writeFileSync(emptyConfig, '');
+  repository(workspace, emptyConfig);
   mkdirSync(join(profile, 'User'), { recursive: true });
   // The workspace is a Git repository for OpenCode's snapshots (SPEC-CHG-08); the Git extension
   // of VS Code stays off, as it was in a folder without one.
@@ -402,7 +435,7 @@ async function main() {
   const stray = await startStrayRecorder();
   const env = {
     ...isolated,
-    DISPLAY: display,
+    ...(display === undefined ? {} : { DISPLAY: display }),
     // The extension passes its environment on to OpenCode (SPEC-INST-03).
     [mock.KEY_VARIABLE]: 'mock-key',
     // No models.dev: the catalog in the binary is enough for the mock provider.
@@ -430,7 +463,7 @@ async function main() {
       writeFileSync(join(dir, FILES.phase), String(phase));
       const before = logDirs(profile);
       const { ending, output } = await runVscode(
-        join(vscode, 'code'),
+        vscodeExecutable(vscode),
         [
           ...vscodeFlags(profile, extensions),
           ...QUIET_FLAGS,

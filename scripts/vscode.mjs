@@ -1,5 +1,6 @@
 // Downloads a desktop VS Code (the minimum in `engines.vscode`, the latest stable, or an exact
-// version) and checks it against the SHA-256 of the update service. Linux only.
+// version) and checks it against the SHA-256 of the update service. Linux (x64, arm64: a .tar.gz),
+// Windows (x64, arm64: the .zip "archive" build) and macOS (arm64, x64: the .zip of the app).
 import { spawnSync } from 'node:child_process';
 import { createHash } from 'node:crypto';
 import { createReadStream, createWriteStream, existsSync } from 'node:fs';
@@ -20,17 +21,85 @@ export function minimumVersion(range) {
   return match[1];
 }
 
+/** The platforms of the update service that have a download here, by `<process.platform>-<arch>`. */
+const UPDATE_PLATFORMS = Object.freeze({
+  'linux-x64': 'linux-x64',
+  'linux-arm64': 'linux-arm64',
+  // The zip build, not the installer (`win32-x64`, `win32-x64-user`).
+  'win32-x64': 'win32-x64-archive',
+  'win32-arm64': 'win32-arm64-archive',
+  'darwin-arm64': 'darwin-arm64',
+  'darwin-x64': 'darwin',
+});
+
 /**
+ * The name of this machine's platform at the update service.
  * @param {string} platform `process.platform`
  * @param {string} arch `process.arch`
  */
 export function updatePlatform(platform, arch) {
-  if (platform !== 'linux' || (arch !== 'x64' && arch !== 'arm64')) {
+  const name = /** @type {Record<string, string>} */ (UPDATE_PLATFORMS)[`${platform}-${arch}`];
+  if (name === undefined) {
     throw new Error(
-      `no VS Code download for ${platform}-${arch}, only for linux-x64 and linux-arm64`,
+      `no VS Code download for ${platform}-${arch}, only for ${Object.keys(UPDATE_PLATFORMS).join(', ')}`,
     );
   }
-  return `${platform}-${arch}`;
+  return name;
+}
+
+/**
+ * The file name ending of the download: Linux ships a .tar.gz, Windows and macOS a .zip.
+ * @param {string} platform `process.platform`
+ */
+export function archiveSuffix(platform) {
+  return platform === 'linux' ? '.tar.gz' : '.zip';
+}
+
+/**
+ * The command that unpacks the download `archive` into the empty directory `into`, so that VS Code
+ * is in `into` itself on Linux and Windows and in `into/Visual Studio Code.app` on macOS. Windows:
+ * the `tar.exe` of the system (bsdtar reads zip files; the `tar` of Git for Windows does not, and
+ * does not know `C:\` paths). macOS: `ditto`, which keeps the symlinks and permissions of an app.
+ * @param {string} platform `process.platform`
+ * @param {string} archive
+ * @param {string} into
+ * @param {NodeJS.ProcessEnv} [env]
+ * @returns {{ command: string, args: string[] }}
+ */
+export function extractCommand(platform, archive, into, env = process.env) {
+  if (platform === 'win32') {
+    const root = env.SystemRoot ?? env.SYSTEMROOT ?? 'C:\\Windows';
+    return { command: join(root, 'System32', 'tar.exe'), args: ['-xf', archive, '-C', into] };
+  }
+  if (platform === 'darwin') return { command: 'ditto', args: ['-x', '-k', archive, into] };
+  return { command: 'tar', args: ['-xzf', archive, '--strip-components=1', '-C', into] };
+}
+
+/**
+ * The program of VS Code in its directory (what `ensureVscode` returns): `code` on Linux,
+ * `Code.exe` on Windows, the app's `Contents/MacOS/Code` (`Electron` in older builds) on macOS.
+ * @param {string} dir
+ * @param {string} [platform] `process.platform`
+ * @param {(file: string) => boolean} [exists]
+ */
+export function vscodeExecutable(dir, platform = process.platform, exists = existsSync) {
+  if (platform === 'win32') return join(dir, 'Code.exe');
+  if (platform === 'darwin') {
+    const macos = join(dir, 'Visual Studio Code.app', 'Contents', 'MacOS');
+    return [join(macos, 'Code'), join(macos, 'Electron')].find(exists) ?? join(macos, 'Code');
+  }
+  return join(dir, 'code');
+}
+
+/**
+ * The command line interface of VS Code (a script that runs with `ELECTRON_RUN_AS_NODE=1`).
+ * @param {string} dir
+ * @param {string} [platform] `process.platform`
+ */
+export function vscodeCli(dir, platform = process.platform) {
+  return platform === 'darwin'
+    ? join(dir, 'Visual Studio Code.app', 'Contents', 'Resources', 'app', 'out', 'cli.js')
+    : join(dir, 'resources', 'app', 'out', 'cli.js');
 }
 
 /**
@@ -167,7 +236,7 @@ export async function ensureVscode(version, cacheDir, target = {}) {
   if (existsSync(dir)) return dir;
 
   await mkdir(cacheDir, { recursive: true });
-  const archive = `${dir}.tar.gz`;
+  const archive = `${dir}${archiveSuffix(os)}`;
   const answer = await get(
     `${UPDATE_SERVICE}/api/versions/${version}/${platform}/stable`,
     retryDelayMs,
@@ -189,13 +258,33 @@ export async function ensureVscode(version, cacheDir, target = {}) {
 
   // Renamed at the end, so a directory of this name is always complete.
   const temporary = await mkdtemp(`${dir}-`);
-  const tar = spawnSync('tar', ['-xzf', archive, '--strip-components=1', '-C', temporary], {
-    stdio: ['ignore', 'inherit', 'inherit'],
-  });
-  if (tar.error || tar.status !== 0) {
+  const { command, args } = extractCommand(os, archive, temporary);
+  const unpack = spawnSync(command, args, { stdio: ['ignore', 'inherit', 'inherit'] });
+  if (unpack.error || unpack.status !== 0) {
     await rm(temporary, { recursive: true });
-    throw new Error(`tar failed (${tar.error?.message ?? `exit ${String(tar.status)}`})`);
+    throw new Error(
+      `${basename(command)} failed (${unpack.error?.message ?? `exit ${String(unpack.status)}`})`,
+    );
   }
-  await rename(temporary, dir);
+  await renameDirectory(temporary, dir);
   return dir;
+}
+
+/**
+ * Renames a directory. On Windows a virus scanner may hold a file of a freshly unpacked directory
+ * for a moment (EPERM, EBUSY, EACCES): it is tried again a few times.
+ * @param {string} from
+ * @param {string} to
+ */
+async function renameDirectory(from, to) {
+  for (let attempt = 0; ; attempt++) {
+    try {
+      await rename(from, to);
+      return;
+    } catch (error) {
+      const { code } = /** @type {NodeJS.ErrnoException} */ (error);
+      if (attempt >= 5 || !['EPERM', 'EBUSY', 'EACCES'].includes(String(code))) throw error;
+      await new Promise((resolve) => setTimeout(resolve, 500 * 2 ** attempt));
+    }
+  }
 }

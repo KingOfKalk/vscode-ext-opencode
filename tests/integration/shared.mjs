@@ -5,6 +5,12 @@
 /** The only OpenCode version of the Integration job (decision 9 of #14). */
 export const OPENCODE_VERSION = '2.4.3';
 
+/**
+ * How long the start of OpenCode waits for the recorder of the driver at most (the launcher of
+ * run.mjs, `launcher.mjs`, `hold.mjs`).
+ */
+export const HOLD_MS = 10_000;
+
 /** The two phases: the session, and the same profile after VS Code closed and started again. */
 export const PHASES = /** @type {const} */ ([1, 2]);
 
@@ -23,6 +29,12 @@ export const FILES = {
   connections: (phase) => `connections-${String(phase)}.jsonl`,
   /** @param {number | string} phase `RecorderState` */
   recorder: (phase) => `recorder-${String(phase)}.json`,
+  /**
+   * The environment of an instance, written by `hold.mjs` where the guard cannot read it from
+   * the process (macOS, Windows): JSON, named by the PID the extension logs.
+   * @param {number | string} pid
+   */
+  environ: (pid) => `environ-${String(pid)}.json`,
 };
 
 /**

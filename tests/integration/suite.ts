@@ -32,7 +32,13 @@ import type { Change } from '../../src/review/manager';
 import type { FileDiff } from '../../src/store/model';
 import { vscodeOpenEditorsHost } from '../../src/review/openEditorsHost';
 import type { CheckResult } from '../smoke/results.mjs';
-import { type GuardedInstance, guardInstance, instanceStarts, type StreamEvent } from './guard';
+import {
+  type GuardedInstance,
+  guardInstance,
+  instanceEnvironment,
+  instanceStarts,
+  type StreamEvent,
+} from './guard';
 import {
   EDIT,
   EDITED,
@@ -150,10 +156,13 @@ function extension(): vscode.Extension<unknown> {
   return found;
 }
 
+/** Windows paths differ in case (VS Code writes the drive letter in lower case). */
+const comparable = (path: string) => (process.platform === 'win32' ? path.toLowerCase() : path);
+
 function installed(): Promise<void> {
   const { extensionPath } = extension();
   assert.ok(
-    extensionPath.startsWith(`${EXTENSIONS}${sep}`),
+    comparable(extensionPath).startsWith(comparable(`${EXTENSIONS}${sep}`)),
     `${extensionPath} is not in the extensions directory of this run (${EXTENSIONS})`,
   );
   return Promise.resolve();
@@ -189,7 +198,15 @@ const HOME = { home: join(DIR, 'home'), config: join(DIR, 'home', '.config') };
 async function guardStarts(): Promise<void> {
   for (const start of instanceStarts(ownLog())) {
     if (guarded.has(start.pid)) continue;
-    guarded.set(start.pid, await guardInstance(start, HOME, () => mockLog().served));
+    guarded.set(
+      start.pid,
+      await guardInstance(
+        start,
+        HOME,
+        () => mockLog().served,
+        (pid) => instanceEnvironment(DIR, pid),
+      ),
+    );
   }
 }
 

@@ -1,7 +1,11 @@
 // What the smoke tests and the live session share: a clean environment for VS Code, its command
-// line, processes in their own groups, and Xvfb. Linux only.
+// line, processes in their own groups (Windows: a process tree), and Xvfb (Linux only: Windows and
+// macOS have a desktop).
 import { spawn, spawnSync } from 'node:child_process';
+import { mkdtempSync, realpathSync } from 'node:fs';
+import { tmpdir } from 'node:os';
 import { join } from 'node:path';
+import { vscodeCli, vscodeExecutable } from './vscode.mjs';
 
 /** For a clean profile: no updates, no telemetry, nothing that opens on its own. */
 export const QUIET_SETTINGS = {
@@ -28,16 +32,33 @@ const DROPPED =
 
 /**
  * The environment for VS Code with its own HOME, so nothing of the real home (config, caches,
- * credentials) is read or written.
+ * credentials) is read or written. On Windows the home is `USERPROFILE` (what `os.homedir()`
+ * reads), `HOME` is kept for the tools that know it.
  * @param {string} home
  * @param {NodeJS.ProcessEnv} [env]
+ * @param {string} [platform] `process.platform`
  * @returns {NodeJS.ProcessEnv}
  */
-export function cleanEnv(home, env = process.env) {
+export function cleanEnv(home, env = process.env, platform = process.platform) {
   return {
     ...Object.fromEntries(Object.entries(env).filter(([name]) => !DROPPED.test(name))),
     HOME: home,
+    ...(platform === 'win32' ? { USERPROFILE: home } : {}),
   };
+}
+
+/**
+ * A new directory for one run, below a short path: VS Code does not start with a profile under a
+ * long one (the sockets of macOS and Linux hold 104 characters at most). `/tmp` on Linux and
+ * macOS (not `os.tmpdir()`, which is long on macOS), the temporary directory on Windows. The
+ * path is resolved (`/private/tmp` on macOS, the long name for `RUNNER~1` on Windows), the way VS
+ * Code reports the paths below it.
+ * @param {string} prefix
+ * @param {string} [platform] `process.platform`
+ */
+export function makeRunDir(prefix, platform = process.platform) {
+  const root = platform === 'win32' ? tmpdir() : '/tmp';
+  return realpathSync.native(mkdtempSync(join(root, prefix)));
 }
 
 /**
@@ -94,16 +115,16 @@ export function run(command, args, { cwd, env = process.env, timeoutMs } = {}) {
  * @param {{ force?: boolean, timeoutMs?: number }} [options] force: also over the same version
  */
 export function installVsix(vscode, flags, vsix, env, { force = false, timeoutMs = 120_000 } = {}) {
-  const cli = join(vscode, 'resources/app/out/cli.js');
   run(
-    join(vscode, 'code'),
-    [cli, ...flags, '--install-extension', vsix, ...(force ? ['--force'] : [])],
+    vscodeExecutable(vscode),
+    [vscodeCli(vscode), ...flags, '--install-extension', vsix, ...(force ? ['--force'] : [])],
     { env: { ...env, ELECTRON_RUN_AS_NODE: '1' }, timeoutMs },
   );
 }
 
 /**
- * Starts a process in its own group, which `killGroup` ends with everything the process started.
+ * Starts a process that `killGroup` ends with everything it started: on Linux and macOS in a
+ * group of its own, on Windows a tree (its children name it as parent).
  * @param {string} command
  * @param {string[]} args
  * @param {NodeJS.ProcessEnv} env
@@ -112,23 +133,41 @@ export function installVsix(vscode, flags, vsix, env, { force = false, timeoutMs
  */
 export function spawnGroup(command, args, env, { output = 'pipe', fd3 = 'ignore' } = {}) {
   return spawn(command, args, {
-    detached: true,
+    detached: process.platform !== 'win32',
     env,
     stdio: ['ignore', output, output, fd3],
   });
 }
 
 /**
- * Sends a signal to a process group. A group that is gone is not an error.
+ * Sends a signal to a process group; on Windows ends the process tree (`taskkill /T /F`, whatever
+ * the signal). A group that is gone is not an error. On Windows call it only for a process that has
+ * not exited: Windows may have given its PID to another process since.
  * @param {number | undefined} pid the first process of the group
  * @param {NodeJS.Signals} [signal]
  */
 export function killGroup(pid, signal = 'SIGKILL') {
+  if (pid === undefined) return;
+  if (process.platform === 'win32') {
+    spawnSync('taskkill', ['/PID', String(pid), '/T', '/F'], {
+      stdio: 'ignore',
+      windowsHide: true,
+    });
+    return;
+  }
   try {
-    if (pid !== undefined) process.kill(-pid, signal);
+    process.kill(-pid, signal);
   } catch {
     // Already gone.
   }
+}
+
+/**
+ * Whether the machine needs Xvfb for VS Code: Linux does, Windows and macOS have a desktop.
+ * @param {string} [platform] `process.platform`
+ */
+export function needsXvfb(platform = process.platform) {
+  return platform === 'linux';
 }
 
 /**

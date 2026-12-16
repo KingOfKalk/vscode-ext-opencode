@@ -199,7 +199,7 @@ Status: "specified" = covered by spec items with acceptance criteria; "extension
 | NFR-SEC-05 | Must | SPEC-INST-10 | specified |
 | NFR-SEC-06 | Must | SPEC-CHAT-10, SPEC-CHAT-11 | specified; Mermaid in strict mode, its SVG cleaned again, its chunks under the nonce-only policy, built in v0.8.0 (issue 390; `tests/e2e/diagram.spec.ts`) |
 | NFR-ENV-01 | Must | SPEC-INST-15 | specified |
-| NFR-ENV-02 | Must | SPEC-INST-01, SPEC-INST-15 | specified |
+| NFR-ENV-02 | Must | SPEC-INST-01, SPEC-INST-15 | specified; the `.vsix` smoke and integration tests run in a real VS Code on Windows and macOS too, built in v1.0.0 (#433; `Smoke (windows)`, `Smoke (macos)`, `Integration (windows)`, `Integration (macos)`, not required yet) |
 | NFR-ENV-03 | Must | SPEC-INST-03, SPEC-INST-15 | specified |
 | NFR-ENV-04 | Should | SPEC-DIST-02 | specified (pulled in: delivered with v0.2.0, PR #39) |
 | NFR-PERF-01 | Should | SPEC-API-10 | specified (beyond v1 scope) |

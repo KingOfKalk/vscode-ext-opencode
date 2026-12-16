@@ -197,7 +197,7 @@ export function describeConnection(entry: ConnectionRecord): string {
 }
 
 /** The stack of a record points into a built-in extension of VS Code. */
-const BUILT_IN = /[\\/]resources[\\/]app[\\/]extensions[\\/]/;
+const BUILT_IN = /[\\/]resources[\\/]app[\\/]extensions[\\/]/i;
 
 /** A canary of driver.ts: its kind, and the loopback port it connects to (none for UDP). */
 export interface Canary {

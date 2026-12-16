@@ -578,11 +578,15 @@ describe.skipIf(!hasGit && !process.env.CI)('the script in a real repository', (
 });
 
 // The gate `CI` must need every other job of ci.yml: a job left out could fail without blocking
-// a merge once the ruleset requires only `CI`. A small reader of the two parts of the file it
+// a merge once the ruleset requires only `CI`. The jobs of `NOT_REQUIRED` are left out on purpose:
+// new checks that must run green three times first (issue #433); the list is where the owner
+// makes them required, by moving a job from it to `needs` of `ci`. A small reader of the two parts of the file it
 // needs (the job IDs under `jobs:` and the `needs:` list of `ci`), with a clear failure if the
 // layout changes.
 describe('the gate job of ci.yml', () => {
   const text = readFileSync(join(ROOT, '.github', 'workflows', 'ci.yml'), 'utf8');
+  /** Not required yet: VS Code on Windows and macOS (`Smoke (windows|macos)`, `Integration (windows|macos)`). */
+  const NOT_REQUIRED = ['smoke-os', 'integration-os'];
 
   function jobIds(yaml: string): string[] {
     const lines = yaml.split('\n');
@@ -635,13 +639,39 @@ describe('the gate job of ci.yml', () => {
     expect(() => jobIds('on: x\n')).toThrow(/jobs/);
   });
 
-  it('`ci` needs every other job, each once', () => {
+  it('`ci` needs every other job but the ones not required yet, each once', () => {
     const ids = jobIds(text);
     expect(ids.length).toBeGreaterThan(10);
     expect(ids).toContain('ci');
     const needs = needsOf(text, 'ci');
     expect(new Set(needs).size).toBe(needs.length);
-    expect([...needs].sort()).toEqual(ids.filter((id) => id !== 'ci').sort());
+    expect([...needs].sort()).toEqual(
+      ids.filter((id) => id !== 'ci' && !NOT_REQUIRED.includes(id)).sort(),
+    );
+  });
+
+  it('every job not required yet exists, and is not behind the gate', () => {
+    const ids = jobIds(text);
+    const needs = needsOf(text, 'ci');
+    for (const id of NOT_REQUIRED) {
+      expect(ids).toContain(id);
+      expect(needs).not.toContain(id);
+    }
+  });
+
+  it('the jobs not required yet run after Build, on pinned runners, with a timeout', () => {
+    for (const id of NOT_REQUIRED) {
+      const start = text.indexOf(`\n  ${id}:\n`);
+      expect(start).toBeGreaterThan(0);
+      const rest = text.slice(start + 1);
+      const end = rest.slice(1).search(/\n {2}[a-z][a-z0-9-]*:\n/);
+      const job = end < 0 ? rest : rest.slice(0, end + 1);
+      expect(job).toMatch(/needs: \[changes, build\]/);
+      expect(job).toMatch(/timeout-minutes: \d+/);
+      expect(job).toMatch(/runner: windows-2025/);
+      expect(job).toMatch(/runner: macos-26/);
+      expect(job).not.toMatch(/-latest/);
+    }
   });
 });
 
