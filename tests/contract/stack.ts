@@ -190,9 +190,20 @@ export async function connect(
      * trace: every line of the logger, and each server line redacted; OpenCode logs at `DEBUG`.
      */
     rings?: { extension: LogRing; server: LogRing };
+    /** Added to the settings of the mock provider in the user config (the bug report, #431). */
+    providerSettings?: Record<string, unknown>;
+    /** The workspace folder under the sandbox root instead of `work` (a name with a space, #431). */
+    workFolder?: string;
   } = {},
 ): Promise<Setup> {
-  const { mock, sandbox } = await prepare(options.config ? { config: options.config } : {});
+  const { mock, sandbox } = await prepare({
+    ...(options.config ? { config: options.config } : {}),
+    ...(options.providerSettings ? { providerSettings: options.providerSettings } : {}),
+  });
+  if (options.workFolder !== undefined) {
+    sandbox.work = join(sandbox.root, options.workFolder);
+    mkdirSync(sandbox.work, { recursive: true });
+  }
   const env: Record<string, string | undefined> = {
     ...cliEnvironment(sandbox),
     ...options.env?.(sandbox),
