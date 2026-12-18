@@ -35,6 +35,19 @@ export class SseParser {
   constructor(private readonly maxChars = MAX_SSE_BYTES) {}
 
   /**
+   * No line or message has begun without ending: everything fed so far was returned as messages
+   * or was a comment, such as a heartbeat (#266).
+   */
+  get between(): boolean {
+    return (
+      this.pending.length === 0 &&
+      !this.skipLineFeed &&
+      this.data.length === 0 &&
+      this.event === undefined
+    );
+  }
+
+  /**
    * Feeds a chunk of text; returns the messages it completed, in order. Throws `SseLimitError` if
    * a line or a message grows beyond the limit. The work is linear in the text: each chunk is
    * searched once, however long the line it belongs to.

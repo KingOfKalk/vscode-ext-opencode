@@ -37,6 +37,11 @@ export interface StreamOptions {
   onEvent(event: ApiEvent): void;
   /** The HTTP response arrived. The first event of a stream is `server.connected`. */
   onOpen?(): void;
+  /**
+   * Bytes arrived and every message they completed was delivered (`onEvent`), with no message
+   * begun and not ended: any byte counts, a heartbeat too (#266).
+   */
+  onData?(): void;
   /** The stream ended or could not be opened; the reconnect is already scheduled. */
   onClose?(reason: string, error?: unknown): void;
   log?: StreamLog;
@@ -182,6 +187,8 @@ export class EventStream {
           if (this.generation !== attempt.generation) return 'stopped';
           this.deliver(message.data);
         }
+        if (this.generation !== attempt.generation) return 'stopped';
+        if (parser.between) this.options.onData?.();
       }
     } catch (error) {
       if (attempt.endedBy !== undefined) return attempt.endedBy;

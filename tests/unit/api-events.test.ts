@@ -30,6 +30,8 @@ function setup(options: { failOpen?: () => boolean } = {}) {
   const log: string[] = [];
   const opened: number[] = [];
   const closed: string[] = [];
+  /** For each report of data (`onData`), how many events had been delivered then. */
+  const data: number[] = [];
   const stream = new EventStream({
     open: () => {
       opened.push(Date.now());
@@ -39,6 +41,7 @@ function setup(options: { failOpen?: () => boolean } = {}) {
       return Promise.resolve(body.stream);
     },
     onEvent: (e) => events.push(e),
+    onData: () => data.push(events.length),
     onClose: (reason) => closed.push(reason),
     log: {
       debug: (m) => log.push(`debug ${m}`),
@@ -46,7 +49,7 @@ function setup(options: { failOpen?: () => boolean } = {}) {
       event: (type) => log.push(`event ${type}`),
     },
   });
-  return { stream, bodies, events, log, opened, closed };
+  return { stream, bodies, events, log, opened, closed, data };
 }
 
 const tick = (ms = 0) => vi.advanceTimersByTimeAsync(ms);
@@ -93,6 +96,48 @@ describe('reading', () => {
       'warn Dropped an event that is not JSON',
       'warn Dropped an event without a type',
     ]);
+    stream.stop();
+  });
+
+  it('reports data after the events of each chunk, heartbeats too, never in the middle of a message (#266)', async () => {
+    const { stream, bodies, events, data } = setup();
+    stream.start();
+    await tick();
+    const body = bodies[0]!;
+    // No chunk yet: no data (0).
+    expect(data).toEqual([]);
+    body.send(': heartbeat\n\n');
+    await tick();
+    expect(data).toEqual([0]);
+    // One chunk of three events: one report, after all three (n).
+    body.send(event('a') + event('b') + event('c'));
+    await tick();
+    expect(data).toEqual([0, 3]);
+    // A message cut across chunks: only once it is whole, also when its last line has ended.
+    const text = event('d');
+    body.send(text.slice(0, 10));
+    await tick();
+    body.send(text.slice(10, -1));
+    await tick();
+    expect(data).toEqual([0, 3]);
+    body.send(text.slice(-1));
+    await tick();
+    expect(events.map((e) => e.type)).toEqual(['a', 'b', 'c', 'd']);
+    expect(data).toEqual([0, 3, 4]);
+    // A heartbeat cut in two counts once it is whole (a comment line, no message).
+    body.send(': heart');
+    await tick();
+    expect(data).toEqual([0, 3, 4]);
+    body.send('beat\n\n');
+    await tick();
+    expect(data).toEqual([0, 3, 4, 4]);
+    // A very large event (1 MB) in many chunks: one report, at its end.
+    const large = event('e', { text: 'x'.repeat(1_000_000) });
+    for (let at = 0; at < large.length; at += 65_536) {
+      body.send(large.slice(at, at + 65_536));
+      await tick();
+    }
+    expect(data).toEqual([0, 3, 4, 4, 5]);
     stream.stop();
   });
 });
