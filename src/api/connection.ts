@@ -156,12 +156,12 @@ export class Connection {
       this.loading.delete(sessionID);
       store.batch(() => {
         store.applyHistory(sessionID, page.messages, inbox, page.older);
-        for (const event of held) store.applyEvent(event, { replayed: true });
+        store.replay(held);
       });
     } catch (error) {
       this.loading.delete(sessionID);
       if (client === this.apiClient && run === this.syncRun) {
-        for (const event of held) store.applyEvent(event, { replayed: true });
+        store.replay(held);
       }
       throw error;
     } finally {
@@ -393,7 +393,7 @@ export class Connection {
             `Checking for interrupted sessions failed: ${error instanceof Error ? error.message : String(error)}`,
           );
         }
-        for (const event of this.buffer) store.applyEvent(event, { replayed: true });
+        store.replay(this.buffer);
       });
       this.synced = this.attached;
       this.buffer = [];

@@ -20,6 +20,7 @@ import {
   type TextPart,
   type ToolPart,
 } from './model';
+import type { Overlap } from './overlap';
 
 /** State of a session that only the extension knows; a resync keeps it (SPEC-API-05 step 4). */
 export type Flag = 'unseen' | 'interrupted' | 'unattended' | 'review';
@@ -388,6 +389,23 @@ const partKey = (part: Part): string =>
       ? ''
       : `${part.kind}:${String(part.ordinal)}`;
 
+/** The key of a text part in `StoreState.overlaps`: its message, kind and ordinal. */
+export const overlapKey = (messageID: string, kind: TextPart['kind'], ordinal: number): string =>
+  `${messageID}/${kind}:${String(ordinal)}`;
+
+/** The text part of `kind` and `ordinal` in a message, if it has one. */
+const textPartOf = (
+  message: AssistantMessage,
+  kind: TextPart['kind'],
+  ordinal: number,
+): TextPart | undefined =>
+  message.parts.find(
+    (part): part is TextPart =>
+      (part.kind === 'text' || part.kind === 'reasoning') &&
+      part.kind === kind &&
+      part.ordinal === ordinal,
+  );
+
 export class StoreState {
   readonly sessions = new Map<string, SessionRecord>();
   readonly status = new Map<string, ServerStatus>();
@@ -402,6 +420,20 @@ export class StoreState {
   readonly liveRequests = new Set<string>();
   /** An event that waited (a resync's buffer, a history load) is being reduced: it is not live. */
   replaying = false;
+  /**
+   * Per session, the parts that still stream with the text the last history read or snapshot held
+   * (OpenCode 2.4.5+), by `overlapKey`: the replay after it skips the deltas they hold (#444).
+   * Set by `replaceMessages`, emptied by the replay (`SessionStore.replay`).
+   */
+  readonly overlaps = new Map<string, Map<string, Overlap>>();
+  /**
+   * Per session (every one the stream brings, not only those with a chat editor), how many
+   * characters each text or reasoning part that streams has brought since its `.started`, by
+   * `overlapKey`: where a history read's replay begins (#444). One number per part in flight, no
+   * text; a part whose `.started` was not seen has none. Its `.ended`, the end of the execution, the
+   * removal of the session, the end of the instance and a resync (deltas were missed) drop it.
+   */
+  readonly streamed = new Map<string, Map<string, number>>();
   readonly forms = new Map<string, FormRequest>();
   readonly flags = new Map<string, Set<Flag>>();
   /** The session of the active chat editor: its turns do not end as "done" (SPEC-API-06 AC-2). */
@@ -1103,6 +1135,7 @@ export class StoreState {
     this.compactions.delete(sessionID);
     this.compacted.delete(sessionID);
     this.compacting.delete(sessionID);
+    this.streamed.delete(sessionID);
     if (this.review.delete(sessionID)) this.touch('changes', sessionID);
     for (const [id, request] of this.permissions) {
       if (request.sessionID !== sessionID) continue;
@@ -1118,6 +1151,7 @@ export class StoreState {
    * nothing runs any more.
    */
   endInstance(): void {
+    this.streamed.clear();
     for (const [sessionID, log] of this.messages) {
       for (const message of log.list()) {
         if (message.kind !== 'assistant') continue;
@@ -1201,10 +1235,12 @@ export class StoreState {
    * exists only in the deltas, and what happens to it depends on why we read the snapshot:
    * - `lost`, the event stream dropped and came back to the same instance: deltas were missed, so
    *   text that was streaming is dropped (appending the later deltas would glue text) and the
-   *   part is marked `gap` until its `.ended` brings the whole text;
+   *   part is marked `gap` until its `.ended` brings the whole text; from OpenCode 2.4.5 on the
+   *   snapshot holds the text streamed so far, which then stays, without a gap (#444);
    * - text marked `incomplete` (the instance ended, SPEC-API-09) stays, the longer of the two;
    * - otherwise (a history fetched for a chat editor) streamed text is complete and stays.
-   * `running` is whether the instance still executes the session.
+   * `running` is whether the instance still executes the session. A part that still streams with
+   * the text of the snapshot is noted in `overlaps`, for the replay that follows.
    */
   replaceMessages(
     sessionID: string,
@@ -1214,16 +1250,40 @@ export class StoreState {
     old = this.messages.get(sessionID),
   ): void {
     const next = new MessageLog();
+    const overlaps = new Map<string, Overlap>();
     for (const message of durable) {
       const local = old?.get(message.id);
-      next.set(
+      // The text of the parts in flight as the snapshot has it, before the merge.
+      const held =
+        message.kind === 'assistant' && !message.complete
+          ? message.parts.flatMap((part) =>
+              (part.kind === 'text' || part.kind === 'reasoning') &&
+              part.state === 'streaming' &&
+              part.text !== ''
+                ? [{ kind: part.kind, ordinal: part.ordinal, text: part.text }]
+                : [],
+            )
+          : [];
+      const merged =
         message.kind === 'assistant' && local?.kind === 'assistant'
           ? mergeAssistant(local, message, running, lost)
           : message.kind === 'assistant'
             ? settle(message, running)
-            : message,
-      );
+            : message;
+      next.set(merged);
+      if (merged.kind !== 'assistant') continue;
+      for (const { kind, ordinal, text } of held) {
+        const shown = textPartOf(merged, kind, ordinal);
+        if (shown?.state !== 'streaming' || shown.gap || shown.text !== text) continue;
+        // The replay begins after what the stream brought of the part from its start, if it was
+        // seen (any session); after missed deltas (`lost`) that is not known.
+        const key = overlapKey(message.id, kind, ordinal);
+        const from = lost ? undefined : this.streamed.get(sessionID)?.get(key);
+        overlaps.set(key, from === undefined ? { text } : { text, from });
+      }
     }
+    if (overlaps.size > 0) this.overlaps.set(sessionID, overlaps);
+    else this.overlaps.delete(sessionID);
     // A half answer the instance never saved is not in the snapshot; it stays, also after its note ended.
     for (const local of old?.list() ?? []) {
       if (local.kind === 'assistant' && (local.ended || local.incomplete) && !next.get(local.id)) {
@@ -1231,6 +1291,52 @@ export class StoreState {
       }
     }
     this.messages.set(sessionID, next);
+    this.touch('messages', sessionID);
+  }
+
+  /**
+   * Counts what the stream brought of a text or reasoning part (`streamed`, #444): `.started` sets
+   * it to 0, a delta adds its length to a part whose start was seen, `.ended` drops it.
+   */
+  countStreamed(
+    sessionID: string,
+    key: string,
+    stage: 'started' | 'delta' | 'ended',
+    length = 0,
+  ): void {
+    const parts = this.streamed.get(sessionID);
+    if (stage === 'started') {
+      if (parts) parts.set(key, 0);
+      else this.streamed.set(sessionID, new Map([[key, 0]]));
+      return;
+    }
+    const count = parts?.get(key);
+    if (!parts || count === undefined) return;
+    if (stage === 'delta') {
+      parts.set(key, count + length);
+      return;
+    }
+    parts.delete(key);
+    if (parts.size === 0) this.streamed.delete(sessionID);
+  }
+
+  /**
+   * The replay cannot tell which of its deltas the snapshot holds (#444): the part's text goes and
+   * it is marked `gap`, as up to OpenCode 2.4.4, until its `.ended` brings the whole text.
+   */
+  dropHeldText(
+    sessionID: string,
+    messageID: string,
+    kind: TextPart['kind'],
+    ordinal: number,
+  ): void {
+    const log = this.messages.get(sessionID);
+    const message = log?.get(messageID);
+    const part = message?.kind === 'assistant' ? textPartOf(message, kind, ordinal) : undefined;
+    if (part?.state !== 'streaming') return;
+    part.text = '';
+    part.gap = true;
+    log?.touch(messageID);
     this.touch('messages', sessionID);
   }
 
@@ -1352,8 +1458,13 @@ function mergeText(durable: TextPart, local: TextPart, lost: boolean): TextPart 
     if (local.gap) merged.gap = true;
     return merged;
   }
-  // The local part is still streaming.
-  if (lost) return { ...durable, state: 'streaming', gap: true };
+  // The local part is still streaming. Deltas were missed; from OpenCode 2.4.5 on the snapshot holds
+  // the text broadcast so far, so nothing before it is missing (#444); up to 2.4.4 it is empty.
+  if (lost) {
+    return durable.text === ''
+      ? { ...durable, state: 'streaming', gap: true }
+      : { ...durable, state: 'streaming' };
+  }
   const merged: TextPart = {
     ...durable,
     text: longer ? local.text : durable.text,
