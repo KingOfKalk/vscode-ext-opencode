@@ -188,6 +188,38 @@ The OpenCode icon in the Activity Bar opens the **Sessions** view. Opening it st
 
 When the view cannot list sessions it says why and offers the fix; see [Troubleshooting](#the-sessions-view-says-it-cannot-start-or-has-nothing-to-show).
 
+## The Status view
+
+The **Status** view, below Sessions in the OpenCode container and collapsed at first, shows which MCP servers OpenCode has and whether they work, and which model providers are logged in. It only shows: nothing in it logs in, starts, stops or changes anything. Change the servers and providers in your OpenCode configuration (see [Your OpenCode configuration](#your-opencode-configuration)) or log in as described in [Provider login](#provider-login).
+
+- **MCP servers:** one row per server of your OpenCode configuration (`mcp`), by name (a server's own title, if it sends one, replaces the name and the tooltip says how it is configured). The group says "2 of 3 connected". The state is a word and an icon, and screen readers read "<name>, <state>".
+- **Providers:** the providers OpenCode has active, by name, each with how it is logged in.
+- **No MCP servers are configured.** says so in the MCP group; select it to open this section. **No providers are active.** appears when the free built-in provider is off and nothing else is set up; select it to open [Provider login](#provider-login).
+- **Refresh:** the button in the title bar (or **OpenCode: Refresh Status**) reads both lists again. **Open User Guide: Status** opens this section.
+- **Message:** above the rows, the view says when OpenCode is starting or not running, when the workspace is in Restricted Mode (OpenCode does not run there), or that a list could not be read, with the reason; **Refresh** tries again.
+- **Many rows:** at most 200 rows show per group; the last row says "and 300 more".
+
+| MCP state | Icon | Meaning |
+| --- | --- | --- |
+| Connected | check mark | The server answered and its tools are known. |
+| Starting | spinning arrows | OpenCode is starting the server or waiting for its answer, until the startup timeout of the server (`timeout.startup`). |
+| Off | crossed circle | The server is turned off in the configuration (`disabled: true`). |
+| Failed | cross | The server did not start, ended, or does not answer. The tooltip has the error. |
+| Needs login | lock | A remote server wants a login. The tooltip says how: run `opencode mcp auth <name>` in a terminal (without the name, the command asks which server). The extension runs no login, and a login made in a terminal in the OpenCode of your own account may not be the one this window's OpenCode uses (see [Provider login](#provider-login)); press **Refresh** to see. |
+
+| Provider login | Meaning |
+| --- | --- |
+| Logged in · API key, OAuth, External login, Environment variable | OpenCode has a stored login of that kind, or a key in an environment variable of VS Code; several kinds are listed together. |
+| No login needed | The free built-in provider, or a provider of your configuration with only a `baseURL` (a local model). |
+| Set up in the configuration | The configuration of the provider holds a key. |
+| Needs login | OpenCode says the stored login no longer works. Log in again with **OpenCode: Log In to a Model Provider**. |
+| Not set up | OpenCode lists the provider, but nothing gives it access yet (its key variable is not set). |
+
+- **What is never shown:** the view shows names, states and login kinds, never a key, a token, a credential's name or ID, the name or value of an environment variable, a provider's headers or settings, or a server's configuration. The error text of a server is plain text, **redacted** (for example `Authorization: Bearer ...`, `?token=...`, `password=...`, the user and password of a URL, and well-known key prefixes) and **cut at 500 characters**, because OpenCode repeats the arguments of a command that was not found, the stderr of a server and the answer of a server that failed, and does not cut them. Redaction recognises the usual shapes; an unusual secret in a server's output can still show, so do not put secrets in the arguments of a server (use `environment`).
+- **When it reads:** the view reads from OpenCode only while it is expanded and the Activity Bar view is shown; collapsed, it reads nothing, and shows the latest state again when you expand it. It follows OpenCode's events, so a server that starts, connects or fails shows without Refresh. One thing OpenCode does not report: a remote server that goes away later stays "Connected" until a call to it fails; **Refresh** does not change that. OpenCode itself starts its MCP servers when it first answers about your folder (for example for the model list), whether this view is open or not.
+- **Versions:** a remote server that answers 401 and has `oauth: false` shows as Failed with OpenCode 2.4.1 and as Needs login from 2.4.6.
+- **Failures are only here:** an MCP server that fails raises no notification and changes nothing in the Status Bar; open this view to see it.
+
 ## Chat editors
 
 A session opens in a chat editor: an editor tab like a file, with the session title (cut after 40 characters) and the icon of its status (see [The Sessions view](#the-sessions-view)).

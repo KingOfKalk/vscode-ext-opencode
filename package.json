@@ -479,6 +479,18 @@
         "command": "opencode.instructions.showCombined",
         "title": "%command.instructions.showCombined.title%",
         "category": "OpenCode"
+      },
+      {
+        "command": "opencode.status.refresh",
+        "title": "%command.status.refresh.title%",
+        "category": "OpenCode",
+        "icon": "$(refresh)"
+      },
+      {
+        "command": "opencode.status.guide",
+        "title": "%command.status.guide.title%",
+        "category": "OpenCode",
+        "icon": "$(question)"
       }
     ],
     "keybindings": [
@@ -653,6 +665,11 @@
         {
           "id": "opencode.sessions",
           "name": "%view.sessions.name%"
+        },
+        {
+          "id": "opencode.status",
+          "name": "%view.status.name%",
+          "visibility": "collapsed"
         }
       ]
     },
@@ -714,6 +731,16 @@
           "command": "opencode.instructions.showCombined",
           "when": "view == opencode.sessions",
           "group": "instructions@2"
+        },
+        {
+          "command": "opencode.status.refresh",
+          "when": "view == opencode.status",
+          "group": "navigation@1"
+        },
+        {
+          "command": "opencode.status.guide",
+          "when": "view == opencode.status",
+          "group": "navigation@2"
         }
       ],
       "commandPalette": [

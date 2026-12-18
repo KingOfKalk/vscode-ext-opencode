@@ -22,6 +22,7 @@ import {
   EDITED,
   FILES,
   HANGING,
+  MCP_SERVERS,
   type MockLog,
   type MockTurn,
   PROMPTS,
@@ -39,7 +40,11 @@ const KEYS = Object.keys(PROMPTS) as (keyof typeof PROMPTS)[];
  * provider of the backstop's proof at `strayUrl` (`STRAY`) as the only other provider OpenCode may
  * use (#411).
  */
-export function opencodeConfig(url: string, strayUrl: string): string {
+export function opencodeConfig(
+  url: string,
+  strayUrl: string,
+  mcp: { node: string; script: string },
+): string {
   const provider = (name: string, baseURL: string, model: string) => ({
     name,
     env: [KEY_VARIABLE],
@@ -59,6 +64,15 @@ export function opencodeConfig(url: string, strayUrl: string): string {
       [STRAY.provider]: provider('Stray', strayUrl, STRAY.model),
     },
     enabled_providers: [PROVIDER, STRAY.provider],
+    // The MCP servers the Status view lists (SPEC-CFG-08): the stdio fixture, which needs no network.
+    mcp: {
+      servers: Object.fromEntries(
+        Object.values(MCP_SERVERS).map(({ name, mode }) => [
+          name,
+          { type: 'local', command: [mcp.node, mcp.script, mode] },
+        ]),
+      ),
+    },
     model: `${PROVIDER}/${MODEL}`,
   });
 }

@@ -36,7 +36,7 @@ The specs describe **how** the extension meets the PRD v0.6 requirements. The PR
 | `chat-editor.md` | Chat editor (webview) incl. input, context, Mermaid | CHAT, CTX, UI-02/-04, NFR-SEC-06, NFR-UX-01 |
 | `changes-review.md` | Review manager | CHG |
 | `permissions-modes.md` | Permission broker, approval and review modes | PERM |
-| `sessions-statusbar.md` | Sessions view, Status Bar, badge, Quick Pick, commands | SES, UI |
+| `sessions-statusbar.md` | Sessions view, Status Bar, badge, Quick Pick, commands (the Status view of MCP servers and providers is SPEC-CFG-08 in `client-instructions-config.md`) | SES, UI |
 | `subagents.md` | Child sessions and subagent blocks | SUB |
 | `client-instructions-config.md` | Client instructions, models, agents, OpenCode config | CFG |
 | `i18n-a11y-logging.md` | Localization, accessibility, logging, bug report | NFR-UX, NFR-REL-02..06 |
@@ -67,7 +67,7 @@ The specs describe **how** the extension meets the PRD v0.6 requirements. The PR
 flowchart LR
   subgraph UI["VSCode UI side (local machine or browser)"]
     W["Chat editor webviews"]
-    N["Native UI: Sessions view, Status Bar, Quick Pick, diff editor"]
+    N["Native UI: Sessions view, Status view, Status Bar, Quick Pick, diff editor"]
   end
   subgraph WS["Workspace side (local, container or remote)"]
     subgraph EH["Extension host"]
@@ -106,7 +106,7 @@ flowchart LR
 | Webview app | Rendering of history, streaming, tool blocks, Mermaid, diffs, input box with mentions and slash commands | 03 |
 | Review manager | Changed files per message and task, accept/discard, revert and undo revert, conflict handling, result summary | 04 |
 | Permission broker | Permission and form prompts, approval mode "unattended" auto-reply, review mode "per change" holds, session-scoped "allow always" | 05 |
-| Sessions UI | Sessions tree view, Status Bar item, Activity Bar badge, Quick Pick, notifications | 06 |
+| Sessions UI | Sessions tree view, Status view (MCP servers and providers, read-only, SPEC-CFG-08), Status Bar item, Activity Bar badge, Quick Pick, notifications | 06 |
 | Subagent tracker | Parent/child mapping, subagent blocks, task-end detection, cascading cancel | 07 |
 | Instructions manager | Client instruction levels, combined file for the instance, models and agents, config status | 08 |
 | Platform | Commands and keybindings, l10n, accessibility helpers, log channels, bug report | 09 |
@@ -164,7 +164,7 @@ Route presence was checked in the released 2.4.2 binary; semantics come from the
 | `POST /api/session/{sessionID}/fork` | Fork (Should) | SES | The fork has new message IDs and its own turn diffs (2.4.1–2.4.3, `probes-review` "P3 (SPEC-CHG-01): a fork has new message IDs …") |
 | `GET /api/agent`, `/api/model`, `/api/model/default`, `/api/provider` | Pickers, defaults | CFG | Once the catalog has loaded, an agent's `permissions` are OpenCode's built-ins, then the config's top-level rules, then its own (2.4.1–2.4.3, `probes-per-change` "P3 … `GET /api/agent` lists …"; SPEC-PERM-06) |
 | `GET /api/config` | The config documents and their rules | PERM, CFG | A bare array `[{type: "document", path, info}, {type: "directory", path}]`, lowest priority first, `OPENCODE_CONFIG_CONTENT` last without `path` (the files: SPEC-CFG-01 "Probe results"; 2.4.1–2.4.3, `probes-instructions` "P1 (SPEC-CFG-01, the [VERIFY] file list) …"); `info` holds the document's keys (`permissions`, `agents`). A change of the user config sends `config.updated`, then `agent.updated` (2.4.1–2.4.3, `baseline` "replaces the session rules with PATCH {permissions} …", `probes-per-change` "P3 …") |
-| `GET /api/mcp`, `/api/integration`, `/api/credential` | MCP and provider status | CFG | |
+| `GET /api/mcp`, `/api/integration`, `/api/credential` | MCP and provider status | CFG | `GET /api/mcp` and `/api/integration` are read by the Status view while it is shown (SPEC-CFG-08, `probes-status`); `/api/credential` never (clear-text secrets) |
 | `GET /api/fs/find` | @-mention search fallback | CHAT | Primary: `workspace.findFiles`, an index of at most 50,000 files; the finder beyond it. It ignores `.gitignore`, `files.exclude` and hidden files, so the extension filters its entries (SPEC-CHAT-09) |
 | SSE `session.*`, `permission.*`, `form.*`, `mcp.status.changed`, `filesystem.changed` | Live state | API | Unknown types ignored and logged. Each instance sends only its own events, also when two share a database. `filesystem.changed {file, event}` comes only for files watched with `[EXPERIMENTAL]` `POST /api/experimental/fs/watch` (2.4.1–2.4.3, `probes-review` "P10 (F6, SPEC-CHG-08) …") |
 | `[EXPERIMENTAL]` `experimental.todo` config key | Todo tool | CHAT, CFG | Set via `OPENCODE_CONFIG_CONTENT`, which wins over a user's `false`, so only when no config file sets `false` (SPEC-CFG-01). The tool is `todowrite` (no `todoread`), for the root session and its subagents; input `{todos: [{content, status}]}`, result `metadata: {todos, truncated: false}`, nothing cut; no todo route or event. `OPENCODE_FLAGS=todo` also turns it on, over any `false`, and is not used (2.4.1–2.4.3, `probes-todo` "P5 …", "P6 …"; SPEC-CHAT-13) |

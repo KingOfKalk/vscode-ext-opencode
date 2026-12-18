@@ -432,6 +432,10 @@ export const COMMANDS = {
    * a header with each level and its state, and below it exactly the text OpenCode reads.
    */
   instructionsShowCombined: 'opencode.instructions.showCombined',
+  /** SPEC-CFG-08, FR-CFG-04: Refresh in the title bar of the Status view: reads both lists again. */
+  statusRefresh: 'opencode.status.refresh',
+  /** SPEC-CFG-08: "Open User Guide: Status" in the title bar of the Status view. */
+  statusGuide: 'opencode.status.guide',
 } as const;
 
 /** The webview panels (SPEC-CHAT-01). */
@@ -443,6 +447,8 @@ export const VIEW_TYPES = {
 export const VIEWS = {
   container: 'opencode',
   sessions: 'opencode.sessions',
+  /** SPEC-CFG-08: MCP servers and providers, read-only, collapsed by default. */
+  status: 'opencode.status',
 } as const;
 
 /** Context keys the `when` clauses of the contributions read. */
@@ -471,6 +477,8 @@ export const GUIDE_SECTIONS = {
   install: 'install',
   setUp: 'set-up-opencode',
   providerLogin: 'provider-login',
+  /** The Status view (SPEC-CFG-08). */
+  status: 'the-status-view',
 } as const;
 
 /** Settings; every one is also in `contributes.configuration` of package.json. */

@@ -38,6 +38,7 @@ import {
   EDITED,
   FILES,
   HANGING,
+  MCP_SERVERS,
   type MockLog,
   OPENCODE_VERSION,
   PROMPTS,
@@ -205,6 +206,31 @@ async function viewStartsInstance(): Promise<void> {
   );
   await execute(`workbench.view.extension.${VIEWS.container}`);
   await instanceRuns();
+}
+
+/**
+ * SPEC-CFG-08: the Status view is collapsed at first and reads nothing; opened, it lists the two MCP
+ * servers of the config, one connected and one failed. A real VS Code shows the suite no tree, so
+ * it reads the log line the view writes when its lists change (counts only).
+ */
+async function statusViewListsServers(): Promise<void> {
+  // The servers of the config run since OpenCode started; the collapsed view has read nothing.
+  await sleep(1500);
+  assert.ok(
+    !ownLog().includes('Status view:'),
+    'the Status view read the servers before it was opened',
+  );
+  // The command of the view exists only if the view is contributed; it opens and expands it.
+  await execute(`${VIEWS.status}.focus`);
+  await until(
+    `the Status view lists ${MCP_SERVERS.ok.name} (connected) and ${MCP_SERVERS.fails.name} (failed)`,
+    () => /Status view: 2 MCP servers \(connected 1, failed 1, needs login 0\)/.test(ownLog()),
+    60,
+  );
+  // Nothing of the servers is logged: no name, title or error.
+  for (const text of [MCP_SERVERS.ok.name, MCP_SERVERS.fails.name, 'Fixture title']) {
+    assert.ok(!ownLog().includes(text), `the log names ${text}`);
+  }
 }
 
 /** Tries to send a prompt this often; each try waits this long for it at the mock. */
@@ -939,6 +965,10 @@ const CHECKS: Record<string, Check[]> = {
   '1': [
     ['is installed from the .vsix', installed],
     ['opening the view starts OpenCode, which runs (SPEC-INST-02 AC-2)', viewStartsInstance],
+    [
+      'the Status view is collapsed and reads nothing; opened, it lists the MCP servers (SPEC-CFG-08)',
+      statusViewListsServers,
+    ],
     [
       'New session opens a chat editor; a message reaches the mock LLM (SPEC-SES-02)',
       newSessionAndSend,

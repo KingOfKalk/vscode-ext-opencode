@@ -1146,9 +1146,23 @@ Rendered by VS Code (SPEC-SES-01).
 | --- | --- | --- | --- | --- |
 | `view-container.opencode` | OpenCode | Activity Bar | opens the Sessions view | – |
 | `view.opencode.sessions` | Sessions | OpenCode view container | the sessions of the workspace folder | – |
+| `view.opencode.status` | Status | OpenCode view container, below Sessions, collapsed at first | the MCP servers and the providers of OpenCode, read-only (SPEC-CFG-08) | – |
 | `sessions.row` | Session row | Sessions view | one root session, its description "· <time>" in the short form of the Timeline ("· 4 days", SPEC-SES-01); a click opens its chat editor; an interrupted row has the inline action Continue (SPEC-INST-07); "· Unattended · <time>" as its description, "runs unattended" in its accessible name and tooltip while it runs unattended (SPEC-PERM-04) | `idle`, `working`, `waiting-permission`, `waiting-answer`, `waiting-review`, `done`, `cancelled`, `interrupted`, `error` |
 | `sessions.message` | View message | above the rows | a failure reason, a missing provider, or "no folder is open" | – |
 | `sessions.badge` | Waiting badge | Activity Bar icon of the Sessions view | the number of sessions (subagents included) that wait for you; none removes it (SPEC-SES-05) | – |
+
+## Status view
+
+Rendered by VS Code (SPEC-CFG-08). A native tree: no `data-oc-id`, the IDs here only name the parts. It reads from OpenCode only while it is shown.
+
+| ID | Name | Where | What for | States |
+| --- | --- | --- | --- | --- |
+| `status.group` | MCP servers, Providers | Status view, top level | the two groups, with "2 of 3 connected" and "3 providers"; open when they have rows | – |
+| `status.mcp-row` | MCP server row | below MCP servers | the server's title or name, its state in words (Connected, Starting, Off, Failed, Needs login) and an icon; the tooltip is plain text with the error (redacted, cut at 500 characters) and, for Needs login, the terminal command `opencode mcp auth <name>`; read as "<name>, <state>" | `connected`, `pending`, `disabled`, `failed`, `needs_auth` |
+| `status.provider-row` | Provider row | below Providers | the provider's name and "Logged in · API key", "No login needed", "Needs login" or "Not set up"; never a key, a label or an ID; read as "<name>, <login>" | – |
+| `status.more-row` | "and 300 more" | end of a group with more than 200 rows | says how many rows are not shown | – |
+| `status.empty-row` | "No MCP servers are configured.", "No providers are active." | in a group that was read and is empty | selecting it opens the user guide (`the-status-view`, `provider-login`) | – |
+| `status.message` | View message | above the rows | OpenCode is starting or not running, Restricted Mode, or a read that failed with its reason and "Use Refresh to try again." | – |
 
 ### Welcome content
 
@@ -1264,6 +1278,8 @@ Rendered by VS Code: Command Palette, menus and buttons (SPEC-SES-06).
 | `command.opencode.instructions.reset` | OpenCode: Reset Default Client Instructions | Command Palette, Reset of the Quick Pick and of the default's CodeLens line | after the modal "Reset the default client instructions? Your changes to them are removed.", removes `opencode.instructions.defaultOverride`: the shipped default applies (SPEC-CFG-03 AC-2) | – |
 | `command.opencode.instructions.compareDefault` | OpenCode: Compare Default Client Instructions with the Shipped Default | not in the Command Palette; Compare of "A newer default is available" in the default's CodeLens line | a diff editor of the shipped default (read-only) against your default (SPEC-CFG-03, FR-CFG-08) | – |
 | `command.opencode.instructions.dismissNewerDefault` | OpenCode: Dismiss the Notice of a Newer Default | not in the Command Palette; Dismiss notice of the default's CodeLens line | records the shipped default of now as the one your default was made from, until a later update changes it (SPEC-CFG-03) | – |
+| `command.opencode.status.refresh` | OpenCode: Refresh Status | Command Palette, the Refresh button in the title bar of the Status view | reads the MCP servers and the providers again; a Status view that is not shown is shown first, which reads (SPEC-CFG-08) | – |
+| `command.opencode.status.guide` | OpenCode: Open User Guide: Status | Command Palette, the question mark button in the title bar of the Status view | opens the section "The Status view" of the user guide (SPEC-CFG-08) | – |
 
 ## Settings
 

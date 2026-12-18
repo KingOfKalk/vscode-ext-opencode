@@ -72,7 +72,7 @@ interface Manifest {
       { description: string; default: { fontPath: string; fontCharacter: string } }
     >;
     viewsContainers: { activitybar: { id: string; title: string; icon: string }[] };
-    views: Record<string, { id: string; name: string }[]>;
+    views: Record<string, { id: string; name: string; visibility?: string }[]>;
     viewsWelcome: WelcomeEntry[];
     menus: Record<string, MenuEntry[]>;
     keybindings?: { command: string; key: string; when?: string; mac?: string; args?: unknown }[];
@@ -345,6 +345,8 @@ describe('commands', () => {
         'OpenCode',
       ],
       ['opencode.instructions.showCombined', 'Show Combined Client Instructions', 'OpenCode'],
+      ['opencode.status.refresh', 'Refresh Status', 'OpenCode'],
+      ['opencode.status.guide', 'Open User Guide: Status', 'OpenCode'],
     ]);
   });
 
@@ -608,16 +610,52 @@ describe('Sessions view (SPEC-SES-01)', () => {
     expect(glyph).not.toMatch(/<text|<image|<script|href=|font|stroke/i);
   });
 
-  it('has the view `opencode.sessions` named "Sessions" in the container', () => {
+  it('has the views `opencode.sessions` "Sessions" and `opencode.status` "Status" in the container, Status below Sessions and collapsed (SPEC-CFG-08)', () => {
     expect(Object.keys(contributes.views)).toEqual([VIEWS.container]);
     expect(contributes.views[VIEWS.container]?.map((v) => [v.id, english(v.name)])).toEqual([
       [VIEWS.sessions, 'Sessions'],
+      [VIEWS.status, 'Status'],
     ]);
     expect(nlsDe['view.sessions.name']).toBe('Sitzungen');
+    expect(nlsDe['view.status.name']).toBe('Status');
+    const [sessions, status] = contributes.views[VIEWS.container] ?? [];
+    expect(sessions).not.toHaveProperty('visibility');
+    expect(status).toHaveProperty('visibility', 'collapsed');
+  });
+
+  it('puts Refresh and "Open User Guide: Status" in the title bar of the Status view, read-only: no item of its rows has a menu (SPEC-CFG-08)', () => {
+    const forStatus = contributes.menus['view/title']?.filter((entry) =>
+      (entry.when ?? '').includes(VIEWS.status),
+    );
+    expect(forStatus).toEqual([
+      {
+        command: COMMANDS.statusRefresh,
+        when: `view == ${VIEWS.status}`,
+        group: 'navigation@1',
+      },
+      { command: COMMANDS.statusGuide, when: `view == ${VIEWS.status}`, group: 'navigation@2' },
+    ]);
+    for (const [command, icon] of [
+      [COMMANDS.statusRefresh, '$(refresh)'],
+      [COMMANDS.statusGuide, '$(question)'],
+    ] as const) {
+      expect(contributes.commands.find((c) => c.command === command)?.icon).toBe(icon);
+    }
+    expect(nlsDe['command.status.refresh.title']).toBe('Status aktualisieren');
+    expect(nlsDe['command.status.guide.title']).toBe('Benutzerhandbuch öffnen: Status');
+    // The rows have no context menu and no inline action: the view only shows.
+    const onRows = contributes.menus['view/item/context']?.filter((entry) =>
+      (entry.when ?? '').includes(VIEWS.status),
+    );
+    expect(onRows).toEqual([]);
   });
 
   it('puts `+` (New Session) in the title bar of the view, and Client Instructions in its `...` menu (#393)', () => {
-    expect(contributes.menus['view/title']).toEqual([
+    expect(
+      contributes.menus['view/title']?.filter((entry) =>
+        (entry.when ?? '').includes(VIEWS.sessions),
+      ),
+    ).toEqual([
       { command: COMMANDS.sessionNew, when: `view == ${VIEWS.sessions}`, group: 'navigation' },
       {
         command: COMMANDS.instructionsEdit,

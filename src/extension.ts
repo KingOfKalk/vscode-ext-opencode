@@ -14,7 +14,7 @@ import { MentionService } from './chat/mentionHost';
 import { ModelAgentCommands } from './chat/pickerCommands';
 import { slashCommandSetup } from './chat/slashCommands';
 import { createProtocolLog, registerDevCommands } from './dev/commands';
-import { COMMANDS, SETTINGS, WORKSPACE_STATE } from './ids';
+import { COMMANDS, GUIDE_SECTIONS, SETTINGS, WORKSPACE_STATE } from './ids';
 import { InstanceHost } from './instance/host';
 import { registerCombinedView } from './instructions/combinedView';
 import { registerInstructionCommands, vscodeSettings } from './instructions/commands';
@@ -59,6 +59,7 @@ import { registerManageCommands } from './sessions/manageCommands';
 import { perChangeDefault } from './sessions/perChangeDefault';
 import { pickEntries, WaitClock } from './ui/sessionOverview';
 import { SessionsView } from './ui/sessionsView';
+import { StatusView } from './ui/statusView';
 import { Throttle } from './ui/throttle';
 import { buildCommit, extensionVersionLabel, serverVersion, versionMessage } from './version';
 
@@ -87,6 +88,16 @@ export function activate(context: vscode.ExtensionContext): void {
     providers: host.providers,
     rootFolder: () => host?.rootFolder() ?? '',
     start: () => host?.startForView(),
+  });
+  // The Status view (SPEC-CFG-08): MCP servers and providers, read-only; its readers read only
+  // while the view is shown.
+  const status = new StatusView({
+    mcp: host.mcp,
+    providers: host.providerList,
+    connection: host.connection,
+    manager: host.manager,
+    start: () => host?.startForView(),
+    log: host.logger,
   });
   const instance = host;
   // A send and a revert call of one session never overlap (SPEC-CHG-07, #354); the store's revert
@@ -779,6 +790,11 @@ export function activate(context: vscode.ExtensionContext): void {
   const newSession = sessionCreator(sessionDeps);
   context.subscriptions.push(
     sessions,
+    status,
+    vscode.commands.registerCommand(COMMANDS.statusRefresh, () => status.refresh()),
+    vscode.commands.registerCommand(COMMANDS.statusGuide, () =>
+      instance.openGuide(GUIDE_SECTIONS.status),
+    ),
     mentions,
     chats,
     slash.disposable,

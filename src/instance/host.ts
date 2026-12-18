@@ -24,6 +24,8 @@ import { plural } from '../plural';
 import { SessionOpeners } from '../sessions/actions';
 import { modelLimits } from '../store/model';
 import { SessionStore } from '../store/store';
+import { McpReader } from '../status/mcp';
+import { ProviderReader } from '../status/providers';
 import { StatusBar } from '../ui/statusBar';
 import {
   type CheckedBinary,
@@ -91,6 +93,12 @@ export class InstanceHost implements vscode.Disposable {
   readonly recovery: SessionRecovery;
   /** The client instructions and their combined file (SPEC-CFG-03, SPEC-CFG-04). */
   readonly instructions: ClientInstructions;
+  /**
+   * The MCP servers and the providers of the Status view (SPEC-CFG-08). Both read only while the
+   * view is shown (`setActive`): reading starts OpenCode's MCP servers.
+   */
+  readonly mcp: McpReader;
+  readonly providerList: ProviderReader;
   /** The problem with a user's `OPENCODE_CONFIG_CONTENT` was shown (F1): once per window. */
   private warnedContent = false;
   private readonly channel: vscode.LogOutputChannel;
@@ -168,6 +176,19 @@ export class InstanceHost implements vscode.Disposable {
       directory: () => this.rootFolder(),
       log: this.logger,
     });
+    this.mcp = new McpReader({
+      connection: this.connection,
+      store: this.store,
+      directory: () => this.rootFolder(),
+      log: this.logger,
+    });
+    this.providerList = new ProviderReader({
+      connection: this.connection,
+      store: this.store,
+      directory: () => this.rootFolder(),
+      log: this.logger,
+      catalogs: catalogReader,
+    });
     this.statusBar = new StatusBar({
       connection: this.connection,
       store: this.store,
@@ -190,6 +211,8 @@ export class InstanceHost implements vscode.Disposable {
       this.providers,
       this.pickers,
       this.commands,
+      this.mcp,
+      this.providerList,
       this.statusBar,
       this.manager.onDidChangeState(({ state, failure }) => {
         this.logger.info(`Instance state: ${state}`);
