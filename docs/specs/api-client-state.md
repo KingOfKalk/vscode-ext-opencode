@@ -71,7 +71,7 @@ The store reduces events by type. All events carry `sessionID` where they concer
 | `session.agent.selected`, `session.model.selected` | Active agent and model |
 | `permission.asked`, `permission.replied` (a reject is `reply: "reject"`) | Pending permission requests |
 | `form.created`, `form.replied`, `form.cancelled` | Pending questions and forms |
-| `mcp.status.changed` | MCP server status (SPEC-CFG-08) |
+| `mcp.status.changed` | MCP server status (SPEC-CFG-08): `{server}` and the `location` only, no status; the reader reads `GET /api/mcp` again. Sent for every state change of every server (also `disabled`, the start as `pending`, a server that dies later) and after a change of the user config; not for a remote server that goes away (stays `connected`). The first read of a location (of `/api/mcp`, `/api/provider`, `/api/agent` and others, not `/api/session`) starts its servers and lists none; the events follow after 0.2 to 0.4 s (2.4.1, 2.4.6, 2.5.1; `probes-status` P2) |
 | `model.updated`, `provider.updated`, `integration.updated`, `models-dev.refreshed`, `credential.updated`, `credential.switched` | Nothing is kept; the store reports a change of kind `catalog`, and the provider check reads the catalog again (SPEC-CFG-09) |
 | `session.revert.staged`, `.cleared`, `.committed` | The session's staged revert (`SessionRecord.revert`); a commit drops it, the messages and the review index's turns from its boundary `to` on (SPEC-CHG-07, v0.5.0) |
 | `filesystem.changed` | The changed path and its kind (`add`, `change`, `unlink`), as a change of kind `filesystem` for the guard of open editors; OpenCode sends it only for watched files (SPEC-CHG-08, v0.5.0, #231) |
