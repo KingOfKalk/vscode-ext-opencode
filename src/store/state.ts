@@ -135,7 +135,9 @@ export interface IndexedTurn {
   /**
    * The files the user saved in VS Code while it ran (SPEC-CHG-07), relative to the Git root, at
    * most `MAX_SAVED_PATHS`: a step's snapshot takes in such a save made while a tool runs, so the
-   * turn diff counts it as the agent's, and a revert would restore it without a word (C1b).
+   * turn diff counts it as the agent's, and a revert would restore it without a word (C1b). A save
+   * it took from `StoreState.idleSaves` when it opened is absolute (#266): readers convert it with
+   * `fromRoot`.
    */
   saved?: Set<string>;
   /** How many more files the user saved past `MAX_SAVED_PATHS`. */
@@ -171,6 +173,11 @@ export interface RunningTurn {
   pending?: PendingSaves;
   /** The store's count of resyncs then (`StoreState.resyncs`): a resync meanwhile moves the save. */
   resyncs: number;
+  /**
+   * The session's events were held then (a chat editor loads its history, #266): a turn may have
+   * begun or ended in them, so the save goes to the session's `resyncSaves`.
+   */
+  held?: true;
 }
 
 /** The review index of one session: its turns, oldest first. */
@@ -187,13 +194,20 @@ export interface ReviewIndex {
    * Files the user saved before a resync while the session worked (W7 of verify 3 of #247): while
    * the stream was down, the turn the index had open may have ended and others begun and ended,
    * so a save kept with it may be a later turn's. The resync moves the saves of the turn it closes
-   * and the pending saves here, and every revert pre-check counts them, as it counts the saves of
+   * and the pending saves here, and the revert pre-checks count them, as they count the saves of
    * unnamed turns: a file the user saved in an earlier turn may be named too, but none is missed.
-   * So do the saves of an unnamed turn the next one replaces, and a save whose Git root lookup
-   * outlasts its turn's place in the index (`moveSaves`, review 1 of #263).
-   * At most `MAX_SAVED_PATHS`; kept until the session goes.
+   * So does a save made while the session's events were held (`RunningTurn.held`, #266). Counted
+   * for a revert to a message at or before the newest one known at the last resync or held window
+   * (`StoreState.newest`): a later turn started after the saves. At most `MAX_SAVED_PATHS`; kept
+   * until the session goes.
    */
   resyncSaves?: SavedFiles;
+  /**
+   * Files the user saved in a turn that left the index (`moveSaves`, review 1 of #263): an unnamed
+   * turn the next one replaced, or a turn the index no longer holds when a save's Git root lookup
+   * ends. Every revert pre-check counts them. At most `MAX_SAVED_PATHS`; kept until the session goes.
+   */
+  orphanSaves?: SavedFiles;
   /** The turn that runs or ran last, until the session's execution ends. */
   current?: IndexedTurn;
   /** Whether the last step that ended had a snapshot (F4); never set means no step ended yet. */
@@ -245,27 +259,61 @@ function mergeSaved(to: SavedFiles, from: SavedFiles): void {
   if (from.savedMore) to.savedMore = (to.savedMore ?? 0) + from.savedMore;
 }
 
+/** Two records of files the user saved as one (a new object), within `MAX_SAVED_PATHS`. */
+export function unionSaved(
+  a: SavedFiles | undefined,
+  b: SavedFiles | undefined,
+): SavedFiles | undefined {
+  if (!a || !b) return a ?? b;
+  const both: SavedFiles = {};
+  mergeSaved(both, a);
+  mergeSaved(both, b);
+  return both;
+}
+
+const hasSaves = (files: SavedFiles | undefined): boolean =>
+  (files?.saved?.size ?? 0) > 0 || (files?.savedMore ?? 0) > 0;
+
 /**
- * Moves files the user saved to the session's `resyncSaves`, which every revert pre-check counts:
+ * Moves files the user saved to the session's `orphanSaves`, which every revert pre-check counts:
  * those of a turn that leaves the index unnamed (no pre-check would name them), or of a turn the
  * index no longer holds when a save's Git root lookup ends (review 1 of #263).
  */
 function moveSaves(index: ReviewIndex, from: SavedFiles): void {
-  if ((from.saved?.size ?? 0) === 0 && (from.savedMore ?? 0) === 0) return;
-  index.resyncSaves ??= {};
-  mergeSaved(index.resyncSaves, from);
+  if (!hasSaves(from)) return;
+  index.orphanSaves ??= {};
+  mergeSaved(index.orphanSaves, from);
 }
 
 /**
  * A turn that opens takes the saves made while no turn was open (`pendingSaves`), and a save of
- * them whose Git root is still looked up follows them (`PendingSaves.into`, W6).
+ * them whose Git root is still looked up follows them (`PendingSaves.into`, W6). A session the
+ * store had working kept its saves so; one it had idle takes the saves no data of the stream has
+ * shown to be outside a turn yet (`idle`, #266; none for a replayed event): its start may have been
+ * on its way when the user saved.
  */
-function takePending(index: ReviewIndex, turn: IndexedTurn): void {
+function takePending(index: ReviewIndex, turn: IndexedTurn, idle: SavedFiles | undefined): void {
   const pending = index.pendingSaves;
-  if (!pending) return;
+  if (!pending) {
+    if (idle) mergeSaved(turn, idle);
+    return;
+  }
   mergeSaved(turn, pending);
   pending.into = turn;
   delete index.pendingSaves;
+}
+
+/**
+ * The saves the user made in VS Code since the store last applied data of the stream
+ * (`StoreState.idleSaves`, #266): absolute paths, as no session is known for them.
+ */
+interface IdleSaves extends SavedFiles {
+  /**
+   * The stream (`StoreState.stream`) whose next data drops them; undefined: none was known when a
+   * save was made (an activation before the first snapshot, saves of two streams), so only a
+   * resync moves them.
+   */
+  stream: number | undefined;
 }
 
 /** What changed, for the views: a batch of changes is reported once. */
@@ -501,6 +549,37 @@ export class StoreState {
    * session's `resyncSaves`, as the turn it was taken for may no longer be the one that ran (W7).
    */
   resyncs = 0;
+  /**
+   * The stream whose data the store applies (`streamData`, `endResync`; the connection's count of
+   * its runs): the next data of it drops the saves made meanwhile from `idleSaves` (#266).
+   */
+  private stream: number | undefined;
+  /**
+   * The files the user saved in VS Code (absolute) that no data of the stream has shown yet to be
+   * outside every turn (#266): while the stream is silent (it may have died; the watchdog waits
+   * 45 s) or a resync runs, a session the store has idle may run a turn that takes such a save into
+   * its snapshots. The next data of the same stream, applied with no resync running, drops them; a
+   * turn that opens before takes them (`takePending`); a resync moves them to `outageSaves`. At
+   * most `MAX_SAVED_PATHS`.
+   */
+  private idleSaves: IdleSaves | undefined;
+  /**
+   * The saves a resync took from `idleSaves` (#266): the session that may have run a turn over them
+   * is not known, so the revert pre-check of every session counts them (`looseSaves`). Absolute
+   * paths, at most `MAX_SAVED_PATHS`, kept until a reload.
+   */
+  private outageSaves: SavedFiles | undefined;
+  /**
+   * Per session, the newest message it knew at the end of the last resync, or of a held window that
+   * a save was made in (#266, `looseSaves`). A turn of a later message started after those saves,
+   * so its snapshots have them: `resyncSaves` and `outageSaves` count only for a revert to a
+   * message at or before it. A session not listed (its history was not read) counts them always.
+   */
+  private readonly newest = new Map<string, string>();
+  /** The sessions whose events wait while a chat editor loads their history (#266). */
+  private readonly held = new Set<string>();
+  /** Held sessions a save was made for meanwhile: their `newest` moves on at the release. */
+  private readonly heldSaved = new Set<string>();
   private filesystem: FilesystemChange[] = [];
   private committed: CommittedRevert[] = [];
   private stepped: SteppedFiles[] = [];
@@ -732,7 +811,7 @@ export class StoreState {
     if (synthetic) turn.synthetic = true;
     index.turns.set(messageID, turn);
     index.current = turn;
-    takePending(index, turn);
+    takePending(index, turn, this.replaying ? undefined : this.idleSaves);
     capTurns(index);
     this.touch('changes', sessionID);
   }
@@ -772,9 +851,119 @@ export class StoreState {
     if (current?.id === UNKNOWN_TURN) current.resynced = true;
   }
 
-  /** A resync begins (SPEC-API-05 step 4): a save whose Git root is looked up now goes to `resyncSaves`. */
+  /**
+   * A resync begins (SPEC-API-05 step 4): a save whose Git root is looked up now goes to
+   * `resyncSaves`, and the saves no data showed outside every turn go to `outageSaves` (#266).
+   * Until `endResync` says what each session knows now, those count for every revert.
+   */
   beginResync(): void {
     this.resyncs++;
+    if (this.idleSaves) {
+      this.outageSaves ??= {};
+      mergeSaved(this.outageSaves, this.idleSaves);
+      this.idleSaves = undefined;
+    }
+    this.newest.clear();
+  }
+
+  /**
+   * A resync ended (SPEC-API-05): the snapshot and the events that waited for it are applied, and
+   * the data of stream `stream` comes next (#266). Each session's `newest` is what it knows now.
+   */
+  endResync(stream: number): void {
+    this.stream = stream;
+    for (const sessionID of this.sessions.keys()) this.raiseNewest(sessionID, true);
+  }
+
+  /**
+   * The user saved a file in VS Code (`path` absolute, in a workspace folder): kept in
+   * `idleSaves` until data of the stream shows that no turn the store did not see took it (#266).
+   */
+  noteSave(path: string): void {
+    let idle = this.idleSaves;
+    if (!idle) {
+      idle = { stream: this.stream };
+      this.idleSaves = idle;
+    } else if (idle.stream !== this.stream) {
+      // Saves of two streams: only a resync moves them.
+      idle.stream = undefined;
+    }
+    addSaved(idle, path);
+  }
+
+  /**
+   * Data of stream `stream` was applied with no resync running (#266): an event, or bytes with no
+   * event begun and not ended (a heartbeat). Every save in `idleSaves` made while that stream ran
+   * came before it, so a turn that ran over one of them would have opened already
+   * (`takePending`): they go.
+   */
+  streamData(stream: number): void {
+    this.stream = stream;
+    if (this.idleSaves?.stream === stream) this.idleSaves = undefined;
+  }
+
+  /** A chat editor loads the session's history: its events wait until the history is in (#266). */
+  holdEvents(sessionID: string): void {
+    this.held.add(sessionID);
+  }
+
+  /**
+   * The session's held events were applied, or dropped for a resync (#266). A save made meanwhile
+   * went to its `resyncSaves`: they count for a revert to a message at or before the newest one it
+   * knows now. Without such a save, a session whose `newest` was not known gets it.
+   */
+  releaseEvents(sessionID: string): void {
+    if (!this.held.delete(sessionID)) return;
+    this.raiseNewest(sessionID, this.heldSaved.delete(sessionID));
+  }
+
+  /**
+   * Sets the session's `newest` (`force`: after a resync or a held window with a save) to the
+   * newest message it knows, never lower; unknown (no history read): not listed, its saves count
+   * for every revert. Without `force` only a session not listed gets one.
+   */
+  private raiseNewest(sessionID: string, force: boolean): void {
+    const previous = this.newest.get(sessionID);
+    if (!force && previous !== undefined) return;
+    const known = this.newestKnown(sessionID);
+    if (known === undefined) {
+      if (force) this.newest.delete(sessionID);
+    } else if (previous === undefined || isBefore(previous, known)) {
+      this.newest.set(sessionID, known);
+    }
+  }
+
+  /**
+   * The newest message ID the store knows of a session whose history it keeps (its messages and the
+   * turns of its review index; `''` for none), undefined for a session whose history it does not
+   * keep: messages may exist that it never saw.
+   */
+  private newestKnown(sessionID: string): string | undefined {
+    const log = this.messages.get(sessionID);
+    if (!log) return undefined;
+    let newest = '';
+    for (const message of log.list()) if (isBefore(newest, message.id)) newest = message.id;
+    for (const id of this.review.get(sessionID)?.turns.keys() ?? []) {
+      if (!isUnnamed(id) && isBefore(newest, id)) newest = id;
+    }
+    return newest;
+  }
+
+  /**
+   * The saves a revert to before `target` may lose whose turn is not known (SPEC-CHG-07, #266): the
+   * session's `orphanSaves`, and, while `target` is at or before the newest message known at the
+   * last resync or held window with a save (`newest`), its `resyncSaves` and the store's
+   * `outageSaves`. Live objects: read them, do not change them.
+   */
+  looseSaves(sessionID: string, target: string): SavedFiles[] {
+    const index = this.review.get(sessionID);
+    const found: SavedFiles[] = [];
+    if (index?.orphanSaves) found.push(index.orphanSaves);
+    const newest = this.newest.get(sessionID);
+    if (newest !== undefined && isBefore(newest, target)) return found;
+    if (index?.resyncSaves) found.push(index.resyncSaves);
+    if (this.outageSaves) found.push(this.outageSaves);
+    return found;
   }
 
   /**
@@ -850,7 +1039,7 @@ export class StoreState {
         capTurns(index);
       }
       index.current = turn;
-      takePending(index, turn);
+      takePending(index, turn, this.replaying ? undefined : this.idleSaves);
     }
     if (turn.steps.size < MAX_INDEXED_STEPS) turn.steps.add(stepID);
     for (const file of files) {
@@ -881,13 +1070,22 @@ export class StoreState {
   /**
    * The turns that run now, one per session at most (the sessions' `current` turns still open),
    * and the sessions that work with no turn open, with their pending saves (created here, so that
-   * a save made now follows them into the turn that takes them, W6 of verify 3 of #247).
+   * a save made now follows them into the turn that takes them, W6 of verify 3 of #247). A
+   * session whose events are held (a chat editor loads its history) is listed as `held`, working
+   * or not, and marked for its release (`releaseEvents`): a turn may begin or end in the held
+   * events (#266).
    */
   runningTurns(): RunningTurn[] {
     const running: RunningTurn[] = [];
     const { resyncs } = this;
-    const ids = new Set([...this.review.keys(), ...this.status.keys()]);
+    const ids = new Set([...this.review.keys(), ...this.status.keys(), ...this.held]);
     for (const sessionID of ids) {
+      if (this.held.has(sessionID)) {
+        if (!this.sessions.has(sessionID)) continue;
+        this.heldSaved.add(sessionID);
+        running.push({ sessionID, held: true, resyncs });
+        continue;
+      }
       const current = this.review.get(sessionID)?.current;
       if (current?.open) {
         running.push({ sessionID, turn: current, resyncs });
@@ -908,11 +1106,12 @@ export class StoreState {
    * The user saved a file while `at` ran (SPEC-CHG-07; `at` is from `runningTurns` when the save
    * was made, before its Git root was looked up):
    * - after a resync since (W7): to the session's `resyncSaves`, as the turn may have ended and
-   *   another begun while the stream was down;
+   *   another begun while the stream was down; so too a save made while the session's events were
+   *   held (`held`, #266);
    * - a turn: kept with it, also when it ended since, or with the turn naming merged it into
-   *   meanwhile (`mergedInto`); a turn the index dropped since: to the session's `resyncSaves`;
+   *   meanwhile (`mergedInto`); a turn the index dropped since: to the session's `orphanSaves`;
    * - pending saves: with them while no turn took them, else with the turn that took them (W6),
-   *   also when that turn ended since (or, dropped since, to `resyncSaves`);
+   *   also when that turn ended since (or, dropped since, to `orphanSaves`);
    * - pending saves the end of the execution dropped (no turn took them, so no step changed a file
    *   since the save), or neither: the turn open now, else, while the session works, its pending
    *   saves; an idle session keeps nothing. At most a file is named that a revert would not lose.
@@ -920,7 +1119,7 @@ export class StoreState {
   recordSave(at: RunningTurn, path: string): void {
     const { sessionID } = at;
     if (!this.sessions.has(sessionID)) return;
-    if (at.resyncs !== this.resyncs) {
+    if (at.held || at.resyncs !== this.resyncs) {
       const index = this.reviewIndex(sessionID);
       index.resyncSaves ??= {};
       addSaved(index.resyncSaves, path);
@@ -1136,6 +1335,8 @@ export class StoreState {
     this.compacted.delete(sessionID);
     this.compacting.delete(sessionID);
     this.streamed.delete(sessionID);
+    this.newest.delete(sessionID);
+    this.heldSaved.delete(sessionID);
     if (this.review.delete(sessionID)) this.touch('changes', sessionID);
     for (const [id, request] of this.permissions) {
       if (request.sessionID !== sessionID) continue;

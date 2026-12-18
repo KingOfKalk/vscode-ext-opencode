@@ -51,6 +51,7 @@ import {
   StoreState,
   type StoreChange,
   UNKNOWN_TURN,
+  unionSaved,
 } from './state';
 
 export type { Asker, ChangeKind, FilesystemChange, Flag, IndexedTurn, StoreChange } from './state';
@@ -427,12 +428,57 @@ export class SessionStore {
   }
 
   /**
-   * The files the user saved before a resync while the session worked (W7 of verify 3 of #247):
-   * the stream was down, so the turn they ran in is not known; every revert pre-check counts them.
-   * Live object: read it, do not change it.
+   * The files of the session the user saved whose turn is not known: before a resync while the
+   * session worked (W7 of verify 3 of #247), while its events were held (#266), and in a turn that
+   * left the index (`ReviewIndex.orphanSaves`). Relative to the Git root. Read it, do not change it.
    */
   resyncSaves(sessionID: string): SavedFiles | undefined {
-    return this.state.review.get(sessionID)?.resyncSaves;
+    const index = this.state.review.get(sessionID);
+    return unionSaved(index?.orphanSaves, index?.resyncSaves);
+  }
+
+  /**
+   * The user saved a file in VS Code (`path` absolute, in a workspace folder; SPEC-CHG-07, #266):
+   * kept until data of the stream shows that no turn the store did not see took it, else a resync
+   * hands it to the pre-checks of every session (`looseSaves`). Nothing the views show changes.
+   */
+  noteSave(path: string): void {
+    this.state.noteSave(path);
+  }
+
+  /**
+   * The saves a revert to before `target` may lose whose turn is not known (SPEC-CHG-07, #266):
+   * relative to the Git root, or absolute (`fromRoot` converts them). Live objects: read them, do
+   * not change them.
+   */
+  looseSaves(sessionID: string, target: string): readonly SavedFiles[] {
+    return this.state.looseSaves(sessionID, target);
+  }
+
+  /**
+   * Data of the event stream of run `stream` (the connection's count) was applied with no resync
+   * running: an event, or bytes such as a heartbeat (#266).
+   */
+  streamData(stream: number): void {
+    this.state.streamData(stream);
+  }
+
+  /** A chat editor loads the session's history: the connection holds its events (#266). */
+  holdEvents(sessionID: string): void {
+    this.state.holdEvents(sessionID);
+  }
+
+  /** The session's held events were applied, or dropped for a resync (#266). */
+  releaseEvents(sessionID: string): void {
+    this.state.releaseEvents(sessionID);
+  }
+
+  /**
+   * A resync of stream run `stream` ended: its snapshot and the events that waited for it are
+   * applied (SPEC-API-05, #266).
+   */
+  endResync(stream: number): void {
+    this.state.endResync(stream);
   }
 
   /** The turn of the session that runs now, if any (SPEC-CHG-01). */
@@ -859,7 +905,8 @@ export class SessionStore {
       // takes its own along, and a turn whose execution ended while the stream was down ends. A
       // session that works may have begun another turn meanwhile: its next step names it again.
       // The files the user saved while the stream was down may be a later turn's than the one
-      // they were kept with: they go to the session's `resyncSaves` (W7 of verify 3 of #247).
+      // they were kept with: they go to the session's `resyncSaves` (W7 of verify 3 of #247). The
+      // saves no data showed outside every turn go to the pre-checks of every session (#266).
       state.beginResync();
       for (const id of [...state.review.keys()]) {
         if (!sessions.has(id)) state.review.delete(id);

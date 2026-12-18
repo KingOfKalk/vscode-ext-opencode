@@ -6,6 +6,8 @@ import type { Json } from '../../src/api/json';
 import type { InstanceFailure, InstanceState, StateChange } from '../../src/instance/manager';
 import type { RunningInstance } from '../../src/instance/process';
 import { Logger } from '../../src/log/logger';
+import { type FileNow, isClean, RevertPlanner } from '../../src/review/revert';
+import { SaveRecorder } from '../../src/review/saves';
 import type { AssistantMessage } from '../../src/store/model';
 import { SessionStore } from '../../src/store/store';
 
@@ -1078,5 +1080,335 @@ describe('a read that holds the text streamed so far (#444, SPEC-API-09, OpenCod
     await loading;
     await settle();
     expect(textOf()).toMatchObject({ text: 'world', state: 'streaming', gap: true });
+  });
+});
+
+describe('saves during a stream outage while the session is idle (#266, SPEC-CHG-07)', () => {
+  /** A turn of the history: its user message, one step with `files`; `ended` false: it runs. */
+  interface Turn {
+    id: string;
+    files: string[];
+    ended?: boolean;
+  }
+
+  /** The history as OpenCode lists it (newest first). */
+  function historyOf(turns: readonly Turn[]): Json[] {
+    let at = 0;
+    const raw: Json[] = [];
+    for (const turn of turns) {
+      raw.push({ id: turn.id, type: 'user', text: 'go', time: { created: ++at } });
+      raw.push({
+        id: `${turn.id}a`,
+        type: 'assistant',
+        time: { created: ++at, completed: at },
+        snapshot: { files: turn.files },
+        content: [],
+      });
+      if (turn.ended !== false)
+        raw.push({ id: `${turn.id}i`, type: 'idle', time: { created: ++at } });
+    }
+    return raw.reverse();
+  }
+
+  /** The user saves files in VS Code: every file of `/work` is in the workspace and the repo. */
+  const recorder = () =>
+    new SaveRecorder({
+      store,
+      root: () => Promise.resolve('/work'),
+      inWorkspace: (path) => path.startsWith('/work/'),
+      log: { debug: () => undefined },
+    });
+
+  /**
+   * A revert planner on the real store: every turn's diff lists its files, and each file on disk
+   * is the agent's "after", which a step's snapshot took the user's save into (C1b).
+   */
+  function plannerOf(turns: readonly Turn[]): RevertPlanner {
+    const patch = (path: string) =>
+      `Index: ${path}\n${'='.repeat(67)}\n--- ${path}\n+++ ${path}\n@@ -1,1 +1,1 @@\n-old\n+new\n`;
+    const diffs = new Map(
+      turns.map((turn) => [
+        turn.id,
+        turn.files.map((file): Json => ({
+          file,
+          status: 'modified',
+          additions: 1,
+          deletions: 1,
+          patch: patch(file),
+        })),
+      ]),
+    );
+    return new RevertPlanner({
+      store,
+      client: () => ({
+        sessionDiff: (_sessionID, query) => Promise.resolve(diffs.get(query.from ?? '') ?? []),
+        revertStage: () => Promise.resolve(undefined),
+        revertClear: () => Promise.resolve(),
+        revertCommit: () => Promise.resolve(),
+      }),
+      files: {
+        root: () => Promise.resolve('/work'),
+        read: (): Promise<FileNow> =>
+          Promise.resolve({ state: 'text', text: 'new\n', dirty: false }),
+      },
+      log: { debug: () => undefined, warn: () => undefined },
+    });
+  }
+
+  /** A turn that runs and ends while the stream is live, as OpenCode 2.4.x sends it. */
+  function liveTurn(sessionID: string, id: string, files: string[]): void {
+    const live = server.stream;
+    live.event('session.inbox.enqueued', {
+      sessionID,
+      inboxID: id,
+      item: { type: 'user', payload: { text: 'go' }, delivery: 'steer' },
+    });
+    live.event('session.execution.started', { sessionID });
+    live.event('session.inbox.delivered', { sessionID, inboxID: id });
+    live.event('session.step.started', { sessionID, assistantMessageID: `${id}a`, started: 9 });
+    live.event('session.step.ended', {
+      sessionID,
+      assistantMessageID: `${id}a`,
+      finish: 'stop',
+      cost: 0,
+      tokens: {},
+      snapshot: 'snap',
+      files,
+    });
+    live.event('session.execution.succeeded', { sessionID });
+  }
+
+  const names = (count: number) =>
+    Array.from({ length: count }, (_, i) => `n${String(i).padStart(4, '0')}.txt`);
+
+  /** Connected to `A` with `ses_1` (and `more`) open in chat editors, `turns` in its history. */
+  async function open(turns: readonly Turn[], more: Json[] = []): Promise<void> {
+    const ids = ['ses_1', ...more.map((one) => String((one as { id: string }).id))];
+    store.registerOpenSessions(() => ids);
+    server.histories.set('ses_1', historyOf(turns));
+    await connected([session('ses_1'), ...more]);
+  }
+
+  it.each([0, 1, 30, 1_001])(
+    'silent death: names %i saves made while a turn the store did not see ran',
+    async (count) => {
+      const before: Turn[] = [{ id: 'msg_u1', files: ['a.ts'] }];
+      await open(before);
+      const saves = recorder();
+      await vi.advanceTimersByTimeAsync(15_000);
+      server.stream.send(': heartbeat\n\n');
+      await settle();
+      // The stream dies without a word; OpenCode runs msg_u2 (another client) meanwhile.
+      await vi.advanceTimersByTimeAsync(20_000);
+      const files = names(count);
+      for (const file of files) await saves.saved(`/work/${file}`);
+      const turns: Turn[] = [...before, { id: 'msg_u2', files: [...files, 'other.ts'] }];
+      server.histories.set('ses_1', historyOf(turns));
+      // The watchdog ends the stream 45 s after the last byte; the reconnect follows in 0.5 s.
+      await vi.advanceTimersByTimeAsync(25_000);
+      await vi.advanceTimersByTimeAsync(500);
+      await settle();
+      expect(server.streams).toHaveLength(2);
+      expect(connection.state).toBe('connected');
+      expect(store.serverStatus('ses_1')).toBe('idle');
+      const planner = plannerOf(turns);
+      const kept = files.slice(0, 1_000);
+      for (const target of ['msg_u2', 'msg_u1']) {
+        const check = await planner.checkRevert('ses_1', target);
+        expect(check.changed, target).toEqual(kept);
+        // Past the cap, every other file at stake cannot be compared (msg_u1's a.ts too).
+        const others = [...(target === 'msg_u1' ? ['a.ts'] : []), ...files.slice(1_000)];
+        expect(check.unchecked, target).toEqual(count > 1_000 ? [...others, 'other.ts'] : []);
+      }
+    },
+  );
+
+  it('visible close: names a save made while the stream was down and a turn ran', async () => {
+    const before: Turn[] = [{ id: 'msg_u1', files: ['a.ts'] }];
+    await open(before);
+    const saves = recorder();
+    server.down.add(A.url);
+    server.stream.end();
+    await settle();
+    expect(connection.state).toBe('connecting');
+    await saves.saved('/work/notes.txt');
+    const turns: Turn[] = [...before, { id: 'msg_u2', files: ['notes.txt'] }];
+    server.histories.set('ses_1', historyOf(turns));
+    await vi.advanceTimersByTimeAsync(2_000);
+    server.down.clear();
+    await vi.advanceTimersByTimeAsync(8_000);
+    await settle();
+    expect(connection.state).toBe('connected');
+    expect((await plannerOf(turns).checkRevert('ses_1', 'msg_u2')).changed).toEqual(['notes.txt']);
+  });
+
+  it('names no save made while the stream was live and the session idle (0)', async () => {
+    const before: Turn[] = [{ id: 'msg_u1', files: ['a.ts'] }];
+    await open(before);
+    const saves = recorder();
+    await saves.saved('/work/notes.txt');
+    // Data after the save: the store knew the session was idle when the user saved.
+    server.stream.send(': heartbeat\n\n');
+    await settle();
+    liveTurn('ses_1', 'msg_u2', ['notes.txt']);
+    await settle();
+    const turns: Turn[] = [...before, { id: 'msg_u2', files: ['notes.txt'] }];
+    expect(isClean(await plannerOf(turns).checkRevert('ses_1', 'msg_u2'))).toBe(true);
+  });
+
+  it('activation: names a save made before the first snapshot', async () => {
+    const turns: Turn[] = [{ id: 'msg_u1', files: ['notes.txt'] }];
+    store.registerOpenSessions(() => ['ses_1']);
+    server.histories.set('ses_1', historyOf(turns));
+    server.sessions = [session('ses_1')];
+    const saves = recorder();
+    // The extension starts while OpenCode (already running) works on msg_u1; the user saves.
+    await saves.saved('/work/notes.txt');
+    start();
+    source.set('running', A);
+    await settle();
+    expect(connection.state).toBe('connected');
+    expect((await plannerOf(turns).checkRevert('ses_1', 'msg_u1')).changed).toEqual(['notes.txt']);
+  });
+
+  it('two sessions in one folder, one working and one idle: both name the save', async () => {
+    await open([], [session('ses_2')]);
+    server.histories.set('ses_2', []);
+    const live = server.stream;
+    live.event('session.inbox.enqueued', {
+      sessionID: 'ses_1',
+      inboxID: 'msg_a1',
+      item: { type: 'user', payload: { text: 'go' }, delivery: 'steer' },
+    });
+    live.event('session.execution.started', { sessionID: 'ses_1' });
+    live.event('session.inbox.delivered', { sessionID: 'ses_1', inboxID: 'msg_a1' });
+    await settle();
+    expect(store.serverStatus('ses_1')).toBe('busy');
+    expect(store.serverStatus('ses_2')).toBe('idle');
+    const saves = recorder();
+    // Silent death; ses_2 runs msg_b1 meanwhile, and the user saves notes.txt.
+    await vi.advanceTimersByTimeAsync(20_000);
+    await saves.saved('/work/notes.txt');
+    const two: Turn[] = [{ id: 'msg_b1', files: ['notes.txt'] }];
+    server.histories.set('ses_1', historyOf([{ id: 'msg_a1', files: ['a.ts'] }]));
+    server.histories.set('ses_2', historyOf(two));
+    await vi.advanceTimersByTimeAsync(25_500);
+    await settle();
+    expect(connection.state).toBe('connected');
+    expect((await plannerOf(two).checkRevert('ses_2', 'msg_b1')).changed).toEqual(['notes.txt']);
+    const ones: Turn[] = [{ id: 'msg_a1', files: ['a.ts', 'notes.txt'] }];
+    expect((await plannerOf(ones).checkRevert('ses_1', 'msg_a1')).changed).toEqual(['notes.txt']);
+  });
+
+  it('held history: names a save made while a turn ran in the events held for a chat editor', async () => {
+    const before: Turn[] = [{ id: 'msg_u1', files: ['a.ts'] }];
+    const editors: string[] = [];
+    store.registerOpenSessions(() => editors);
+    server.histories.set('ses_1', historyOf(before));
+    await connected();
+    const saves = recorder();
+    let release!: () => void;
+    server.gate = new Promise((resolve) => (release = resolve));
+    editors.push('ses_1');
+    const loading = connection.loadHistory('ses_1');
+    await settle();
+    // msg_u2 starts and ends while the history is on its way: its events are held.
+    const live = server.stream;
+    live.event('session.inbox.enqueued', {
+      sessionID: 'ses_1',
+      inboxID: 'msg_u2',
+      item: { type: 'user', payload: { text: 'go' }, delivery: 'steer' },
+    });
+    live.event('session.execution.started', { sessionID: 'ses_1' });
+    live.event('session.inbox.delivered', { sessionID: 'ses_1', inboxID: 'msg_u2' });
+    live.event('session.step.started', {
+      sessionID: 'ses_1',
+      assistantMessageID: 'msg_u2a',
+      started: 9,
+    });
+    await settle();
+    expect(store.serverStatus('ses_1')).toBe('idle');
+    await saves.saved('/work/notes.txt');
+    // Live data of another session and a heartbeat after the save.
+    live.event('session.created', { sessionID: 'ses_9', location: { directory: '/elsewhere' } });
+    live.send(': heartbeat\n\n');
+    live.event('session.step.ended', {
+      sessionID: 'ses_1',
+      assistantMessageID: 'msg_u2a',
+      finish: 'stop',
+      cost: 0,
+      tokens: {},
+      snapshot: 'snap',
+      files: ['notes.txt'],
+    });
+    live.event('session.execution.succeeded', { sessionID: 'ses_1' });
+    await settle();
+    release();
+    await loading;
+    await settle();
+    expect(store.reviewTurn('ses_1', 'msg_u2')?.open).toBe(false);
+    const turns: Turn[] = [...before, { id: 'msg_u2', files: ['notes.txt'] }];
+    expect((await plannerOf(turns).checkRevert('ses_1', 'msg_u2')).changed).toEqual(['notes.txt']);
+  });
+
+  it.each([1, 1_001])(
+    'lifetime: %i outage saves count for a revert to a turn before the resync, not to one after it',
+    async (count) => {
+      const before: Turn[] = [{ id: 'msg_u1', files: ['a.ts'], ended: false }];
+      await open(before);
+      server.stream.event('session.execution.started', { sessionID: 'ses_1' });
+      await settle();
+      expect(store.serverStatus('ses_1')).toBe('busy');
+      const saves = recorder();
+      await vi.advanceTimersByTimeAsync(20_000);
+      const files = names(count);
+      for (const file of files) await saves.saved(`/work/${file}`);
+      const outage: Turn[] = [{ id: 'msg_u1', files: ['a.ts', ...files] }];
+      server.histories.set('ses_1', historyOf(outage));
+      await vi.advanceTimersByTimeAsync(25_500);
+      await settle();
+      expect(connection.state).toBe('connected');
+      // A later turn, seen live, changes one of those files and another one.
+      liveTurn('ses_1', 'msg_u3', ['n0000.txt', 'b.ts']);
+      await settle();
+      const turns: Turn[] = [...outage, { id: 'msg_u3', files: ['n0000.txt', 'b.ts'] }];
+      const planner = plannerOf(turns);
+      // Before the resync: the outage saves count.
+      expect((await planner.checkRevert('ses_1', 'msg_u1')).changed).toEqual(files.slice(0, 1_000));
+      // After it: msg_u3 started after the saves, so its snapshots have them; nothing is named.
+      expect(isClean(await planner.checkRevert('ses_1', 'msg_u3'))).toBe(true);
+    },
+  );
+
+  it('keeps a save while a resync runs, also past heartbeats and events it buffers', async () => {
+    const before: Turn[] = [{ id: 'msg_u1', files: ['a.ts'] }];
+    await open(before);
+    const saves = recorder();
+    let release!: () => void;
+    server.gate = new Promise((resolve) => (release = resolve));
+    server.stream.end();
+    await vi.advanceTimersByTimeAsync(500);
+    await settle();
+    expect(server.streams).toHaveLength(2);
+    // The snapshot is on its way: data arrives, but the store does not have it yet.
+    await saves.saved('/work/notes.txt');
+    server.stream.send(': heartbeat\n\n');
+    server.stream.event('session.renamed', { sessionID: 'ses_1', title: 'Buffered' });
+    await settle();
+    expect(connection.state).toBe('connecting');
+    release();
+    await settle();
+    expect(connection.state).toBe('connected');
+    const counted = store.looseSaves('ses_1', 'msg_u1').flatMap((one) => [...(one.saved ?? [])]);
+    expect(counted).toEqual(['/work/notes.txt']);
+    // A save after the resync goes with the next data of the stream.
+    await saves.saved('/work/later.txt');
+    server.stream.send(': heartbeat\n\n');
+    await settle();
+    await vi.advanceTimersByTimeAsync(45_000);
+    await vi.advanceTimersByTimeAsync(500);
+    await settle();
+    const after = store.looseSaves('ses_1', 'msg_u1').flatMap((one) => [...(one.saved ?? [])]);
+    expect(after).toEqual(['/work/notes.txt']);
   });
 });

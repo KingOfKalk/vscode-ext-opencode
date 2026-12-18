@@ -3,6 +3,7 @@
 // held edits accepted on their cards count as reviewed, the content proof, the marks of the rows,
 // the record kept across a reload and in the review record for other windows, and the overlay read
 // at the task end. Over-mark, never under-mark.
+import * as nodePath from 'node:path';
 import { describe, expect, it, vi } from 'vitest';
 import type { Json } from '../../src/api/json';
 import { REVIEW_LIST_LENGTH, REVIEW_PATH_LENGTH } from '../../src/permissions/held';
@@ -1238,6 +1239,12 @@ describe('PerChangeReview', () => {
       (h) => h.f.resync.set('ses_a', { saved: new Set(['a.ts']) }),
       (h) => h.f.resync.set('ses_a', { savedMore: 1 }),
       (h) => h.f.turns.set('ses_a', [{ ...indexed('msg_t', ['a.ts']), saved: new Set(['a.ts']) }]),
+      // A save the turn took as it opened, before data showed it outside every turn (#266):
+      // absolute, so which file of the diff it is cannot be told here.
+      (h) =>
+        h.f.turns.set('ses_a', [
+          { ...indexed('msg_t', ['a.ts']), saved: new Set([nodePath.resolve('/work/b.ts')]) },
+        ]),
       // No index turn: its saves are not known.
       (h) => h.f.turns.set('ses_a', []),
     ];
