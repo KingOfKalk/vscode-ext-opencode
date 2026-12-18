@@ -123,7 +123,21 @@ export function History({ state, api, changed, controls, context }: Props) {
    * in; following is then decided from where the view ended up.
    */
   const holding = useRef<Held | undefined>(undefined);
-  const [pinned, setPinned] = useState(true);
+  const [pinned, setPinnedState] = useState(true);
+  /**
+   * Whether the view follows the bottom. "Jump to latest" goes away when it does: a focus on it
+   * goes to the history then, never to the page (SPEC-PLAT-02), however the history got there
+   * (a click, the wheel, a key, the answer growing).
+   */
+  const setPinned = (value: boolean) => {
+    if (value) {
+      const active = document.activeElement;
+      if (active instanceof HTMLElement && active.dataset.ocId === 'chat.jump-to-latest') {
+        ref.current?.focus({ preventScroll: true });
+      }
+    }
+    setPinnedState(value);
+  };
   const [heights] = useState(() => new Heights());
   const [viewport, setViewport] = useState<Viewport>({ top: 0, height: 0 });
   /**
@@ -284,11 +298,7 @@ export function History({ state, api, changed, controls, context }: Props) {
     intent.current = undefined;
     setPinned(true);
     if (!element) return;
-    // Jump to latest goes away: the focus it had goes to the history (SPEC-PLAT-02).
-    const active = document.activeElement;
-    if (active instanceof HTMLElement && active.dataset.ocId === 'chat.jump-to-latest') {
-      element.focus({ preventScroll: true });
-    }
+    // The focus on "Jump to latest" went to the history in setPinned (SPEC-PLAT-02).
     scrollOwn(element, element.scrollHeight);
     reposition();
   };
