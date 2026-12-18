@@ -85,6 +85,8 @@ export interface SpawnOptions {
   password?: string;
   /** Each stderr line, and each stdout line after the URL line, as received. */
   onLine?: (line: string, stream: 'stderr' | 'stdout') => void;
+  /** Problems of the spawn code itself, such as a failed `taskkill` (#430). */
+  log?: { warn(message: string): void };
   /** Aborting it while the instance starts ends it and throws a StartError `aborted`. */
   signal?: AbortSignal;
   readyTimeoutMs?: number;
@@ -230,12 +232,14 @@ async function readInfo(
  * leave the real OpenCode behind. On Windows `taskkill /T /F` ends the tree, e.g. `cmd.exe` and
  * its child for a `.cmd`; it leaves out a process created before the process its parent PID
  * names, so a reused parent PID adds no unrelated process (SPEC-INST-05, issue #144). Nothing
- * left to signal is fine.
+ * left to signal is fine. A `taskkill` that fails is logged with the PID and the first line of its
+ * error (#430); the next step of a stop runs it again while the process has not exited.
  */
 function killTree(
   child: ChildProcessWithoutNullStreams,
   signal: 'SIGTERM' | 'SIGKILL',
   platform: NodeJS.Platform,
+  log?: { warn(message: string): void },
 ): void {
   const { pid } = child;
   if (pid === undefined) return;
@@ -243,7 +247,10 @@ function killTree(
     // After the exit Node has closed its handle of the process, and Windows may already have given
     // the PID to another process: `taskkill /PID` would end that one and its tree (issue #144).
     if (child.exitCode !== null || child.signalCode !== null) return;
-    execFile('taskkill', ['/PID', String(pid), '/T', '/F'], { windowsHide: true }, () => undefined);
+    execFile('taskkill', ['/PID', String(pid), '/T', '/F'], { windowsHide: true }, (error) => {
+      if (error)
+        log?.warn(`taskkill /PID ${String(pid)} /T /F failed: ${firstLine(error.message)}`);
+    });
     return;
   }
   try {
@@ -255,6 +262,16 @@ function killTree(
       // Gone.
     }
   }
+}
+
+/** The first non-empty line of a text, such as an error that quotes a command's whole output. */
+function firstLine(text: string): string {
+  return (
+    text
+      .split(/\r?\n/)
+      .map((line) => line.trim())
+      .find((line) => line !== '') ?? ''
+  );
 }
 
 /**
@@ -340,7 +357,7 @@ export async function spawnInstance(options: SpawnOptions): Promise<RunningInsta
   const fail = async (failure: StartFailure): Promise<never> => {
     // A wrapper may hold the real OpenCode, which ends on stdin EOF: close it, then kill the tree.
     child.stdin.destroy();
-    killTree(child, 'SIGKILL', platform);
+    killTree(child, 'SIGKILL', platform, options.log);
     await Promise.race([exited, spawnError]);
     throw new StartError(failure);
   };
@@ -402,8 +419,11 @@ export async function spawnInstance(options: SpawnOptions): Promise<RunningInsta
       stopping ??= (async () => {
         child.stdin.end();
         // Windows has no SIGTERM for a console process: the first step ends the tree there.
-        const term = setTimeout(() => killTree(child, 'SIGTERM', platform), graceMs);
-        const kill = setTimeout(() => killTree(child, 'SIGKILL', platform), 2 * graceMs);
+        const term = setTimeout(() => killTree(child, 'SIGTERM', platform, options.log), graceMs);
+        const kill = setTimeout(
+          () => killTree(child, 'SIGKILL', platform, options.log),
+          2 * graceMs,
+        );
         const result = await exited;
         clearTimeout(term);
         clearTimeout(kill);

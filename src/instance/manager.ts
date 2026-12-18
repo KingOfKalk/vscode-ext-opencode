@@ -64,6 +64,8 @@ export class InstanceManager {
   private launchAbort: AbortController | undefined;
   /** The Stop under way (SPEC-INST-08): a second Stop, and a Restart, join it. */
   private stopping: Promise<void> | undefined;
+  /** `whileStopped` runs (#430): no instance starts until it settles. */
+  private held: Promise<void> | undefined;
   /** Counts Stop and Restart requests: a Restart starts only if no request came after it. */
   private requests = 0;
   private readonly listeners = new Set<Listener>();
@@ -119,6 +121,7 @@ export class InstanceManager {
       this.setState('untrusted');
       return Promise.resolve(undefined);
     }
+    if (this.held) return this.held.then(() => this.start());
     if (this.stopping) return this.stopping.then(() => this.start());
     if (this.running) return Promise.resolve(this.running);
     if (this.pending) return this.pending;
@@ -133,6 +136,7 @@ export class InstanceManager {
   /** "Retry" and "Restart" after a failure: check again and start, with a new crash count. */
   retry(): Promise<RunningInstance | undefined> {
     if (this.disposed) return Promise.resolve(undefined);
+    if (this.held) return this.held.then(() => this.retry());
     if (this.current !== 'failed') return this.start();
     if (!this.deps.isTrusted()) {
       this.setState('untrusted');
@@ -168,6 +172,42 @@ export class InstanceManager {
     this.crashes = [];
     this.streak = 0;
     return this.current === 'failed' ? this.retry() : this.start();
+  }
+
+  /**
+   * Stops the instance as "Stop Server" does and runs `work` once its process has exited, with no
+   * instance in between (#430: the delete of the workspace's data, whose database must not be in
+   * use). A start, a Restart or a Retry meanwhile waits until `work` has settled, then starts as
+   * after a Stop; a Restart asked for before it starts nothing. `work` does not run when the stop
+   * has not ended within `timeoutMs` (`stopTimeout`; the stop goes on, and a later start still
+   * waits for it) or the manager is disposed (`disposed`). Two calls run one after the other.
+   */
+  async whileStopped<T>(
+    work: () => Promise<T>,
+    timeoutMs: number,
+  ): Promise<{ ran: true; value: T } | { ran: false; reason: 'stopTimeout' | 'disposed' }> {
+    while (this.held) await this.held;
+    if (this.disposed) return { ran: false, reason: 'disposed' };
+    let release: () => void = () => undefined;
+    const held = new Promise<void>((resolve) => {
+      release = resolve;
+    });
+    this.held = held;
+    try {
+      this.requests++;
+      let timer: ReturnType<typeof setTimeout> | undefined;
+      const stopped = await Promise.race([
+        this.endInstance().then(() => true),
+        new Promise<false>((resolve) => (timer = setTimeout(() => resolve(false), timeoutMs))),
+      ]).finally(() => clearTimeout(timer));
+      if (this.disposed) return { ran: false, reason: 'disposed' };
+      // `endInstance` ends only once the process has exited; nothing started since (`held`).
+      if (!stopped || this.running || this.pending) return { ran: false, reason: 'stopTimeout' };
+      return { ran: true, value: await work() };
+    } finally {
+      if (this.held === held) this.held = undefined;
+      release();
+    }
   }
 
   /**

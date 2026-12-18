@@ -508,15 +508,34 @@ OpenCode runs an agent that can read and change files and run commands, so it st
 
 ## Removing the extension
 
-Uninstalling ends the server with the window. The extension never changes your OpenCode configuration. It keeps these files in the extension storage of VS Code:
+Uninstalling ends the server with the window: VS Code stops the extension when the window closes or reloads, and the server ends with it. The extension never changes your OpenCode configuration (`~/.config/opencode`, `opencode.json`, `AGENTS.md`); approvals you save with **Save for this project** are kept in the database of the workspace.
 
-- per workspace: `opencode/opencode.db`, the sessions and the logins made with **OpenCode: Log In to a Model Provider**;
-- for windows without a folder: `opencode/no-workspace.db` in the global extension storage.
-- per workspace: `instructions/combined.md`, the [client instructions](#client-instructions) the agent gets, and `instructions/workspace.md`, the workspace level, if you wrote one;
-- for windows without a folder: `instructions/no-workspace-combined.md` in the global extension storage.
+VS Code does not delete the extension's storage when you uninstall it. To remove the data first, run **OpenCode: Delete Data of This Workspace...** in each workspace before uninstalling:
 
-Uninstalling also leaves what you wrote or changed elsewhere for the [client instructions](#client-instructions):
+- A dialog names what goes: the OpenCode database of this workspace, with its sessions and the provider logins stored in it (API keys, OAuth tokens), and the client instructions of this workspace with the combined file.
+- **Delete** stops the server of this window first and waits until it has exited; if it does not stop within 15 s, nothing is deleted. The next time the server is needed, it starts with an empty database.
+- **Also Delete Data of Windows Without a Folder** also deletes the database and the combined client instructions file that all windows without a folder share. Close those windows first. In a window without a folder, the command offers only this data.
+- The command deletes only the extension's own folders in VS Code's storage, never a link out of it, never your settings, the project file or anything else in the workspace. If something cannot be deleted (a file in use, missing permissions), the message says what was deleted and what was not, and the **OpenCode** log lists what is left.
+
+The data stays in VS Code's storage, in the profile folder of VS Code:
+
+| VS Code | Profile folder |
+| --- | --- |
+| Windows | `%APPDATA%\Code\User` |
+| macOS | `~/Library/Application Support/Code/User` |
+| Linux | `~/.config/Code/User` |
+| Insiders | `Code - Insiders` instead of `Code` in these paths |
+| Remote windows (SSH, containers, WSL) | `~/.vscode-server/data/User` on the remote machine (`~/.vscode-server-insiders` for Insiders) |
+
+In the profile folder:
+
+- per workspace, in `workspaceStorage/<id>/KingOfKalk.vscode-ext-opencode` (VS Code names the workspace's folder in `workspaceStorage/<id>/workspace.json`): `opencode/opencode.db`, the sessions and the logins made with **OpenCode: Log In to a Model Provider**; `instructions/combined.md`, the [client instructions](#client-instructions) the agent gets, and `instructions/workspace.md`, the workspace level, if you wrote one;
+- for windows without a folder, in `globalStorage/kingofkalk.vscode-ext-opencode`: `opencode/no-workspace.db` and `instructions/no-workspace-combined.md`.
+
+The **OpenCode** log names the database of a window when its server starts ("Starting OpenCode in …, database …"). You can delete these folders by hand once the window's server has ended.
+
+Uninstalling also leaves what you wrote or changed elsewhere for the [client instructions](#client-instructions). Remove it by hand if you want it gone:
 
 - in your user settings: `opencode.instructions.user`, `opencode.instructions.defaultOverride` and `opencode.instructions.defaultOverrideBase`, if you edited the user level or the default;
-- the `opencode.instructions.*.enabled` settings of the levels you turned off or on, in your user or workspace settings;
+- the `opencode.instructions.*.enabled` settings of the levels you turned off or on, in your user or workspace settings (`.vscode/settings.json`), and every other `opencode.*` setting you changed;
 - in the project folder: `.opencode/vscode-instructions.md`, if you created it.

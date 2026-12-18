@@ -42,6 +42,7 @@ import {
   userContentOf,
 } from './configContent';
 import { readUserConfig } from './configFiles';
+import { deleteDataCommand } from './dataCommand';
 import { InstanceManager, type InstanceFailure } from './manager';
 import {
   actionLabel,
@@ -202,6 +203,22 @@ export class InstanceHost implements vscode.Disposable {
       vscode.commands.registerCommand(COMMANDS.instanceStop, () => this.stopServer(false)),
       vscode.commands.registerCommand(COMMANDS.instanceRestart, () => this.stopServer(true)),
       vscode.commands.registerCommand(COMMANDS.login, () => this.login()),
+      // SPEC-INST-14 (#430): the instance stops first; the delete runs while it stays stopped.
+      vscode.commands.registerCommand(COMMANDS.dataDelete, () =>
+        deleteDataCommand({
+          storage: context.storageUri,
+          globalStorage: context.globalStorageUri,
+          folders: () =>
+            (vscode.workspace.workspaceFolders ?? [])
+              .filter((folder) => folder.uri.scheme === 'file')
+              .map((folder) => folder.uri.fsPath),
+          manager: this.manager,
+          workingSessions: () => this.store.workingSessions().length,
+          logger: this.logger,
+          showLog: () => this.channel.show(),
+          language: () => vscode.env.language,
+        }),
+      ),
     );
   }
 
@@ -338,6 +355,7 @@ export class InstanceHost implements vscode.Disposable {
       configContent: config.built.value,
       signal,
       onLine: (line) => server[serverLineLevel(line)](this.logger.redact(line)),
+      log: this.logger,
     });
     void this.checkConfig(instance, cwd, config);
     return instance;

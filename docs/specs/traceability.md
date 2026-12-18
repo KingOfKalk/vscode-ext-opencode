@@ -199,7 +199,7 @@ Status: "specified" = covered by spec items with acceptance criteria; "extension
 | NFR-SEC-05 | Must | SPEC-INST-10 | specified |
 | NFR-SEC-06 | Must | SPEC-CHAT-10, SPEC-CHAT-11 | specified; Mermaid in strict mode, its SVG cleaned again, its chunks under the nonce-only policy, built in v0.8.0 (issue 390; `tests/e2e/diagram.spec.ts`) |
 | NFR-ENV-01 | Must | SPEC-INST-15 | specified |
-| NFR-ENV-02 | Must | SPEC-INST-01, SPEC-INST-15 | specified |
+| NFR-ENV-02 | Must | SPEC-INST-01, SPEC-INST-15 | specified; on Windows a failed `taskkill` of the stop is logged, built in v1.0.0 (#430; `tests/unit/instance-process-windows.test.ts`) |
 | NFR-ENV-03 | Must | SPEC-INST-03, SPEC-INST-15 | specified |
 | NFR-ENV-04 | Should | SPEC-DIST-02 | specified (pulled in: delivered with v0.2.0, PR #39) |
 | NFR-PERF-01 | Should | SPEC-API-10 | specified (beyond v1 scope) |
@@ -223,7 +223,7 @@ Status: "specified" = covered by spec items with acceptance criteria; "extension
 | NFR-REL-04 | Must | SPEC-INST-13 | specified |
 | NFR-REL-05 | Should | - | not planned (owner, 2026-12-02; i18n-a11y-logging) |
 | NFR-REL-06 | Should | - | extension point (i18n-a11y-logging), planned for v1.0.0 (#20) |
-| NFR-REL-07 | Must | SPEC-DIST-03 (NFR-REL-07.3), SPEC-INST-05 (NFR-REL-07.1), SPEC-INST-14 (NFR-REL-07.1), SPEC-INST-14 (NFR-REL-07.2), SPEC-INST-14 (NFR-REL-07.3) | specified |
+| NFR-REL-07 | Must | SPEC-DIST-03 (NFR-REL-07.3), SPEC-INST-05 (NFR-REL-07.1), SPEC-INST-14 (NFR-REL-07.1), SPEC-INST-14 (NFR-REL-07.2), SPEC-INST-14 (NFR-REL-07.3) | specified; VS Code 1.95.0 and 1.151.0 keep the extension's storage on uninstall, so v1.0.0 builds "Delete Data of This Workspace" and the guide says where the storage is (#430; `tests/integration/uninstall.mjs`, `tests/lifecycle/lifecycle.test.ts`, `tests/unit/data-delete.test.ts`, `tests/unit/data-command.test.ts`) |
 
 ## Errata
 
