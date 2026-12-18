@@ -32,7 +32,8 @@
 // - a session that has the mode (set by another window or client, a child OpenCode copied it into,
 //   a resync) gets its rules written here: on `session.created` (a child's own agent),
 //   `session.agent.selected`, a change of its rules or metadata, `agent.updated` and
-//   `config.updated` (every such session again, at most once a second), and a resync. Only what
+//   `config.updated` (every such session again, at most once a second), a resync, and once a switch
+//   of this window no longer wants a mode for it (`check`, #385). Only what
 //   differs is written; rules of another window at least as strict as ours are left (M6), and
 //   after repeated overwrites by another window this one stops and says so. A failed write is
 //   tried again with a growing delay up to every minute (M4, N5) and reported once ("Edits of …
@@ -665,6 +666,15 @@ export class PerChangeRules {
     if (only !== undefined) reset();
     this.told.delete(sessionID);
     return result === 'wrote';
+  }
+
+  /**
+   * Checks the rules of a session once no switch of this window wants a mode for it any more
+   * (`ReviewModes`, #385): a wish for another mode kept them from being synced, and a switch that
+   * ends without a write leaves a child in "per change" with the copy of its parent's rules.
+   */
+  check(sessionID: string): void {
+    this.sync(sessionID);
   }
 
   /**

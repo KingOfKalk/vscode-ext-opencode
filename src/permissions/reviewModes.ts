@@ -108,6 +108,8 @@ interface Follower {
   lost?: boolean;
   /** Its give-back's write is on its way: its list stays (#385, m2-1). */
   writing?: boolean;
+  /** What `landed` resolved to, once it did: a follower that did not land is redone after its parent. */
+  ok?: boolean;
 }
 
 /**
@@ -173,6 +175,11 @@ export interface ReviewModesDeps {
       fresh?: boolean,
     ): Promise<boolean>;
     leave(sessionID: string): Promise<void>;
+    /**
+     * Checks the rules of a session in "per change" once a wish for it went
+     * (`PerChangeRules.check`, #385): a wish for another mode kept them from being synced.
+     */
+    check?(sessionID: string): void;
   };
   /**
    * The first delay before a new child's rules are tried again (default 1 s, doubled up to 60 s):
@@ -328,7 +335,6 @@ export class ReviewModes {
     return (follower.done !== true || follower.lost === true) && !this.kept(follower);
   }
 
-  /** Adds a follower to its list and to `following`. */
   /**
    * Whether a write of `mode` for `switchNo` may go to the session (`lastWrite`): not where a newer
    * one of another mode went there already. Called in the writer's callback; marks it as the newest.
@@ -350,6 +356,7 @@ export class ReviewModes {
     else this.lastWrite.set(sessionID, mine.last);
   }
 
+  /** Adds a follower to its list and to `following`. */
   private addFollower(follower: Follower): void {
     follower.walk.followers.push(follower);
     const list = this.following.get(follower.childID);
@@ -403,12 +410,13 @@ export class ReviewModes {
    * Runs a write of a switch (or a child's own write) to one session while its wish is there
    * (#385, m2-4): where a newer switch took the session over, once that switch's wishes are final,
    * and only if it put this wish back (its mode did not land on its own session); again where the
-   * wish changed during the write. Resolves whether the write ran with the wish in place.
+   * wish changed during the write. Resolves whether the write ran with the wish in place and was
+   * applied (`write` and `enter` refuse an older write after a newer one, `mayWrite`).
    */
   private async whileWanted(
     sessionID: string,
     switchNo: number,
-    write: () => Promise<unknown>,
+    write: () => Promise<boolean>,
   ): Promise<boolean> {
     for (;;) {
       if (this.disposed) return false;
@@ -420,8 +428,8 @@ export class ReviewModes {
         if (this.wanted.get(sessionID) === mine) return false;
         continue;
       }
-      await write();
-      if (this.wanted.get(sessionID) === mine) return true;
+      const applied = await write();
+      if (this.wanted.get(sessionID) === mine) return applied;
     }
   }
 
@@ -450,6 +458,20 @@ export class ReviewModes {
   onDidChange(listener: () => void): { dispose(): void } {
     this.listeners.add(listener);
     return { dispose: () => this.listeners.delete(listener) };
+  }
+
+  /**
+   * Drops the wish of a session. Where the record names "per change", its rules are checked now:
+   * a wish for another mode (this one or one it replaced) kept them from being synced, and its
+   * switch may end without a write, so a child created before or during it would keep the copy of
+   * its parent's rules (#385). A check writes nothing where they are right.
+   */
+  private unwish(sessionID: string): void {
+    const wish = this.wanted.get(sessionID);
+    this.wanted.delete(sessionID);
+    if (wish === undefined) return;
+    if (explicitReview(this.deps.store.session(sessionID)?.metadata) !== 'perChange') return;
+    this.deps.rules.check?.(sessionID);
   }
 
   /**
@@ -594,7 +616,7 @@ export class ReviewModes {
         for (const id of targets.slice(1)) {
           try {
             const wrote = await this.whileWanted(id, switchNo, () =>
-              withRules ? this.enter(id, switchNo) : this.write(id, mode, switchNo),
+              withRules ? this.entered(id, switchNo) : this.write(id, mode, switchNo),
             );
             if (wrote) moded.add(id);
           } catch (error) {
@@ -621,7 +643,7 @@ export class ReviewModes {
         // (#385, open point 3); not where a newer switch wants a mode for the child.
         for (const follower of rewrite) {
           if (this.wanted.get(follower.childID)?.switchNo === switchNo) {
-            this.wanted.delete(follower.childID);
+            this.unwish(follower.childID);
           }
           await this.giveBackRules(follower);
         }
@@ -638,7 +660,7 @@ export class ReviewModes {
           const wish = this.wanted.get(id);
           if (wish?.switchNo !== switchNo) continue;
           const back = this.livePrev(wish.prev, id);
-          if (back === undefined) this.wanted.delete(id);
+          if (back === undefined) this.unwish(id);
           else this.wanted.set(id, { ...back });
           if (wish.over !== undefined) again.push(wish.over);
         }
@@ -650,7 +672,7 @@ export class ReviewModes {
     } finally {
       this.live.delete(switchNo);
       for (const id of targets) {
-        if (this.wanted.get(id)?.switchNo === switchNo) this.wanted.delete(id);
+        if (this.wanted.get(id)?.switchNo === switchNo) this.unwish(id);
       }
       settle();
       this.running.delete(switchNo);
@@ -696,16 +718,51 @@ export class ReviewModes {
             landed ||= before !== undefined && (await before);
           } finally {
             follower.writing = false;
+            follower.ok = landed;
             settles.get(follower)?.(landed);
           }
         })(),
       );
     }
     await Promise.all(runs);
+    // The children that follow a follower written again back, created under it since its first
+    // give-back or held back by its result (#385, review M1, M2 of #450): written again after it.
+    await this.giveBack(this.dependents(redo));
     const lists = [
       ...new Set(taken.filter((follower) => follower.walk.failed).map(({ walk }) => walk)),
     ].sort((a, b) => b.switchNo - a.switchNo);
     for (const list of lists) await this.giveBack(list.followers);
+  }
+
+  /**
+   * The followers that follow one of `redone` back (at any depth) and are to be given back again:
+   * not given back yet, or given back without landing (their parent's give-back wrote nothing then);
+   * not those a switch holds or one that went through keeps, nor one whose give-back is on its way
+   * (it waits for the newest result, `parentLanded`). Parents first, for `giveBack`.
+   */
+  private dependents(redone: ReadonlySet<Follower>): Follower[] {
+    if (redone.size === 0) return [];
+    const depth = (follower: Follower) => {
+      let n = 0;
+      for (let each = follower.parent; each !== undefined; each = each.parent) n++;
+      return n;
+    };
+    const found: Follower[] = [];
+    for (const { followers } of this.walks.values()) {
+      for (const follower of followers) {
+        if (redone.has(follower) || held(follower) || this.kept(follower)) continue;
+        let below = false;
+        for (let each = follower.parent; each !== undefined && !below; each = each.parent) {
+          below = redone.has(each);
+        }
+        if (!below || follower.writing === true) continue;
+        if (follower.done === true && follower.ok !== false) continue;
+        follower.done = false;
+        follower.lost = false;
+        found.push(follower);
+      }
+    }
+    return found.sort((a, b) => depth(a) - depth(b));
   }
 
   /**
@@ -736,6 +793,7 @@ export class ReviewModes {
         landed = await this.giveBackOne(follower);
       } finally {
         follower.writing = false;
+        follower.ok = landed;
         settle(landed);
       }
     }
@@ -754,7 +812,7 @@ export class ReviewModes {
       return false;
     }
     // Its wish goes: `inherit` writes no mode and tries no rules any more (`whileWanted`).
-    if (this.wanted.get(childID)?.switchNo === switchNo) this.wanted.delete(childID);
+    if (this.wanted.get(childID)?.switchNo === switchNo) this.unwish(childID);
     return this.giveBackTo(follower);
   }
 
@@ -804,7 +862,7 @@ export class ReviewModes {
   private rehome(follower: Follower, parentID: string): boolean {
     follower.rehomed = true;
     if (this.wanted.get(follower.childID)?.switchNo === follower.switchNo) {
-      this.wanted.delete(follower.childID);
+      this.unwish(follower.childID);
     }
     this.deps.log.debug(
       `Subagent session ${follower.childID} follows the switch of session ${parentID} on its way`,
@@ -897,7 +955,12 @@ export class ReviewModes {
   private async giveBackRules(follower: Follower): Promise<boolean> {
     const { childID, modes } = follower;
     const { rules } = this.deps;
-    if (this.wanted.has(childID)) return false;
+    // A newer switch that holds the child stops the write, as in `giveBackMode`: written again once
+    // no switch holds it (`lost`), and so are the children that follow it back (#385, review M1).
+    if (this.wanted.has(childID)) {
+      if (held(follower)) follower.lost = true;
+      return false;
+    }
     const switchNo = ++this.switches;
     this.wanted.set(childID, { mode: 'perChange', switchNo, giveBack: follower });
     let found: ReviewMode | undefined;
@@ -911,7 +974,7 @@ export class ReviewModes {
       });
       if (wrote) {
         this.deps.log.debug(`Gave back the review mode of session ${childID} with its rules`);
-      }
+      } else if (found !== 'perChange' && held(follower)) follower.lost = true;
       return wrote || found === 'perChange';
     } catch (error) {
       this.deps.log.warn(
@@ -919,7 +982,7 @@ export class ReviewModes {
       );
       return false;
     } finally {
-      if (this.wanted.get(childID)?.switchNo === switchNo) this.wanted.delete(childID);
+      if (this.wanted.get(childID)?.switchNo === switchNo) this.unwish(childID);
     }
   }
 
@@ -930,6 +993,7 @@ export class ReviewModes {
    */
   private async write(sessionID: string, mode: ReviewMode, switchNo: number): Promise<boolean> {
     let applied = true;
+    let changed = false;
     try {
       await this.deps.writer.update(sessionID, (metadata) => {
         const wanted = this.wanted.get(sessionID);
@@ -937,10 +1001,10 @@ export class ReviewModes {
           wanted !== undefined &&
           (wanted.switchNo === switchNo || wanted.mode === mode) &&
           this.mayWrite(sessionID, switchNo, mode);
-        if (!applied) return undefined;
-        return explicitReview(metadata) === mode ? undefined : withReview(metadata, mode);
+        changed = applied && explicitReview(metadata) !== mode;
+        return changed ? withReview(metadata, mode) : undefined;
       });
-      this.deps.log.debug(`Wrote the review mode ${mode} of session ${sessionID}`);
+      if (changed) this.deps.log.debug(`Wrote the review mode ${mode} of session ${sessionID}`);
       return applied;
     } catch (error) {
       this.wroteNot(sessionID, switchNo);
@@ -949,6 +1013,11 @@ export class ReviewModes {
       );
       throw error;
     }
+  }
+
+  /** `enter` for `whileWanted`: whether it was applied (written, or nothing to write). */
+  private async entered(sessionID: string, switchNo: number): Promise<boolean> {
+    return (await this.enter(sessionID, switchNo)) !== 'refused';
   }
 
   /**
@@ -1032,9 +1101,10 @@ export class ReviewModes {
     // their lists after it, and goes where the parent goes (m2), also where a switch of the
     // parent's own is on its way (#385, m-D a), where the failed switch has ended but the parent
     // may still be given back (#385, m-D b), or where the parent's give-back is on its way (the
-    // child copied the record that give-back is about to change; #385, review m4.2 of #382).
+    // child copied the record that give-back is about to change; #385, review m4.2 of #382), or
+    // where it wrote nothing and is to be written again (`lost`, #385 review M2 of #450).
     const chains = (this.following.get(parentID) ?? []).filter(
-      (each) => each.done !== true || each.writing === true,
+      (each) => each.done !== true || each.writing === true || each.lost === true,
     );
     const copied = explicitReview(store.session(childID)?.metadata);
     // Where it follows a switch again, it may still get the modes it followed back (a write of
@@ -1067,7 +1137,7 @@ export class ReviewModes {
         this.addFollower(follower);
         // The parent's give-back is on its way, and no walk may come by again: the child follows
         // it at once, after its result (`giveBack` gives back no follower twice).
-        if (each.done === true) {
+        if (each.done === true && each.writing === true) {
           void this.giveBack([follower])
             .catch(() => undefined)
             .finally(() => this.prune());
@@ -1101,7 +1171,7 @@ export class ReviewModes {
       for (let attempt = 0; ; attempt++) {
         try {
           return await this.whileWanted(childID, switchNo, () =>
-            withRules ? this.enter(childID, switchNo) : this.write(childID, parent, switchNo),
+            withRules ? this.entered(childID, switchNo) : this.write(childID, parent, switchNo),
           );
         } catch (error) {
           // The mode alone: `write` said so in the log.
@@ -1125,7 +1195,7 @@ export class ReviewModes {
       .catch(() => undefined)
       .finally(() => {
         this.live.delete(switchNo);
-        if (this.wanted.get(childID)?.switchNo === switchNo) this.wanted.delete(childID);
+        if (this.wanted.get(childID)?.switchNo === switchNo) this.unwish(childID);
         this.forget();
       });
   }

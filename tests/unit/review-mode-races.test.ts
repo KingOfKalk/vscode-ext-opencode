@@ -859,38 +859,214 @@ describe('overlapping review mode switches (#385, SPEC-CHG-11)', { timeout: 120_
     }
   });
 
+  describe('review of #450: a grandchild under a give-back that wrote nothing (M1, M2)', () => {
+    it('M2: a grandchild created under a child whose give-back a retry holds (lost) follows the redo, whether the retry fails or goes through', async () => {
+      for (const retry of ['fails', 'goes through'] as const) {
+        const review = start([], 'perTask');
+        await hold();
+        const a = review.set('ses_p', 'none');
+        await flush();
+        spawn('ses_c', 'ses_p');
+        await flush();
+        await write('ses_c');
+        await write('ses_p', false);
+        // A's give-back of ses_c waits at its read; B (a retry) holds the child: lost.
+        const b = review.set('ses_p', 'none');
+        await flush();
+        await step('GET', 'ses_c');
+        expect((await a).ok).toBe(false);
+        expect(modeOf('ses_c')).toBe('none');
+        // A grandchild created now copies "none".
+        spawn('ses_g', 'ses_c');
+        await flush();
+        await step('GET', 'ses_p', retry === 'goes through');
+        await drain(b);
+        const end = retry === 'fails' ? 'perTask' : 'none';
+        for (const id of ['ses_p', 'ses_c', 'ses_g']) inMode(id, end, retry);
+        settled();
+      }
+    });
+
+    it('M1: a grandchild created during its parent\'s give-back to "per change", which a newer switch takes over and then fails, gets "per change" with its rules; in either order', async () => {
+      for (const order of ['newer fails first', 'give-back read first'] as const) {
+        const review = start([], undefined);
+        expect(await review.set('ses_p', 'perChange')).toEqual({ ok: true });
+        await hold('ses_p');
+        const a = review.set('ses_p', 'none');
+        await flush();
+        spawn('ses_c', 'ses_p');
+        await until(
+          () =>
+            modeOf('ses_c') === 'none' &&
+            markerOf(opencode.sessions.get('ses_c')?.metadata) === undefined,
+        );
+        await flush(10);
+        await hold();
+        // A fails: the give-back of ses_c to "per change" starts, its read waits.
+        await write('ses_p', false);
+        await until(() => review.wantedMode('ses_c') === 'perChange');
+        // A grandchild created during that give-back copies "none" and follows it.
+        spawn('ses_g', 'ses_c');
+        await flush();
+        // B takes the give-back over, then fails.
+        const b = review.set('ses_p', 'perTask');
+        await flush();
+        if (order === 'give-back read first') {
+          await step('GET', 'ses_c');
+          await step('GET', 'ses_p', false);
+        } else {
+          await step('GET', 'ses_p', false);
+        }
+        await drain(a, b);
+        expect((await a).ok).toBe(false);
+        expect((await b).ok).toBe(false);
+        for (const id of ['ses_p', 'ses_c', 'ses_g']) inMode(id, 'perChange', order);
+        expect(review.perChange('ses_g'), `${order}: ses_g held`).toBe(true);
+        settled();
+      }
+    });
+
+    it('a subagent created in "per change" with the copy of its parent\'s rules gets its own agent\'s rules after a switch away that wrote nothing, then a switch back that finds it in "per change" or a newer switch back that fails too', async () => {
+      for (const then of ['switch back', 'newer switch back fails'] as const) {
+        for (const agent of ['build', 'reviewer'] as const) {
+          const why = `${then}, ${agent}`;
+          const review = start([], 'perTask');
+          expect(await review.set('ses_p', 'perChange')).toEqual({ ok: true });
+          await hold();
+          spawn('ses_1', 'ses_p');
+          spawn('ses_2', 'ses_1', agent);
+          await flush();
+          const a = review.set('ses_p', 'none');
+          await flush();
+          // The check of the reviewer's rules reads ses_2 while the switch wants "none": no write.
+          if (agent === 'reviewer') await step('GET', 'ses_2');
+          // A newer switch back takes the wishes over before A writes (A counts as taken over), and
+          // fails at its read.
+          const c =
+            then === 'newer switch back fails' ? review.set('ses_p', 'perChange') : undefined;
+          await flush();
+          await step('GET', 'ses_p');
+          if (c !== undefined) {
+            await step('GET', 'ses_p', false);
+            await drain(a, c);
+            expect((await c).ok, why).toBe(false);
+          } else {
+            await step('PATCH', 'ses_p', false);
+            expect((await a).ok, why).toBe(false);
+            // The record still names "per change": a switch back writes no subagent.
+            const b = review.set('ses_p', 'perChange');
+            await drain(b);
+            expect((await b).ok, why).toBe(true);
+          }
+          for (const id of ['ses_p', 'ses_1', 'ses_2']) inMode(id, 'perChange', why);
+          settled();
+        }
+      }
+    });
+  });
+
   describe('seeded random interleavings', () => {
+    const env = (name: string, fallback: number) =>
+      Number(process.env[`REVIEW_RACES_${name}`] ?? String(fallback));
+    type Kind = 'root' | 'mixed' | 'churn';
     /**
      * One run: switches of the root (in `mixed` also of its descendants), children created under
      * any session of the tree, and the waiting reads and writes let through or failed in a random
-     * order. In `root` only the root is switched and only its reads and writes fail: every session
-     * of the tree ends in the root's mode.
+     * order. `root`: only the root is switched and only its reads and writes fail; while the root
+     * names "per change" and no switch runs, every session is held, and at the end every session
+     * of the tree is in the root's mode (with its agent's rules for "per change"). `mixed`: every
+     * read and write may fail. `churn`: as `root`, with subagent sessions deleted and the store
+     * reset from a snapshot (a reconnect). In all: the invariant after every PATCH, nothing left,
+     * and each session that the newest switch covering it went through for, with no failed request
+     * of it or its parents since, is in that switch's mode.
      */
-    const run = async (seed: number, kind: 'root' | 'mixed') => {
-      const next = random(seed);
+    const run = async (seed: number, kind: Kind): Promise<string | undefined> => {
+      const next = random(seed * 7919 + (kind === 'root' ? 1 : kind === 'mixed' ? 2 : 3));
       const pick = <T>(list: readonly T[]): T => list[Math.floor(next() * list.length)]!;
       const review = start([], pick(['perTask', 'none'] as const));
       if (next() < 0.3) expect((await review.set('ses_p', 'perChange')).ok).toBe(true);
       await hold();
       const tree = ['ses_p'];
-      const switches: Promise<SwitchOutcome>[] = [];
+      const parentOf = new Map<string, string>();
+      interface Switch {
+        no: number;
+        target: string;
+        mode: ReviewMode;
+        out?: SwitchOutcome;
+        failedAfter: Set<string>;
+      }
+      const switches: Switch[] = [];
       const trace: string[] = [];
+      const transient: string[] = [];
+      const deleted = new Set<string>();
+      const pDelete = kind === 'churn' ? env('DELETE', 0.04) : 0;
+      const pReset = kind === 'churn' ? env('RESET', 0.02) : 0;
       const steps = 20 + Math.floor(next() * 60);
+      const ancestorsOrSelf = (id: string) => {
+        const out = [id];
+        for (let up = parentOf.get(id); up !== undefined; up = parentOf.get(up)) out.push(up);
+        return out;
+      };
+      const checkHeld = (at: string) => {
+        if (kind === 'mixed' || internals().running.size !== 0) return;
+        if (modeOf('ses_p') !== 'perChange') return;
+        for (const id of tree) {
+          if (deleted.has(id) || review.perChange(id)) continue;
+          transient.push(`${at}: ${id} not held (${String(modeOf(id))}), root "per change"`);
+        }
+      };
       for (let i = 0; i < steps; i++) {
         const r = next();
+        const live = tree.filter((id) => !deleted.has(id));
         if (r < 0.18 && switches.length < 8) {
-          const target = kind === 'root' || next() < 0.6 ? 'ses_p' : pick(tree);
+          const target = kind !== 'mixed' || next() < 0.6 ? 'ses_p' : pick(live);
           const mode = pick(MODES);
           trace.push(`set ${target} ${mode}`);
           lines.push(`>> set ${target} ${mode}`);
-          switches.push(review.set(target, mode));
+          const entry: Switch = { no: switches.length, target, mode, failedAfter: new Set() };
+          switches.push(entry);
+          void review.set(target, mode).then((out) => {
+            entry.out = out;
+          });
         } else if (r < 0.32 && tree.length < 12) {
           const id = `ses_${String(tree.length)}`;
-          const parent = pick(tree);
+          const parent = pick(live);
           trace.push(`spawn ${id} under ${parent}`);
           lines.push(`>> spawn ${id} under ${parent}`);
           spawn(id, parent, next() < 0.5 ? 'build' : 'reviewer');
           tree.push(id);
+          parentOf.set(id, parent);
+        } else if (r < 0.32 + pDelete) {
+          // A leaf: OpenCode deletes the children with their parent.
+          const leaves = live.filter(
+            (id) =>
+              id !== 'ses_p' &&
+              ![...parentOf].some(([child, up]) => up === id && !deleted.has(child)),
+          );
+          if (leaves.length > 0) {
+            const id = pick(leaves);
+            trace.push(`delete ${id}`);
+            lines.push(`>> delete ${id}`);
+            opencode.sessions.delete(id);
+            deleted.add(id);
+            store.applyEvent(ev('session.deleted', { sessionID: id }));
+          }
+        } else if (r < 0.32 + pDelete + pReset) {
+          trace.push('reset');
+          lines.push('>> reset');
+          store.applySnapshot({
+            sessions: [...opencode.sessions].map(([id, record]) => ({
+              id,
+              time: { created: 1, updated: 1 },
+              location: { directory: '/work' },
+              ...structuredClone(record),
+            })),
+            active: {},
+            permissions: [],
+            forms: [],
+            messages: new Map(),
+            inbox: new Map(),
+          });
         } else if (opencode.pending.length > 0) {
           const index = Math.floor(next() * opencode.pending.length);
           const op = opencode.pending[index]!;
@@ -900,45 +1076,91 @@ describe('overlapping review mode switches (#385, SPEC-CHG-11)', { timeout: 120_
           opencode.pending.splice(index, 1);
           trace.push(`${fails ? 'fail' : 'let'} ${op.kind} ${op.sessionID}`);
           lines.push(`>> ${fails ? 'fail' : 'let'} ${op.kind} ${op.sessionID}`);
+          if (fails) for (const each of switches) each.failedAfter.add(op.sessionID);
           op.settle(!fails);
         }
         await flush(1 + Math.floor(next() * 3));
+        checkHeld(`step ${String(i)}`);
       }
-      await drain(...switches);
+      opencode.parked = () => false;
+      for (let round = 0; round < 3000; round++) {
+        for (const op of opencode.pending.splice(0)) op.settle(true);
+        await flush(2);
+        checkHeld(`drain ${String(round)}`);
+        const ended = switches.every((each) => each.out !== undefined);
+        if (ended && opencode.pending.length === 0 && quiet()) break;
+      }
+      // Leftover passes and rechecks of the rules (timers of a few ms).
+      await new Promise((resolve) => setTimeout(resolve, 30));
+      await flush(10);
+      const problems: string[] = [];
+      if (opencode.breaches.length > 0) problems.push(`breaches ${opencode.breaches.join(', ')}`);
+      if (!switches.every((each) => each.out !== undefined)) problems.push('a switch never ended');
+      if (!quiet()) {
+        const state = internals();
+        problems.push(
+          `left: ${JSON.stringify({
+            wanted: [...state.wanted.keys()],
+            walks: state.walks.size,
+            following: [...state.following.keys()],
+            givingBack: [...state.givingBack.keys()],
+            running: state.running.size,
+            live: state.live.size,
+          })}`,
+        );
+      }
+      if (transient.length > 0) problems.push(transient.slice(0, 3).join(' | '));
+      const rulesOk = (id: string) => {
+        const record = opencode.sessions.get(id);
+        return (
+          modeOf(id) !== 'perChange' ||
+          JSON.stringify(record?.permissions) ===
+            JSON.stringify(editRulesFor(record?.agent === 'reviewer' ? REVIEWER : BUILD))
+        );
+      };
+      for (const id of tree) {
+        const chain = ancestorsOrSelf(id);
+        if (chain.some((each) => deleted.has(each))) continue;
+        let newest: Switch | undefined;
+        for (const each of switches) if (chain.includes(each.target)) newest = each;
+        if (newest?.out?.ok !== true) continue;
+        if (chain.some((each) => newest.failedAfter.has(each))) continue;
+        if (modeOf(id) !== newest.mode || !rulesOk(id)) {
+          problems.push(
+            `${id} is ${String(modeOf(id))} (rules ${String(rulesOk(id))}), switch ${String(newest.no)} of ${newest.target} went through with ${newest.mode}`,
+          );
+        }
+      }
+      if (kind !== 'mixed') {
+        const end = modeOf('ses_p');
+        for (const id of tree) {
+          if (deleted.has(id)) continue;
+          if (modeOf(id) !== end || !rulesOk(id)) {
+            problems.push(`${id} is ${String(modeOf(id))}, the root ${String(end)}`);
+          }
+        }
+      }
       const where = `seed ${String(seed)} (${kind}): ${trace.join('; ')}`;
-      if (process.env.REVIEW_RACES_DEBUG !== undefined) {
+      if (problems.length > 0 && process.env.REVIEW_RACES_DEBUG !== undefined) {
         console.log(`${where}\n${lines.join('\n')}`);
       }
-      expect(opencode.breaches, where).toEqual([]);
-      const state = internals();
-      expect(
-        quiet(),
-        `${where}; left: ${JSON.stringify({
-          wanted: [...state.wanted.keys()],
-          walks: state.walks.size,
-          following: [...state.following.keys()],
-          givingBack: [...state.givingBack.keys()],
-          running: state.running.size,
-          live: state.live.size,
-        })}`,
-      ).toBe(true);
-      if (kind === 'root') {
-        const end = modeOf('ses_p');
-        const differ = tree.filter((id) => modeOf(id) !== end);
-        expect(
-          differ.map((id) => `${id} ${String(modeOf(id))}`),
-          `${where}; root ${String(end)}`,
-        ).toEqual([]);
-      }
+      return problems.length === 0 ? undefined : `${where}\n  => ${problems.join('\n  => ')}`;
     };
 
-    // A longer run: REVIEW_RACES_SEEDS=<count> REVIEW_RACES_FIRST_SEED=<n>.
-    const seeds = Number(process.env.REVIEW_RACES_SEEDS ?? '100');
-    const first = Number(process.env.REVIEW_RACES_FIRST_SEED ?? '1');
-    for (const kind of ['root', 'mixed'] as const) {
-      it(`${String(seeds)} seeds from ${String(first)}, ${kind}: the invariant after every PATCH, nothing left${kind === 'root' ? ", every session in the root's mode" : ''}`, async () => {
-        for (let seed = first; seed < first + seeds; seed++) await run(seed, kind);
-      }, 1_800_000);
+    // A longer run: REVIEW_RACES_SEEDS=<count> REVIEW_RACES_FIRST_SEED=<n> REVIEW_RACES_KIND=root,
+    // mixed,churn; for churn REVIEW_RACES_DELETE and REVIEW_RACES_RESET (chances per step).
+    const seeds = env('SEEDS', 100);
+    const first = env('FIRST_SEED', 1);
+    const kinds = (process.env.REVIEW_RACES_KIND ?? 'root,mixed,churn').split(',') as Kind[];
+    for (const kind of kinds) {
+      it(`${String(seeds)} seeds from ${String(first)}, ${kind}: the invariant after every PATCH, nothing left, the modes of the switches that went through${kind === 'mixed' ? '' : ', every session held while the root is in "per change" and in the root\'s mode at the end'}`, async () => {
+        const failures: string[] = [];
+        for (let seed = first; seed < first + seeds && failures.length < 5; seed++) {
+          const failure = await run(seed, kind);
+          if (failure !== undefined) failures.push(failure);
+        }
+        expect(failures.join('\n\n')).toBe('');
+      }, 3_600_000);
     }
   });
 });
