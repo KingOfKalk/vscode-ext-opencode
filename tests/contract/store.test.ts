@@ -20,10 +20,42 @@ import { afterTool, both, ERRORS, fromUser, notAfterTool, TITLE, USAGE } from '.
 import { closeStacks, connect, idle, lastAssistant, newSession, type Setup, until } from './stack';
 import { atLeast, TARGETS } from './versions';
 
+/** Releases of held history requests (`holdHistory`): a failed test leaves none waiting. */
+const holds: (() => void)[] = [];
+
 afterEach(async () => {
+  for (const release of holds.splice(0)) release();
   await closeStacks();
   await cleanUp();
 });
+
+/** The text part of the session's last answer (#444). */
+function streamedText(setup: Setup, id: string): { text: string; state: string; gap?: boolean } {
+  const part = lastAssistant(setup, id).parts.find((entry) => entry.kind === 'text');
+  if (part?.kind !== 'text') throw new Error('no text part');
+  return part;
+}
+
+/** Numbered words, no two runs of them alike: 4 characters every 10 ms is about 7 s of text. */
+const LONG_TEXT = Array.from({ length: 600 }, (_, i) => `w${String(i)}`).join(' ');
+
+/** Holds the history requests of `id` until `release`; `waiting` once one waits (#444). */
+function holdHistory(setup: Setup, id: string): { waiting: () => boolean; release: () => void } {
+  let release!: () => void;
+  const gate = new Promise<void>((resolve) => (release = resolve));
+  let waiting = false;
+  setup.network.hold = (url) => {
+    if (url.pathname !== `/api/session/${id}/message`) return undefined;
+    waiting = true;
+    return gate;
+  };
+  const releaseAll = () => {
+    setup.network.hold = undefined;
+    release();
+  };
+  holds.push(releaseAll);
+  return { waiting: () => waiting, release: releaseAll };
+}
 
 describe.each(TARGETS)('OpenCode $version: client, stream and store', ({ binary, version }) => {
   it('reduces a full turn to the expected store state, and logs no prompt text (SPEC-API-03, SPEC-PLAT-04 AC-1)', async () => {
@@ -177,6 +209,71 @@ describe.each(TARGETS)('OpenCode $version: client, stream and store', ({ binary,
     }
     mock.release();
     await until('the turn ended', idle(setup, id));
+  });
+
+  it('shows each character once when the editor opens mid-turn and deltas come while the history is read (#444, SPEC-API-09)', async () => {
+    const setup = await connect(binary, version);
+    const { store, mock, connection } = setup;
+    const id = await newSession(setup);
+    mock.script({ kind: 'text', when: fromUser('ONCE'), text: LONG_TEXT, chunk: 4 });
+    await connection.client?.prompt(id, { text: 'ONCE' });
+    await until('the turn works', () => store.serverStatus(id) === 'busy');
+    await until('the model got the request', () => mock.turns().some(fromUser('ONCE')));
+    await sleep(300);
+    // The history request waits while more deltas are published and held for the replay: from
+    // 2.4.5 on the read holds them too.
+    const history = holdHistory(setup, id);
+    store.registerOpenSessions(() => [id]);
+    const loading = connection.loadHistory(id);
+    await until('the history request waits', history.waiting);
+    await sleep(500);
+    history.release();
+    await loading;
+    const shown = streamedText(setup, id);
+    expect(shown.state).toBe('streaming');
+    if (atLeast(version, '2.4.5')) {
+      expect(shown.text).not.toBe('');
+      expect(LONG_TEXT.startsWith(shown.text)).toBe(true);
+      expect(shown.gap).toBeUndefined();
+    } else {
+      // Up to 2.4.4 the read has no text of the part: the replayed deltas are the rest.
+      expect(shown.gap).toBe(true);
+      expect(LONG_TEXT.includes(shown.text)).toBe(true);
+    }
+    await until('the turn ended', idle(setup, id));
+    expect(streamedText(setup, id)).toMatchObject({ text: LONG_TEXT, state: 'done' });
+  });
+
+  it('never shows text twice after a reconnect mid-turn: buffered deltas the snapshot may hold make a gap (#444, SPEC-API-09)', async () => {
+    const setup = await connect(binary, version);
+    const { store, mock, connection, network } = setup;
+    const id = await newSession(setup);
+    store.registerOpenSessions(() => [id]);
+    mock.script({ kind: 'text', when: fromUser('AGAIN'), text: LONG_TEXT, chunk: 4 });
+    await connection.client?.prompt(id, { text: 'AGAIN' });
+    await until('the text streams', () => {
+      const answer = store.messages(id).findLast((entry) => entry.kind === 'assistant');
+      return answer?.kind === 'assistant' && answer.parts.some((part) => part.kind === 'text');
+    });
+    await sleep(300);
+    const history = holdHistory(setup, id);
+    network.sever();
+    // Deltas published now are missed; the snapshot read after the reconnect holds them.
+    await sleep(300);
+    network.restore();
+    await until('the resync reads the history', history.waiting);
+    await sleep(500);
+    history.release();
+    await until('connected again', () => connection.state === 'connected');
+    const shown = streamedText(setup, id);
+    expect(shown.state).toBe('streaming');
+    // Deltas were missed, so where the buffer begins in the snapshot's text is not known (from
+    // 2.4.5 on the snapshot holds the buffered deltas of the 500 ms): nothing is guessed, the part
+    // shows the buffered rest, marked, as up to 2.4.4 where the snapshot has no text of it.
+    expect(shown.gap).toBe(true);
+    expect(LONG_TEXT.includes(shown.text)).toBe(true);
+    await until('the turn ended', idle(setup, id));
+    expect(streamedText(setup, id)).toMatchObject({ text: LONG_TEXT, state: 'done' });
   });
 
   it('shows a rename by a second client within 1 s (SPEC-API-02 AC-2)', async () => {
