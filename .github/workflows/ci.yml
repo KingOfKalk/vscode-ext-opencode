@@ -698,18 +698,6 @@ jobs:
             runner: windows-2025
           - label: macos
             runner: macos-26
-          # TEMPORARY (#433): where the latest stable VS Code stops answering on macOS. The versions
-          # are from the official release list (https://update.code.visualstudio.com/api/releases/stable);
-          # `only` is the one version of such a leg, without the minimum.
-          - label: macos-1.110.0
-            runner: macos-26
-            only: 1.110.0
-          - label: macos-1.125.0
-            runner: macos-26
-            only: 1.125.0
-          - label: macos-1.140.0
-            runner: macos-26
-            only: 1.140.0
     steps:
       - name: Check out
         uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
@@ -720,11 +708,9 @@ jobs:
         uses: ./.github/actions/setup
       - name: Resolve the VS Code versions
         id: vscode
-        env:
-          ONLY: ${{ matrix.only }}
         run: |
           echo "min=$(node scripts/vscode-version.mjs min)" >> "$GITHUB_OUTPUT"
-          echo "stable=$(node scripts/vscode-version.mjs "${ONLY:-stable}")" >> "$GITHUB_OUTPUT"
+          echo "stable=$(node scripts/vscode-version.mjs stable)" >> "$GITHUB_OUTPUT"
       # Only the archives (.zip): scripts/vscode.mjs compares their SHA-256 before every use. One
       # cache per version; `Integration (windows|macos)` restores the one of the stable version.
       - name: Cache VS Code (minimum)
@@ -741,9 +727,24 @@ jobs:
         uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
         with:
           name: ${{ needs.build.outputs.artifact }}
+      # The runner's macOS user has no default keychain. Since VS Code 1.110 the built-in GitHub
+      # Authentication extension reads its sessions from the keychain at startup, and macOS then
+      # shows the modal "Keychain Not Found" dialog, which blocks the window (commands time out, no
+      # editor opens). A keychain of its own, unlocked and without auto-lock, answers it. The
+      # password is made up here and only protects an empty keychain of this job.
+      - name: Create a keychain
+        if: ${{ runner.os == 'macOS' }}
+        run: |
+          keychain="$RUNNER_TEMP/ci.keychain-db"
+          password="$(uuidgen)"
+          security create-keychain -p "$password" "$keychain"
+          security set-keychain-settings "$keychain"
+          security unlock-keychain -p "$password" "$keychain"
+          security default-keychain -d user -s "$keychain"
+          security list-keychains -d user -s "$keychain"
+          security list-keychains -d user
       - name: Smoke tests (minimum)
         id: smoke-min
-        if: ${{ matrix.only == '' }}
         env:
           VSCODE_VERSION: ${{ steps.vscode.outputs.min }}
         run: |
@@ -768,27 +769,17 @@ jobs:
             echo "expected exactly one .vsix, found ${#files[@]}" >&2
             exit 1
           fi
-          # TEMPORARY (#433), macOS only: a screenshot and the process table every 20 s while the
-          # tests run, for the artifact of a failed run (see "Collect the diagnosis").
-          diag="$RUNNER_TEMP/diag-$LABEL"
+          # macOS only: a screenshot every 30 s, for the artifact of a failed run (a dialog of the
+          # system blocks the window and leaves no trace in the logs).
+          shots="$RUNNER_TEMP/screenshots-$LABEL"
           if [ "$RUNNER_OS" = macOS ]; then
-            mkdir -p "$diag"
-            {
-              sw_vers
-              system_profiler SPDisplaysDataType 2>&1 | head -40
-              echo "VS Code $VSCODE_VERSION"
-            } > "$diag/system.txt" 2>&1 || true
+            mkdir -p "$shots"
             (
               n=0
               while true; do
                 n=$((n + 1))
-                screencapture -x -t jpg "$diag/screen-$(printf '%03d' "$n").jpg" 2>> "$diag/screencapture-errors.txt" || true
-                {
-                  date -u +%H:%M:%S
-                  ps -A -o pid=,ppid=,pcpu=,rss=,state=,command= | grep -E 'Visual Studio Code|Code Helper|Electron|opencode' | grep -v grep | cut -c1-220
-                  top -l 1 -n 5 -o cpu -stats pid,command,cpu,mem | tail -n 7
-                } >> "$diag/processes.txt" 2>&1 || true
-                sleep 20
+                screencapture -x -t jpg "$shots/screen-$(printf '%03d' "$n").jpg" || true
+                sleep 30
               done
             ) > /dev/null 2>&1 &
             watcher=$!
@@ -797,36 +788,12 @@ jobs:
           npm run test:smoke -- --vscode "$VSCODE_VERSION" --report "$RUNNER_TEMP/smoke-stable.json" "${files[0]}" || status=$?
           if [ -n "${watcher:-}" ]; then kill "$watcher" 2>/dev/null || true; fi
           exit "$status"
-      # TEMPORARY (#433): what a failed macOS run left (logs of VS Code, of the extension host and of
-      # the extension; no other file), with the screenshots. Nothing with a token goes in: the jobs
-      # have no secret, and files that look like one are removed before the upload.
-      - name: Collect the diagnosis
-        id: diagnosis
-        if: ${{ failure() && runner.os == 'macOS' }}
-        env:
-          LABEL: ${{ matrix.label }}
-        run: |
-          diag="$RUNNER_TEMP/diag-$LABEL"
-          mkdir -p "$diag"
-          for dir in /private/tmp/vsx-*; do
-            [ -d "$dir" ] || continue
-            name="$(basename "$dir")"
-            mkdir -p "$diag/$name"
-            (cd "$dir" && find . -type f -name '*.log' -size -4M -print0 | xargs -0 -I{} rsync -R {} "$diag/$name/")
-            ls -R "$dir" 2>/dev/null | head -300 > "$diag/$name-listing.txt" || true
-          done
-          # Files that look like a token or a key are removed, by name in the log of this step.
-          grep -rIlE 'ghp_|gho_|ghs_|ghu_|github_pat_|Bearer [A-Za-z0-9._~+/-]{20,}|BEGIN [A-Z ]*PRIVATE KEY|ACTIONS_RUNTIME_TOKEN|GITHUB_TOKEN' "$diag" | tee "$RUNNER_TEMP/scrubbed.txt" | xargs -I{} rm -f {} || true
-          echo "removed as token-like: $(wc -l < "$RUNNER_TEMP/scrubbed.txt" | tr -d ' ') file(s)"
-          cat "$RUNNER_TEMP/scrubbed.txt"
-          du -sh "$diag"
-          find "$diag" -type f | head -80
-      - name: Upload the diagnosis
+      - name: Upload the screenshots
         if: ${{ failure() && runner.os == 'macOS' }}
         uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         with:
-          name: macos-diagnosis-smoke-${{ matrix.label }}
-          path: ${{ runner.temp }}/diag-${{ matrix.label }}
+          name: macos-screenshots-smoke
+          path: ${{ runner.temp }}/screenshots-${{ matrix.label }}
           if-no-files-found: warn
           retention-days: 3
       - name: Job summary
@@ -837,7 +804,6 @@ jobs:
           MIN_OUTCOME: ${{ steps.smoke-min.outcome }}
           STABLE_OUTCOME: ${{ steps.smoke-stable.outcome }}
           LABEL: ${{ matrix.label }}
-          ONLY: ${{ matrix.only }}
           MIN: ${{ steps.vscode.outputs.min }}
           STABLE: ${{ steps.vscode.outputs.stable }}
         run: |
@@ -845,9 +811,7 @@ jobs:
           root="$(node -p "process.cwd().split(require('node:path').sep).join('/')")"
           # Both legs get a summary, also when the first has none to write (no report).
           status=0
-          legs="min stable"
-          if [ -n "$ONLY" ]; then legs=stable; fi
-          for leg in $legs; do
+          for leg in min stable; do
             if [ "$leg" = min ]; then
               outcome="$MIN_OUTCOME"
               version="$MIN"
@@ -940,6 +904,22 @@ jobs:
         uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
         with:
           name: ${{ needs.build.outputs.artifact }}
+      # The runner's macOS user has no default keychain. Since VS Code 1.110 the built-in GitHub
+      # Authentication extension reads its sessions from the keychain at startup, and macOS then
+      # shows the modal "Keychain Not Found" dialog, which blocks the window (commands time out, no
+      # editor opens). A keychain of its own, unlocked and without auto-lock, answers it. The
+      # password is made up here and only protects an empty keychain of this job.
+      - name: Create a keychain
+        if: ${{ runner.os == 'macOS' }}
+        run: |
+          keychain="$RUNNER_TEMP/ci.keychain-db"
+          password="$(uuidgen)"
+          security create-keychain -p "$password" "$keychain"
+          security set-keychain-settings "$keychain"
+          security unlock-keychain -p "$password" "$keychain"
+          security default-keychain -d user -s "$keychain"
+          security list-keychains -d user -s "$keychain"
+          security list-keychains -d user
       - name: Integration tests
         id: integration
         env:
@@ -952,27 +932,17 @@ jobs:
             echo "expected exactly one .vsix, found ${#files[@]}" >&2
             exit 1
           fi
-          # TEMPORARY (#433), macOS only: a screenshot and the process table every 20 s while the
-          # tests run, for the artifact of a failed run (see "Collect the diagnosis").
-          diag="$RUNNER_TEMP/diag-$LABEL"
+          # macOS only: a screenshot every 30 s, for the artifact of a failed run (a dialog of the
+          # system blocks the window and leaves no trace in the logs).
+          shots="$RUNNER_TEMP/screenshots-$LABEL"
           if [ "$RUNNER_OS" = macOS ]; then
-            mkdir -p "$diag"
-            {
-              sw_vers
-              system_profiler SPDisplaysDataType 2>&1 | head -40
-              echo "VS Code $VSCODE_VERSION"
-            } > "$diag/system.txt" 2>&1 || true
+            mkdir -p "$shots"
             (
               n=0
               while true; do
                 n=$((n + 1))
-                screencapture -x -t jpg "$diag/screen-$(printf '%03d' "$n").jpg" 2>> "$diag/screencapture-errors.txt" || true
-                {
-                  date -u +%H:%M:%S
-                  ps -A -o pid=,ppid=,pcpu=,rss=,state=,command= | grep -E 'Visual Studio Code|Code Helper|Electron|opencode' | grep -v grep | cut -c1-220
-                  top -l 1 -n 5 -o cpu -stats pid,command,cpu,mem | tail -n 7
-                } >> "$diag/processes.txt" 2>&1 || true
-                sleep 20
+                screencapture -x -t jpg "$shots/screen-$(printf '%03d' "$n").jpg" || true
+                sleep 30
               done
             ) > /dev/null 2>&1 &
             watcher=$!
@@ -982,36 +952,12 @@ jobs:
             --report "$RUNNER_TEMP/integration.json" "${files[0]}" || status=$?
           if [ -n "${watcher:-}" ]; then kill "$watcher" 2>/dev/null || true; fi
           exit "$status"
-      # TEMPORARY (#433): what a failed macOS run left (logs of VS Code, of the extension host and of
-      # the extension; no other file), with the screenshots. Nothing with a token goes in: the jobs
-      # have no secret, and files that look like one are removed before the upload.
-      - name: Collect the diagnosis
-        id: diagnosis
-        if: ${{ failure() && runner.os == 'macOS' }}
-        env:
-          LABEL: ${{ matrix.label }}
-        run: |
-          diag="$RUNNER_TEMP/diag-$LABEL"
-          mkdir -p "$diag"
-          for dir in /private/tmp/vsi-*; do
-            [ -d "$dir" ] || continue
-            name="$(basename "$dir")"
-            mkdir -p "$diag/$name"
-            (cd "$dir" && find . -type f -name '*.log' -size -4M -print0 | xargs -0 -I{} rsync -R {} "$diag/$name/")
-            ls -R "$dir" 2>/dev/null | head -300 > "$diag/$name-listing.txt" || true
-          done
-          # Files that look like a token or a key are removed, by name in the log of this step.
-          grep -rIlE 'ghp_|gho_|ghs_|ghu_|github_pat_|Bearer [A-Za-z0-9._~+/-]{20,}|BEGIN [A-Z ]*PRIVATE KEY|ACTIONS_RUNTIME_TOKEN|GITHUB_TOKEN' "$diag" | tee "$RUNNER_TEMP/scrubbed.txt" | xargs -I{} rm -f {} || true
-          echo "removed as token-like: $(wc -l < "$RUNNER_TEMP/scrubbed.txt" | tr -d ' ') file(s)"
-          cat "$RUNNER_TEMP/scrubbed.txt"
-          du -sh "$diag"
-          find "$diag" -type f | head -80
-      - name: Upload the diagnosis
+      - name: Upload the screenshots
         if: ${{ failure() && runner.os == 'macOS' }}
         uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         with:
-          name: macos-diagnosis-integration-${{ matrix.label }}
-          path: ${{ runner.temp }}/diag-${{ matrix.label }}
+          name: macos-screenshots-integration
+          path: ${{ runner.temp }}/screenshots-${{ matrix.label }}
           if-no-files-found: warn
           retention-days: 3
       - name: Job summary

@@ -313,31 +313,35 @@ async function sideBySide(): Promise<void> {
  */
 async function openAgainFocuses(): Promise<void> {
   const activeGroup = () => chatTabs().find(({ active }) => active)?.group;
-  const groups: (vscode.ViewColumn | undefined)[] = [];
+  const reached = new Set<vscode.ViewColumn | undefined>();
   const trail: string[] = [];
-  for (const row of ['list.focusFirst', 'list.focusLast']) {
-    const before = activeGroup();
-    await execute(`${VIEWS.sessions}.focus`);
-    // On a slow system (Windows runner) the list has not taken the focus yet, and the row command
-    // would move nothing: both rows then open the same session (seen once in two runs).
-    await sleep(500);
-    await execute(row);
-    await sleep(300);
-    await execute('list.select');
-    await execute(COMMANDS.sessionOpen, { selected: true, focus: true });
-    // The open takes a moment; a row of the active session changes nothing to wait for.
-    const end = Date.now() + 5000;
-    while (activeGroup() === before && Date.now() < end) await sleep(100);
-    assert.equal(chatTabs().length, 2, `a second tab opened: ${describeTabs()}`);
-    groups.push(activeGroup());
-    trail.push(
-      `${row}: group ${String(before)} before, ${String(activeGroup())} after, tabs ${describeTabs()}`,
-    );
+  // A round opens both rows. The focus command of the view takes a moment on a slow system (a
+  // Windows runner): until the list has it, the row command moves nothing and both rows open the
+  // same session. So the rounds go on until both chat editors were focused by a row (at most 30 s,
+  // no fixed wait); each open is checked on its own: no second tab, ever.
+  const end = Date.now() + 30_000;
+  for (let round = 1; reached.size < 2 && Date.now() < end; round++) {
+    for (const row of ['list.focusFirst', 'list.focusLast']) {
+      const before = activeGroup();
+      await execute(`${VIEWS.sessions}.focus`);
+      await execute(row);
+      await execute('list.select');
+      await execute(COMMANDS.sessionOpen, { selected: true, focus: true });
+      // The open takes a moment; a row of the active session changes nothing to wait for.
+      const opened = Date.now() + 5000;
+      while (activeGroup() === before && Date.now() < opened) await sleep(100);
+      assert.equal(chatTabs().length, 2, `a second tab opened: ${describeTabs()}`);
+      const group = activeGroup();
+      if (group !== undefined) reached.add(group);
+      trail.push(
+        `round ${String(round)}, ${row}: group ${String(before)} before, ${String(activeGroup())} after`,
+      );
+    }
   }
   assert.equal(
-    new Set(groups).size,
+    reached.size,
     2,
-    `the two rows did not focus the two chat editors: groups ${groups.join(', ')}; ${trail.join('; ')}`,
+    `the two rows did not focus the two chat editors: ${trail.join('; ')}; tabs ${describeTabs()}`,
   );
 }
 
