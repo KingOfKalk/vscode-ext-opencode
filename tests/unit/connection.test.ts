@@ -1380,6 +1380,105 @@ describe('saves during a stream outage while the session is idle (#266, SPEC-CHG
     },
   );
 
+  it('names a save of a turn a history read shows while the stream is silent (before the watchdog)', async () => {
+    const before: Turn[] = [{ id: 'msg_u1', files: ['a.ts'] }];
+    await open(before);
+    const saves = recorder();
+    await vi.advanceTimersByTimeAsync(15_000);
+    server.stream.send(': heartbeat\n\n');
+    await settle();
+    // The stream dies without a word; another client runs msg_u2, the user saves meanwhile.
+    await vi.advanceTimersByTimeAsync(10_000);
+    await saves.saved('/work/notes.txt');
+    const turns: Turn[] = [...before, { id: 'msg_u2', files: ['notes.txt'] }];
+    server.histories.set('ses_1', historyOf(turns));
+    // The chat editor reads the history again (reopened, or a stale session): msg_u2 shows.
+    await connection.loadHistory('ses_1');
+    await settle();
+    // Still "connected": the watchdog waits 45 s, so a revert may run now.
+    expect(connection.state).toBe('connected');
+    const check = await plannerOf(turns).checkRevert('ses_1', 'msg_u2');
+    expect(check.changed).toEqual(['notes.txt']);
+  });
+
+  it('lets an `enqueued` before the `delivered` in one chunk drop a save made before both', async () => {
+    const before: Turn[] = [{ id: 'msg_u1', files: ['a.ts'] }];
+    await open(before);
+    const saves = recorder();
+    await saves.saved('/work/notes.txt');
+    const enqueued = JSON.stringify({
+      id: 'e1',
+      type: 'session.inbox.enqueued',
+      created: 1,
+      data: {
+        sessionID: 'ses_1',
+        inboxID: 'msg_u2',
+        item: { type: 'user', payload: { text: 'go' }, delivery: 'steer' },
+      },
+    });
+    const delivered = JSON.stringify({
+      id: 'e2',
+      type: 'session.inbox.delivered',
+      created: 2,
+      data: { sessionID: 'ses_1', inboxID: 'msg_u2' },
+    });
+    server.stream.send(`data: ${enqueued}\n\ndata: ${delivered}\n\n`);
+    await settle();
+    // The data is reported per event: the `enqueued` drops the save, the turn does not take it.
+    expect(store.reviewTurn('ses_1', 'msg_u2')).toBeDefined();
+    expect([...(store.reviewTurn('ses_1', 'msg_u2')?.saved ?? [])]).toEqual([]);
+  });
+
+  describe('every way a history read ends releases the held session', () => {
+    const heldNow = () => store.runningTurns().filter((one) => one.held === true).length;
+
+    it('a failed read', async () => {
+      await open([{ id: 'msg_u1', files: ['a.ts'] }]);
+      server.failHistories = true;
+      let failed = false;
+      const loading = connection.loadHistory('ses_1').catch(() => (failed = true));
+      await settle();
+      expect(heldNow()).toBe(1);
+      await vi.advanceTimersByTimeAsync(60_000);
+      await loading;
+      expect(failed).toBe(true);
+      await settle();
+      expect(heldNow()).toBe(0);
+    });
+
+    it('a reconnect (resync) during the read', async () => {
+      await open([{ id: 'msg_u1', files: ['a.ts'] }]);
+      let release!: () => void;
+      server.historyGate = new Promise((resolve) => (release = resolve));
+      const loading = connection.loadHistory('ses_1');
+      await settle();
+      expect(heldNow()).toBe(1);
+      server.stream.end();
+      await vi.advanceTimersByTimeAsync(500);
+      await settle();
+      expect(heldNow()).toBe(0);
+      release();
+      await loading.catch(() => undefined);
+      await settle();
+      expect(heldNow()).toBe(0);
+    });
+
+    it('the end of the instance during the read', async () => {
+      await open([{ id: 'msg_u1', files: ['a.ts'] }]);
+      let release!: () => void;
+      server.historyGate = new Promise((resolve) => (release = resolve));
+      const loading = connection.loadHistory('ses_1');
+      await settle();
+      expect(heldNow()).toBe(1);
+      source.set('stopped');
+      await settle();
+      expect(heldNow()).toBe(0);
+      release();
+      await loading.catch(() => undefined);
+      expect(heldNow()).toBe(0);
+    });
+  });
+
   it('keeps a save while a resync runs, also past heartbeats and events it buffers', async () => {
     const before: Turn[] = [{ id: 'msg_u1', files: ['a.ts'] }];
     await open(before);

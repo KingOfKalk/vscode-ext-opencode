@@ -559,8 +559,9 @@ export class StoreState {
    * outside every turn (#266): while the stream is silent (it may have died; the watchdog waits
    * 45 s) or a resync runs, a session the store has idle may run a turn that takes such a save into
    * its snapshots. The next data of the same stream, applied with no resync running, drops them; a
-   * turn that opens before takes them (`takePending`); a resync moves them to `outageSaves`. At
-   * most `MAX_SAVED_PATHS`.
+   * turn that opens before takes them (`takePending`); a resync moves them to `outageSaves`. Until
+   * then the revert pre-check of every session counts them (`looseSaves`). At most
+   * `MAX_SAVED_PATHS`.
    */
   private idleSaves: IdleSaves | undefined;
   /**
@@ -878,8 +879,12 @@ export class StoreState {
   /**
    * The user saved a file in VS Code (`path` absolute, in a workspace folder): kept in
    * `idleSaves` until data of the stream shows that no turn the store did not see took it (#266).
+   * Every session whose events are held now is marked (`heldSaved`): a turn may begin or end in the
+   * held events, so its `newest` moves on at the release (`releaseEvents`). A session marked for a
+   * save that no turn of it keeps only counts saves for more reverts (over-mark, never under-mark).
    */
   noteSave(path: string): void {
+    for (const sessionID of this.held) this.heldSaved.add(sessionID);
     let idle = this.idleSaves;
     if (!idle) {
       idle = { stream: this.stream };
@@ -893,9 +898,11 @@ export class StoreState {
 
   /**
    * Data of stream `stream` was applied with no resync running (#266): an event, or bytes with no
-   * event begun and not ended (a heartbeat). Every save in `idleSaves` made while that stream ran
-   * came before it, so a turn that ran over one of them would have opened already
-   * (`takePending`): they go.
+   * event begun and not ended (a heartbeat). Every save in `idleSaves` noted while that stream ran
+   * was handled before it; OpenCode sends a turn's start before its later data, so a turn that ran
+   * over one of them would have opened already (`takePending`): they go. This assumes the host
+   * handles saves and data in the order they happened; a blocked host may not (SPEC-CHG-07,
+   * "Limit, the order of a save and the data").
    */
   streamData(stream: number): void {
     this.stream = stream;
@@ -951,14 +958,18 @@ export class StoreState {
 
   /**
    * The saves a revert to before `target` may lose whose turn is not known (SPEC-CHG-07, #266): the
-   * session's `orphanSaves`, and, while `target` is at or before the newest message known at the
-   * last resync or held window with a save (`newest`), its `resyncSaves` and the store's
-   * `outageSaves`. Live objects: read them, do not change them.
+   * session's `orphanSaves`; the store's `idleSaves`, which no data has cleared yet (a silent stream
+   * may be dead while the state still says connected, and a history read may show a turn that ran
+   * over them; no `newest` bounds them, they are not older than any message the store knows); and,
+   * while `target` is at or before the newest message known at the last resync or held window with
+   * a save (`newest`), its `resyncSaves` and the store's `outageSaves`. Live objects: read them, do
+   * not change them.
    */
   looseSaves(sessionID: string, target: string): SavedFiles[] {
     const index = this.review.get(sessionID);
     const found: SavedFiles[] = [];
     if (index?.orphanSaves) found.push(index.orphanSaves);
+    if (this.idleSaves) found.push(this.idleSaves);
     const newest = this.newest.get(sessionID);
     if (newest !== undefined && isBefore(newest, target)) return found;
     if (index?.resyncSaves) found.push(index.resyncSaves);
@@ -1072,8 +1083,8 @@ export class StoreState {
    * and the sessions that work with no turn open, with their pending saves (created here, so that
    * a save made now follows them into the turn that takes them, W6 of verify 3 of #247). A
    * session whose events are held (a chat editor loads its history) is listed as `held`, working
-   * or not, and marked for its release (`releaseEvents`): a turn may begin or end in the held
-   * events (#266).
+   * or not: a turn may begin or end in the held events (#266). A query apart from the pending saves
+   * it creates: `noteSave` marks the held sessions for their release.
    */
   runningTurns(): RunningTurn[] {
     const running: RunningTurn[] = [];
@@ -1082,7 +1093,6 @@ export class StoreState {
     for (const sessionID of ids) {
       if (this.held.has(sessionID)) {
         if (!this.sessions.has(sessionID)) continue;
-        this.heldSaved.add(sessionID);
         running.push({ sessionID, held: true, resyncs });
         continue;
       }

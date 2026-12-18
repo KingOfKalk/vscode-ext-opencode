@@ -439,8 +439,8 @@ export class SessionStore {
 
   /**
    * The user saved a file in VS Code (`path` absolute, in a workspace folder; SPEC-CHG-07, #266):
-   * kept until data of the stream shows that no turn the store did not see took it, else a resync
-   * hands it to the pre-checks of every session (`looseSaves`). Nothing the views show changes.
+   * the pre-checks of every session count it (`looseSaves`) until data of the stream shows that no
+   * turn the store did not see took it; a resync keeps it for them. Nothing the views show changes.
    */
   noteSave(path: string): void {
     this.state.noteSave(path);
