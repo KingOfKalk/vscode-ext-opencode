@@ -211,7 +211,7 @@ Status: "specified" = covered by spec items with acceptance criteria; "extension
 | NFR-COMP-03 | Must | SPEC-API-02, SPEC-API-07 | specified |
 | NFR-UX-01 | Must | SPEC-PLAT-02 (NFR-UX-01.1), SPEC-PLAT-03 (NFR-UX-01.2), SPEC-PLAT-03 (NFR-UX-01.3) | specified; the chat editor part built in v1.0.0 (#429; `tests/e2e/keyboard-walkthrough.spec.ts`, `tests/e2e/keyboard-sweep.spec.ts`, `tests/webview/announcements.test.tsx`, `tests/unit/guide-keys.test.ts`), the native views follow |
 | NFR-UX-02 | Must | SPEC-CHAT-17, SPEC-PLAT-01 | specified |
-| NFR-REL-01 | Must | SPEC-API-05, SPEC-API-09, SPEC-CHAT-06 | specified |
+| NFR-REL-01 | Must | SPEC-API-05, SPEC-API-09, SPEC-CHAT-06 | specified; from OpenCode 2.4.5 on a history read or resync mid-step shows each character of the streaming text once, built in v1.0.0 (#444; `tests/unit/store-replay.test.ts`, `tests/unit/connection.test.ts`, `tests/contract/store.test.ts`) |
 | NFR-REL-02 | Must | SPEC-PLAT-04 | specified |
 | NFR-DIST-01 | Could | - | extension point (distribution-docs-testing) |
 | NFR-DIST-02 | Must | SPEC-DIST-01 | specified |
