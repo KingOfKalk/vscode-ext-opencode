@@ -238,7 +238,7 @@ Answers appear as OpenCode writes them. Your message is in a box; the answer bel
 - **Usage of the session:** in the toolbar of the input box, before Send, the chat editor shows what this session used so far: "12.6k tokens · $0.0116 · context 34 %". It counts the session itself, not its subagents. "Context" is how full the model's context window is; it says "context n/a" while the window of the model is not known. Hover it for every token kind. In a narrow window only the context fill stays.
 - **Missing text:** after a reconnect, text whose beginning was missed starts with "…" until OpenCode sends it whole. With OpenCode 2.4.5 or later the answer text is complete after a reconnect or when you open a chat editor while an answer streams; only the reasoning (Thinking) and a tool's input can still start with "…". If OpenCode stopped before it saved an answer, the answer says "Incomplete: OpenCode stopped before this was saved."
 - **Following the answer:** while you are at the bottom of the messages, the view follows new output. Scroll up and it stays where you are; **Jump to latest** (bottom right, or **OpenCode: Jump to Latest**) brings you back and follows again. Older messages load when you scroll to the top.
-- **Keyboard and screen readers:** Tab moves through the blocks and buttons; Page Up and Page Down scroll the messages. **OpenCode: Expand or Collapse Block** and **OpenCode: Show All Output** act on the block that has the focus; all these commands can get a keybinding. A screen reader hears "OpenCode is answering", the end of an answer with the number of changed files, and failures, never the text word by word; with VS Code's screen reader mode on, the finished answer is read once.
+- **Keyboard and screen readers:** Tab moves through the blocks and buttons; Page Up and Page Down scroll the messages. **OpenCode: Expand or Collapse Block** and **OpenCode: Show All Output** act on the block that has the focus; all these commands can get a keybinding. A screen reader hears "OpenCode is answering", the end of an answer with the number of changed files, and failures, never the text word by word; with VS Code's screen reader mode on, the finished answer is read once. All keys and commands are in [Keyboard and screen readers](#keyboard-and-screen-readers).
 
 ### Subagents' chat editors
 
@@ -306,6 +306,55 @@ In **Per change**, each edit shows a review card above the input box, with the o
 - **Saved edit approvals:** OpenCode allows an edit that a saved approval of the project covers without asking, so it never reaches a card. While the session is in **Per change** and its project has such approvals, the header says "Saved edit approvals bypass review (n)" with **Show** (the list of those approvals, **OpenCode: Show Saved Edit Approvals**) and **Remove** (**OpenCode: Remove Saved Edit Approvals**: asks "Remove n saved edit approvals?", then removes them, in every session of the project, and says how many were removed and how many failed). With more than 10,000 saved approvals the count is that of the first 10,000 (also "0 among the first 10000"; then **Show** and **Remove** say that none of those read allows edits but more were not read), and **Remove** says that more may remain when it removes every listed approval. If they cannot be read (also for a session whose project is not known), the header says "Saved approvals could not be read; edits they allow are not held." Saving an edit approval (**Save for this project**) is not offered on a review card. The header reads them when the session enters **Per change**, when its chat editor becomes visible, after **Save for this project** in any session (and once more a second later), after a removal and when the extension reconnects, at most once a second; a change another program makes shows at the next read.
 - **Limits:** a few edits can still run without a card; the changed files then mark them "Written without review". A subagent that OpenCode starts while the rules of its session are on their way copies the old rules, until its own arrive. In rare cases, two switches of one session that overlap leave a subagent in another mode (issue [#385](https://github.com/KingOfKalk/vscode-ext-opencode/issues/385)). A window with version 0.6 or older of the extension does not know **Per change**: its unattended mode or **Allow for this session** may allow a held edit.
 
+## Keyboard and screen readers
+
+Everything in a chat editor works with the keyboard alone. The Sessions view, the Quick Picks, the Status Bar and the notifications are VS Code's own and work as they do everywhere in VS Code.
+
+### Moving around
+
+- **Focus:** every button, field, list and card shows an outline in your theme's focus colour when you reach it with the keyboard, and the focus is never lost: when the control that has it goes away (an answered card, a closed list), it moves to the next card, or to the input box when no card is left. Tab and Shift+Tab move through the controls in the order of the screen: the header, the todo line, the messages with their buttons, the pending cards, the queued messages, the input box with its toolbar. Tab leaves the last control for the next part of VS Code; nothing in the chat editor holds the focus.
+- **Pressing:** Enter or Space presses a button. In a list (the pickers, the model list, the slash commands) Up, Down, Home and End move, Enter chooses, Escape closes it, and the focus goes back to the button that opened it. Escape in the input box stops the session; Escape in the todo list or in the step of a card only closes it.
+- **Messages:** the history is a region named "Messages". With the focus in it or on a button inside it, Page Up and Page Down, the arrow keys, Home and End scroll it. The control you have focused stays in place while you scroll, also through a history of 1,000 messages, so Tab goes on from where you were.
+- **Cards:** Ctrl+Alt+P (Cmd+Alt+P on macOS) moves the focus to the next permission request, question or held change, and after the last to the first. Tab reaches the buttons of the card; Enter presses one. The answers of a card are commands too (see below), so a key of your own can answer the card that has the focus.
+- **A walk without the mouse:** open a session with Enter in the Sessions view; type and send with Enter; Tab to a tool call and press Enter to open it; answer a card with Ctrl+Alt+P, Tab and Enter; Tab to **Changes** and press Enter to open the changes, then Enter on a row and on **Open diff**; open the picker of the review mode with Enter, choose with the arrow keys and Enter; open the todo list with Enter on its line and close it with Escape; press Enter on **Show source** of a diagram; stop the session with Escape in the input box.
+
+### Default keys
+
+These are the keys the extension binds. Change or remove them under **Preferences: Open Keyboard Shortcuts**; the commands below can be bound too.
+
+| Command | Windows and Linux | macOS | Where |
+| --- | --- | --- | --- |
+| **OpenCode: Send Message** | Enter | Enter | the input box of a chat editor; Shift+Enter adds a new line |
+| **OpenCode: Stop** | Escape | Escape | the input box of a chat editor |
+| **OpenCode: Focus Next Pending Request** | Ctrl+Alt+P | Cmd+Alt+P | a chat editor |
+| **OpenCode: Switch to Next Agent** | Ctrl+. | Cmd+. | a chat editor |
+| **OpenCode: Rename Session** | F2 | F2 | a chat editor, with the focus outside the input box, fields and lists |
+| **OpenCode: Delete Session** | Delete | Cmd+Backspace | a chat editor, with the focus outside the input box, fields and lists |
+| **OpenCode: Rename Session** | F2 | F2 | the Sessions view |
+| **OpenCode: Delete Session** | Delete | Cmd+Backspace | the Sessions view, not on a subagent |
+| **OpenCode: Open Session** | Enter | Enter | the Sessions view |
+| **OpenCode: Send Selection to OpenCode** | Ctrl+Alt+O | Cmd+Alt+O | a text editor with a file |
+
+### Commands without a key
+
+These commands of the chat editor have no default key. Each is in the Command Palette while a chat editor is active, and can get a key under **Preferences: Open Keyboard Shortcuts**; the ones that act on a block, a row or a card act on the one that has the focus.
+
+| Area | Commands |
+| --- | --- |
+| Messages and blocks | **OpenCode: Copy Code**, **OpenCode: Switch Between Diagram and Its Source**, **OpenCode: Expand or Collapse Block**, **OpenCode: Show All Output**, **OpenCode: Show Tool Call in Changed Files**, **OpenCode: Load Earlier Messages**, **OpenCode: Jump to Latest**, **OpenCode: Open File Link**, **OpenCode: Show or Hide the Todo List** |
+| Changes and review | **OpenCode: Open Changed File in Diff Editor**, **OpenCode: Open All Changed Files in Diff Editor**, **OpenCode: Accept Changed File**, **OpenCode: Discard Changed File**, **OpenCode: Accept All Changes of the Task**, **OpenCode: Discard All Changes of the Task**, **OpenCode: Show or Hide the Session's Changes**, **OpenCode: Switch Between Whole File and Compact Diff**, **OpenCode: Set Review Mode** |
+| Pending cards | **OpenCode: Allow Once**, **OpenCode: Allow for This Session**, **OpenCode: Allow and Save for This Project**, **OpenCode: Deny Permission Request**, **OpenCode: Accept Held Change**, **OpenCode: Reject Held Change**, **OpenCode: Submit Answers**, **OpenCode: Dismiss Question** |
+| Input box | **OpenCode: Focus Input Box**, **OpenCode: Insert Slash Command**, **OpenCode: Add Context to Message**, **OpenCode: Remove Context Item**, **OpenCode: Retry Message**, **OpenCode: Compact Session and Retry Message**, **OpenCode: Continue Interrupted Session**, **OpenCode: Select Model**, **OpenCode: Select Agent**, **OpenCode: Set Approval Mode** |
+| Queued messages | **OpenCode: Edit Queued Message**, **OpenCode: Remove Queued Message**, **OpenCode: Remove All Queued Messages**, **OpenCode: Send Queue Now**, **OpenCode: Send Held Messages and Draft**, **OpenCode: Remove Held Messages and Send Draft** |
+| Session | **OpenCode: Close Chat Editor**, **OpenCode: Show Session Actions**, **OpenCode: Revert Session to Before a Message...**, **OpenCode: Undo Revert**, **OpenCode: Show Saved Edit Approvals**, **OpenCode: Remove Saved Edit Approvals**, **OpenCode: Open Main Session of Subagent**, **OpenCode: Show Running Subagents** |
+
+### Screen readers
+
+- **Names and structure:** every button, picker, chip and card has a name, and an icon never stands alone. The history is a log with one article per message and a heading for each of your turns and each answer; a tool call is a button that says whether it is expanded.
+- **Said at once (assertive):** a new permission request ("Permission needed: shell npm test"), a new question ("Question waiting: ...") and a new held change ("Review needed: ..."), also in the chat editor of a subagent, with "from subagent" and its name for a subagent's request. The focus does not move: press Ctrl+Alt+P to go to the card. More than three new cards at once are said as "N requests are waiting"; a card that grows is said once more with its count when no request has joined it for a second.
+- **Said politely:** "OpenCode is answering", the end of an answer ("Answer finished, 2 files changed", "The answer failed", "The answer was stopped"), "Stopping...", "Todo list updated: 3 of 7 done", "Subagent explore: Done", "Compacting...", the note of a request that was answered elsewhere, and the message the arrow keys recalled ("Message 2 of 5"). Nothing is said for the text while it streams.
+- **Screen reader mode:** with VS Code's screen reader mode on (`editor.accessibilitySupport`), the finished answer is read once, after the summary, in one piece.
+- **Motion:** with `workbench.reduceMotion` on (or the system's setting), spinners and animated scrolling are off.
 ## Status Bar and notifications
 
 The OpenCode item on the left of the Status Bar, the badge of the Sessions view and notifications tell you who works and who waits for you, without opening each session.
