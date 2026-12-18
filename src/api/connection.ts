@@ -144,8 +144,8 @@ export class Connection {
     if (!client) return;
     const run = this.syncRun;
     const held: ApiEvent[] = [];
-    this.loading.set(sessionID, held);
     const store = this.options.store;
+    this.hold(sessionID, held);
     try {
       const [page, inbox] = await Promise.all([
         client.messagePage(sessionID),
@@ -153,20 +153,43 @@ export class Connection {
       ]);
       // A resync that started meanwhile fetches this session too and supersedes this answer.
       if (client !== this.apiClient || run !== this.syncRun) return;
-      this.loading.delete(sessionID);
       store.batch(() => {
+        this.loading.delete(sessionID);
         store.applyHistory(sessionID, page.messages, inbox, page.older);
         store.replay(held);
+        store.releaseEvents(sessionID);
       });
     } catch (error) {
-      this.loading.delete(sessionID);
       if (client === this.apiClient && run === this.syncRun) {
-        store.replay(held);
+        store.batch(() => {
+          this.loading.delete(sessionID);
+          store.replay(held);
+          store.releaseEvents(sessionID);
+        });
       }
       throw error;
     } finally {
       if (this.loading.get(sessionID) === held) this.loading.delete(sessionID);
+      // The held events were replayed above, or are dropped: the store's hold ends too, also when
+      // a replay failed (once per hold: the store ignores a second release).
+      store.releaseEvents(sessionID);
     }
+  }
+
+  /**
+   * Holds the session's events while its history is on its way: a turn may begin or end in them,
+   * so the store counts the user's saves meanwhile like those of an outage (#266).
+   */
+  private hold(sessionID: string, held: ApiEvent[]): void {
+    this.loading.set(sessionID, held);
+    this.options.store.holdEvents(sessionID);
+  }
+
+  /** Ends every hold: a resync, or the end of the instance, drops the held events. */
+  private releaseAll(): void {
+    const sessions = [...this.loading.keys()];
+    this.loading.clear();
+    for (const sessionID of sessions) this.options.store.releaseEvents(sessionID);
   }
 
   /**
@@ -266,6 +289,7 @@ export class Connection {
       open: (signal) => client.openEventStream(signal),
       onOpen: () => this.opened(client),
       onEvent: (event) => this.received(event),
+      onData: () => this.data(client),
       onClose: (reason) => this.closed(client, reason),
       log,
       watchdogMs: this.options.watchdogMs,
@@ -280,7 +304,7 @@ export class Connection {
     this.syncRun++;
     this.syncing = false;
     this.buffer = [];
-    this.loading.clear();
+    this.releaseAll();
     this.stream?.stop();
     this.stream = undefined;
     this.apiClient?.stop();
@@ -315,7 +339,7 @@ export class Connection {
     if (client !== this.apiClient) return;
     this.syncing = true;
     this.buffer = [];
-    this.loading.clear();
+    this.releaseAll();
     this.resyncing = this.resync(client, ++this.syncRun);
   }
 
@@ -326,8 +350,21 @@ export class Connection {
     }
     const sessionID = str(event.data.sessionID);
     const held = sessionID === undefined ? undefined : this.loading.get(sessionID);
-    if (held) held.push(event);
-    else this.options.store.applyEvent(event);
+    if (held) {
+      held.push(event);
+      return;
+    }
+    this.options.store.applyEvent(event);
+    this.options.store.streamData(this.syncRun);
+  }
+
+  /**
+   * Bytes of the stream arrived and every event they completed was handled (a heartbeat too): with
+   * no resync running, the store had all data up to now (#266).
+   */
+  private data(client: ApiClient): void {
+    if (client !== this.apiClient || this.syncing) return;
+    this.options.store.streamData(this.syncRun);
   }
 
   private closed(client: ApiClient, reason: string): void {
@@ -394,6 +431,8 @@ export class Connection {
           );
         }
         store.replay(this.buffer);
+        // What each session knows now bounds the saves the resync moved (#266).
+        store.endResync(run);
       });
       this.synced = this.attached;
       this.buffer = [];
