@@ -10,6 +10,7 @@ import {
   readdirSync,
   readFileSync,
   realpathSync,
+  renameSync,
   rmdirSync,
   rmSync,
   symlinkSync,
@@ -541,5 +542,141 @@ describe('deleteData: a delete that fails is never reported as done (#430)', () 
     });
     expect(database?.outcome.state).toBe('failed');
     expect(tries).toBe(1);
+  });
+
+  it('Windows: the retries of one delete wait 5 s at most in all, then a removal fails at once', async () => {
+    const storage = join(base, 'storage');
+    mkdirSync(join(storage, 'opencode'), { recursive: true });
+    for (let n = 0; n < 10; n++) writeFileSync(join(storage, 'opencode', `${String(n)}.db`), 'x');
+    let tries = 0;
+    const fs = failing((call) => {
+      if (call !== 'unlink') return undefined;
+      tries++;
+      return 'EBUSY';
+    });
+    const [database] = await deleteData(dataTargets(storage, join(base, 'g'), false), {
+      fs,
+      platform: 'win32',
+      retryDelayMs: 10,
+      retryBudgetMs: 50,
+    });
+    // 5 waits of 10 ms: the first file is tried 5 times (4 waits), the second twice (1 wait), the
+    // other 8 once each.
+    expect(tries).toBe(5 + 2 + 8);
+    expect(database?.outcome).toMatchObject({ state: 'failed', removed: 0, leftCount: 11 });
+  });
+
+  it('a folder swapped for a link to a folder outside right after its check (a racing process): the outside files stay, the target fails', async () => {
+    const storage = join(base, 'storage');
+    const outside = join(base, 'outside-user-data');
+    mkdirSync(join(storage, 'opencode', 'sub'), { recursive: true });
+    writeFileSync(join(storage, 'opencode', 'opencode.db'), 'db');
+    writeFileSync(join(storage, 'opencode', 'sub', 'x'), 'x');
+    mkdirSync(outside);
+    writeFileSync(join(outside, 'precious.txt'), 'must survive');
+    const sub = join(storage, 'opencode', 'sub');
+    const fs = failing(() => undefined);
+    let swapped = false;
+    fs.realpath = (path) => {
+      const real = realpathSync(path);
+      if (path === sub && !swapped) {
+        // Another process swaps the folder for a link right after the check.
+        swapped = true;
+        renameSync(sub, join(base, 'moved-away'));
+        symlinkSync(outside, sub);
+      }
+      return Promise.resolve(real);
+    };
+    const [database] = await deleteData(dataTargets(storage, join(base, 'g'), false), { fs });
+    expect(swapped).toBe(true);
+    expect(readFileSync(join(outside, 'precious.txt'), 'utf8')).toBe('must survive');
+    expect(database?.outcome).toMatchObject({ state: 'failed', error: 'moved' });
+    expect(database?.outcome.state === 'failed' && database.outcome.left).toContain(
+      join('opencode', 'sub'),
+    );
+  });
+
+  it('a folder swapped for a link between its listing and the removal of its files: the outside files stay', async () => {
+    const storage = join(base, 'storage');
+    const outside = join(base, 'outside-user-data');
+    mkdirSync(join(storage, 'opencode', 'sub'), { recursive: true });
+    writeFileSync(join(storage, 'opencode', 'sub', 'precious.txt'), 'inside');
+    mkdirSync(outside);
+    writeFileSync(join(outside, 'precious.txt'), 'must survive');
+    const sub = join(storage, 'opencode', 'sub');
+    const fs = failing(() => undefined);
+    const lstat = (path: string) => failing(() => undefined).lstat(path);
+    let swapped = false;
+    fs.lstat = (path) => {
+      if (path === join(sub, 'precious.txt') && !swapped) {
+        swapped = true;
+        renameSync(sub, join(base, 'moved-away'));
+        symlinkSync(outside, sub);
+      }
+      return lstat(path);
+    };
+    const [database] = await deleteData(dataTargets(storage, join(base, 'g'), false), { fs });
+    expect(swapped).toBe(true);
+    expect(readFileSync(join(outside, 'precious.txt'), 'utf8')).toBe('must survive');
+    expect(database?.outcome).toMatchObject({ state: 'failed', error: 'moved' });
+  });
+
+  it('another device below the target (a bind mount keeps its real path): not entered, its files stay; a target on another device is refused', async () => {
+    const storage = join(base, 'storage');
+    fill(storage, 'mount');
+    const mounted = join(storage, 'opencode', 'mounted');
+    mkdirSync(mounted);
+    writeFileSync(join(mounted, 'other.txt'), 'other device');
+    const lstat = (path: string) => failing(() => undefined).lstat(path);
+    const onDevice = (other: string): DeleteFs => {
+      const fs = failing(() => undefined);
+      fs.lstat = async (path) => {
+        const stats = await lstat(path);
+        if (path !== other) return stats;
+        return {
+          isDirectory: () => stats.isDirectory(),
+          isSymbolicLink: () => stats.isSymbolicLink(),
+          dev: stats.dev + 1,
+        };
+      };
+      return fs;
+    };
+    const [database, instructions] = await deleteData(
+      dataTargets(storage, join(base, 'g'), false),
+      { fs: onDevice(mounted) },
+    );
+    expect(database?.outcome).toMatchObject({
+      state: 'failed',
+      error: 'mount',
+      left: [join('opencode', 'mounted'), 'opencode'],
+    });
+    expect(readFileSync(join(mounted, 'other.txt'), 'utf8')).toBe('other device');
+    expect(existsSync(join(storage, 'opencode', 'opencode.db'))).toBe(false);
+    expect(instructions?.outcome.state).toBe('deleted');
+
+    const [refused] = await deleteData(dataTargets(storage, join(base, 'g'), false), {
+      fs: onDevice(join(storage, 'opencode')),
+    });
+    expect(refused?.outcome).toEqual({ state: 'refused', reason: 'mount' });
+    expect(readFileSync(join(mounted, 'other.txt'), 'utf8')).toBe('other device');
+  });
+
+  it('a target that is or holds a kept folder (the home folder, the OpenCode config folder; e.g. through a storage folder that is a link) is refused; the home folder above the storage is no reason', async () => {
+    const storage = join(base, 'storage');
+    fill(storage, 'kept');
+    const home = join(storage, 'opencode', 'home');
+    const config = join(home, '.config', 'opencode');
+    mkdirSync(config, { recursive: true });
+    writeFileSync(join(config, 'opencode.json'), '{}');
+    for (const keep of [[home], [config], [join(storage, 'opencode')]]) {
+      const [database] = await deleteData(dataTargets(storage, join(base, 'g'), false), { keep });
+      expect(database?.outcome).toEqual({ state: 'refused', reason: 'kept' });
+    }
+    expect(readFileSync(join(config, 'opencode.json'), 'utf8')).toBe('{}');
+    // The storage folder is below the home folder, as always.
+    const [database] = await deleteData(dataTargets(storage, join(base, 'g'), false), {
+      keep: [base, join(base, 'elsewhere')],
+    });
+    expect(database?.outcome.state).toBe('deleted');
   });
 });

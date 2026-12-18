@@ -515,7 +515,7 @@ VS Code does not delete the extension's storage when you uninstall it. To remove
 - A dialog names what goes: the OpenCode database of this workspace, with its sessions and the provider logins stored in it (API keys, OAuth tokens), and the client instructions of this workspace with the combined file.
 - **Delete** stops the server of this window first and waits until it has exited; if it does not stop within 15 s, nothing is deleted. The next time the server is needed, it starts with an empty database.
 - **Also Delete Data of Windows Without a Folder** also deletes the database and the combined client instructions file that all windows without a folder share. Close those windows first. In a window without a folder, the command offers only this data.
-- The command deletes only the extension's own folders in VS Code's storage, never a link out of it, never your settings, the project file or anything else in the workspace. If something cannot be deleted (a file in use, missing permissions), the message says what was deleted and what was not, and the **OpenCode** log lists what is left.
+- The command deletes only the extension's own folders in VS Code's storage. It removes a link as a link and never follows it out of the storage, and it never deletes your settings, the project file, anything else in the workspace, your home folder or your OpenCode configuration. A program that swaps folders for links while the delete runs is not guarded against (it already has your rights); the command stops where it notices one. If something cannot be deleted (a file in use, missing permissions), the message says what was deleted and what was not, and the **OpenCode** log lists what is left.
 
 The data stays in VS Code's storage, in the profile folder of VS Code:
 
@@ -526,11 +526,14 @@ The data stays in VS Code's storage, in the profile folder of VS Code:
 | Linux | `~/.config/Code/User` |
 | Insiders | `Code - Insiders` instead of `Code` in these paths |
 | Remote windows (SSH, containers, WSL) | `~/.vscode-server/data/User` on the remote machine (`~/.vscode-server-insiders` for Insiders) |
+| GitHub Codespaces | `~/.vscode-remote/data/User` in the codespace |
+| Portable mode | `data/user-data/User` next to the VS Code program (macOS: `code-portable-data/user-data/User` beside the app) |
 
 In the profile folder:
 
 - per workspace, in `workspaceStorage/<id>/KingOfKalk.vscode-ext-opencode` (VS Code names the workspace's folder in `workspaceStorage/<id>/workspace.json`): `opencode/opencode.db`, the sessions and the logins made with **OpenCode: Log In to a Model Provider**; `instructions/combined.md`, the [client instructions](#client-instructions) the agent gets, and `instructions/workspace.md`, the workspace level, if you wrote one;
 - for windows without a folder, in `globalStorage/kingofkalk.vscode-ext-opencode`: `opencode/no-workspace.db` and `instructions/no-workspace-combined.md`.
+- with a VS Code profile other than the default one, the files of windows without a folder are in `profiles/<id>/globalStorage/kingofkalk.vscode-ext-opencode` instead (one per profile, unless the profile uses the state of the default profile); `workspaceStorage` is shared by all profiles.
 
 The **OpenCode** log names the database of a window when its server starts ("Starting OpenCode in …, database …"). You can delete these folders by hand once the window's server has ended.
 

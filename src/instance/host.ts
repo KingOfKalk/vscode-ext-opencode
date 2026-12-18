@@ -39,6 +39,7 @@ import {
   effectiveConfig,
   type StartLayer,
   startLayer,
+  userConfigFiles,
   userContentOf,
 } from './configContent';
 import { readUserConfig } from './configFiles';
@@ -212,6 +213,12 @@ export class InstanceHost implements vscode.Disposable {
             (vscode.workspace.workspaceFolders ?? [])
               .filter((folder) => folder.uri.scheme === 'file')
               .map((folder) => folder.uri.fsPath),
+          // Never in a target, also through a storage folder that is a link: the home folder and
+          // OpenCode's config folder (the folder of its global `opencode.json`).
+          keep: () => [
+            homedir(),
+            dirname(userConfigFiles(process.env, homedir(), homedir())[0] ?? homedir()),
+          ],
           manager: this.manager,
           workingSessions: () => this.store.workingSessions().length,
           logger: this.logger,

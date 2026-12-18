@@ -14,6 +14,7 @@ import {
   readFileSync,
   rmSync,
   statSync,
+  symlinkSync,
   writeFileSync,
 } from 'node:fs';
 import { tmpdir } from 'node:os';
@@ -1098,7 +1099,7 @@ describe(`OpenCode ${version} on ${process.platform}-${process.arch}`, () => {
       }
     });
 
-    it('the delete while the database is in use: the instance stops first, the folders go (a storage path with spaces and non-ASCII characters), the next start has none of the old sessions', async () => {
+    it('the delete while the database is in use: the instance stops first, the folders go (a storage path with spaces and non-ASCII characters; a link to a folder outside in the target, a junction on Windows, is removed and not followed), the next start has none of the old sessions', async () => {
       const { sandbox } = await prepare();
       const storage = join(
         sandbox.root,
@@ -1114,6 +1115,17 @@ describe(`OpenCode ${version} on ${process.platform}-${process.arch}`, () => {
       writeFileSync(join(storage, 'instructions', 'workspace.md'), 'workspace level');
       writeFileSync(join(storage, 'instructions', 'combined.md'), 'combined');
       expect(readdirSync(join(storage, 'opencode'))).toContain('opencode.db');
+      // A folder outside the storage, linked from inside the target: a junction on Windows (no admin
+      // rights needed), a symbolic link elsewhere. Only the link goes.
+      const outside = join(sandbox.root, 'outside user data');
+      mkdirSync(join(outside, 'sub'), { recursive: true });
+      writeFileSync(join(outside, 'precious.txt'), 'must survive');
+      writeFileSync(join(outside, 'sub', 'deep.txt'), 'deep');
+      symlinkSync(
+        outside,
+        join(storage, 'opencode', 'linked'),
+        process.platform === 'win32' ? 'junction' : 'dir',
+      );
       const pid = first.pid;
       let runningAtDelete: boolean | undefined;
       const result = await manager.whileStopped(() => {
@@ -1126,6 +1138,8 @@ describe(`OpenCode ${version} on ${process.platform}-${process.arch}`, () => {
       if (!result.ran) throw new Error(`not run: ${result.reason}`);
       expect(result.value.map(({ outcome }) => outcome.state)).toEqual(['deleted', 'deleted']);
       expect(readdirSync(storage)).toEqual([]);
+      expect(readFileSync(join(outside, 'precious.txt'), 'utf8')).toBe('must survive');
+      expect(readFileSync(join(outside, 'sub', 'deep.txt'), 'utf8')).toBe('deep');
       const second = await manager.start();
       if (!second?.pid) throw new Error('no instance');
       watch(second);

@@ -32,6 +32,8 @@ export interface DataCommandDeps {
   globalStorage: { scheme: string; fsPath: string };
   /** The workspace folders on disk: nothing in them is ever deleted. */
   folders(): string[];
+  /** Folders no target may be or hold (the home folder, OpenCode's config folder). */
+  keep?(): string[];
   manager: Pick<InstanceManager, 'whileStopped'>;
   /** The sessions that work now (SPEC-INST-08): the stop cancels them. */
   workingSessions(): number;
@@ -154,8 +156,12 @@ function refusal(reason: string): string {
       return 'it is not a folder';
     case 'moved':
       return 'its real path is elsewhere';
+    case 'mount':
+      return 'it is on another device (a mount)';
     case 'protected':
       return 'it overlaps a workspace folder';
+    case 'kept':
+      return 'it is or holds the home folder or the OpenCode config folder';
     default:
       return 'its storage path is not absolute';
   }
@@ -223,7 +229,12 @@ export async function deleteDataCommand(deps: DataCommandDeps): Promise<void> {
     { location: vscode.ProgressLocation.Notification, title: t('Deleting OpenCode data...') },
     () =>
       deps.manager.whileStopped(
-        () => deleteData(targets, { protect: deps.folders(), ...deps.deleteOptions }),
+        () =>
+          deleteData(targets, {
+            protect: deps.folders(),
+            keep: deps.keep?.() ?? [],
+            ...deps.deleteOptions,
+          }),
         timeoutMs,
       ),
   );

@@ -232,8 +232,9 @@ async function readInfo(
  * leave the real OpenCode behind. On Windows `taskkill /T /F` ends the tree, e.g. `cmd.exe` and
  * its child for a `.cmd`; it leaves out a process created before the process its parent PID
  * names, so a reused parent PID adds no unrelated process (SPEC-INST-05, issue #144). Nothing
- * left to signal is fine. A `taskkill` that fails is logged with the PID and the first line of its
- * error (#430); the next step of a stop runs it again while the process has not exited.
+ * left to signal is fine. A `taskkill` that fails is logged with the PID, its exit code and the
+ * first line of its stderr (#430); the next step of a stop runs it again while the process has
+ * not exited.
  */
 function killTree(
   child: ChildProcessWithoutNullStreams,
@@ -247,10 +248,20 @@ function killTree(
     // After the exit Node has closed its handle of the process, and Windows may already have given
     // the PID to another process: `taskkill /PID` would end that one and its tree (issue #144).
     if (child.exitCode !== null || child.signalCode !== null) return;
-    execFile('taskkill', ['/PID', String(pid), '/T', '/F'], { windowsHide: true }, (error) => {
-      if (error)
-        log?.warn(`taskkill /PID ${String(pid)} /T /F failed: ${firstLine(error.message)}`);
-    });
+    execFile(
+      'taskkill',
+      ['/PID', String(pid), '/T', '/F'],
+      { windowsHide: true },
+      (error, _stdout, stderr) => {
+        if (!error) return;
+        // The exit code (or the spawn error's code) and what taskkill wrote, not "Command failed".
+        const code = (error as { code?: unknown }).code;
+        const why = firstLine(String(stderr)) || firstLine(error.message);
+        log?.warn(
+          `taskkill /PID ${String(pid)} /T /F failed (${typeof code === 'number' ? `exit code ${String(code)}` : typeof code === 'string' ? code : 'no exit code'}): ${why}`,
+        );
+      },
+    );
     return;
   }
   try {

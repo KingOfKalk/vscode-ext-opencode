@@ -152,8 +152,8 @@ describe('spawnInstance on Windows: taskkill only while the process runs (issue 
 });
 
 describe('spawnInstance on Windows: a failed taskkill is logged (#430)', () => {
-  /** `taskkill` fails `times` times with `message`, then works. */
-  function failingTaskkill(times: number, message: string): void {
+  /** `taskkill` fails `times` times as execFile reports it (exit `code`, `stderr`), then works. */
+  function failingTaskkill(times: number, code: number | string, stderr: string): void {
     let failures = 0;
     vi.mocked(execFile).mockImplementation(((
       file: string,
@@ -165,7 +165,12 @@ describe('spawnInstance on Windows: a failed taskkill is logged (#430)', () => {
         taskkills.push([...args]);
         if (failures < times) {
           failures++;
-          callback(new Error(message), '', '');
+          const command = `taskkill ${args.join(' ')}`;
+          callback(
+            Object.assign(new Error(`Command failed: ${command}\r\n${stderr}`), { code }),
+            '',
+            stderr,
+          );
           return new EventEmitter() as ChildProcess;
         }
         const pid = Number(args[args.indexOf('/PID') + 1]);
@@ -177,10 +182,7 @@ describe('spawnInstance on Windows: a failed taskkill is logged (#430)', () => {
   }
 
   it('Stop: one taskkill on the tree; when it fails, the failure is logged with the PID and the next step tries again', async () => {
-    failingTaskkill(
-      1,
-      'Command failed: taskkill /PID 4104 /T /F\r\nERROR: The process "4104" not found.\r\n',
-    );
+    failingTaskkill(1, 128, '\r\nERROR: The process "4104" not found.\r\n');
     const warn = vi.fn();
     const child = fakeChild(4104);
     spawning(child, URL_LINE);
@@ -192,7 +194,7 @@ describe('spawnInstance on Windows: a failed taskkill is logged (#430)', () => {
     ]);
     expect(warn).toHaveBeenCalledTimes(1);
     expect(warn).toHaveBeenCalledWith(
-      'taskkill /PID 4104 /T /F failed: Command failed: taskkill /PID 4104 /T /F',
+      'taskkill /PID 4104 /T /F failed (exit code 128): ERROR: The process "4104" not found.',
     );
   });
 
@@ -207,7 +209,7 @@ describe('spawnInstance on Windows: a failed taskkill is logged (#430)', () => {
   });
 
   it('the failure of the taskkill after a failed start is logged too', async () => {
-    failingTaskkill(1, 'Access is denied.');
+    failingTaskkill(1, 1, 'ERROR: Access is denied.\r\n');
     const warn = vi.fn();
     const child = fakeChild(4106);
     spawning(child, 'not the URL line');
@@ -215,6 +217,20 @@ describe('spawnInstance on Windows: a failed taskkill is logged (#430)', () => {
     setTimeout(() => child.exit(1), 30);
     await expect(spawnInstance({ ...options, log: { warn } })).rejects.toBeInstanceOf(StartError);
     expect(taskkills).toEqual([['/PID', '4106', '/T', '/F']]);
-    expect(warn).toHaveBeenCalledWith('taskkill /PID 4106 /T /F failed: Access is denied.');
+    expect(warn).toHaveBeenCalledWith(
+      'taskkill /PID 4106 /T /F failed (exit code 1): ERROR: Access is denied.',
+    );
+  });
+
+  it('a taskkill that cannot be started (no stderr) logs the error code and its message', async () => {
+    failingTaskkill(1, 'ENOENT', '');
+    const warn = vi.fn();
+    const child = fakeChild(4107);
+    spawning(child, URL_LINE);
+    const instance = await spawnInstance({ ...options, log: { warn } });
+    expect(await instance.stop()).toEqual({ code: 1, signal: null });
+    expect(warn).toHaveBeenCalledWith(
+      'taskkill /PID 4107 /T /F failed (ENOENT): Command failed: taskkill /PID 4107 /T /F',
+    );
   });
 });

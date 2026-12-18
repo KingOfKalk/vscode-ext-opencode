@@ -84,11 +84,13 @@ function running(pid) {
 }
 
 /**
- * The processes whose command line contains `text` (this process aside).
+ * The processes of this run whose command line contains `text` (this process aside): with `home`
+ * as their HOME, so another run or session using the same cached binary does not count.
  * @param {string} text
+ * @param {string} home
  * @returns {number[]}
  */
-function processesWith(text) {
+function processesWith(text, home) {
   /** @type {number[]} */
   const found = [];
   for (const name of readdirSync('/proc')) {
@@ -96,7 +98,9 @@ function processesWith(text) {
     if (!Number.isInteger(pid) || pid === process.pid) continue;
     try {
       const command = readFileSync(`/proc/${name}/cmdline`, 'utf8').replaceAll('\0', ' ');
-      if (command.includes(text) && running(pid)) found.push(pid);
+      if (command.includes(text) && running(pid) && environmentOf(pid).HOME === home) {
+        found.push(pid);
+      }
     } catch {
       // Gone in between.
     }
@@ -468,7 +472,7 @@ async function main() {
     if (started.length > 0) {
       problems.push(`after: OpenCode started after the uninstall: ${JSON.stringify(started)}`);
     }
-    const left = processesWith(opencode);
+    const left = processesWith(opencode, home);
     if (left.length > 0) problems.push(`OpenCode processes are left: ${JSON.stringify(left)}`);
     const state = storageState(profile, extensions, id);
     observed.afterRestart = state;

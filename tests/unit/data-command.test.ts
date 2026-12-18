@@ -291,6 +291,21 @@ describe('opencode.data.delete: the delete (#430)', () => {
     );
   });
 
+  it('a target that holds a kept folder (the home folder, the OpenCode config folder): refused, logged, reported as not deleted', async () => {
+    answer(DELETE);
+    const config = join(storage, 'opencode', 'home', '.config', 'opencode');
+    mkdirSync(config, { recursive: true });
+    await deleteDataCommand(deps({ keep: () => [base, config] }));
+    await settle();
+    expect(existsSync(join(storage, 'opencode', 'opencode.db'))).toBe(true);
+    expect(lines).toContain(
+      `warn Did not delete ${join(storage, 'opencode')}: it is or holds the home folder or the OpenCode config folder`,
+    );
+    expect(last()?.message).toBe(
+      'Not all OpenCode data was deleted. Deleted: the client instructions of this workspace. Not deleted: the database of this workspace. The log names what is left.',
+    );
+  });
+
   it('nothing deleted at all: "Deleted: nothing"', async () => {
     answer(DELETE);
     const fs = recordingFs(() => 'EACCES');
