@@ -988,7 +988,7 @@ describe('a read that holds the text streamed so far (#444, SPEC-API-09, OpenCod
     expect(textOf()).toMatchObject({ text: 'Hello world! Bye.' });
   });
 
-  it('shows each character once after a reconnect, and marks no gap over the text the snapshot holds', async () => {
+  it('never shows text twice after a reconnect: buffered deltas the snapshot may hold make a gap, later ones append', async () => {
     server.sessions = [session('ses_1')];
     store.registerOpenSessions(() => ['ses_1']);
     start();
@@ -1014,6 +1014,40 @@ describe('a read that holds the text streamed so far (#444, SPEC-API-09, OpenCod
     again.event('session.text.delta', { ...base, delta: 'new ' });
     again.event('session.text.delta', { ...base, delta: 'world' });
     again.event('session.text.delta', { ...base, delta: '!' });
+    await settle();
+    release();
+    await settle();
+    expect(connection.state).toBe('connected');
+    // Missed deltas leave the start of the buffer unknown: which ones the snapshot holds is not
+    // guessed. The part shows the buffered rest, marked, until `.ended` brings the whole text.
+    expect(textOf()).toMatchObject({ text: 'new world!', state: 'streaming', gap: true });
+    again.event('session.text.ended', { ...base, text: 'Hello brave new world!' });
+    await settle();
+    expect(textOf()).toMatchObject({ text: 'Hello brave new world!', state: 'done' });
+    expect(textOf()).not.toHaveProperty('gap');
+  });
+
+  it('keeps the text of the snapshot without a gap after a reconnect when no buffered delta can be in it', async () => {
+    server.sessions = [session('ses_1')];
+    store.registerOpenSessions(() => ['ses_1']);
+    start();
+    source.set('running', A);
+    await settle();
+    const live = server.stream;
+    live.event('session.execution.started', { sessionID: 'ses_1' });
+    live.event('session.step.started', { ...base, started: 5 });
+    live.event('session.text.started', base);
+    live.event('session.text.delta', { ...base, delta: 'Hello ' });
+    await settle();
+    live.end();
+    await settle();
+    server.active = { ses_1: { type: 'busy' } };
+    server.histories.set('ses_1', [ASSISTANT('Hello brave new world')]);
+    let release!: () => void;
+    server.gate = new Promise((resolve) => (release = resolve));
+    await vi.advanceTimersByTimeAsync(500);
+    await settle();
+    server.stream.event('session.text.delta', { ...base, delta: '!' });
     await settle();
     release();
     await settle();

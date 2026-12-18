@@ -426,6 +426,14 @@ export class StoreState {
    * Set by `replaceMessages`, emptied by the replay (`SessionStore.replay`).
    */
   readonly overlaps = new Map<string, Map<string, Overlap>>();
+  /**
+   * Per session (every one the stream brings, not only those with a chat editor), how many
+   * characters each text or reasoning part that streams has brought since its `.started`, by
+   * `overlapKey`: where a history read's replay begins (#444). One number per part in flight, no
+   * text; a part whose `.started` was not seen has none. Its `.ended`, the end of the execution, the
+   * removal of the session, the end of the instance and a resync (deltas were missed) drop it.
+   */
+  readonly streamed = new Map<string, Map<string, number>>();
   readonly forms = new Map<string, FormRequest>();
   readonly flags = new Map<string, Set<Flag>>();
   /** The session of the active chat editor: its turns do not end as "done" (SPEC-API-06 AC-2). */
@@ -1127,6 +1135,7 @@ export class StoreState {
     this.compactions.delete(sessionID);
     this.compacted.delete(sessionID);
     this.compacting.delete(sessionID);
+    this.streamed.delete(sessionID);
     if (this.review.delete(sessionID)) this.touch('changes', sessionID);
     for (const [id, request] of this.permissions) {
       if (request.sessionID !== sessionID) continue;
@@ -1142,6 +1151,7 @@ export class StoreState {
    * nothing runs any more.
    */
   endInstance(): void {
+    this.streamed.clear();
     for (const [sessionID, log] of this.messages) {
       for (const message of log.list()) {
         if (message.kind !== 'assistant') continue;
@@ -1265,17 +1275,11 @@ export class StoreState {
       for (const { kind, ordinal, text } of held) {
         const shown = textPartOf(merged, kind, ordinal);
         if (shown?.state !== 'streaming' || shown.gap || shown.text !== text) continue;
-        // The replay begins where the text this window saw stream without a gap ends.
-        const seen =
-          !lost && local?.kind === 'assistant' ? textPartOf(local, kind, ordinal) : undefined;
-        const from =
-          seen?.state === 'streaming' && !seen.gap && text.startsWith(seen.text)
-            ? seen.text.length
-            : undefined;
-        overlaps.set(
-          overlapKey(message.id, kind, ordinal),
-          from === undefined ? { text } : { text, from },
-        );
+        // The replay begins after what the stream brought of the part from its start, if it was
+        // seen (any session); after missed deltas (`lost`) that is not known.
+        const key = overlapKey(message.id, kind, ordinal);
+        const from = lost ? undefined : this.streamed.get(sessionID)?.get(key);
+        overlaps.set(key, from === undefined ? { text } : { text, from });
       }
     }
     if (overlaps.size > 0) this.overlaps.set(sessionID, overlaps);
@@ -1288,6 +1292,32 @@ export class StoreState {
     }
     this.messages.set(sessionID, next);
     this.touch('messages', sessionID);
+  }
+
+  /**
+   * Counts what the stream brought of a text or reasoning part (`streamed`, #444): `.started` sets
+   * it to 0, a delta adds its length to a part whose start was seen, `.ended` drops it.
+   */
+  countStreamed(
+    sessionID: string,
+    key: string,
+    stage: 'started' | 'delta' | 'ended',
+    length = 0,
+  ): void {
+    const parts = this.streamed.get(sessionID);
+    if (stage === 'started') {
+      if (parts) parts.set(key, 0);
+      else this.streamed.set(sessionID, new Map([[key, 0]]));
+      return;
+    }
+    const count = parts?.get(key);
+    if (!parts || count === undefined) return;
+    if (stage === 'delta') {
+      parts.set(key, count + length);
+      return;
+    }
+    parts.delete(key);
+    if (parts.size === 0) this.streamed.delete(sessionID);
   }
 
   /**

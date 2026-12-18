@@ -9,24 +9,38 @@
 export interface Overlap {
   text: string;
   /**
-   * The length of the text this window saw stream without a gap before the read: the replayed
-   * deltas begin there. Unknown after a resync (deltas were missed) or for a part first seen in
-   * the snapshot.
+   * How many characters of the part the window had seen broadcast when the read began (counted
+   * from its `.started`, `StoreState.streamed`), or 0 when its `.started` is replayed: the replayed
+   * deltas begin there. Unknown after a resync (deltas were missed) or for a part whose start the
+   * window never saw.
    */
   from?: number;
 }
 
+/** Whether `deltas[0..count)` follow each other in `text` from `at` on. */
+function fits(text: string, at: number, deltas: readonly string[], count: number): boolean {
+  let position = at;
+  for (let index = 0; index < count; index++) {
+    const delta = deltas[index] ?? '';
+    if (!text.startsWith(delta, position)) return false;
+    position += delta.length;
+  }
+  return true;
+}
+
 /**
  * How many of the replayed `deltas` the snapshot already holds, or `undefined` if that cannot be
- * told (the guarantee does not hold, or two counts fit): the caller then falls back to a gap.
- * The snapshot is a run of whole deltas, so the deltas it holds are the first `n` replayed ones,
- * and together they are the end of its text:
- * - with `from`, they are exactly the text after `from`;
- * - without it, `n` is the one count whose deltas together end the text; none means 0.
+ * told: the caller then falls back to a gap. The snapshot is a run of whole deltas, so the deltas it
+ * holds are the first `n` replayed ones, and together they are the end of its text:
+ * - with `from`, they are exactly the text after `from` (none of them may cross its end);
+ * - without it, `n` is not guessed: 0 always fits, so if any other count fits as well (the deltas
+ *   end the text, as they do when the read holds some, or as a repeat may by chance), it cannot be
+ *   told; only when none does is it 0.
  */
 export function coveredDeltas(overlap: Overlap, deltas: readonly string[]): number | undefined {
   const { text } = overlap;
   if (overlap.from !== undefined) {
+    if (overlap.from > text.length) return undefined;
     let at = overlap.from;
     let covered = 0;
     while (at < text.length) {
@@ -39,19 +53,11 @@ export function coveredDeltas(overlap: Overlap, deltas: readonly string[]): numb
     }
     return covered;
   }
-  const first = deltas[0];
-  if (first === undefined) return 0;
-  let found: number | undefined;
   let length = 0;
   for (let count = 1; count <= deltas.length; count++) {
     length += deltas[count - 1]?.length ?? 0;
     if (length > text.length) break;
-    const start = text.length - length;
-    // The first delta must start there; only then are the others compared.
-    if (!text.startsWith(first, start)) continue;
-    if (text.slice(start) !== deltas.slice(0, count).join('')) continue;
-    if (found !== undefined) return undefined;
-    found = count;
+    if (fits(text, text.length - length, deltas, count)) return undefined;
   }
-  return found ?? 0;
+  return 0;
 }

@@ -20,7 +20,11 @@ import { afterTool, both, ERRORS, fromUser, notAfterTool, TITLE, USAGE } from '.
 import { closeStacks, connect, idle, lastAssistant, newSession, type Setup, until } from './stack';
 import { atLeast, TARGETS } from './versions';
 
+/** Releases of held history requests (`holdHistory`): a failed test leaves none waiting. */
+const holds: (() => void)[] = [];
+
 afterEach(async () => {
+  for (const release of holds.splice(0)) release();
   await closeStacks();
   await cleanUp();
 });
@@ -45,13 +49,12 @@ function holdHistory(setup: Setup, id: string): { waiting: () => boolean; releas
     waiting = true;
     return gate;
   };
-  return {
-    waiting: () => waiting,
-    release: () => {
-      setup.network.hold = undefined;
-      release();
-    },
+  const releaseAll = () => {
+    setup.network.hold = undefined;
+    release();
   };
+  holds.push(releaseAll);
+  return { waiting: () => waiting, release: releaseAll };
 }
 
 describe.each(TARGETS)('OpenCode $version: client, stream and store', ({ binary, version }) => {
@@ -241,7 +244,7 @@ describe.each(TARGETS)('OpenCode $version: client, stream and store', ({ binary,
     expect(streamedText(setup, id)).toMatchObject({ text: LONG_TEXT, state: 'done' });
   });
 
-  it('shows each character once after a reconnect mid-turn, with no gap over the text the snapshot holds (#444, SPEC-API-09)', async () => {
+  it('never shows text twice after a reconnect mid-turn: buffered deltas the snapshot may hold make a gap (#444, SPEC-API-09)', async () => {
     const setup = await connect(binary, version);
     const { store, mock, connection, network } = setup;
     const id = await newSession(setup);
@@ -264,13 +267,11 @@ describe.each(TARGETS)('OpenCode $version: client, stream and store', ({ binary,
     await until('connected again', () => connection.state === 'connected');
     const shown = streamedText(setup, id);
     expect(shown.state).toBe('streaming');
-    if (atLeast(version, '2.4.5')) {
-      expect(LONG_TEXT.startsWith(shown.text)).toBe(true);
-      expect(shown.gap).toBeUndefined();
-    } else {
-      expect(shown.gap).toBe(true);
-      expect(LONG_TEXT.includes(shown.text)).toBe(true);
-    }
+    // Deltas were missed, so where the buffer begins in the snapshot's text is not known (from
+    // 2.4.5 on the snapshot holds the buffered deltas of the 500 ms): nothing is guessed, the part
+    // shows the buffered rest, marked, as up to 2.4.4 where the snapshot has no text of it.
+    expect(shown.gap).toBe(true);
+    expect(LONG_TEXT.includes(shown.text)).toBe(true);
     await until('the turn ended', idle(setup, id));
     expect(streamedText(setup, id)).toMatchObject({ text: LONG_TEXT, state: 'done' });
   });

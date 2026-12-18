@@ -66,16 +66,17 @@ const assistant = (): AssistantMessage => {
 const part = (kind: 'text' | 'reasoning' = 'text') =>
   assistant().parts.find((entry) => entry.kind === kind) as TextPart;
 
-/** A session that works, its step started; `seen` streamed live before the read if given. */
-function working(seen?: string[]): void {
-  if (seen) open.add('ses_1');
+/**
+ * A session that works, its step started. `started`: the stream brought the text part's start (it
+ * is counted, in every session); `seen`: then these deltas; `open`: its chat editor is open then.
+ */
+function working(options: { started?: boolean; seen?: string[]; open?: boolean } = {}): void {
+  if (options.open) open.add('ses_1');
   store.applyEvent(ev('session.created', { sessionID: 'ses_1', projectID: 'p' }));
   store.applyEvent(ev('session.execution.started', { sessionID: 'ses_1' }));
   store.applyEvent(ev('session.step.started', { ...base, started: 5 }));
-  if (seen) {
-    store.applyEvent(ev('session.text.started', base));
-    for (const text of seen) store.applyEvent(delta(text));
-  }
+  if (options.started) store.applyEvent(ev('session.text.started', base));
+  for (const text of options.seen ?? []) store.applyEvent(delta(text));
 }
 
 /** The history load of a chat editor: the read, then the events that waited, in one batch. */
@@ -104,54 +105,97 @@ beforeEach(() => {
   counter = 0;
 });
 
-describe('a history read mid-step, the editor opened then (no text seen before)', () => {
+describe('the editor opens mid-answer: the stream brought the part from its start (counted)', () => {
   it('0 replayed deltas: the text of the read, no gap', () => {
-    working();
+    working({ started: true, seen: ['Hello ', 'world'] });
     load(inFlight('Hello world'), []);
     expect(part()).toMatchObject({ text: 'Hello world', state: 'streaming' });
     expect(part()).not.toHaveProperty('gap');
   });
 
-  it('0 of 1 replayed deltas held by the read: appended', () => {
-    working();
+  it('none of the replayed deltas held by the read: all appended', () => {
+    working({ started: true, seen: ['Hello ', 'world'] });
     load(inFlight('Hello world'), deltas('!'));
     expect(part().text).toBe('Hello world!');
   });
 
   it('1 replayed delta held by the read: skipped', () => {
-    working();
+    working({ started: true, seen: ['Hello '] });
     load(inFlight('Hello world'), deltas('world'));
     expect(part().text).toBe('Hello world');
     expect(part()).not.toHaveProperty('gap');
   });
 
-  it('n replayed deltas held, the rest not: each character once', () => {
-    working();
+  it('n replayed deltas held, the rest not: each character once, and live deltas go on', () => {
+    working({ started: true, seen: ['Hello '] });
     load(inFlight('Hello brave new world'), deltas('brave ', 'new ', 'world', '!', ' Bye.'));
     expect(part()).toMatchObject({ text: 'Hello brave new world! Bye.', state: 'streaming' });
     expect(part()).not.toHaveProperty('gap');
-    // Live deltas after the replay append as before.
     store.applyEvent(delta(' Again.'));
     expect(part().text).toBe('Hello brave new world! Bye. Again.');
   });
 
-  it('an empty read (OpenCode 2.4.4 and earlier): a gap, and the replayed deltas are the rest', () => {
+  it('a delta that repeats the end of the read by chance is not skipped', () => {
+    working({ started: true, seen: ['ha'] });
+    load(inFlight('ha'), deltas('ha', '!'));
+    expect(part().text).toBe('haha!');
+    expect(part()).not.toHaveProperty('gap');
+  });
+
+  it('a repeat at the end, part of it held: exactly the held ones skipped', () => {
+    working({ started: true, seen: ['count: 1'] });
+    load(inFlight('count: 10'), deltas('0', '0', ' items'));
+    expect(part().text).toBe('count: 100 items');
+  });
+
+  it('fewer replayed deltas than the read holds: all of them skipped', () => {
+    working({ started: true, seen: ['Hello '] });
+    load(inFlight('Hello brave world'), deltas('brave '));
+    expect(part().text).toBe('Hello brave world');
+  });
+
+  it('replayed deltas that do not fit the read: a gap, never glued text', () => {
+    working({ started: true, seen: ['Hello '] });
+    load(inFlight('Hello world'), deltas('there', '!'));
+    expect(part()).toMatchObject({ text: 'there!', gap: true });
+  });
+
+  it('a read shorter than what the stream brought (no OpenCode does that): a gap', () => {
+    working({ started: true, seen: ['Hello ', 'world'] });
+    load(inFlight('Hello'), deltas('!'));
+    expect(part()).toMatchObject({ text: '!', gap: true });
+  });
+
+  it('the editor was open from the start: the same count', () => {
+    working({ open: true, started: true, seen: ['Hello '] });
+    expect(part().text).toBe('Hello ');
+    load(inFlight('Hello brave new world'), deltas('brave ', 'new ', 'world', '!'));
+    expect(part().text).toBe('Hello brave new world!');
+  });
+
+  it('the part started while the history was read: its replayed start counts from 0', () => {
     working();
+    load(inFlight('Hel'), [ev('session.text.started', base), ...deltas('Hel', 'lo')]);
+    expect(part().text).toBe('Hello');
+    expect(part()).not.toHaveProperty('gap');
+  });
+
+  it('a very long text: 100,000 characters in 1,000 deltas, 600 read, 200 of them replayed', () => {
+    const pieces = Array.from({ length: 1_000 }, (_, i) => String(i).padStart(4, '0').repeat(25));
+    const full = pieces.join('');
+    expect(full).toHaveLength(100_000);
+    working({ started: true, seen: pieces.slice(0, 400) });
+    load(inFlight(pieces.slice(0, 600).join('')), deltas(...pieces.slice(400)));
+    expect(part().text).toBe(full);
+    expect(part()).not.toHaveProperty('gap');
+  });
+
+  it('an empty read (OpenCode 2.4.4 and earlier): a gap, and the replayed deltas are the rest', () => {
+    working({ started: true, seen: ['Hello '] });
     load(inFlight(''), deltas('world', '!'));
     expect(part()).toMatchObject({ text: 'world!', state: 'streaming', gap: true });
     store.applyEvent(ev('session.text.ended', { ...base, text: 'Hello world!' }));
     expect(part()).toMatchObject({ text: 'Hello world!', state: 'done' });
-    expect(part()).not.toHaveProperty('gap');
-  });
-
-  it('two counts that fit (a delta repeats the end by chance): a gap until the end brings the text', () => {
-    working();
-    // "x a a" could hold " a" or " a a" of the replayed deltas.
-    load(inFlight('x a a'), deltas(' a', ' a', ' a', '!'));
-    expect(part()).toMatchObject({ text: ' a a a!', gap: true });
-    expect(log.debug).toHaveBeenCalledWith(expect.stringContaining('shown with a gap (4 deltas)'));
-    store.applyEvent(ev('session.text.ended', { ...base, text: 'x a a a!' }));
-    expect(part()).toMatchObject({ text: 'x a a a!', state: 'done' });
     expect(part()).not.toHaveProperty('gap');
   });
 
@@ -162,7 +206,7 @@ describe('a history read mid-step, the editor opened then (no text seen before)'
   });
 
   it('a text that ended before the read: its own late deltas and its end change nothing', () => {
-    working();
+    working({ started: true, seen: ['Hello '] });
     load(
       {
         id: 'msg_a',
@@ -174,70 +218,83 @@ describe('a history read mid-step, the editor opened then (no text seen before)'
     );
     expect(part()).toMatchObject({ text: 'Hello world', state: 'done' });
   });
-
-  it('a very long text: 100,000 characters in 1,000 deltas, 600 read, 200 of them replayed', () => {
-    const pieces = Array.from({ length: 1_000 }, (_, i) => String(i).padStart(4, '0').repeat(25));
-    const full = pieces.join('');
-    expect(full).toHaveLength(100_000);
-    working();
-    load(inFlight(pieces.slice(0, 600).join('')), deltas(...pieces.slice(400)));
-    expect(part().text).toBe(full);
-    expect(part()).not.toHaveProperty('gap');
-  });
 });
 
-describe('a history read mid-step of a text this window saw stream', () => {
-  it('starts the replay where the seen text ends: none held', () => {
-    working(['ha']);
-    load(inFlight('ha'), deltas('ha', '!'));
-    // "ha" repeats the end of the read by chance, yet the read holds only what was seen.
-    expect(part().text).toBe('haha!');
+describe('a start the window never saw: nothing is guessed', () => {
+  it('0 replayed deltas: the text of the read, no gap', () => {
+    working();
+    load(inFlight('Hello world'), []);
+    expect(part()).toMatchObject({ text: 'Hello world', state: 'streaming' });
     expect(part()).not.toHaveProperty('gap');
   });
 
-  it('starts the replay where the seen text ends: n held', () => {
-    working(['Hello ']);
+  it('no replayed delta can end the read: none is held, all appended', () => {
+    working();
+    load(inFlight('Hello world'), deltas('!', ' Bye.'));
+    expect(part().text).toBe('Hello world! Bye.');
+    expect(part()).not.toHaveProperty('gap');
+  });
+
+  it('"count: 10" and "0", " items": held or a repeat cannot be told, so a gap', () => {
+    working();
+    load(inFlight('count: 10'), deltas('0', ' items'));
+    expect(part()).toMatchObject({ text: '0 items', gap: true });
+    expect(log.debug).toHaveBeenCalledWith(expect.stringContaining('shown with a gap (2 deltas)'));
+    store.applyEvent(ev('session.text.ended', { ...base, text: 'count: 100 items' }));
+    expect(part()).toMatchObject({ text: 'count: 100 items', state: 'done' });
+    expect(part()).not.toHaveProperty('gap');
+  });
+
+  it('"ha" and "ha", "!": a gap, never a skip', () => {
+    working();
+    load(inFlight('ha'), deltas('ha', '!'));
+    expect(part()).toMatchObject({ text: 'ha!', gap: true });
+  });
+
+  it('n replayed deltas the read holds: a gap, never text twice', () => {
+    working();
     load(inFlight('Hello brave new world'), deltas('brave ', 'new ', 'world', '!'));
-    expect(part().text).toBe('Hello brave new world!');
-  });
-
-  it('replayed deltas that do not fit the read: a gap, never glued text', () => {
-    working(['Hello ']);
-    load(inFlight('Hello world'), deltas('there', '!'));
-    expect(part()).toMatchObject({ text: 'there!', gap: true });
-  });
-
-  it('fewer replayed deltas than the read holds: all of them skipped', () => {
-    working(['Hello ']);
-    load(inFlight('Hello brave world'), deltas('brave '));
-    expect(part().text).toBe('Hello brave world');
+    expect(part()).toMatchObject({ text: 'brave new world!', gap: true });
   });
 });
 
 describe('a resync mid-step (the stream dropped, deltas were missed)', () => {
-  it('keeps the text of the snapshot without a gap and skips the buffered deltas it holds', () => {
-    working(['Hello ']);
-    resync(inFlight('Hello brave new world'), deltas('new ', 'world', '!'));
+  it('keeps the text of the snapshot without a gap when no buffered delta can end it', () => {
+    working({ open: true, started: true, seen: ['Hello '] });
+    resync(inFlight('Hello brave new world'), deltas('!'));
     expect(part()).toMatchObject({ text: 'Hello brave new world!', state: 'streaming' });
     expect(part()).not.toHaveProperty('gap');
   });
 
   it('with 0 buffered deltas', () => {
-    working(['Hello ']);
+    working({ open: true, started: true, seen: ['Hello '] });
     resync(inFlight('Hello brave'), []);
     expect(part()).toMatchObject({ text: 'Hello brave', state: 'streaming' });
     expect(part()).not.toHaveProperty('gap');
   });
 
+  it('buffered deltas the snapshot may hold: the count of before the drop no longer holds, so a gap', () => {
+    working({ open: true, started: true, seen: ['Hello '] });
+    resync(inFlight('Hello brave new world'), deltas('new ', 'world', '!'));
+    expect(part()).toMatchObject({ text: 'new world!', gap: true });
+  });
+
+  it('a part that started after the reconnect: its buffered start counts from 0', () => {
+    working({ open: true });
+    resync(inFlight('Hel'), [ev('session.text.started', base), ...deltas('Hel', 'lo')]);
+    expect(part().text).toBe('Hello');
+    expect(part()).not.toHaveProperty('gap');
+  });
+
   it('an empty snapshot (OpenCode 2.4.4 and earlier): the streamed text goes, a gap', () => {
-    working(['Hello ']);
+    working({ open: true, started: true, seen: ['Hello '] });
     resync(inFlight(''), deltas('world'));
     expect(part()).toMatchObject({ text: 'world', gap: true });
   });
 
   it('the instance ends before `.ended`: the text stays once, incomplete, also after the next snapshot', () => {
-    working(['Hello ']);
-    resync(inFlight('Hello brave new world'), deltas('new ', 'world', '!'));
+    working({ open: true, started: true, seen: ['Hello '] });
+    resync(inFlight('Hello brave new world'), deltas('!'));
     store.instanceEnded();
     expect(part()).toMatchObject({ text: 'Hello brave new world!', state: 'incomplete' });
     // The next instance has the step unsaved: the longer text, the one shown, stays.
@@ -249,21 +306,73 @@ describe('a resync mid-step (the stream dropped, deltas were missed)', () => {
 
 describe('the replay without a read before it', () => {
   it('applies every delta, as `applyEvent` does (a history that could not be fetched)', () => {
-    working(['Hello ']);
+    working({ open: true, started: true, seen: ['Hello '] });
     store.replay(deltas('world'));
     expect(part().text).toBe('Hello world');
   });
 
   it('forgets the read after one replay: a later one skips nothing', () => {
-    working();
+    working({ started: true, seen: ['Hello '] });
     load(inFlight('Hello world'), deltas('world'));
     store.replay(deltas(' world'));
     expect(part().text).toBe('Hello world world');
   });
 });
 
+describe('the count of what streamed (memory)', () => {
+  const started = (sessionID: string, message: string, ordinal = 0) =>
+    ev('session.text.started', { sessionID, assistantMessageID: message, ordinal });
+
+  it('0 sessions: nothing counted; a session the store does not know: nothing counted', () => {
+    expect(store.countedParts()).toBe(0);
+    store.applyEvent(started('ses_unknown', 'msg_x'));
+    expect(store.countedParts()).toBe(0);
+  });
+
+  it('1 part: counted from its start, also without an editor, dropped at its end', () => {
+    working({ started: true, seen: ['Hello'] });
+    expect(store.countedParts()).toBe(1);
+    store.applyEvent(ev('session.text.ended', { ...base, text: 'Hello' }));
+    expect(store.countedParts()).toBe(0);
+  });
+
+  it('a delta of a part whose start was not seen counts nothing', () => {
+    working({ seen: ['tail'] });
+    expect(store.countedParts()).toBe(0);
+  });
+
+  it('many sessions: dropped with the end of each execution, a removal, a resync and the end of the instance', () => {
+    for (let i = 0; i < 50; i++) {
+      const sessionID = `ses_${String(i)}`;
+      store.applyEvent(ev('session.created', { sessionID, projectID: 'p' }));
+      store.applyEvent(ev('session.execution.started', { sessionID }));
+      store.applyEvent(started(sessionID, `msg_${String(i)}`));
+      store.applyEvent(started(sessionID, `msg_${String(i)}`, 1));
+    }
+    expect(store.countedParts()).toBe(100);
+    store.applyEvent(ev('session.execution.interrupted', { sessionID: 'ses_0', reason: 'user' }));
+    store.applyEvent(ev('session.execution.failed', { sessionID: 'ses_1' }));
+    store.applyEvent(ev('session.execution.succeeded', { sessionID: 'ses_2' }));
+    store.applyEvent(ev('session.deleted', { sessionID: 'ses_3' }));
+    expect(store.countedParts()).toBe(92);
+    store.instanceEnded();
+    expect(store.countedParts()).toBe(0);
+    store.applyEvent(started('ses_10', 'msg_10'));
+    expect(store.countedParts()).toBe(1);
+    store.applySnapshot(snapshot(inFlight('')));
+    expect(store.countedParts()).toBe(0);
+  });
+
+  it('a long-running part: one number for 10,000 deltas, and its count places the replay exactly', () => {
+    working({ started: true, seen: Array.from({ length: 10_000 }, () => 'ab') });
+    expect(store.countedParts()).toBe(1);
+    load(inFlight(`${'ab'.repeat(10_000)}cd`), deltas('cd', 'ef'));
+    expect(part().text).toBe(`${'ab'.repeat(10_000)}cdef`);
+  });
+});
+
 describe('coveredDeltas', () => {
-  it('counts from a known start: 0, 1, n, all, a mismatch', () => {
+  it('counts from a known start: 0, 1, n, all, a mismatch, a start past the text', () => {
     expect(coveredDeltas({ text: 'ab', from: 2 }, ['c'])).toBe(0);
     expect(coveredDeltas({ text: 'abc', from: 2 }, ['c', 'd'])).toBe(1);
     expect(coveredDeltas({ text: 'abcde', from: 1 }, ['bc', 'de', 'f'])).toBe(2);
@@ -271,15 +380,16 @@ describe('coveredDeltas', () => {
     expect(coveredDeltas({ text: 'abcde', from: 1 }, ['bx'])).toBeUndefined();
     // A delta across the end of the read: the guarantee does not hold.
     expect(coveredDeltas({ text: 'abc', from: 1 }, ['bcd'])).toBeUndefined();
+    expect(coveredDeltas({ text: 'ab', from: 3 }, ['c'])).toBeUndefined();
   });
 
-  it('counts without a start: none, one count that fits, two that fit', () => {
+  it('without a start: 0 only when no other count fits, else it cannot be told', () => {
     expect(coveredDeltas({ text: 'abc' }, [])).toBe(0);
     expect(coveredDeltas({ text: 'abc' }, ['d'])).toBe(0);
-    expect(coveredDeltas({ text: 'abc' }, ['b', 'c', 'd'])).toBe(2);
-    expect(coveredDeltas({ text: 'abc' }, ['abc', 'd'])).toBe(1);
-    expect(coveredDeltas({ text: 'aa' }, ['a', 'a', 'b'])).toBeUndefined();
-    // Longer than the read: not held.
     expect(coveredDeltas({ text: 'ab' }, ['xab'])).toBe(0);
+    expect(coveredDeltas({ text: 'abc' }, ['b', 'c', 'd'])).toBeUndefined();
+    expect(coveredDeltas({ text: 'abc' }, ['abc', 'd'])).toBeUndefined();
+    expect(coveredDeltas({ text: 'count: 10' }, ['0', ' items'])).toBeUndefined();
+    expect(coveredDeltas({ text: 'ha' }, ['ha', '!'])).toBeUndefined();
   });
 });
