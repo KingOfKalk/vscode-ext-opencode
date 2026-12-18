@@ -202,7 +202,11 @@ describe('StatusView', () => {
       });
     });
 
-    it('a group without rows (not read yet) cannot be opened', () => {
+    it('a group without rows (OpenCode is not connected) cannot be opened; one that reads shows its row', () => {
+      const [reading] = roots();
+      expect(reading && item(reading).collapsibleState).toBe(2);
+      connection.set({ state: 'disconnected' });
+      redraw();
       const [group] = roots();
       expect(group && item(group).collapsibleState).toBe(0);
     });
@@ -279,6 +283,22 @@ describe('StatusView', () => {
         arguments: ['provider-login'],
       });
       expect(noMcp && item(noMcp).label).toBe('No MCP servers are configured.');
+    });
+
+    it('connected and nothing believed yet: "Reading …" rows, no empty row; not connected or failed: no row', () => {
+      connection.set({ state: 'connected' });
+      redraw();
+      const labels = () => roots().map((group) => children(group).map((row) => row.label));
+      expect(labels()).toEqual([['Reading the MCP servers…'], ['Reading the providers…']]);
+      mcp.set({ loaded: true });
+      redraw();
+      expect(labels()).toEqual([['No MCP servers are configured.'], ['Reading the providers…']]);
+      mcp.set({ loaded: false, failure: 'x' });
+      redraw();
+      expect(labels()[0]).toEqual([]);
+      connection.set({ state: 'disconnected' });
+      redraw();
+      expect(labels()).toEqual([[], []]);
     });
 
     it('500 servers: 200 rows and "and 300 more", redrawn at most every 250 ms', () => {

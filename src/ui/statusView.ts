@@ -139,9 +139,16 @@ export class StatusView implements vscode.TreeDataProvider<StatusRow>, vscode.Di
   /** Builds the rows and the message from the readers and redraws. */
   private update(): void {
     const { mcp, providers, connection, manager } = this.deps;
+    // Connected and nothing believed yet: "reading", not "none" (OpenCode lists nothing while it loads).
+    const reading = (state: ReaderState<unknown>): boolean =>
+      connection.status.state === 'connected' && !state.loaded && state.failure === undefined;
     this.roots = statusRows({
-      mcp: { servers: mcp.state.value, loaded: mcp.state.loaded },
-      providers: { list: providers.state.value, loaded: providers.state.loaded },
+      mcp: { servers: mcp.state.value, loaded: mcp.state.loaded, reading: reading(mcp.state) },
+      providers: {
+        list: providers.state.value,
+        loaded: providers.state.loaded,
+        reading: reading(providers.state),
+      },
       language: vscode.env.language,
       t,
     });

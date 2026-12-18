@@ -25,7 +25,8 @@ export interface McpServer {
 }
 
 /**
- * The servers of an answer, sorted by name (OpenCode sorts them; the view does not rely on it).
+ * The servers of an answer, sorted by the label the row shows (title, else name), case-insensitively,
+ * like the providers (OpenCode sorts by name; the view does not rely on it).
  * Lenient (NFR-COMP-02): an entry without a name is skipped, a state this version does not know
  * is `unknown`, and a name listed twice counts once (the last).
  */
@@ -46,8 +47,22 @@ export function parseMcp(entries: readonly Json[]): McpServer[] {
     }
     byName.set(name, server);
   }
-  return [...byName.values()].sort((a, b) => (a.name < b.name ? -1 : a.name > b.name ? 1 : 0));
+  const label = (server: McpServer): string => server.title ?? server.name;
+  return [...byName.values()].sort(
+    (a, b) =>
+      compare(label(a).toLowerCase(), label(b).toLowerCase()) ||
+      compare(label(a), label(b)) ||
+      compare(a.name, b.name),
+  );
 }
+
+const compare = (a: string, b: string): number => (a < b ? -1 : a > b ? 1 : 0);
+
+/**
+ * `GET /api/mcp` lists none for the first read of a location (it starts the servers, #426 P2) and
+ * says nothing when there are none: an empty answer is read once more after this wait.
+ */
+export const MCP_RETRY_MS = [1_000] as const;
 
 export type McpReaderOptions = Omit<
   StatusReaderOptions<McpServer[]>,
@@ -62,6 +77,8 @@ export class McpReader extends StatusReader<McpServer[]> {
       kind: 'mcp',
       empty: [],
       name: 'MCP servers',
+      isEmpty: (list) => list.length === 0,
+      retryDelaysMs: MCP_RETRY_MS,
       fetch: async (client: ApiClient, directory, signal) => {
         const servers = parseMcp(await client.mcpServers(directory, signal));
         // Counts only: no name, title or error text in the log.

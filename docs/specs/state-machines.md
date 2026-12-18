@@ -925,7 +925,7 @@ stateDiagram-v2
   shown --> reading: an event of its kind (one read per burst of 250 ms), Refresh, a reconnect
   reading --> shown: the list is read, or the read failed (the old list stays, with the reason)
   reading --> reading: a request came meanwhile: read once more
-  shown --> shown: the list is empty and was not loaded yet: read again after 1, 2 and 4 s (providers)
+  shown --> shown: the list is empty and was not believed yet: read again after 1 s (MCP servers) or 1, 2 and 4 s (providers), "Reading…" meanwhile
   shown --> hidden: the view is collapsed or hidden (a read in flight ends)
   reading --> hidden: the view is collapsed or hidden
   shown --> hidden: the connection ends (the lists are cleared)

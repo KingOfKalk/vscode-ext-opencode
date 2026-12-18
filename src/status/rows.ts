@@ -24,7 +24,7 @@ export const TOOLTIP_NAME_LENGTH = 500;
 export interface StatusRow {
   /** Stable across refreshes, so the state a user gave a group survives them. */
   id: string;
-  kind: 'group' | 'mcp' | 'provider' | 'more' | 'empty';
+  kind: 'group' | 'mcp' | 'provider' | 'more' | 'empty' | 'loading';
   label: string;
   description: string | undefined;
   /** A codicon ID, with its animation (`sync~spin`). */
@@ -41,8 +41,9 @@ export interface StatusRow {
 }
 
 export interface StatusInput {
-  mcp: { servers: readonly McpServer[]; loaded: boolean };
-  providers: { list: readonly ProviderInfo[]; loaded: boolean };
+  /** `reading`: connected, nothing read yet (or an empty answer not yet believed), no failure. */
+  mcp: { servers: readonly McpServer[]; loaded: boolean; reading?: boolean };
+  providers: { list: readonly ProviderInfo[]; loaded: boolean; reading?: boolean };
   language: string;
   t: Translate;
 }
@@ -79,8 +80,8 @@ export function mcpStateLabel(state: McpState, t: Translate): string {
 /** Outside text for a label or description: escapes, no icons, cut. */
 const shown = (text: string, max = LABEL_LENGTH): string => pickText(text, max).text;
 
-/** A name that can stand in a command line as it is. */
-const PLAIN_NAME = /^[A-Za-z0-9_.-]{1,64}$/;
+/** A name that can stand in a command line as it is (no leading `-`: it would be read as an option). */
+const PLAIN_NAME = /^[A-Za-z0-9_][A-Za-z0-9_.-]{0,63}$/;
 
 function mcpRow(server: McpServer, t: Translate): StatusRow {
   const name = server.title ?? server.name;
@@ -215,6 +216,23 @@ function moreRow(
   };
 }
 
+/** OpenCode lists nothing while it loads: not "none configured" before the answer stands. */
+function loadingRow(group: 'mcp' | 'providers', t: Translate): StatusRow {
+  const label = group === 'mcp' ? t('Reading the MCP servers…') : t('Reading the providers…');
+  return {
+    id: `note:${group}:loading`,
+    kind: 'loading',
+    label,
+    description: undefined,
+    icon: 'loading~spin',
+    color: undefined,
+    tooltip: label,
+    accessibleLabel: label,
+    children: [],
+    guide: undefined,
+  };
+}
+
 function emptyRow(group: 'mcp' | 'providers', t: Translate): StatusRow {
   const label =
     group === 'mcp' ? t('No MCP servers are configured.') : t('No providers are active.');
@@ -244,6 +262,8 @@ export function statusRows(input: StatusInput): StatusRow[] {
     mcpChildren.push(moreRow('mcp', servers.length - MAX_ROWS, language, t));
   }
   if (input.mcp.loaded && servers.length === 0) mcpChildren.push(emptyRow('mcp', t));
+  else if (input.mcp.reading === true && servers.length === 0)
+    mcpChildren.push(loadingRow('mcp', t));
   const connected = servers.filter((server) => server.state === 'connected').length;
   const mcpCount = plural(
     servers.length,
@@ -262,6 +282,9 @@ export function statusRows(input: StatusInput): StatusRow[] {
     providerChildren.push(moreRow('providers', list.length - MAX_ROWS, language, t));
   }
   if (input.providers.loaded && list.length === 0) providerChildren.push(emptyRow('providers', t));
+  else if (input.providers.reading === true && list.length === 0) {
+    providerChildren.push(loadingRow('providers', t));
+  }
   const providerCount = plural(
     list.length,
     { one: t('{0} provider', list.length), other: t('{0} providers', list.length) },

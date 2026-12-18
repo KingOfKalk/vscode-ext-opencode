@@ -37,11 +37,11 @@ const provider = (id: string, extra: Partial<ProviderInfo> = {}): ProviderInfo =
 function rows(
   servers: McpServer[],
   providers: ProviderInfo[] = [],
-  options: { loaded?: boolean; language?: string; t?: typeof format } = {},
+  options: { loaded?: boolean; reading?: boolean; language?: string; t?: typeof format } = {},
 ): { mcp: StatusRow; providers: StatusRow } {
   const [mcp, list] = statusRows({
-    mcp: { servers, loaded: options.loaded ?? true },
-    providers: { list: providers, loaded: options.loaded ?? true },
+    mcp: { servers, loaded: options.loaded ?? true, reading: options.reading },
+    providers: { list: providers, loaded: options.loaded ?? true, reading: options.reading },
     language: options.language ?? 'en',
     t: options.t ?? format,
   });
@@ -416,5 +416,72 @@ describe('the message above the tree (SPEC-CFG-08)', () => {
     expect(message({ state: 'connected' }, { providersFailure: 'x' }, inGerman)).toBe(
       'Die Anbieter konnten nicht gelesen werden: x · Versuchen Sie es mit „Aktualisieren“ erneut.',
     );
+  });
+});
+
+describe('an empty answer that is not believed yet shows "reading" (B1)', () => {
+  it('0 servers and 0 providers while reading: one loading row each, not the empty row', () => {
+    const result = rows([], [], { loaded: false, reading: true });
+    expect(result.mcp.children).toHaveLength(1);
+    expect(result.mcp.children[0]).toMatchObject({
+      id: 'note:mcp:loading',
+      kind: 'loading',
+      label: 'Reading the MCP servers…',
+      accessibleLabel: 'Reading the MCP servers…',
+      guide: undefined,
+    });
+    expect(result.providers.children[0]).toMatchObject({
+      id: 'note:providers:loading',
+      kind: 'loading',
+      label: 'Reading the providers…',
+    });
+    expect(result.mcp.description).toBeUndefined();
+  });
+
+  it('once the answer stands: the empty row, no loading row', () => {
+    const result = rows([], [], { loaded: true, reading: false });
+    expect(result.mcp.children.map((row) => row.kind)).toEqual(['empty']);
+    expect(result.providers.children.map((row) => row.kind)).toEqual(['empty']);
+  });
+
+  it('rows that exist are shown, with no loading row, also while "reading"', () => {
+    const result = rows([server('a')], [provider('p')], { loaded: false, reading: true });
+    expect(result.mcp.children.map((row) => row.kind)).toEqual(['mcp']);
+    expect(result.providers.children.map((row) => row.kind)).toEqual(['provider']);
+  });
+
+  it('not connected (reading false): no rows at all', () => {
+    const result = rows([], [], { loaded: false, reading: false });
+    expect(result.mcp.children).toEqual([]);
+    expect(result.providers.children).toEqual([]);
+  });
+
+  it('German', () => {
+    const result = rows([], [], { loaded: false, reading: true, language: 'de', t: inGerman });
+    expect(result.mcp.children[0]?.label).toBe('Die MCP-Server werden gelesen …');
+    expect(result.providers.children[0]?.label).toBe('Die Anbieter werden gelesen …');
+  });
+});
+
+describe('the login hint of a server whose name a shell would not take (B4)', () => {
+  const hint = (name: string) =>
+    rows([server(name, { state: 'needs_auth' })])
+      .mcp.children[0]?.tooltip.split('\n')
+      .at(-1);
+  const bare = 'Log in from a terminal: opencode mcp auth';
+
+  it('a name that starts with "-" would be read as an option: the command alone', () => {
+    expect(hint('-h')).toBe(bare);
+    expect(hint('--help')).toBe(bare);
+    expect(hint('-x-y')).toBe(bare);
+  });
+
+  it('a name with a letter, digit or "_" first, "-" or "." later, is named', () => {
+    expect(hint('docs')).toBe(`${bare} docs`);
+    expect(hint('a-b.c_d')).toBe(`${bare} a-b.c_d`);
+    expect(hint('_x')).toBe(`${bare} _x`);
+    expect(hint('9lives')).toBe(`${bare} 9lives`);
+    expect(hint('x'.repeat(64))).toBe(`${bare} ${'x'.repeat(64)}`);
+    expect(hint('x'.repeat(65))).toBe(bare);
   });
 });

@@ -67,6 +67,8 @@ export class StatusReader<T> {
   private burst: number | undefined;
   private retry: ReturnType<typeof setTimeout> | undefined;
   private attempts = 0;
+  /** The last successful read answered with an empty list (see `isEmpty`). */
+  private emptyAnswer = false;
   private requesting = false;
   /** A request came while a read was in flight: read again once it is back. */
   private again = false;
@@ -206,7 +208,14 @@ export class StatusReader<T> {
     if (value === undefined) {
       this.set({ ...this.current, failure });
     } else {
-      this.set({ value, loaded: true, failure: undefined });
+      const { isEmpty, retryDelaysMs } = this.options;
+      this.emptyAnswer = isEmpty?.(value) === true;
+      // An empty answer is not believed before the waits are over, unless an earlier read of this
+      // connection already stood: OpenCode lists nothing while it loads, so "none configured"
+      // would show for a moment and then be wrong (#426 P2).
+      const unconfirmed =
+        this.emptyAnswer && !this.current.loaded && this.attempts < (retryDelaysMs ?? []).length;
+      this.set({ value, loaded: !unconfirmed, failure: undefined });
     }
     if (this.again) {
       this.again = false;
@@ -219,7 +228,7 @@ export class StatusReader<T> {
   /** A list that is empty because OpenCode has not loaded it yet is read again, a few times. */
   private retryEmpty(): void {
     const { isEmpty, retryDelaysMs } = this.options;
-    if (!isEmpty || !this.current.loaded || !isEmpty(this.current.value)) {
+    if (!isEmpty || !this.emptyAnswer) {
       this.attempts = 0;
       return;
     }

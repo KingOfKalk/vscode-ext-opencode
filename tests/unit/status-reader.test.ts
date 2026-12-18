@@ -129,7 +129,8 @@ describe('McpReader', () => {
     const reader = make(client);
     reader.setActive(true);
     await settle();
-    expect(reader.state.loaded).toBe(true);
+    // An empty answer is not believed yet (B1): the servers may be starting.
+    expect(reader.state.loaded).toBe(false);
     expect(reader.state.value).toEqual([]);
     store.emit('mcp');
     await vi.advanceTimersByTimeAsync(READ_DEBOUNCE_MS);
@@ -138,6 +139,68 @@ describe('McpReader', () => {
     await vi.advanceTimersByTimeAsync(READ_DEBOUNCE_MS);
     expect(reader.state.value.map((s) => s.state)).toEqual(['connected']);
     expect(mcpServers).toHaveBeenCalledTimes(3);
+  });
+
+  it('0 servers: not "none" before an empty answer stands, one re-read after 1 s, then it stands and no more reads come', async () => {
+    const { client, mcpServers } = mcpClient([[]]);
+    const reader = make(client);
+    const seen: boolean[] = [];
+    reader.onDidChange((state) => seen.push(state.loaded));
+    reader.setActive(true);
+    await settle();
+    expect(reader.state).toMatchObject({ loaded: false, value: [], failure: undefined });
+    await vi.advanceTimersByTimeAsync(999);
+    expect(mcpServers).toHaveBeenCalledTimes(1);
+    await vi.advanceTimersByTimeAsync(1);
+    expect(mcpServers).toHaveBeenCalledTimes(2);
+    expect(reader.state).toMatchObject({ loaded: true, value: [] });
+    await vi.advanceTimersByTimeAsync(60_000);
+    expect(mcpServers).toHaveBeenCalledTimes(2);
+    expect(seen).toEqual([true]);
+  });
+
+  it('1 server that the first read did not list: the re-read finds it and "none" never shows', async () => {
+    const { client } = mcpClient([[], [entry('a')]]);
+    const reader = make(client);
+    const seen: [boolean, number][] = [];
+    reader.onDidChange((state) => seen.push([state.loaded, state.value.length]));
+    reader.setActive(true);
+    await settle();
+    await vi.advanceTimersByTimeAsync(1000);
+    expect(seen).toEqual([[true, 1]]);
+  });
+
+  it('an empty answer that stood is believed again at once (Refresh, a second showing); one after servers too', async () => {
+    const { client, mcpServers } = mcpClient([[], [], [entry('a')], []]);
+    const reader = make(client);
+    reader.setActive(true);
+    await settle();
+    await vi.advanceTimersByTimeAsync(1000);
+    expect(reader.state.loaded).toBe(true);
+    // The view is shown again: the list that stood stays, and a later empty answer stands at once.
+    reader.setActive(false);
+    reader.setActive(true);
+    await settle();
+    expect(reader.state).toMatchObject({ loaded: true });
+    expect(mcpServers).toHaveBeenCalledTimes(3);
+    expect(reader.state.value).toHaveLength(1);
+    reader.refresh();
+    await settle();
+    expect(reader.state).toMatchObject({ loaded: true, value: [] });
+    expect(mcpServers).toHaveBeenCalledTimes(4);
+  });
+
+  it('a connection that ends makes the next empty answer unbelieved again', async () => {
+    const { client } = mcpClient([[]]);
+    const reader = make(client);
+    reader.setActive(true);
+    await settle();
+    await vi.advanceTimersByTimeAsync(1000);
+    expect(reader.state.loaded).toBe(true);
+    connection.set({ state: 'disconnected' });
+    connection.set({ state: 'connected' });
+    await settle();
+    expect(reader.state.loaded).toBe(false);
   });
 
   it('three events within 100 ms make one read', async () => {
@@ -380,8 +443,9 @@ describe('parseMcp (what is kept of GET /api/mcp, SPEC-CFG-08)', () => {
       entry('starting', { status: 'pending' }),
     ]);
     expect(servers).toEqual([
-      { name: 'connected', state: 'connected', title: 'Fixture title' },
       { name: 'failed', state: 'failed', error: 'Connection closed' },
+      // Sorted by the label the row shows: the title "Fixture title" comes after "failed".
+      { name: 'connected', state: 'connected', title: 'Fixture title' },
       { name: 'login', state: 'needs_auth', error: 'Unauthorized' },
       { name: 'off', state: 'disabled' },
       { name: 'starting', state: 'pending' },
@@ -400,6 +464,19 @@ describe('parseMcp (what is kept of GET /api/mcp, SPEC-CFG-08)', () => {
       ['a', 'connected'],
       ['b', 'pending'],
     ]);
+  });
+
+  it('sorts by the label the row shows (title, else name), ignoring case, then by name', () => {
+    const servers = parseMcp([
+      entry('zeta', { status: 'connected' }, { title: 'Alpha' }),
+      entry('Beta'),
+      entry('alpha-two'),
+      entry('b'),
+      entry('a', { status: 'connected' }, { title: 'alpha' }),
+    ]);
+    // "Alpha" (zeta), "alpha" (a), "alpha-two", "b", "Beta"
+    expect(servers.map((s) => s.name)).toEqual(['zeta', 'a', 'alpha-two', 'b', 'Beta']);
+    expect(parseMcp([entry('B'), entry('a')]).map((s) => s.name)).toEqual(['a', 'B']);
   });
 
   it('is lenient: an entry without a name is skipped, a state it does not know is unknown, an empty title is none', () => {
@@ -759,12 +836,17 @@ describe('ProviderReader', () => {
     reader.setActive(true);
     await settle();
     expect(read).toHaveBeenCalledTimes(1);
+    // Not "No providers are active." before the answer stands (B1).
+    expect(reader.state.loaded).toBe(false);
     await vi.advanceTimersByTimeAsync(1000);
     expect(read).toHaveBeenCalledTimes(2);
+    expect(reader.state.loaded).toBe(false);
     await vi.advanceTimersByTimeAsync(2000);
     expect(read).toHaveBeenCalledTimes(3);
+    expect(reader.state.loaded).toBe(false);
     await vi.advanceTimersByTimeAsync(4000);
     expect(read).toHaveBeenCalledTimes(4);
+    expect(reader.state.loaded).toBe(true);
     await vi.advanceTimersByTimeAsync(60_000);
     expect(read).toHaveBeenCalledTimes(4);
     expect(reader.state).toMatchObject({ loaded: true, value: [] });

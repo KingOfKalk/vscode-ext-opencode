@@ -1161,6 +1161,7 @@ Rendered by VS Code (SPEC-CFG-08). A native tree: no `data-oc-id`, the IDs here 
 | `status.mcp-row` | MCP server row | below MCP servers | the server's title or name, its state in words (Connected, Starting, Off, Failed, Needs login) and an icon; the tooltip is plain text with the error (redacted, cut at 500 characters) and, for Needs login, the terminal command `opencode mcp auth <name>`; read as "<name>, <state>" | `connected`, `pending`, `disabled`, `failed`, `needs_auth` |
 | `status.provider-row` | Provider row | below Providers | the provider's name and "Logged in · API key", "No login needed", "Needs login" or "Not set up"; never a key, a label or an ID; read as "<name>, <login>" | – |
 | `status.more-row` | "and 300 more" | end of a group with more than 200 rows | says how many rows are not shown | – |
+| `status.loading-row` | "Reading the MCP servers…", "Reading the providers…" | in a group while OpenCode is connected and an empty answer is not believed yet (the first read lists none while OpenCode loads) | replaces the empty row for about a second (providers: up to 7 s) | – |
 | `status.empty-row` | "No MCP servers are configured.", "No providers are active." | in a group that was read and is empty | selecting it opens the user guide (`the-status-view`, `provider-login`) | – |
 | `status.message` | View message | above the rows | OpenCode is starting or not running, Restricted Mode, or a read that failed with its reason and "Use Refresh to try again." | – |
 

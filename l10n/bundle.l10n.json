@@ -1099,5 +1099,7 @@
   "OpenCode is not running.": "OpenCode is not running.",
   "Could not read the MCP servers: {0} · Use Refresh to try again.": "Could not read the MCP servers: {0} · Use Refresh to try again.",
   "Could not read the providers: {0} · Use Refresh to try again.": "Could not read the providers: {0} · Use Refresh to try again.",
-  "Open User Guide": "Open User Guide"
+  "Open User Guide": "Open User Guide",
+  "Reading the MCP servers…": "Reading the MCP servers…",
+  "Reading the providers…": "Reading the providers…"
 }
