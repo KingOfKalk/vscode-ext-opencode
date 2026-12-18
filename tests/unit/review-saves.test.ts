@@ -17,8 +17,12 @@ const ev = (type: string, data: Json): ApiEvent => {
 };
 
 let store: SessionStore;
+/** The live stream (run 1): each event applied is data of it (#266), as the connection reports. */
 const apply = (...events: ApiEvent[]) => {
-  for (const event of events) store.applyEvent(event);
+  for (const event of events) {
+    store.applyEvent(event);
+    store.streamData(1);
+  }
 };
 const created = (id: string, directory: string) =>
   apply(ev('session.created', { sessionID: id, location: { directory } }));
@@ -745,5 +749,249 @@ describe('pending saves as verify 3 of #247 confirmed them', () => {
     start('ses_a');
     expect(store.runningTurns()).toEqual([{ sessionID: 'ses_a', pending: {}, resyncs: 0 }]);
     for (const turn of store.reviewTurns('ses_a')) expect(turn.saved?.size).toBe(2);
+  });
+});
+
+describe('saves while the store has the session idle: outages, holds, lifetime (#266)', () => {
+  const SESSION = (id: string, directory = '/work'): Json => ({
+    id,
+    location: { directory },
+    time: { created: 1 },
+  });
+  /** One ended turn of a history as OpenCode lists it: user message, assistant, idle record. */
+  const turnOf = (id: string): Json[] => [
+    { id: `${id}i`, type: 'idle', time: { created: 3 } },
+    { id: `${id}a`, type: 'assistant', time: { created: 2, completed: 2 }, content: [] },
+    { id, type: 'user', text: 'go', time: { created: 1 } },
+  ];
+  /** A resync with every session idle; `histories` for the sessions a chat editor has open. */
+  function resync(sessions: Json[], histories: [string, Json[]][] = [], run = 2): void {
+    store.applySnapshot({
+      sessions,
+      active: {},
+      permissions: [],
+      forms: [],
+      messages: new Map(histories),
+      inbox: new Map(),
+    });
+    store.endResync(run);
+  }
+  /** Every path the pre-check of a revert of `sessionID` to before `target` counts beyond its turns. */
+  const loose = (sessionID: string, target: string) => {
+    const paths: string[] = [];
+    let more = 0;
+    for (const record of store.looseSaves(sessionID, target)) {
+      paths.push(...(record.saved ?? []));
+      more += record.savedMore ?? 0;
+    }
+    return { paths: paths.sort(), more };
+  };
+
+  it('drops a save once data of the same stream is applied after it (0)', async () => {
+    const { recorder } = recorderOf(fake());
+    await recorder.saved('/work/a.ts');
+    store.streamData(1);
+    resync([SESSION('ses_a')]);
+    expect(loose('ses_a', 'msg_u1')).toEqual({ paths: [], more: 0 });
+  });
+
+  it('keeps a save that only data of another stream run follows; the resync hands it to every session (1)', async () => {
+    created('ses_b', '/other');
+    const { recorder } = recorderOf(fake());
+    await recorder.saved('/work/a.ts');
+    // The stream reconnected: that run's data says nothing about the time of the save.
+    store.streamData(2);
+    resync([SESSION('ses_a'), SESSION('ses_b', '/other')]);
+    for (const id of ['ses_a', 'ses_b']) {
+      expect(loose(id, 'msg_u1')).toEqual({ paths: ['/work/a.ts'], more: 0 });
+    }
+  });
+
+  it('keeps saves of two stream runs until a resync, not past the next data of either', async () => {
+    const { recorder } = recorderOf(fake());
+    await recorder.saved('/work/a.ts');
+    store.streamData(3);
+    await recorder.saved('/work/b.ts');
+    store.streamData(3);
+    store.streamData(1);
+    resync([SESSION('ses_a')]);
+    expect(loose('ses_a', 'msg_u1').paths).toEqual(['/work/a.ts', '/work/b.ts']);
+  });
+
+  it('gives a save to a turn that opens before any data follows it; the pre-check names it from the Git root', async () => {
+    created('ses_b', '/work/pkg');
+    const world = fake();
+    world.roots.set('/work/pkg', '/work');
+    const { recorder } = recorderOf(world);
+    await recorder.saved('/work/pkg/x.ts');
+    // The delivery was on its way when the user saved: it is the first data after the save.
+    for (const event of [
+      ev('session.execution.started', { sessionID: 'ses_b' }),
+      ev('session.inbox.enqueued', {
+        sessionID: 'ses_b',
+        inboxID: 'msg_b1',
+        item: { type: 'user', payload: { text: 'go' }, delivery: 'steer' },
+      }),
+      ev('session.inbox.delivered', { sessionID: 'ses_b', inboxID: 'msg_b1' }),
+    ])
+      store.applyEvent(event);
+    expect([...(store.reviewTurn('ses_b', 'msg_b1')?.saved ?? [])]).toEqual(['/work/pkg/x.ts']);
+    // The next data drops it from the store's record; the turn keeps it.
+    store.streamData(1);
+    start('ses_a');
+    deliver('ses_a', 'msg_a1');
+    expect(savedOf('ses_a', 'msg_a1').saved).toEqual([]);
+    const planner = new RevertPlanner({
+      store,
+      client: () => ({
+        sessionDiff: () =>
+          Promise.resolve([
+            {
+              file: 'pkg/x.ts',
+              status: 'modified',
+              additions: 1,
+              deletions: 1,
+              patch: `Index: pkg/x.ts\n${'='.repeat(67)}\n--- pkg/x.ts\n+++ pkg/x.ts\n@@ -1,1 +1,1 @@\n-old\n+new\n`,
+            },
+          ]),
+        revertStage: () => Promise.resolve(undefined),
+        revertClear: () => Promise.resolve(),
+        revertCommit: () => Promise.resolve(),
+      }),
+      files: {
+        root: () => Promise.resolve('/work'),
+        read: (): Promise<FileNow> =>
+          Promise.resolve({ state: 'text', text: 'new\n', dirty: false }),
+      },
+      log: { debug: () => undefined, warn: () => undefined },
+    });
+    apply(
+      ev('session.step.ended', {
+        sessionID: 'ses_b',
+        assistantMessageID: 'msg_b2',
+        finish: 'stop',
+        cost: 0,
+        tokens: {},
+        snapshot: 'snap',
+        files: ['pkg/x.ts'],
+      }),
+    );
+    end('ses_b');
+    resync(
+      [SESSION('ses_a'), SESSION('ses_b', '/work/pkg')],
+      [
+        [
+          'ses_b',
+          [
+            { id: 'msg_b2', type: 'assistant', time: { created: 2, completed: 2 }, content: [] },
+            { id: 'msg_b1', type: 'user', text: 'go', time: { created: 1 } },
+          ],
+        ],
+      ],
+    );
+    expect((await planner.checkRevert('ses_b', 'msg_b1')).changed).toEqual(['pkg/x.ts']);
+  });
+
+  it('activation: keeps a save made before any data until the first resync, past data of the first run', async () => {
+    store = new SessionStore({ debug: () => undefined, warn: () => undefined });
+    const { recorder } = recorderOf(fake());
+    await recorder.saved('/work/a.ts');
+    // Data of a stream whose run the store did not know when the user saved.
+    store.streamData(1);
+    resync([SESSION('ses_a')], [['ses_a', turnOf('msg_u1')]]);
+    expect(loose('ses_a', 'msg_u1').paths).toEqual(['/work/a.ts']);
+  });
+
+  it.each([0, 1, 30, 1_001])(
+    'hands %i saves of an outage to the pre-checks, within MAX_SAVED_PATHS',
+    async (count) => {
+      const { recorder } = recorderOf(fake());
+      for (let i = 0; i < count; i++) await recorder.saved(`/work/f${String(i)}.ts`);
+      resync([SESSION('ses_a')]);
+      const found = loose('ses_a', 'msg_u1');
+      expect(found.paths).toHaveLength(Math.min(count, MAX_SAVED_PATHS));
+      expect(found.more).toBe(Math.max(0, count - MAX_SAVED_PATHS));
+    },
+  );
+
+  it('counts the saves of a resync for a revert to a message at or before the newest it knew, not after', async () => {
+    const { recorder } = recorderOf(fake());
+    start('ses_a');
+    await recorder.saved('/work/a.ts');
+    resync([SESSION('ses_a')], [['ses_a', turnOf('msg_u1')]]);
+    // Moved from the pending saves (W7) and from the store's record.
+    expect(store.resyncSaves('ses_a')?.saved).toEqual(new Set(['a.ts']));
+    expect(loose('ses_a', 'msg_u1').paths).toEqual(['/work/a.ts', 'a.ts']);
+    expect(loose('ses_a', 'msg_u1i').paths).toEqual(['/work/a.ts', 'a.ts']);
+    // A later message's turn started after the saves: none counts.
+    expect(loose('ses_a', 'msg_u2')).toEqual({ paths: [], more: 0 });
+  });
+
+  it('counts the saves of a turn that left the index for every revert', async () => {
+    const { recorder } = recorderOf(fake());
+    start('ses_a');
+    step('ses_a', ['a.ts']);
+    await recorder.saved('/work/n.txt');
+    end('ses_a');
+    start('ses_a');
+    step('ses_a', ['b.ts']);
+    end('ses_a');
+    resync([SESSION('ses_a')], [['ses_a', turnOf('msg_u1')]]);
+    expect(loose('ses_a', 'msg_u9').paths).toEqual(['n.txt']);
+  });
+
+  it('counts them for every revert of a session whose history was not read, until it is', async () => {
+    const { recorder } = recorderOf(fake());
+    await recorder.saved('/work/a.ts');
+    resync([SESSION('ses_a')]);
+    expect(loose('ses_a', 'msg_u9').paths).toEqual(['/work/a.ts']);
+    // A chat editor opens it: what it reads is at least what was there at the resync.
+    store.holdEvents('ses_a');
+    store.applyHistory('ses_a', turnOf('msg_u1'), []);
+    store.releaseEvents('ses_a');
+    expect(loose('ses_a', 'msg_u1i').paths).toEqual(['/work/a.ts']);
+    expect(loose('ses_a', 'msg_u9')).toEqual({ paths: [], more: 0 });
+  });
+
+  it('held events: a save goes to the session as a resync’s would, working or idle, and counts up to the newest message after the hold', async () => {
+    created('ses_b', '/work');
+    const { recorder } = recorderOf(fake());
+    resync([SESSION('ses_a'), SESSION('ses_b')], [['ses_a', turnOf('msg_u1')]]);
+    start('ses_b');
+    deliver('ses_b', 'msg_b1');
+    store.holdEvents('ses_a');
+    store.holdEvents('ses_b');
+    expect(
+      store
+        .runningTurns()
+        .map((at) => [at.sessionID, at.held])
+        .sort(),
+    ).toEqual([
+      ['ses_a', true],
+      ['ses_b', true],
+    ]);
+    await recorder.saved('/work/notes.txt');
+    // Not ses_b's open turn: another may have begun in the held events.
+    expect(savedOf('ses_b', 'msg_b1').saved).toEqual([]);
+    expect(store.resyncSaves('ses_b')?.saved).toEqual(new Set(['notes.txt']));
+    // ses_a: msg_u2 ran in the held events, which are applied before the release.
+    deliver('ses_a', 'msg_u2');
+    end('ses_a');
+    store.releaseEvents('ses_a');
+    store.releaseEvents('ses_b');
+    expect(loose('ses_a', 'msg_u2').paths).toContain('notes.txt');
+    // Released: the next save goes to the running turn again.
+    await recorder.saved('/work/later.txt');
+    expect(savedOf('ses_b', 'msg_b1').saved).toEqual(['later.txt']);
+  });
+
+  it('forgets the bound of a session that is removed', async () => {
+    const { recorder } = recorderOf(fake());
+    await recorder.saved('/work/a.ts');
+    resync([SESSION('ses_a')], [['ses_a', turnOf('msg_u1')]]);
+    expect(store.looseSaves('ses_a', 'msg_u9')).toEqual([]);
+    apply(ev('session.deleted', { sessionID: 'ses_a' }));
+    // No bound is left behind (nothing to revert there any more).
+    expect(loose('ses_a', 'msg_u9').paths).toEqual(['/work/a.ts']);
   });
 });
