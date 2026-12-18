@@ -25,7 +25,7 @@ import {
   tokensOf,
   type TurnOutcome,
 } from './model';
-import type { StoreState } from './state';
+import { overlapKey, type StoreState } from './state';
 
 /** `unknown`: a type nobody maps (SPEC-API-08 AC-1); `deferred`: mapped by a later sub-issue. */
 export type Outcome = 'applied' | 'deferred' | 'unknown' | 'dropped';
@@ -119,6 +119,8 @@ function endExecution(outcome: TurnOutcome): Reducer {
     state.retries.delete(sessionID);
     state.compactionFailed.delete(sessionID);
     state.compacting.delete(sessionID);
+    // A part that never ended (a stop, a failure) streams no more (#444).
+    state.streamed.delete(sessionID);
     session.outcome = outcome;
     session.time.idle = now;
     // The end of the execution is the turn's idle marker (SPEC-CHG-01).
@@ -195,7 +197,34 @@ function ofMessage(
   });
 }
 
+/**
+ * Counts what the stream brought of a text or reasoning part, in every session the store knows, also
+ * one without a chat editor (#444): a history read later begins its replay after that many
+ * characters. A number per part in flight, no text.
+ */
+function countStreamed(
+  { state, data }: Context,
+  kind: 'text' | 'reasoning',
+  stage: 'started' | 'delta' | 'ended',
+): void {
+  const sessionID = str(data.sessionID);
+  const messageID = str(data.assistantMessageID);
+  const ordinal = num(data.ordinal);
+  const delta = stage === 'delta' ? str(data.delta) : '';
+  if (sessionID === undefined || messageID === undefined) return;
+  if (ordinal === undefined || delta === undefined || !state.sessions.has(sessionID)) return;
+  state.countStreamed(sessionID, overlapKey(messageID, kind, ordinal), stage, delta.length);
+}
+
 function textEvent(kind: 'text' | 'reasoning', stage: 'started' | 'delta' | 'ended'): Reducer {
+  const apply = textChange(kind, stage);
+  return (context) => {
+    countStreamed(context, kind, stage);
+    apply(context);
+  };
+}
+
+function textChange(kind: 'text' | 'reasoning', stage: 'started' | 'delta' | 'ended'): Reducer {
   return ofMessage((context, message) => {
     const ordinal = need(context, 'ordinal', num(context.data.ordinal));
     const part = context.state.textPart(message, kind, ordinal, stage === 'delta');

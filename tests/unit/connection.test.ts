@@ -953,3 +953,130 @@ describe('loading the history of a chat editor', () => {
     ).toHaveLength(1);
   });
 });
+
+describe('a read that holds the text streamed so far (#444, SPEC-API-09, OpenCode 2.4.5+)', () => {
+  const base = { sessionID: 'ses_1', assistantMessageID: 'msg_a', ordinal: 0 };
+  const textOf = () => (store.messages('ses_1')[0] as AssistantMessage).parts[0];
+
+  it('shows each character once when the editor opens mid-step and deltas come while the history is read', async () => {
+    await connected();
+    const open: string[] = [];
+    store.registerOpenSessions(() => open);
+    const live = server.stream;
+    live.event('session.execution.started', { sessionID: 'ses_1' });
+    live.event('session.step.started', { ...base, started: 5 });
+    live.event('session.text.started', base);
+    live.event('session.text.delta', { ...base, delta: 'Hello ' });
+    await settle();
+    // The server reads the history after it published "world": the read holds it.
+    server.histories.set('ses_1', [ASSISTANT('Hello world')]);
+    let release!: () => void;
+    server.gate = new Promise((resolve) => (release = resolve));
+    open.push('ses_1');
+    const loading = connection.loadHistory('ses_1');
+    await settle();
+    live.event('session.text.delta', { ...base, delta: 'world' });
+    live.event('session.text.delta', { ...base, delta: '!' });
+    await settle();
+    release();
+    await loading;
+    await settle();
+    expect(textOf()).toMatchObject({ text: 'Hello world!', state: 'streaming' });
+    expect(textOf()).not.toHaveProperty('gap');
+    live.event('session.text.delta', { ...base, delta: ' Bye.' });
+    await settle();
+    expect(textOf()).toMatchObject({ text: 'Hello world! Bye.' });
+  });
+
+  it('never shows text twice after a reconnect: buffered deltas the snapshot may hold make a gap, later ones append', async () => {
+    server.sessions = [session('ses_1')];
+    store.registerOpenSessions(() => ['ses_1']);
+    start();
+    source.set('running', A);
+    await settle();
+    const live = server.stream;
+    live.event('session.execution.started', { sessionID: 'ses_1' });
+    live.event('session.step.started', { ...base, started: 5 });
+    live.event('session.text.started', base);
+    live.event('session.text.delta', { ...base, delta: 'Hello ' });
+    await settle();
+    live.end();
+    await settle();
+    // "brave " is missed; the snapshot is read after "new " and "world" were published.
+    server.active = { ses_1: { type: 'busy' } };
+    server.histories.set('ses_1', [ASSISTANT('Hello brave new world')]);
+    let release!: () => void;
+    server.gate = new Promise((resolve) => (release = resolve));
+    await vi.advanceTimersByTimeAsync(500);
+    await settle();
+    const again = server.stream;
+    expect(again).not.toBe(live);
+    again.event('session.text.delta', { ...base, delta: 'new ' });
+    again.event('session.text.delta', { ...base, delta: 'world' });
+    again.event('session.text.delta', { ...base, delta: '!' });
+    await settle();
+    release();
+    await settle();
+    expect(connection.state).toBe('connected');
+    // Missed deltas leave the start of the buffer unknown: which ones the snapshot holds is not
+    // guessed. The part shows the buffered rest, marked, until `.ended` brings the whole text.
+    expect(textOf()).toMatchObject({ text: 'new world!', state: 'streaming', gap: true });
+    again.event('session.text.ended', { ...base, text: 'Hello brave new world!' });
+    await settle();
+    expect(textOf()).toMatchObject({ text: 'Hello brave new world!', state: 'done' });
+    expect(textOf()).not.toHaveProperty('gap');
+  });
+
+  it('keeps the text of the snapshot without a gap after a reconnect when no buffered delta can be in it', async () => {
+    server.sessions = [session('ses_1')];
+    store.registerOpenSessions(() => ['ses_1']);
+    start();
+    source.set('running', A);
+    await settle();
+    const live = server.stream;
+    live.event('session.execution.started', { sessionID: 'ses_1' });
+    live.event('session.step.started', { ...base, started: 5 });
+    live.event('session.text.started', base);
+    live.event('session.text.delta', { ...base, delta: 'Hello ' });
+    await settle();
+    live.end();
+    await settle();
+    server.active = { ses_1: { type: 'busy' } };
+    server.histories.set('ses_1', [ASSISTANT('Hello brave new world')]);
+    let release!: () => void;
+    server.gate = new Promise((resolve) => (release = resolve));
+    await vi.advanceTimersByTimeAsync(500);
+    await settle();
+    server.stream.event('session.text.delta', { ...base, delta: '!' });
+    await settle();
+    release();
+    await settle();
+    expect(connection.state).toBe('connected');
+    expect(textOf()).toMatchObject({ text: 'Hello brave new world!', state: 'streaming' });
+    expect(textOf()).not.toHaveProperty('gap');
+  });
+
+  it('keeps the gap of an empty read (OpenCode 2.4.4 and earlier): the replayed deltas are the rest', async () => {
+    await connected();
+    const open: string[] = [];
+    store.registerOpenSessions(() => open);
+    const live = server.stream;
+    live.event('session.execution.started', { sessionID: 'ses_1' });
+    live.event('session.step.started', { ...base, started: 5 });
+    live.event('session.text.started', base);
+    live.event('session.text.delta', { ...base, delta: 'Hello ' });
+    await settle();
+    server.histories.set('ses_1', [ASSISTANT('')]);
+    let release!: () => void;
+    server.gate = new Promise((resolve) => (release = resolve));
+    open.push('ses_1');
+    const loading = connection.loadHistory('ses_1');
+    await settle();
+    live.event('session.text.delta', { ...base, delta: 'world' });
+    await settle();
+    release();
+    await loading;
+    await settle();
+    expect(textOf()).toMatchObject({ text: 'world', state: 'streaming', gap: true });
+  });
+});

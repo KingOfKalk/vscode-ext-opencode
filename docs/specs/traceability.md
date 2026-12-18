@@ -153,7 +153,7 @@ Status: "specified" = covered by spec items with acceptance criteria; "extension
 | FR-CFG-01 | Must | SPEC-CFG-07 | specified; the model picker is a list in the chat, the Command Palette a Quick Pick (#204); the host filters the list, at most 500 models per answer, with the ID and the match count (#218) |
 | FR-CFG-02 | Must | SPEC-CFG-07 | specified |
 | FR-CFG-03 | Must | SPEC-CFG-01 | specified |
-| FR-CFG-04 | Must | SPEC-CFG-08 | specified |
+| FR-CFG-04 | Must | SPEC-CFG-08 | specified; the states, events, sizes and provider logins probed on 2.4.1, 2.4.6 and 2.5.1 (#426; `tests/contract/probes-status.test.ts`, `tests/lifecycle/lifecycle.test.ts` for the MCP processes); the view comes with #428 |
 | FR-CFG-05 | Could | SPEC-CFG-09 | specified (pulled in: done by the guided login `opencode.auth.login`) |
 | FR-CFG-06 | Must | SPEC-CFG-01 (FR-CFG-06.2), SPEC-CFG-04 (FR-CFG-06.2), SPEC-CFG-05 (FR-CFG-06.1) | specified; the shipped default with capability tags and the combined file in `instructions` built in v0.8.0 (#391; `tests/unit/instructions-combined.test.ts`, `tests/contract/instructions.test.ts`, `tests/lifecycle/lifecycle.test.ts`) |
 | FR-CFG-07 | Must | SPEC-CFG-03 | specified; the four levels and their enable settings built in v0.8.0 (#391; the user level and the default override as settings, owner decision 2a on #19; `tests/unit/instructions-levels.test.ts`); edited in an editor tab and turned on and off from a Quick Pick and a CodeLens, built in v0.8.0 (#393, owner decision 4a on #19; `tests/unit/instructions-edit.test.ts`) |
@@ -211,7 +211,7 @@ Status: "specified" = covered by spec items with acceptance criteria; "extension
 | NFR-COMP-03 | Must | SPEC-API-02, SPEC-API-07 | specified |
 | NFR-UX-01 | Must | SPEC-PLAT-02 (NFR-UX-01.1), SPEC-PLAT-03 (NFR-UX-01.2), SPEC-PLAT-03 (NFR-UX-01.3) | specified; the chat editor part built in v1.0.0 (#429; `tests/e2e/keyboard-walkthrough.spec.ts`, `tests/e2e/keyboard-sweep.spec.ts`, `tests/webview/announcements.test.tsx`, `tests/unit/guide-keys.test.ts`), the native views follow |
 | NFR-UX-02 | Must | SPEC-CHAT-17, SPEC-PLAT-01 | specified |
-| NFR-REL-01 | Must | SPEC-API-05, SPEC-API-09, SPEC-CHAT-06 | specified |
+| NFR-REL-01 | Must | SPEC-API-05, SPEC-API-09, SPEC-CHAT-06 | specified; from OpenCode 2.4.5 on a history read or resync mid-step shows each character of the streaming text once, built in v1.0.0 (#444; `tests/unit/store-replay.test.ts`, `tests/unit/connection.test.ts`, `tests/contract/store.test.ts`) |
 | NFR-REL-02 | Must | SPEC-PLAT-04 | specified |
 | NFR-DIST-01 | Could | - | extension point (distribution-docs-testing) |
 | NFR-DIST-02 | Must | SPEC-DIST-01 | specified |

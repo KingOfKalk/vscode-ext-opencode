@@ -37,6 +37,7 @@ import {
   type Sandbox,
   sleep,
 } from '../contract/harness';
+import { addToUserConfig, localServer, newMarker } from '../contract/mcp';
 import { both, fromUser, type MockLlm, notAfterTool } from '../contract/mock-llm';
 import {
   descendants,
@@ -402,6 +403,7 @@ async function killParentAndExpectGone(
   processes: readonly ProcessInfo[],
   marker: string | undefined,
   what: string,
+  limitMs = GONE_MS,
 ): Promise<void> {
   // A short-lived helper of OpenCode may have ended since the tree was listed: only what still
   // runs right before the kill counts. OpenCode itself, the first PID, must be among them.
@@ -419,7 +421,7 @@ async function killParentAndExpectGone(
         `${String(GIVE_UP_MS)} ms after the parent was killed:\n${describeProcesses(left)}`,
     );
   }
-  expect(took).toBeLessThanOrEqual(GONE_MS);
+  expect(took).toBeLessThanOrEqual(limitMs);
   if (marker !== undefined) expect(await processesWith(marker)).toEqual([]);
 }
 
@@ -457,7 +459,7 @@ describe(`OpenCode ${version} on ${process.platform}-${process.arch}`, () => {
 
   it('SPEC-CFG-04 (#391): the combined client instructions under a storage path with spaces and non-ASCII characters reach the model request', async () => {
     const { mock, sandbox } = await prepare();
-    const storage = join(sandbox.root, 'Workspace Störage – 日本語 ✓');
+    const storage = join(sandbox.root, 'Workspace StÃ¶rage â æ¥æ¬èª â');
     const writer = new InstructionsWriter({
       path: join(storage, 'instructions', 'combined.md'),
       compute: () =>
@@ -540,13 +542,104 @@ describe(`OpenCode ${version} on ${process.platform}-${process.arch}`, () => {
 
     it('in a workspace path with spaces and non-ASCII characters', async () => {
       const { mock, sandbox } = await prepare();
-      const work = join(sandbox.root, 'Mein Projekt – Größe 日本語 ✓');
+      const work = join(sandbox.root, 'Mein Projekt â GrÃ¶Ãe æ¥æ¬èª â');
       mkdirSync(work);
       const started = await startParent(spawnOptions(sandbox, work));
       const shell = sleeper();
       await runShell(started, mock, work, shell, 1);
       const processes = await tree(started.pid);
       await killParentAndExpectGone(started.parent, processes, shell.marker, 'odd path');
+    });
+  });
+
+  describe('SPEC-INST-05 (#426): local MCP servers end with the instance', () => {
+    /**
+     * A sandbox whose user config has `count` local MCP servers of the fixture in `mode`, all with
+     * one marker in their command line.
+     */
+    async function withServers(count: number, mode: string) {
+      const prepared = await prepare();
+      const marker = newMarker();
+      if (count > 0) {
+        const servers: Record<string, unknown> = {};
+        for (let n = 1; n <= count; n += 1) servers[`mcp${String(n)}`] = localServer(mode, marker);
+        addToUserConfig(prepared.sandbox, servers);
+      }
+      return { ...prepared, marker };
+    }
+
+    /** The first read of the location starts the servers: waits until `count` run and are connected. */
+    async function startServers(
+      instance: { url: string; authorization: string },
+      directory: string,
+      marker: string,
+      count: number,
+    ): Promise<void> {
+      const path = `/api/mcp?location[directory]=${encodeURIComponent(directory)}`;
+      await api(instance, 'GET', path);
+      if (count === 0) {
+        await sleep(1_000);
+        expect(await processesWith(marker)).toEqual([]);
+        return;
+      }
+      markers.add(marker);
+      await eventually(
+        `${String(count)} MCP servers run and are connected`,
+        async () => {
+          const listed = (await api(instance, 'GET', path)).body as {
+            data: { status: { status: string } }[];
+          };
+          const connected = listed.data.filter((entry) => entry.status.status === 'connected');
+          return connected.length === count && (await processesWith(marker)).length === count
+            ? true
+            : undefined;
+        },
+        30_000,
+      );
+    }
+
+    // `ok` ends on the EOF of its stdin like a well-behaved MCP server and is gone with OpenCode
+    // (SPEC-INST-05 AC-1). `deaf` ignores it, so only an OpenCode that ends its servers itself
+    // passes: it does, but late (about 2 s after the parent died, and Stop ends OpenCode with 143 after
+    // its grace), so the limits for it are those of what was observed, not the 1 s of AC-1.
+    describe.each([['ok'], ['deaf']])('servers in mode %s', (kind) => {
+      it.each([0, 1, 3])('Stop of the instance with %i MCP servers ends them', async (count) => {
+        const { sandbox, marker } = await withServers(count, `${kind}:1`);
+        const instance = await start(spawnOptions(sandbox));
+        await startServers(instance, sandbox.work, marker, count);
+        const processes = await tree(instance.pid ?? 0);
+        expect(processes.length).toBeGreaterThanOrEqual(1 + count);
+        const started = Date.now();
+        const exit = await instance.stop();
+        if (kind === 'ok') expect(exit).toEqual({ code: 0, signal: null });
+        else
+          console.log(
+            `${process.platform}: Stop with deaf MCP servers: OpenCode exited with ${JSON.stringify(exit)}`,
+          );
+        await expectGone(processes, `Stop with ${String(count)} MCP servers`);
+        console.log(
+          `${process.platform}: Stop with ${String(count)} ${kind} MCP servers: all gone after ${String(Date.now() - started)} ms`,
+        );
+        expect(await processesWith(marker)).toEqual([]);
+      });
+
+      it.each([0, 1, 3])(
+        'SIGKILL of the parent with %i MCP servers ends OpenCode and them',
+        async (count) => {
+          const { sandbox, marker } = await withServers(count, `${kind}:1`);
+          const started = await startParent(spawnOptions(sandbox));
+          await startServers(started, sandbox.work, marker, count);
+          const processes = await tree(started.pid);
+          expect(processes.length).toBeGreaterThanOrEqual(1 + count);
+          await killParentAndExpectGone(
+            started.parent,
+            processes,
+            count === 0 ? undefined : marker,
+            `${String(count)} ${kind} MCP servers`,
+            kind === 'ok' ? GONE_MS : 5_000,
+          );
+        },
+      );
     });
   });
 
@@ -630,7 +723,7 @@ describe(`OpenCode ${version} on ${process.platform}-${process.arch}`, () => {
     it('no DEP0190 warning, and a path full of cmd.exe syntax and spaces works', async () => {
       const { mock, sandbox } = await prepare();
       // Allowed in Windows file names, and syntax to cmd.exe if it were not quoted.
-      const dir = join(sandbox.root, "a&b^c!d (e);f,g=h 'i' Größe 日本語");
+      const dir = join(sandbox.root, "a&b^c!d (e);f,g=h 'i' GrÃ¶Ãe æ¥æ¬èª");
       const shim = writeShim(dir);
       const manager = managerFor(sandbox, shim);
       const instance = await manager.start();
@@ -697,7 +790,7 @@ describe(`OpenCode ${version} on ${process.platform}-${process.arch}`, () => {
     it('the login terminal: the command line of terminalLaunch reaches the shim as one string (issue #155)', async () => {
       const { sandbox } = await prepare();
       // Allowed in Windows file names, and syntax to cmd.exe if it were not quoted.
-      const dir = join(sandbox.root, "a&b^c!d (e);f,g=h 'i' Größe 日本語");
+      const dir = join(sandbox.root, "a&b^c!d (e);f,g=h 'i' GrÃ¶Ãe æ¥æ¬èª");
       mkdirSync(dir, { recursive: true });
       // The body of a .cmd is read in the OEM code page: it names only ASCII paths (the shim's own
       // folder, which is the point of the test, is in its file name).
@@ -742,7 +835,7 @@ describe(`OpenCode ${version} on ${process.platform}-${process.arch}`, () => {
 
     it('is found on PATH, checked, started, stopped and restarted through cmd.exe', async () => {
       const { mock, sandbox } = await prepare();
-      const dir = join(sandbox.root, 'npm global – Größe 日本語');
+      const dir = join(sandbox.root, 'npm global â GrÃ¶Ãe æ¥æ¬èª');
       const shim = writeShim(dir);
       const env = cliEnvironment(sandbox);
       expect(await checkBinary({ configured: '', envPath: dir, env })).toEqual({
@@ -773,7 +866,7 @@ describe(`OpenCode ${version} on ${process.platform}-${process.arch}`, () => {
 
     it('SPEC-INST-05 AC-1: SIGKILL of the parent ends cmd.exe, OpenCode and its shell tool', async () => {
       const { mock, sandbox } = await prepare();
-      const shim = writeShim(join(sandbox.root, 'shim dir ü'));
+      const shim = writeShim(join(sandbox.root, 'shim dir Ã¼'));
       const started = await startParent(
         spawnOptions(sandbox, sandbox.work, { path: shim, shell: true }),
       );
@@ -807,7 +900,7 @@ describe(`OpenCode ${version} on ${process.platform}-${process.arch}`, () => {
 
     it('starts, opens a session and stops in a path with spaces and non-ASCII characters', async () => {
       const { sandbox } = await prepare();
-      await startsAndStops(sandbox, join(sandbox.root, 'Mein Projekt – Größe 日本語 ✓'));
+      await startsAndStops(sandbox, join(sandbox.root, 'Mein Projekt â GrÃ¶Ãe æ¥æ¬èª â'));
     });
 
     it('starts, opens a session and stops in a path of 240 characters', async () => {
@@ -832,7 +925,7 @@ describe(`OpenCode ${version} on ${process.platform}-${process.arch}`, () => {
     );
 
     // Windows starts no process in a folder past the limit (CreateProcess): the start fails as
-    // pathTooLong (not as "spawn … ENOENT", issue #124), without an uncaught error and without a
+    // pathTooLong (not as "spawn â¦ ENOENT", issue #124), without an uncaught error and without a
     // process left (issue #85).
     it.runIf(WINDOWS).each([259, 260, 261, 400])(
       'fails to start as pathTooLong in a path of %i characters (Windows, MAX_PATH)',
