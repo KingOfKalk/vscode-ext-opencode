@@ -318,7 +318,11 @@ async function openAgainFocuses(): Promise<void> {
   for (const row of ['list.focusFirst', 'list.focusLast']) {
     const before = activeGroup();
     await execute(`${VIEWS.sessions}.focus`);
+    // On a slow system (Windows runner) the list has not taken the focus yet, and the row command
+    // would move nothing: both rows then open the same session (seen once in two runs).
+    await sleep(500);
     await execute(row);
+    await sleep(300);
     await execute('list.select');
     await execute(COMMANDS.sessionOpen, { selected: true, focus: true });
     // The open takes a moment; a row of the active session changes nothing to wait for.
