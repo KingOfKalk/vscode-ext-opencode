@@ -2,14 +2,14 @@
 // and `.actions` (the menu of the chat editor's `...` button) with the stand-in `vscode`. 0, 1, n
 // and very large: no, one and 500 sessions in the Quick Pick, no, one and 30 child sessions in the
 // modal, titles of 10,000 characters and with control characters.
-import { beforeEach, describe, expect, it, vi } from 'vitest';
+import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { OpenCodeError } from '../../src/api/errors';
 import type { Logger } from '../../src/log/logger';
 import { type ManageClient, type ManageStore, SessionManager } from '../../src/sessions/manage';
 import { registerManageCommands, SESSION_ACTIONS } from '../../src/sessions/manageCommands';
 import type { SessionRow } from '../../src/ui/sessionRows';
 import { format } from './l10n-format';
-import { mock } from './vscode-mock';
+import { commands, mock } from './vscode-mock';
 
 const row = (id: string, label: string): SessionRow => ({
   id,
@@ -37,6 +37,8 @@ describe('session management commands', () => {
   let rows: SessionRow[];
   let active: string | undefined;
   let selected: string | undefined;
+  /** Told when the selection of the view changes (`focusedRow`). */
+  let selectionListeners: Set<() => void>;
   let closed: string[][];
   let updateSession: ReturnType<typeof vi.fn<ManageClient['updateSession']>>;
   let deleteSession: ReturnType<typeof vi.fn<ManageClient['deleteSession']>>;
@@ -64,6 +66,7 @@ describe('session management commands', () => {
     rows = [];
     active = undefined;
     selected = undefined;
+    selectionListeners = new Set();
     closed = [];
     order = [];
     updateSession = vi.fn<ManageClient['updateSession']>().mockResolvedValue(undefined);
@@ -108,6 +111,10 @@ describe('session management commands', () => {
       rows: () => rows,
       activeSessionID: () => active,
       selectedSessionID: () => selected,
+      onDidChangeSelection: (listener) => {
+        selectionListeners.add(listener);
+        return { dispose: () => selectionListeners.delete(listener) };
+      },
       closeChats: (ids) => {
         order.push(`close ${ids.join(',')}`);
         closed.push([...ids]);
@@ -125,18 +132,72 @@ describe('session management commands', () => {
   });
 
   describe('which session a command acts on', () => {
+    /** VS Code's `list.select`: the focused row becomes the selection, and the view says so. */
+    const listSelect = (focused: string) =>
+      vi.spyOn(commands, 'executeCommand').mockImplementation((...args: unknown[]) => {
+        if (args[0] === 'list.select') {
+          selected = focused;
+          for (const listener of [...selectionListeners]) listener();
+        }
+        return Promise.resolve(undefined);
+      });
+    afterEach(() => vi.restoreAllMocks());
+
     beforeEach(() => {
       add('a', 'Alpha');
       add('b', 'Beta');
       mock.input = () => 'Renamed';
     });
 
-    it('a session ID, a row of the Sessions view and the selected row (F2)', async () => {
+    it('a session ID, a row of the Sessions view and the row with the keyboard focus (F2)', async () => {
       await run('opencode.session.rename', 'a');
       await run('opencode.session.rename', { id: 'b' });
-      selected = 'a';
+      listSelect('a');
       await run('opencode.session.rename', { selected: true });
       expect(updateSession.mock.calls.map(([id]) => id)).toEqual(['a', 'b', 'a']);
+    });
+
+    it('F2 and Delete act on the row with the keyboard focus: VS Code`s list.select makes it the selection first (NFR-UX-01, #429)', async () => {
+      // The selection is a, Down moved the focus to b: list.select selects b.
+      rows = [row('a', 'Alpha'), row('b', 'Beta')];
+      selected = 'a';
+      const spy = listSelect('b');
+      await run('opencode.session.rename', { selected: true });
+      selected = 'a';
+      mock.answer = () => undefined;
+      await run('opencode.session.delete', { selected: true });
+      expect(spy.mock.calls).toEqual([['list.select'], ['list.select']]);
+      expect(updateSession.mock.calls.map(([id]) => id)).toEqual(['b']);
+      expect(mock.notifications[0]?.message).toBe('Delete the session "Beta"?');
+    });
+
+    it('Delete with the focus on a subagent and its main session selected: nothing is asked or deleted (decision 8)', async () => {
+      add('a', 'Alpha', ['c']);
+      add('c', 'Child');
+      rows = [row('a', 'Alpha'), row('b', 'Beta')];
+      selected = 'a';
+      listSelect('c');
+      mock.answer = () => 'Delete';
+      await run('opencode.session.delete', { selected: true });
+      expect(mock.notifications).toEqual([]);
+      expect(deleteSession).not.toHaveBeenCalled();
+      // F2 renames a subagent (decision 8: a subagent's row offers Open and Rename).
+      await run('opencode.session.rename', { selected: true });
+      expect(updateSession.mock.calls.map(([id]) => id)).toEqual(['c']);
+    });
+
+    it('Delete with the focus on a main session and a subagent selected: it asks for the main session', async () => {
+      add('a', 'Alpha', ['c']);
+      add('c', 'Child');
+      rows = [row('a', 'Alpha'), row('b', 'Beta')];
+      selected = 'c';
+      listSelect('a');
+      mock.answer = () => undefined;
+      await run('opencode.session.delete', { selected: true });
+      expect(mock.notifications.map((shown) => shown.message)).toEqual([
+        'Delete the session "Alpha"?',
+      ]);
+      expect(deleteSession).not.toHaveBeenCalled();
     });
 
     it('nothing selected in the view, an empty ID or something else: nothing happens, nothing is asked', async () => {

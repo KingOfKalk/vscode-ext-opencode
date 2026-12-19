@@ -298,6 +298,9 @@ describe('StatusView', () => {
       redraw();
       const [group] = roots();
       expect(group && item(group).collapsibleState).toBe(0);
+      // Another ID: VS Code would keep the group closed once it has rows again (#429).
+      expect(group && item(group).id).toBe('group:mcp:empty');
+      expect(reading && item(reading).id).toBe('group:mcp');
     });
 
     it('draws a server with label, state, icon, plain tooltip and accessible label, and no command', () => {

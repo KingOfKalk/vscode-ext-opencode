@@ -1,7 +1,7 @@
 // SPEC-SES-02, -04, SPEC-SES-06: `opencode.session.new`, `opencode.session.open`,
 // `opencode.session.quickPick` and the command the welcome content uses to open the user guide,
 // with the stand-in `vscode`.
-import { beforeEach, describe, expect, it, type Mock, vi } from 'vitest';
+import { afterEach, beforeEach, describe, expect, it, type Mock, vi } from 'vitest';
 import type { Connection } from '../../src/api/connection';
 import { OpenCodeError } from '../../src/api/errors';
 import type { RunningInstance } from '../../src/instance/process';
@@ -11,10 +11,11 @@ import {
   DOUBLE_CLICK_MS,
   escapeCodicons,
   registerSessionCommands,
+  SELECTION_WAIT_MS,
 } from '../../src/sessions/commands';
 import type { PickEntry } from '../../src/ui/sessionOverview';
 import type { SessionRow } from '../../src/ui/sessionRows';
-import { mock } from './vscode-mock';
+import { commands, mock } from './vscode-mock';
 
 const row = (id: string, label: string, statusText: string): SessionRow => ({
   id,
@@ -45,7 +46,11 @@ describe('session commands', () => {
   let rows: SessionRow[];
   /** The selected row of the view, and the clock of the double click. */
   let selected: string | undefined;
+  /** Told when the selection of the view changes (`focusedRow`). */
+  let selectionListeners: Set<() => void>;
   let clock: number;
+  /** How long the open of a row command (`keep`) takes; 0: at once. */
+  let keepOpenMs: number;
   let client: { createSession: typeof createSession } | undefined;
 
   const run = (command: string, ...args: unknown[]) => {
@@ -69,15 +74,31 @@ describe('session commands', () => {
     opened = [];
     targets = [];
     selected = undefined;
+    selectionListeners = new Set();
     clock = 1_000_000;
     revealed = [];
     order = [];
     entries = [];
+    keepOpenMs = 0;
     const openers = new SessionOpeners();
     openers.register((id, target) => {
-      opened.push(id);
-      order.push(`open ${id}`);
-      targets.push(target);
+      const open = () => {
+        opened.push(id);
+        order.push(`open ${id}`);
+        targets.push(target);
+      };
+      // A chat editor that takes a moment to show (`keepOpenMs`), for the order of a key's open.
+      if (target !== 'keep' || keepOpenMs === 0) {
+        open();
+        return;
+      }
+      order.push(`start keep ${id}`);
+      return new Promise<void>((resolve) =>
+        setTimeout(() => {
+          open();
+          resolve();
+        }, keepOpenMs),
+      );
     });
     registerSessionCommands({
       connection: {
@@ -96,6 +117,10 @@ describe('session commands', () => {
         order.push(`reveal ${id}`);
       },
       selectedSessionID: () => selected,
+      onDidChangeSelection: (listener) => {
+        selectionListeners.add(listener);
+        return { dispose: () => selectionListeners.delete(listener) };
+      },
       now: () => clock,
       openGuide,
     });
@@ -389,6 +414,7 @@ describe('session commands', () => {
 
     describe('the focus after a click, Enter and a double click (SPEC-SES-01, #201)', () => {
       const click = (id: string) => run('opencode.session.open', { id, click: true });
+      afterEach(() => vi.restoreAllMocks());
 
       it('a click opens the chat editor and keeps the focus in the list', async () => {
         await click('b');
@@ -419,22 +445,135 @@ describe('session commands', () => {
         expect(targets).toEqual(['keep', 'keep', 'keep']);
       });
 
-      it('Enter ({selected, focus}) opens the selected row with the focus in the input box', async () => {
+      /**
+       * VS Code's `list.select` as the extension host sees it (#429): the row with the keyboard
+       * focus becomes the selection, whose change is told at once, late or never, and the row's
+       * command runs `runs` times (0, 1 or 2). No focused row: nothing happens.
+       */
+      const listSelect = (
+        focused: string | undefined,
+        { runs = 1, event = 'now' }: { runs?: number; event?: 'now' | 'late' | 'never' } = {},
+      ) =>
+        vi.spyOn(commands, 'executeCommand').mockImplementation(async (...args: unknown[]) => {
+          if (args[0] !== 'list.select' || focused === undefined) return undefined;
+          const select = () => {
+            selected = focused;
+            for (const listener of [...selectionListeners]) listener();
+          };
+          if (event === 'now') select();
+          else if (event === 'late') setTimeout(select, 50);
+          for (let i = 0; i < runs; i++) await click(focused);
+          return undefined;
+        });
+      const afterTheMoment = () =>
+        new Promise((resolve) => setTimeout(resolve, SELECTION_WAIT_MS + 50));
+
+      it('Enter ({selected, focus}) opens the row with the keyboard focus, with the focus in the input box', async () => {
+        // The selection is a, Down moved the focus to b: list.select selects b and opens it (keep).
         selected = 'a';
+        const spy = listSelect('b');
         await run('opencode.session.open', { selected: true, focus: true });
-        expect(opened).toEqual(['a']);
-        expect(targets).toEqual([undefined]);
-        expect(revealed).toEqual(['a']);
+        expect(spy.mock.calls).toEqual([['list.select']]);
+        expect(opened).toEqual(['b', 'b']);
+        expect(targets).toEqual(['keep', undefined]);
+        expect(revealed).toEqual(['b', 'b']);
       });
 
-      it('Enter after a click on the same row is not a click: the focus goes to the input box', async () => {
+      it('the row command of list.select is no click, run 0, 1 or 2 times; a click after the moment is one again', async () => {
         selected = 'a';
-        await click('a');
+        listSelect('b', { runs: 0 });
         await run('opencode.session.open', { selected: true, focus: true });
+        vi.restoreAllMocks();
+        listSelect('b', { runs: 2 });
+        await run('opencode.session.open', { selected: true, focus: true });
+        // Within the moment a click is no click either: two of them are no double click.
+        await click('b');
+        await click('b');
+        expect(targets).toEqual([undefined, 'keep', 'keep', undefined, 'keep', 'keep']);
+        await afterTheMoment();
+        await click('b');
+        await click('b');
+        expect(targets.slice(6)).toEqual(['keep', undefined]);
+      });
+
+      it('the change of the selection comes after list.select returned: the new row opens, not the old one', async () => {
+        selected = 'a';
+        listSelect('b', { runs: 0, event: 'late' });
+        await run('opencode.session.open', { selected: true, focus: true });
+        expect(opened).toEqual(['b']);
+      });
+
+      it('the focused row is selected already (no change comes): its row command names it at once', async () => {
+        selected = 'b';
+        listSelect('b', { event: 'never' });
+        const started = Date.now();
+        await run('opencode.session.open', { selected: true, focus: true });
+        expect(Date.now() - started).toBeLessThan(SELECTION_WAIT_MS);
+        expect(opened).toEqual(['b', 'b']);
+      });
+
+      /**
+       * `list.select` that returns at once; its selection change comes `eventMs` and its row
+       * command `rowMs` after it (the extension host may get them in either order).
+       */
+      const asyncListSelect = (
+        focused: string,
+        { eventMs, rowMs }: { eventMs: number; rowMs: number },
+      ) =>
+        vi.spyOn(commands, 'executeCommand').mockImplementation((...args: unknown[]) => {
+          if (args[0] !== 'list.select') return Promise.resolve(undefined);
+          setTimeout(() => {
+            selected = focused;
+            for (const listener of [...selectionListeners]) listener();
+          }, eventMs);
+          setTimeout(() => void click(focused), rowMs);
+          return Promise.resolve(undefined);
+        });
+
+      it('the key opens after the open of its row command is done: the row command first, its open slow', async () => {
+        selected = 'a';
+        keepOpenMs = 100;
+        asyncListSelect('b', { eventMs: 30, rowMs: 10 });
+        await run('opencode.session.open', { selected: true, focus: true });
+        expect(order).toEqual(['start keep b', 'open b', 'reveal b', 'open b', 'reveal b']);
         expect(targets).toEqual(['keep', undefined]);
       });
 
-      it('Enter without a selection opens nothing and asks nothing (0 sessions, 1, 200)', async () => {
+      it('the key opens after the open of its row command is done: the selection change first', async () => {
+        selected = 'a';
+        keepOpenMs = 50;
+        asyncListSelect('b', { eventMs: 10, rowMs: 100 });
+        await run('opencode.session.open', { selected: true, focus: true });
+        expect(order).toEqual(['start keep b', 'open b', 'reveal b', 'open b', 'reveal b']);
+        expect(targets).toEqual(['keep', undefined]);
+      });
+
+      it('the selection changed but no row command comes: the key opens after the moment', async () => {
+        selected = 'a';
+        listSelect('b', { runs: 0 });
+        const started = Date.now();
+        await run('opencode.session.open', { selected: true, focus: true });
+        expect(Date.now() - started).toBeGreaterThanOrEqual(SELECTION_WAIT_MS - 20);
+        expect(targets).toEqual([undefined]);
+      });
+
+      it('neither a row command nor a change comes: nothing opens, not the old selection', async () => {
+        selected = 'a';
+        listSelect('b', { runs: 0, event: 'never' });
+        await run('opencode.session.open', { selected: true, focus: true });
+        expect(opened).toEqual([]);
+      });
+
+      it('Enter after a click on the same row is not a click: the focus goes to the input box', async () => {
+        await click('a');
+        selected = 'a';
+        listSelect('a', { event: 'never' });
+        await run('opencode.session.open', { selected: true, focus: true });
+        expect(targets).toEqual(['keep', 'keep', undefined]);
+      });
+
+      it('Enter without a row opens nothing and asks nothing (0 sessions, 1, 200)', async () => {
+        listSelect(undefined);
         for (const count of [0, 1, 200]) {
           rows = Array.from({ length: count }, (_, i) => row(`s${i}`, `S${i}`, 'Idle'));
           await run('opencode.session.open', { selected: true, focus: true });

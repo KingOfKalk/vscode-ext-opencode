@@ -5,6 +5,7 @@ import { describe, expect, it } from 'vitest';
 import type { DisplayStatus } from '../../src/store/status';
 import { SessionStore } from '../../src/store/store';
 import {
+  MAX_ROW_TITLE,
   relativeTime,
   sameFolder,
   type SessionRow,
@@ -222,7 +223,8 @@ describe('a row (SPEC-SES-01 AC-2)', () => {
       });
       expect(row?.tooltip.startsWith('**Untitled session**')).toBe(true);
     }
-    expect(rows(store([{ id: 'E', title: ' x ', updated: NOW }]))[0]?.label).toBe(' x ');
+    // A title is one line without white space at its ends (MAX_ROW_TITLE).
+    expect(rows(store([{ id: 'E', title: ' x ', updated: NOW }]))[0]?.label).toBe('x');
   });
 
   it('marks an unattended session before the time, in its accessible label and in the tooltip (SPEC-PERM-04)', () => {
@@ -283,12 +285,17 @@ describe('the row time as "name · 4 days" (SPEC-SES-01, #285)', () => {
     expect(many[499]?.description).toBe('· 2 wks');
   });
 
-  it('keeps a very long name whole in the label, and the time in the description', () => {
+  it('cuts a very long name to one line of MAX_ROW_TITLE characters, label and accessible label alike; the time stays in the description', () => {
     const title = 'a very long running session '.repeat(300);
     const [row] = rows(store([{ id: 'L', title, updated: NOW - 4 * DAY }]));
-    expect(row?.label).toBe(title);
+    const cut = `${title.slice(0, MAX_ROW_TITLE - 1)}…`;
+    expect(row?.label).toBe(cut);
+    expect(row?.label).toHaveLength(MAX_ROW_TITLE);
     expect(row?.description).toBe('· 4 days');
-    expect(row?.accessibleLabel).toBe(`${title}, Idle, last activity 4 days ago`);
+    expect(row?.accessibleLabel).toBe(`${cut}, Idle, last activity 4 days ago`);
+    // A short title with a line break and runs of spaces is one line.
+    const [short] = rows(store([{ id: 'S', title: 'two\n  lines', updated: NOW }]));
+    expect(short?.label).toBe('two lines');
   });
 });
 

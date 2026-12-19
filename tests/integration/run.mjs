@@ -433,25 +433,44 @@ async function main() {
     TAGGED_CANARIES.includes(kind) ? { kind } : { kind, port: canaries.ports[kind] },
   );
   const stray = await startStrayRecorder();
-  const env = {
-    ...isolated,
-    ...(display === undefined ? {} : { DISPLAY: display }),
-    // The extension passes its environment on to OpenCode (SPEC-INST-03).
-    [mock.KEY_VARIABLE]: 'mock-key',
-    // No models.dev: the catalog in the binary is enough for the mock provider.
-    OPENCODE_DISABLE_MODELS_FETCH: '1',
-    // The highest config layer pins the mock; the extension adds its keys to it (SPEC-CFG-01).
-    OPENCODE_CONFIG_CONTENT: mock.opencodeConfig(llm.url, stray.url, {
-      node: process.execPath,
-      script: join(ROOT, 'tests/contract/fixtures/mcp-stdio.mjs'),
-    }),
-    // The backstop of #404, for VS Code and so for the extension's OpenCode.
-    ...mock.BACKSTOP,
+  // The MCP server of phase 1 that needs a login (#429): every request is 401, on 127.0.0.1.
+  const login = await mock.startMcpHttp('unauthorized');
+  /**
+   * The environment of VS Code in a phase: phase 1 configures the MCP servers (n, one of them
+   * needing a login), phase 2 none (#429).
+   * @param {number} phase
+   */
+  const envOf = (phase) => {
+    const env = {
+      ...isolated,
+      ...(display === undefined ? {} : { DISPLAY: display }),
+      // The extension passes its environment on to OpenCode (SPEC-INST-03).
+      [mock.KEY_VARIABLE]: 'mock-key',
+      // No models.dev: the catalog in the binary is enough for the mock provider.
+      OPENCODE_DISABLE_MODELS_FETCH: '1',
+      // The highest config layer pins the mock; the extension adds its keys to it (SPEC-CFG-01).
+      OPENCODE_CONFIG_CONTENT: mock.opencodeConfig(
+        llm.url,
+        stray.url,
+        phase === 1
+          ? {
+              node: process.execPath,
+              script: join(ROOT, 'tests/contract/fixtures/mcp-stdio.mjs'),
+              loginUrl: login.url,
+            }
+          : undefined,
+      ),
+      // The backstop of #404, for VS Code and so for the extension's OpenCode.
+      ...mock.BACKSTOP,
+    };
+    // Refused before VS Code starts (#411); the suite checks the environment the extension's
+    // OpenCode really has before it sends anything.
+    mock.assertBackstop(env);
+    mock.assertMockOnly({ home, config: join(home, '.config') }, env);
+    return env;
   };
-  // Refused before VS Code starts (#411); the suite checks the environment the extension's OpenCode
-  // really has before it sends anything.
-  mock.assertBackstop(env);
-  mock.assertMockOnly({ home, config: join(home, '.config') }, env);
+  // Both before the first start: a config the checks refuse stops the run before VS Code starts.
+  const envs = { 1: envOf(1), 2: envOf(2) };
 
   console.log(
     `Running the integration tests in VS Code ${version} with OpenCode ${OPENCODE_VERSION}, in ${dir}`,
@@ -470,10 +489,12 @@ async function main() {
         [
           ...vscodeFlags(profile, extensions),
           ...QUIET_FLAGS,
+          // #429: the "OpenCode" log at debug, so the suite sees the Status view read again on Refresh.
+          `--log=${manifest.publisher}.${manifest.name}:debug`,
           `--extensionDevelopmentPath=${join(dir, 'driver')}`,
           workspace,
         ],
-        env,
+        envs[phase],
       );
       const logs = logDirs(profile).filter((name) => !before.includes(name));
       const hostLog = logs.map((name) => readHostLog(profile, name)).join('');
@@ -540,6 +561,7 @@ async function main() {
   } finally {
     canaries.close();
     stray.close();
+    await login.close();
     await llm.close();
   }
   const skipped = PHASES.slice(stages.length).map((phase) => ({

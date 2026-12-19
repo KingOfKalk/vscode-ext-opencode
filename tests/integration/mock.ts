@@ -22,6 +22,7 @@ import {
   EDITED,
   FILES,
   HANGING,
+  MCP_LOGIN,
   MCP_SERVERS,
   type MockLog,
   type MockTurn,
@@ -31,6 +32,8 @@ import {
 
 // For run.mjs, which loads this bundle: the backstop and the start checks of #404.
 export { assertBackstop, assertMockOnly, BACKSTOP, KEY_VARIABLE } from '../contract/guard';
+// The loopback HTTP MCP fixture of the contract tests, for the server of `MCP_LOGIN` (#429).
+export { startMcpHttp } from '../contract/fixtures/mcp-http';
 
 const KEYS = Object.keys(PROMPTS) as (keyof typeof PROMPTS)[];
 
@@ -38,12 +41,13 @@ const KEYS = Object.keys(PROMPTS) as (keyof typeof PROMPTS)[];
  * OpenCode's `OPENCODE_CONFIG_CONTENT`, the highest config layer, which the extension passes on
  * with its own keys added (SPEC-CFG-01): the mock as provider and default model, and the stray
  * provider of the backstop's proof at `strayUrl` (`STRAY`) as the only other provider OpenCode may
- * use (#411).
+ * use (#411). With `mcp`, the MCP servers of phase 1 (`MCP_SERVERS` and `MCP_LOGIN` at
+ * `mcp.loginUrl`); without it none, as in phase 2.
  */
 export function opencodeConfig(
   url: string,
   strayUrl: string,
-  mcp: { node: string; script: string },
+  mcp?: { node: string; script: string; loginUrl: string },
 ): string {
   const provider = (name: string, baseURL: string, model: string) => ({
     name,
@@ -64,15 +68,23 @@ export function opencodeConfig(
       [STRAY.provider]: provider('Stray', strayUrl, STRAY.model),
     },
     enabled_providers: [PROVIDER, STRAY.provider],
-    // The MCP servers the Status view lists (SPEC-CFG-08): the stdio fixture, which needs no network.
-    mcp: {
-      servers: Object.fromEntries(
-        Object.values(MCP_SERVERS).map(({ name, mode }) => [
-          name,
-          { type: 'local', command: [mcp.node, mcp.script, mode] },
-        ]),
-      ),
-    },
+    // The MCP servers the Status view lists (SPEC-CFG-08): the stdio fixture and the loopback HTTP
+    // fixture, which need no network.
+    ...(mcp === undefined
+      ? {}
+      : {
+          mcp: {
+            servers: {
+              ...Object.fromEntries(
+                Object.values(MCP_SERVERS).map(({ name, mode }) => [
+                  name,
+                  { type: 'local', command: [mcp.node, mcp.script, mode] },
+                ]),
+              ),
+              [MCP_LOGIN.name]: { type: 'remote', url: mcp.loginUrl },
+            },
+          },
+        }),
     model: `${PROVIDER}/${MODEL}`,
   });
 }
