@@ -1791,9 +1791,11 @@ async function keysWithThousandSessions(): Promise<void> {
   );
   // VS Code itself focuses the chat editor Open Session brought to the front once its page has
   // loaded; its check that nothing else took the focus meanwhile can pass just before a Quick Pick
-  // shows, and the focus lands after it: seen once in 3 runs on Linux (#457; the page reported the
-  // window's focus, not its input box's, whose request waited). The extension cannot see or delay
-  // that focus; it needs the next Quick Pick at the very moment the page has loaded.
+  // shows, and the late focus message lands after it: seen once in 3 runs on Linux (#457; the page
+  // reported the window's focus, not its input box's, whose request waited). That is VS Code's bug
+  // microsoft/vscode#353962, fixed by microsoft/vscode#354148 (merged 2026-12-18, after 1.151.1).
+  // The extension cannot see or delay that focus; it needs the next Quick Pick at the very moment
+  // the page has loaded. Drop this wait once the oldest VS Code the tests run has that fix.
   await sleep(1000);
   // The second entry: a new session.
   const second = begin('Open Session', () => vscode.commands.executeCommand(COMMANDS.sessionOpen));

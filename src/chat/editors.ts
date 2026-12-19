@@ -2881,6 +2881,9 @@ export class ChatEditors implements vscode.Disposable {
       if (outcome.context && outcome.context.length > 0) {
         this.addContext(editor.sessionID, outcome.context);
       }
+      // Revealed with the focus first, also from the Command Palette while the focus is in another
+      // part of VS Code: the page takes the focus only once it has it (#457).
+      editor.panel.reveal(undefined, false);
       this.focusInput(editor);
       if (outcome.warning !== undefined) void vscode.window.showWarningMessage(outcome.warning);
     }
