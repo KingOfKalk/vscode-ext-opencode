@@ -53,7 +53,8 @@ export interface StatusViewDeps {
  * empty group, the command that opens the user guide.
  */
 export function statusItem(row: StatusRow): vscode.TreeItem {
-  // A group with rows is open; the user's choice survives a refresh (the ID is stable).
+  // A group with rows is open; the user's choice survives a refresh (the ID stays the same while
+  // the group has rows, see below).
   const item = new vscode.TreeItem(
     row.label,
     row.children.length > 0
