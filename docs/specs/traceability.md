@@ -413,8 +413,8 @@ The column "Test" (SPEC-DIST-05) is written by `npm run traceability` (`scripts/
 | SPEC-INST-03 AC-4 | Must | `tests/unit/instance-process.test.ts` |
 | SPEC-INST-04 AC-1 | Must | `tests/contract/instance.test.ts` |
 | SPEC-INST-05 AC-1 | Must | `tests/contract/fixtures/parent.ts`, `tests/contract/instance.test.ts`, `tests/lifecycle/lifecycle.test.ts`, `RC-WIN-2` |
-| SPEC-INST-05 AC-2 | Must | `RC-WIN-1` |
-| SPEC-INST-05 AC-3 | Must | `RC-WIN-1` |
+| SPEC-INST-05 AC-2 | Must | `RC-CORE-8`, `RC-WIN-1` |
+| SPEC-INST-05 AC-3 | Must | `RC-CORE-7`, `RC-WIN-1` |
 | SPEC-INST-05 AC-4 | Must | `tests/lifecycle/lifecycle.test.ts` |
 | SPEC-INST-06 AC-1 | Must | `tests/contract/store.test.ts`, `tests/unit/connection.test.ts` |
 | SPEC-INST-06 AC-2 | Must | `tests/unit/instance-messages.test.ts` |

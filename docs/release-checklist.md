@@ -20,8 +20,8 @@ Copy this file into a comment on the release PR and tick the boxes. A failed lin
 - RC-CORE-4: send a short prompt; the answer streams and ends with its summary row.
 - RC-CORE-5: send a prompt that takes long (for example "count slowly from 1 to 200 in your answer"); **Stop** ends it, the status line says it stopped, and a new prompt works.
 - RC-CORE-6: open the Status view (expand it, **Refresh**): the MCP servers and providers list without an error message.
-- RC-CORE-7: **Developer: Reload Window**: the chat editor comes back with its session, and the Sessions view lists the sessions again.
-- RC-CORE-8: close the window; after 5 s no `opencode` process of that window remains (`pgrep -a opencode` on the same machine, Task Manager on Windows).
+- RC-CORE-7: **Developer: Reload Window**: the chat editor comes back with its session, and the Sessions view lists the sessions again. SPEC-INST-05 AC-3.
+- RC-CORE-8: close the window; after 5 s no `opencode` process of that window remains (`pgrep -a opencode` on the same machine, Task Manager on Windows). SPEC-INST-05 AC-2.
 
 ## Environments
 
