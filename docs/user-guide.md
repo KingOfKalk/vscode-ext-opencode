@@ -1,20 +1,28 @@
 # OpenCode for VS Code: user guide
 
-The extension gives [OpenCode](https://opencode.ai) a native UI in VS Code. This guide covers installing it, setting up OpenCode, and what to do when something goes wrong.
+The extension gives [OpenCode](https://opencode.ai) a native UI in VS Code. This guide covers installing it ([Install](#install)), setting up OpenCode ([Set up OpenCode](#set-up-opencode)), the views and chat editors, the keys and screen readers, what to do when something goes wrong ([Troubleshooting](#troubleshooting)) and how to remove the extension ([Removing the extension](#removing-the-extension)).
 
 ## Install
 
-Needs VS Code 1.95 or newer (also in a DevContainer or other remote window).
+Needs VS Code 1.95 or newer and OpenCode 2.4.1 or newer (see [Supported versions](#supported-versions)), also in a DevContainer or other remote window. The extension runs where the workspace is, and so does OpenCode: install OpenCode on that machine (your computer, the container or the remote machine). No port, proxy or network setting is needed.
 
 ### Local
 
-1. Install OpenCode and check that `opencode --version` works in a terminal (see [Set up OpenCode](#set-up-opencode) for the supported versions).
+Linux, macOS and Windows work the same way:
+
+1. Install OpenCode and check that `opencode --version` works in a terminal.
 2. Download `vscode-ext-opencode-X.Y.Z.vsix` from the latest [GitHub release](https://github.com/KingOfKalk/vscode-ext-opencode/releases).
 3. Install it: `code --install-extension vscode-ext-opencode-X.Y.Z.vsix`, or in VS Code run **Extensions: Install from VSIX...**.
 
-The extension is in the categories "AI" and "Chat".
+The extension is in the categories "AI" and "Chat". What differs between the systems:
 
-### DevContainer (and Remote-SSH, WSL, Codespaces)
+| System | What differs |
+| --- | --- |
+| Linux | Nothing. VS Code keeps the extension's data in `~/.config/Code/User` (see [Removing the extension](#removing-the-extension)). |
+| macOS | Nothing. The data is in `~/Library/Application Support/Code/User`. |
+| Windows | The extension finds `opencode.exe` and `opencode.cmd` on the `PATH` of VS Code. OpenCode does not start in a folder whose path has more than 258 characters (see [The workspace path is too long (Windows)](#the-workspace-path-is-too-long-windows)). The data is in `%APPDATA%\Code\User`. |
+
+### DevContainer
 
 The extension runs where the workspace is: in a DevContainer it runs inside the container, and so does OpenCode. Nothing runs on your local machine.
 
@@ -39,6 +47,18 @@ The example on `main` names the latest release; to update, change the two versio
    ```
 
    This ignores every port you have not listed in `portsAttributes`; list the ports of your own services there.
+
+### Remote-SSH, WSL and Codespaces
+
+These work like a DevContainer: the extension and OpenCode run on the remote side (Linux), nothing runs on your local machine, and the features are the same.
+
+| Setup | Where it runs | What to do |
+| --- | --- | --- |
+| Remote-SSH | On the remote machine | Install OpenCode on the remote machine, so that `opencode` is on the `PATH` of the remote user (or set **OpenCode: Binary Path** in the remote settings), and install the `.vsix` in the Remote-SSH window with **Extensions: Install from VSIX...**. |
+| WSL | In the WSL distribution | The same, inside the distribution: OpenCode must be installed there, not only in Windows. The Windows path limit does not apply. |
+| Codespaces | In the codespace, also when you use it in the browser | Install OpenCode and the `.vsix` through the `devcontainer.json` of the repository, as in the [DevContainer](#devcontainer) example. |
+
+What differs from a local window: nothing in the features. The extension forwards no port: the OpenCode server listens on `127.0.0.1` of the remote side and needs a password, and the chat editor talks to the extension only through VS Code. VS Code may still offer to forward the port it detects; you do not need it, and `otherPortsAttributes` (see above) keeps VS Code from forwarding it in a DevContainer or Codespace.
 
 ## Set up OpenCode
 
@@ -76,7 +96,7 @@ The extension tells the agent how it works with you in VS Code. These client ins
 - **The project file and trust:** it is read only in a trusted workspace, only if it is a regular file inside the session folder (a symbolic link that points out of the folder, or a hard link, is not read), and only up to 128 KB: a larger file is left out with a warning. The workspace file has the same 128 KB limit. A file that cannot be read within 2 seconds (for example on a stuck network drive) is left out with a warning too; the server starts without it.
 - **Size limits:** each level takes at most 128 KB (counted in bytes: a character such as `ä` counts twice). OpenCode 2.4.4 and later do not read an instructions file above 512 KB at all, so the extension keeps all levels together below that: if they still go above it (your own default at 128 KB with the three other levels full), it leaves out the last levels, the project level first, and says so with a warning; **Show Combined Client Instructions** names them.
 - **Changes reach running sessions with their next message**, subagents too: the extension writes the combined file half a second after you save a level, change a setting, check out a branch that changes the project file, or trust the workspace. No restart is needed. The chat shows **The agent got updated instructions** where the agent got them; the text is not shown there.
-- **Edit, turn off, reset:** run **OpenCode: Edit Client Instructions...** (also in the `...` menu of the Sessions view's title bar, and "Client instructions..." in the `...` menu of a chat editor). The list shows each level with its state ("On · 12 lines", "Off", "On · no file yet", "Not used: the workspace is not trusted") and its first line; **Long instructions cost tokens in every request.** shows from 32 KB. The buttons of a level turn it off or on, and **Reset** sets a changed default back to the shipped one (after a question). Turning the default or the user level off or on changes your user settings; turning the workspace or the project level off or on changes the workspace settings: `.vscode/settings.json` in the folder, which is in your repository and can be committed (in a multi-root workspace, the `.code-workspace` file). The button says so. Choose a level to open it in a normal editor tab: the default and the user level are files that save into their settings (**OpenCode › Instructions: Default Override** and **OpenCode › Instructions: User**, at most 128 KB; a longer text, for example one saved by an older version of the extension, is left out with a warning), the workspace level is a file in the extension's storage. The first line of the editor shows the level, whether it is on, **Turn off** or **Turn on**, and on the default **Reset**.
+- **Edit, turn off, reset:** run **OpenCode: Edit Client Instructions...** (also in the `...` menu of the Sessions view's title bar, and "Client instructions..." in the `...` menu of a chat editor). The list shows each level with its state ("On · 12 lines", "Off", "On · no file yet", "Not used: the workspace is not trusted") and its first line; **Long instructions cost tokens in every request.** shows from 32 KB. The buttons of a level turn it off or on, and **Reset** (also **OpenCode: Reset Default Client Instructions** in the Command Palette) sets a changed default back to the shipped one (after a question). Turning the default or the user level off or on changes your user settings; turning the workspace or the project level off or on changes the workspace settings: `.vscode/settings.json` in the folder, which is in your repository and can be committed (in a multi-root workspace, the `.code-workspace` file). The button says so. Choose a level to open it in a normal editor tab: the default and the user level are files that save into their settings (**OpenCode › Instructions: Default Override** and **OpenCode › Instructions: User**, at most 128 KB; a longer text, for example one saved by an older version of the extension, is left out with a warning), the workspace level is a file in the extension's storage. The first line of the editor shows the level, whether it is on, **Turn off** or **Turn on**, and on the default **Reset**.
 - **The default:** it opens with the shipped text; the first change you save becomes your own version. Saving the shipped text again goes back to the shipped default. A save with nothing but spaces is refused (also an autosave while you retype the text): use **Reset** to go back to the shipped default, or **Turn off** to leave it out. A file saved in another encoding than UTF-8 is refused too. When an update of the extension brings a newer default than the one your version was made from, the editor says **A newer default is available**: **Compare** shows the shipped default beside yours, **Dismiss notice** hides it until the next newer default. The extension keeps a hash of that default in **OpenCode › Instructions: Default Override Base**; leave it as it is.
 - **The project file:** choosing Project creates `.opencode/vscode-instructions.md` in the session folder (in a multi-root workspace, the first folder; the list names it) only after a question that names the path, because the file can be committed and then reaches everyone who opens the project in a trusted workspace. It starts with a comment line. The extension does not open or create it in an untrusted workspace, when `.opencode` or the file is a symbolic link, when the file is not a regular file or has another hard link, or when its real path is outside the folder: the list says why.
 - **A level cannot borrow the headings of another:** the extension rewrites the phrase of its own level headings ("VSCode client instructions") and OpenCode's markers ("Instructions from:", `<system-update>`) where they appear in a level's text, in the usual spellings and with hidden characters or Markdown in between. Letters that only look alike (a Cyrillic letter in place of a Latin one) are not caught, and a project file can still claim in its own words to be another level, as a repository's `AGENTS.md` can; that is why the project file needs a trusted workspace.
@@ -164,7 +184,7 @@ The OpenCode icon in the Activity Bar opens the **Sessions** view. Opening it st
 
 - **Order:** sessions that are working or waiting for you come first, then all others, newest activity first.
 - **Subagents:** a session that started subagents has an arrow and is collapsed. Expand it to see them below it, one row each in the order they started, with the same status icons: "Find the bug · explore · 5 min" is the subagent's title, its agent and the time of its last activity (without a title the row says "Subagent explore"). A session expands by itself while one of its subagents waits for you (a permission, an answer or a review), once; collapse it again and it stays closed until another subagent waits. Showing a subagent's chat selects its row and opens the way to it. A subagent whose main session is gone shows as a session of its own. The context menu of a subagent has **Open Session** and **Rename...** only; Compact and Delete are for the main session, and a subagent is deleted with it.
-- **Row:** the session title, a dot and the time of its last activity in the short form of the Timeline, without "ago" ("My session · 4 days"; "now", "5 min", "16 hr", "4 days", "1 wk", "3 mths", "1 yr", in the words of your display language), and an icon for its status. The tooltip adds the time in words ("4 days ago") and the exact date and time, the model, the agent and the folder. Screen readers read the status as a word. A session that runs unattended has "Unattended ·" before the time ("My session · Unattended · 4 days") (see [Running unattended](#running-unattended)).
+- **Row:** the session title (one line of at most 200 characters, cut with "…"; a title from the TUI may be longer), a dot and the time of its last activity in the short form of the Timeline, without "ago" ("My session · 4 days"; "now", "5 min", "16 hr", "4 days", "1 wk", "3 mths", "1 yr", in the words of your display language), and an icon for its status. The tooltip adds the time in words ("4 days ago") and the exact date and time, the model, the agent and the folder. Screen readers read the status as a word. A session that runs unattended has "Unattended ·" before the time ("My session · Unattended · 4 days") (see [Running unattended](#running-unattended)).
 - **New session:** the **+** button in the title bar of the view (or **OpenCode: New Session**) creates a session in the workspace folder. If OpenCode refuses, a notification shows OpenCode's error type and message.
 - **Open session:** a click on a row shows the session in a chat editor and keeps the focus in the list, so the arrow keys, F2 and Delete go on working; Enter or a double click on a row opens it with the focus in the input box. **OpenCode: Open Session** asks with a Quick Pick and opens the session in a chat editor, see [Chat editors](#chat-editors). A new session opens in one too.
 - **Rename, delete, compact:** the context menu of a row has **Open Session**, **Rename...**, **Compact** and **Delete...**; F2 renames the row with the keyboard focus, Delete (Cmd+Backspace on macOS) deletes it. A subagent's row has **Open Session** and **Rename...** only, and Delete does nothing on it. The same three are in the **...** button at the right of a chat editor's header, and in the Command Palette (**OpenCode: Rename Session**, **OpenCode: Delete Session**, **OpenCode: Compact Session**), which act on the active chat editor's session or ask which one.
@@ -276,7 +296,7 @@ Answers appear as OpenCode writes them. Your message is in a box; the answer bel
 
 - **Open:** a subagent has a chat editor of its own, like a session. The links to it (the `subagent` block in an answer, the Sessions view, the cards that wait for you) each open the subagent in a chat editor, also one that a subagent started.
 - **Cards of subagents:** "from subagent explore" on a permission or question card is a link: it opens the chat editor of that subagent. When a subagent of a subagent asks, the card says where it sits: "from subagent general (under explore)"; a long chain shows the first name, "...", and the last two. The link opens the subagent that asks, never another session.
-- **Header:** the first line under the title says "Subagent explore of Fix the failing build âº Check the build scripts": the agent the subagent runs, then its ancestors, main session first. With more than three ancestors it shows the first, "â¦" and the last two. The last name is a link that opens the chat editor of that session. If that session was deleted, it says "(deleted)" without a link. **OpenCode: Open Main Session of Subagent** does the same as the link.
+- **Header:** the first line under the title says "Subagent explore of Fix the failing build › Check the build scripts": the agent the subagent runs, then its ancestors, main session first. With more than three ancestors it shows the first, "…" and the last two. The last name is a link that opens the chat editor of that session. If that session was deleted, it says "(deleted)" without a link. **OpenCode: Open Main Session of Subagent** does the same as the link.
 - **While it works:** the input box is read-only and says "The subagent is working. You can answer its requests above." Its permission requests, questions and reviews show above the input box and you can answer them there; **Stop** stops the subagent (and its subagents), not the main session. **Queue** and **+** stay but do nothing until it is done.
 - **When it is done:** the input box is enabled: "Messages go to this subagent. When it is done, its main session gets the answer too." A message goes to the subagent, and its main session gets the answer afterwards and continues. If you send while it works, for example from the keyboard shortcut, nothing is sent and a message says so; your text stays.
 - **Modes:** the approval mode and the review mode of a subagent come from its main session. A change in the subagent's chat editor applies to that subagent and its subagents only.
@@ -381,6 +401,23 @@ These commands of the chat editor have no default key. Each is in the Command Pa
 | Queued messages | **OpenCode: Edit Queued Message**, **OpenCode: Remove Queued Message**, **OpenCode: Remove All Queued Messages**, **OpenCode: Send Queue Now**, **OpenCode: Send Held Messages and Draft**, **OpenCode: Remove Held Messages and Send Draft** |
 | Session | **OpenCode: Close Chat Editor**, **OpenCode: Show Session Actions**, **OpenCode: Revert Session to Before a Message...**, **OpenCode: Undo Revert**, **OpenCode: Show Saved Edit Approvals**, **OpenCode: Remove Saved Edit Approvals**, **OpenCode: Open Main Session of Subagent**, **OpenCode: Show Running Subagents** |
 
+### Commands behind a button
+
+These commands are not in the Command Palette: a button, a link or a row runs them, and you reach it with Tab or the arrow keys. They need what the button gives them (a card, a row, a level), so they are not for a key of your own.
+
+| Command | What runs it |
+| --- | --- |
+| **OpenCode: Open User Guide** | **Open install guide** and **How to set one up** in the messages of the Sessions view (see [Troubleshooting](#the-sessions-view-says-it-cannot-start-or-has-nothing-to-show)); it opens the section of this guide that fits. |
+| **OpenCode: Open Subagent Chat** | A subagent's row, the list of running subagents and the "from subagent" links open the chat editor of a subagent through it. |
+| **OpenCode: Open Chat of the Subagent that Asks** | The "from subagent" link on a permission or question card. |
+| **OpenCode: Open Chat of the Subagent of a Call** | **Open**, or the agent's name, in the `subagent` block of an answer. |
+| **OpenCode: Open Chat of a Running Subagent** | A row in the list of running subagents (the "1 agent" pill). |
+| **OpenCode: Open Chat of a Subagent of the Task** | **Open** on a subagent's line in a task result. |
+| **OpenCode: Open Held Change in Diff Editor** | **Open diff** on a file of a review card. |
+| **OpenCode: Turn Client Instruction Level On or Off** | **Turn off** and **Turn on** of a level, in the Edit list and in the first line of its editor. |
+| **OpenCode: Compare Default Client Instructions with the Shipped Default** | **Compare** in the notice "A newer default is available". |
+| **OpenCode: Dismiss the Notice of a Newer Default** | **Dismiss notice** in the same line. |
+
 ### Screen readers
 
 - **Names and structure:** every button, picker, chip and card has a name, and an icon never stands alone. The history is a log with one article per message and a heading for each of your turns and each answer; a tool call is a button that says whether it is expanded.
@@ -388,6 +425,7 @@ These commands of the chat editor have no default key. Each is in the Command Pa
 - **Said politely:** "OpenCode is answering", the end of an answer ("Answer finished, 2 files changed", "The answer failed", "The answer was stopped"), "Stopping...", "Todo list updated: 3 of 7 done", "Subagent explore: Done", "Compacting...", the note of a request that was answered elsewhere, and the message the arrow keys recalled ("Message 2 of 5"). Nothing is said for the text while it streams.
 - **Screen reader mode:** with VS Code's screen reader mode on (`editor.accessibilitySupport`), the finished answer is read once, after the summary, in one piece.
 - **Motion:** with `workbench.reduceMotion` on (or the system's setting), spinners and animated scrolling are off.
+
 ## Status Bar and notifications
 
 The OpenCode item on the left of the Status Bar, the badge of the Sessions view and notifications tell you who works and who waits for you, without opening each session.
