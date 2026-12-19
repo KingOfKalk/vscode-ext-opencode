@@ -216,7 +216,7 @@ Status: "specified" = covered by spec items with acceptance criteria; "extension
 | NFR-DIST-01 | Could | - | extension point (distribution-docs-testing) |
 | NFR-DIST-02 | Must | SPEC-DIST-01 | specified |
 | NFR-DIST-03 | Must | SPEC-DIST-02 | specified; listed under the categories AI and Chat, built in v1.0.0 (issue 438; `tests/unit/manifest.test.ts`) |
-| NFR-DOC-01 | Must | SPEC-DIST-03 | specified |
+| NFR-DOC-01 | Must | SPEC-DIST-03 | specified; the guide gets its final pass in v1.0.0 (#432): the install on each system and remote setup, the Status view, the keys and screen readers, removing; every command title is named in it (`tests/unit/guide-commands.test.ts`), the key tables are checked against `package.json` (`tests/unit/guide-keys.test.ts`) |
 | NFR-DOC-02 | Must | SPEC-DIST-03 | specified |
 | NFR-DOC-03 | Should | SPEC-DIST-03 | specified (pulled in: delivered with v0.2.0, PR #39) |
 | NFR-REL-03 | Must | SPEC-PLAT-04, SPEC-INST-13 | specified |
