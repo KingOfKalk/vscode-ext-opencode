@@ -550,7 +550,7 @@
         "command": "opencode.session.delete",
         "key": "delete",
         "mac": "cmd+backspace",
-        "when": "focusedView == opencode.sessions && listFocus && !inputFocus && !opencode.sessions.selectedChild",
+        "when": "focusedView == opencode.sessions && listFocus && !inputFocus",
         "args": {
           "selected": true
         }

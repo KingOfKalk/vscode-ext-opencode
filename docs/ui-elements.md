@@ -1307,7 +1307,6 @@ Rendered by VS Code: Command Palette, menus and buttons (SPEC-SES-06).
 | `context.opencode.sessions.welcome` | Sessions welcome | `when` clauses of the welcome content | which welcome content shows | `untrusted`, `notFound`, `tooOld`, `unusable`, `disconnected`, `connecting`, `noProvider`, `empty`, `none` |
 | `context.opencode.chat.inputFocused` | Chat input focused | `when` clauses of the Enter and Escape keybindings | the input box of the active chat editor has the focus | – |
 | `context.opencode.chat.pageFocused` | Chat page focused | `when` clauses of the F2 and Delete keybindings of a chat editor | the page of the active chat editor has the focus outside its fields and lists (#202) | – |
-| `context.opencode.sessions.selectedChild` | Subagent row selected | `when` clause of the Delete keybinding of the Sessions view | the selected row of the Sessions view is a subagent's, so Delete does not apply (#298) | `true`, `false` |
 
 ## Notifications
 

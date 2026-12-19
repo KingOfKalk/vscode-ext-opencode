@@ -9,7 +9,7 @@ import type { Logger } from '../log/logger';
 import { plural } from '../plural';
 import type { SessionRow } from '../ui/sessionRows';
 import { notifyText } from '../ui/safeText';
-import { escapeCodicons, focusedRow } from './commands';
+import { escapeCodicons, focusedRow, selectionOf } from './commands';
 import {
   checkTitle,
   cleanTitle,
@@ -30,8 +30,10 @@ export interface ManageCommandDeps {
   rows(): readonly SessionRow[];
   /** The session of the active chat editor. */
   activeSessionID(): string | undefined;
-  /** The selected row of the Sessions view. */
+  /** The selected row of the Sessions view; F2 and Delete act on the row with the keyboard focus. */
   selectedSessionID(): string | undefined;
+  /** `TreeView.onDidChangeSelection` of the Sessions view (`focusedRow`). */
+  onDidChangeSelection?(listener: () => void): { dispose(): void };
   /** Closes the chat editors of these sessions. */
   closeChats(sessionIDs: readonly string[]): void;
 }
@@ -114,7 +116,7 @@ async function targetOf(
   if (typeof target === 'string') return target === '' ? undefined : target;
   if (isRecord(target)) {
     if (typeof target.id === 'string' && target.id !== '') return target.id;
-    return target.selected === true ? focusedRow(() => deps.selectedSessionID()) : undefined;
+    return target.selected === true ? focusedRow(selectionOf(deps)) : undefined;
   }
   if (target !== undefined) return undefined;
   const active = deps.activeSessionID();
@@ -135,6 +137,15 @@ async function targetOf(
     { placeHolder: placeholder, matchOnDescription: true },
   );
   return picked?.id;
+}
+
+/** A key of the Sessions view gave the target (`{selected: true}`, no ID). */
+function byKey(target: unknown): boolean {
+  return (
+    isRecord(target) &&
+    target.selected === true &&
+    !(typeof target.id === 'string' && target.id !== '')
+  );
 }
 
 function gone(): void {
@@ -217,6 +228,9 @@ async function confirmDelete(plan: SessionPlan): Promise<boolean> {
 async function remove(deps: ManageCommandDeps, target: unknown): Promise<void> {
   const id = await targetOf(deps, target, t('Select a session to delete'));
   if (id === undefined) return;
+  // Delete in the view acts on the row with the keyboard focus: a subagent's row is not deleted
+  // alone, it goes with its main session (SPEC-SES-01 AC-10, decision 8). The rows are the main ones.
+  if (byKey(target) && !deps.rows().some((row) => row.id === id)) return;
   let plan = deps.manager.plan(id);
   if (plan === undefined) {
     gone();

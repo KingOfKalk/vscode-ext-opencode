@@ -289,8 +289,8 @@ export const COMMANDS = {
   pendingOpenRequester: 'opencode.pending.openRequester',
   /**
    * SPEC-SES-02, SPEC-SES-06: renames a session with an input box (argument: a session ID, a row of
-   * the Sessions view, or `{selected: true}` for the selected row; without one, the session of the
-   * active chat editor, else a Quick Pick of the sessions). F2 in the Sessions view.
+   * the Sessions view, or `{selected: true}` for the row with the keyboard focus; without one, the
+   * session of the active chat editor, else a Quick Pick of the sessions). F2 in the Sessions view.
    */
   sessionRename: 'opencode.session.rename',
   /**
@@ -476,11 +476,6 @@ export const CONTEXT = {
    * issue 202): the keybindings of Rename (F2) and Delete act on its session only then.
    */
   chatPageFocused: 'opencode.chat.pageFocused',
-  /**
-   * The selected row of the Sessions view is a subagent's (SPEC-SES-01, SPEC-SES-02): the
-   * keybinding of Delete does not apply to it; a subagent goes with its main session.
-   */
-  sessionsSelectedChild: 'opencode.sessions.selectedChild',
 } as const;
 
 /** Anchors of docs/user-guide.md that the extension opens. */

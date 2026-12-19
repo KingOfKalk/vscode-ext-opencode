@@ -115,8 +115,6 @@ export class SessionsView implements vscode.TreeDataProvider<SessionRow>, vscode
    * row the user collapsed again stays collapsed until another subagent starts to wait.
    */
   private readonly expandedFor = new Set<string>();
-  /** The value of the context key `opencode.sessions.selectedChild` now, so it is set on change. */
-  private selectedChild = false;
   private welcome: WelcomeState | undefined;
   private clock: ReturnType<typeof setInterval> | undefined;
   /**
@@ -160,8 +158,6 @@ export class SessionsView implements vscode.TreeDataProvider<SessionRow>, vscode
         }
         refresh();
       }),
-      // Delete does not apply to a subagent's row (decision 8): the keybinding checks the key.
-      this.view.onDidChangeSelection(() => this.syncSelection()),
     );
     this.setClock(this.view.visible);
     this.update();
@@ -176,9 +172,16 @@ export class SessionsView implements vscode.TreeDataProvider<SessionRow>, vscode
     return this.current;
   }
 
-  /** The selected row, for F2 and Delete in the view (SPEC-SES-02). */
+  /**
+   * The selected row. Enter, F2 and Delete act on the row with the keyboard focus (`focusedRow`).
+   */
   get selectedID(): string | undefined {
     return this.view.selection[0]?.id;
+  }
+
+  /** `TreeView.onDidChangeSelection`, for `focusedRow`: the selection after `list.select`. */
+  onDidChangeSelection(listener: () => void): vscode.Disposable {
+    return this.view.onDidChangeSelection(() => listener());
   }
 
   /** The top level, or the subagents below a row, from the tree of the latest refresh. */
@@ -277,14 +280,6 @@ export class SessionsView implements vscode.TreeDataProvider<SessionRow>, vscode
     if (more) this.throttle.trigger();
   }
 
-  /** The context key that tells the keybinding of Delete the selected row is a subagent's. */
-  private syncSelection(): void {
-    const child = this.view.selection.some((row) => row.kind === 'child');
-    if (child === this.selectedChild) return;
-    this.selectedChild = child;
-    void vscode.commands.executeCommand('setContext', CONTEXT.sessionsSelectedChild, child);
-  }
-
   private startIfVisible(): void {
     if (this.view.visible) this.deps.start();
   }
@@ -353,6 +348,5 @@ export class SessionsView implements vscode.TreeDataProvider<SessionRow>, vscode
     this.changed.fire();
     this.selectPending();
     this.expandWaiting();
-    this.syncSelection();
   }
 }

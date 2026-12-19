@@ -30,8 +30,10 @@ export interface SessionCommandDeps {
   pickEntries(): readonly PickEntry[];
   /** Selects the row of a session in the Sessions view (SPEC-SES-01), without focus. */
   reveal(sessionID: string): void;
-  /** The selected row of the Sessions view: what Enter opens. */
+  /** The selected row of the Sessions view; Enter opens the row with the keyboard focus. */
   selectedSessionID(): string | undefined;
+  /** `TreeView.onDidChangeSelection` of the Sessions view (`focusedRow`). */
+  onDidChangeSelection?(listener: () => void): { dispose(): void };
   /** The clock for the double click (default `Date.now`). */
   now?(): number;
   openGuide(section: string): Promise<void>;
@@ -44,26 +46,98 @@ export interface SessionCommandDeps {
   enterPerChange?(sessionID: string): Promise<void>;
 }
 
-/** The row commands `focusedRow` has VS Code run that have not come yet (they may come later). */
-const keyboardSelects = { pending: 0 };
+/** The selection of the Sessions view, as `focusedRow` reads it. */
+export interface SelectionSource {
+  /** The selected row. */
+  selected(): string | undefined;
+  /** Called when the selection changes (`TreeView.onDidChangeSelection`). */
+  onDidChangeSelection(listener: () => void): { dispose(): void };
+}
+
+/** The `SelectionSource` of command deps; without `onDidChangeSelection` no change is told. */
+export function selectionOf(deps: {
+  selectedSessionID(): string | undefined;
+  onDidChangeSelection?(listener: () => void): { dispose(): void };
+}): SelectionSource {
+  return {
+    selected: () => deps.selectedSessionID(),
+    onDidChangeSelection: (listener) =>
+      deps.onDidChangeSelection?.(listener) ?? { dispose: () => undefined },
+  };
+}
+
+/** How long `focusedRow` waits for VS Code to report the row (`SELECTION_WAIT_MS`, see there). */
+export const SELECTION_WAIT_MS = 500;
+
+/**
+ * A key of the Sessions view that runs `list.select` now: the row command VS Code runs meanwhile is
+ * no click and names the focused row (`rowCommand`). The window stays open `SELECTION_WAIT_MS`
+ * after `list.select` returned, as the row command may come after it; any number of row commands in
+ * it (0, 1, 2) are no clicks.
+ */
+interface KeyboardSelect {
+  /** Told the ID of each row command in the window. */
+  row?: (id: string) => void;
+  timer?: ReturnType<typeof setTimeout>;
+}
+let keyboardSelect: KeyboardSelect | undefined;
+
+function closeKeyboardSelect(): void {
+  clearTimeout(keyboardSelect?.timer);
+  keyboardSelect = undefined;
+}
+
+/** A row command (`{id, click: true}`) in the window of a key: true if it is no click. */
+function rowCommand(id: string): boolean {
+  if (keyboardSelect === undefined) return false;
+  keyboardSelect.row?.(id);
+  return true;
+}
 
 /**
  * The row of the Sessions view that Enter, F2 and Delete act on (`{selected: true}`): the one with
  * the keyboard focus (NFR-UX-01, #429). In a tree view of an extension the arrow keys, Home and End
  * move only the focus, and VS Code tells the extension the selection, never the focus, so the
  * selection may still be a row the user has left. `list.select`, VS Code's own Enter in a list,
- * selects the focused row first (it also runs the row's command: it opens like a click, without
- * taking the focus); then the selection is that row. The keys run only with the focus in the view.
- * The row's command it runs is no click (`keyboardSelects`): Enter and then F2 on a row are not a
+ * selects the focused row and runs the row's command (it opens like a click, without taking the
+ * focus). Both reach the extension host as messages that may come after `list.select` returned:
+ * VS Code promises no order here, so nothing assumes one (the Integration test walks it on the
+ * stable VS Code). The row is whichever comes first: the ID of that row command (the focused row
+ * itself, also when it was selected already and no selection change comes) or the selection once
+ * it changed. If neither comes within `SELECTION_WAIT_MS` (no row has the focus, e.g. an empty
+ * view), the key waits that long and acts on nothing, never on an old selection. The keys run only
+ * with the focus in the view. The row command is no click: Enter and then F2 on a row are not a
  * double click, which would move the focus to the input box and close the rename box.
  */
-export async function focusedRow(selected: () => string | undefined): Promise<string | undefined> {
-  keyboardSelects.pending++;
-  await vscode.commands.executeCommand(BUILTIN_COMMANDS.listSelect);
-  const id = selected();
-  // No row: VS Code ran no row command.
-  if (id === undefined) keyboardSelects.pending = 0;
-  return id;
+export async function focusedRow(
+  source: SelectionSource,
+  waitMs = SELECTION_WAIT_MS,
+): Promise<string | undefined> {
+  closeKeyboardSelect();
+  const own: KeyboardSelect = {};
+  keyboardSelect = own;
+  let done: (id: string | undefined) => void = () => undefined;
+  const reported = new Promise<string | undefined>((resolve) => {
+    done = resolve;
+  });
+  own.row = (id) => done(id);
+  const changed = source.onDidChangeSelection(() => done(source.selected()));
+  // Nothing told which row has the focus: act on none, not on a selection that may be old.
+  const timeout = setTimeout(() => done(undefined), waitMs);
+  try {
+    await vscode.commands.executeCommand(BUILTIN_COMMANDS.listSelect);
+    return await reported;
+  } finally {
+    clearTimeout(timeout);
+    changed.dispose();
+    own.row = undefined;
+    // A row command after the answer is no click either, for a moment.
+    if (keyboardSelect === own) {
+      own.timer = setTimeout(() => {
+        if (keyboardSelect === own) keyboardSelect = undefined;
+      }, waitMs);
+    }
+  }
 }
 
 /** Two clicks on one row within this time are a double click (the usual double-click time). */
@@ -95,7 +169,7 @@ export function registerSessionCommands(
   create: () => Promise<string | undefined> = sessionCreator(deps),
 ): vscode.Disposable[] {
   const clicks = new ClickTracker(() => deps.now?.() ?? Date.now());
-  keyboardSelects.pending = 0;
+  closeKeyboardSelect();
   return [
     vscode.commands.registerCommand(COMMANDS.sessionNew, () => create()),
     vscode.commands.registerCommand(COMMANDS.sessionOpen, (target?: unknown) =>
@@ -187,12 +261,11 @@ async function openSession(
       typeof target.id === 'string' && target.id !== ''
         ? target.id
         : target.selected === true
-          ? await focusedRow(() => deps.selectedSessionID())
+          ? await focusedRow(selectionOf(deps))
           : undefined;
     if (id !== undefined) {
-      // The row command of `focusedRow` is no click.
-      const byKeyboard = target.click === true && keyboardSelects.pending > 0;
-      if (byKeyboard) keyboardSelects.pending--;
+      // The row command `list.select` runs for a key (`focusedRow`) is no click.
+      const byKeyboard = target.click === true && rowCommand(id);
       const keep =
         target.click === true && target.focus !== true && (byKeyboard || !clicks.isDouble(id));
       await openAndReveal(deps, id, keep ? 'keep' : undefined);

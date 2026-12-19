@@ -1278,35 +1278,23 @@ describe('SessionsView', () => {
       });
     });
 
-    describe('Delete does not apply to a subagent (decision 8)', () => {
-      const selectedChild = () =>
-        mock.executed
-          .filter(
-            ([command, key]) =>
-              command === 'setContext' && key === 'opencode.sessions.selectedChild',
-          )
-          .map(([, , value]) => value);
-
-      it('tells the keybinding when a subagent is selected, once per change', () => {
+    describe('the selection, for F2, Delete and Enter (`focusedRow`)', () => {
+      it('reads the selected row: its ID, whatever its depth; tells each change of the selection', () => {
         fill(session('A', NOW), child('C', 'A'));
         refresh();
-        expect(selectedChild()).toEqual([]);
-        treeView().select(rowOf('C'));
-        expect(selectedChild()).toEqual([true]);
-        treeView().select(rowOf('C'));
-        refresh();
-        expect(selectedChild()).toEqual([true]);
-        treeView().select(rowOf('A'));
-        expect(selectedChild()).toEqual([true, false]);
-        treeView().select();
-        expect(selectedChild()).toEqual([true, false]);
-      });
-
-      it('F2 and Delete read the selected row: its ID, whatever its depth', () => {
-        fill(session('A', NOW), child('C', 'A'));
-        refresh();
+        let changes = 0;
+        const listening = view.onDidChangeSelection(() => changes++);
         treeView().select(rowOf('C'));
         expect(view.selectedID).toBe('C');
+        treeView().select(rowOf('A'));
+        expect(view.selectedID).toBe('A');
+        listening.dispose();
+        treeView().select(rowOf('C'));
+        expect(changes).toBe(2);
+        // No context key any more: Delete checks the row it acts on (manageCommands.ts).
+        expect(
+          mock.executed.filter(([command]) => command === 'setContext').map(([, key]) => key),
+        ).not.toContain('opencode.sessions.selectedChild');
       });
     });
 

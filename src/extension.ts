@@ -767,6 +767,7 @@ export function activate(context: vscode.ExtensionContext): void {
     rows: () => sessions.rows,
     reveal: (sessionID) => sessions.reveal(sessionID),
     selectedSessionID: () => sessions.selectedID,
+    onDidChangeSelection: (listener) => sessions.onDidChangeSelection(listener),
     pickEntries: () => {
       waitsThrottle.flush();
       return pickEntries(instance.store, {
@@ -855,6 +856,7 @@ export function activate(context: vscode.ExtensionContext): void {
       rows: () => sessions.rows,
       activeSessionID: () => chats.activeSessionID,
       selectedSessionID: () => sessions.selectedID,
+      onDidChangeSelection: (listener) => sessions.onDidChangeSelection(listener),
       closeChats: (sessionIDs) => chats.closeSessions(sessionIDs),
     }),
     // The saved approvals of the project and the session grants, listed and removed
