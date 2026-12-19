@@ -180,6 +180,7 @@ describe('the input bar (SPEC-CHAT-02, #164)', () => {
       expect(field().getAttribute('aria-activedescendant')).toBeNull();
     });
 
+    // SPEC-CHAT-02 AC-4
     it('0, 1, 10 and 500 entries: none says "No matches", 500 show 100 and "400 more"', async () => {
       await open();
       await type('/zzz');
@@ -252,6 +253,7 @@ describe('the input bar (SPEC-CHAT-02, #164)', () => {
       expect(field().value).toBe('/500');
     });
 
+    // SPEC-CHAT-02 AC-2
     it('Enter accepts the active entry: no newline, no send, nothing reaches VS Code', async () => {
       await open();
       await type('/');
@@ -283,6 +285,7 @@ describe('the input bar (SPEC-CHAT-02, #164)', () => {
       expect(popup()).toBeNull();
     });
 
+    // SPEC-CHAT-02 AC-3
     it('Tab and Enter with nothing to accept: Tab moves on, Enter goes to VS Code (send)', async () => {
       await open();
       await type('/zzz');
@@ -353,6 +356,7 @@ describe('the input bar (SPEC-CHAT-02, #164)', () => {
       expect(popup()).toBeNull();
     });
 
+    // SPEC-CHAT-02 AC-5
     it('an IME composing: its keys stay with it, and the popup waits for the composed text', async () => {
       await open();
       await type('/');

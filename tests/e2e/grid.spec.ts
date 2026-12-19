@@ -1107,6 +1107,7 @@ async function check(page: Page, item: Case, size: number, width: number): Promi
 test.describe('the layout grid of half a line (#132)', () => {
   for (const size of FONT_SIZES) {
     for (const item of CASES) {
+      // SPEC-CHAT-17 AC-2
       test(`${item.name}, font size ${String(size)}`, async ({ page }) => {
         await check(page, item, size, 800);
       });

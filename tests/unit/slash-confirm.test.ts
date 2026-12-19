@@ -151,6 +151,7 @@ describe('the modal (S2, N1): what it asks and which button is the default', () 
 });
 
 describe('the argument (B1): `!`` refused, shell characters always asked', () => {
+  // SPEC-CHAT-08 AC-4
   it('refuses an argument with !` (or ! and a backtick apart) before any question, also for an allowed command', async () => {
     click('Run');
     const { confirm } = confirmer();
@@ -451,6 +452,7 @@ describe('the allowance (S3, N5): per command, and for a project command per fol
 });
 
 describe('one question at a time (S1)', () => {
+  // SPEC-CHAT-08 AC-5
   it('refuses every other command send while the question is open; Run runs only the send that asked', async () => {
     let answer: (title: string | undefined) => void = () => undefined;
     mock.answer = (_message, items) =>

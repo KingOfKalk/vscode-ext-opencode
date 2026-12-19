@@ -97,6 +97,7 @@ describe('which path is a file in a workspace folder (SPEC-CHAT-12)', () => {
     });
   });
 
+  // SPEC-CHAT-12 AC-2
   it('decision 8.1: a missing file, a folder and a file outside the workspace folders are no files', async () => {
     const resolver = new FileResolver({ folders: [work] });
     expect(await resolver.resolve('src/missing.ts')).toBeUndefined();
@@ -111,6 +112,7 @@ describe('which path is a file in a workspace folder (SPEC-CHAT-12)', () => {
     ).toBeUndefined();
   });
 
+  // SPEC-CHAT-12 AC-3
   it('never looks up ../../etc/passwd, ~/.ssh/id_rsa, a UNC path or a URL', async () => {
     const fs = counting();
     const resolver = new FileResolver({ session: work, folders: [work] }, fs);
@@ -143,6 +145,7 @@ describe('which path is a file in a workspace folder (SPEC-CHAT-12)', () => {
     expect(notInside(fs.asked)).toEqual([]);
   });
 
+  // SPEC-CHAT-12 AC-6
   it('point 1: a link to a network share is no file, and no network path is ever touched', async () => {
     symlinkSync('//attacker/share/x.md', path.join(work, 'docs', 'x.md'));
     symlinkSync('//attacker/share', path.join(work, 'share'));

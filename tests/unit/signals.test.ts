@@ -654,6 +654,7 @@ describe('the task result and the detector together (SPEC-CHG-06, #235, review 1
     expect(store.hasFlag('R', 'review')).toBe(false);
   });
 
+  // SPEC-CHG-10 AC-2
   it('AC-2 of SPEC-CHG-10: sent while unreviewed, the flag stays through the run, and the next task end tells again', () => {
     const { told, due } = wire();
     started(store, 'R');

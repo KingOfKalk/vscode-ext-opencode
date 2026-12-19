@@ -91,6 +91,7 @@ describe('the review mode picker (SPEC-CHG-11, FR-CHG-12)', () => {
     root.remove();
   });
 
+  // SPEC-CHG-11 AC-1
   it('stands right after the approval mode picker, before the session grants (AC-1: "Review: per task")', async () => {
     await open({ grants: 3 });
     expect(controls()).toEqual(['chat.context-add', 'chat.approval', 'chat.review', 'chat.grants']);

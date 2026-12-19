@@ -215,6 +215,7 @@ describe('Send to OpenCode (SPEC-CHAT-09, SPEC-CHAT-19)', () => {
       ]);
     });
 
+    // SPEC-CHAT-09 AC-2
     it('opens a new session without a chat editor, or when the recent one closed', async () => {
       mock.activeTextEditor = editor(file('src', 'a.ts'), []);
       chats.recent = undefined;
@@ -250,6 +251,7 @@ describe('Send to OpenCode (SPEC-CHAT-09, SPEC-CHAT-19)', () => {
   });
 
   describe('opencode.sendToOpenCode', () => {
+    // SPEC-CHAT-19 AC-2
     it('adds the files and folders of an Explorer selection, names with spaces and non-ASCII', async () => {
       const a = Uri.file(file('src', 'a.ts'));
       await run(COMMANDS.sendToOpenCode, a, [
@@ -285,6 +287,7 @@ describe('Send to OpenCode (SPEC-CHAT-09, SPEC-CHAT-19)', () => {
       expect(mock.notifications.map((note) => note.kind)).toEqual(['info']);
     });
 
+    // SPEC-CHAT-19 AC-3
     it('refuses a link out of the workspace, a file outside it, one too large and one not on disk', async () => {
       await run(COMMANDS.sendToOpenCode, undefined, [
         Uri.file(file('leak.txt')),
@@ -403,6 +406,7 @@ describe('Send to OpenCode (SPEC-CHAT-09, SPEC-CHAT-19)', () => {
   });
 
   describe('opencode.fixWithOpenCode', () => {
+    // SPEC-CHAT-19 AC-1
     it('from the quick fix: the lines as a chip and "Fix: …" in the draft, not sent', async () => {
       await run(COMMANDS.fixWithOpenCode, Uri.file(file('src', 'a.ts')).toString(), 2, 3, [
         'Cannot find name x.',
@@ -536,6 +540,7 @@ describe('Send to OpenCode (SPEC-CHAT-09, SPEC-CHAT-19)', () => {
       ).toEqual(['.env', 'src/sub/']);
     });
 
+    // SPEC-CHAT-19 AC-4
     it('"Open Editors...": the files of the text tabs, each once; none says so', async () => {
       chats.active = 'ses_a';
       mock.pick = (items) => items.find((item) => (item as { id?: string }).id === 'editors');

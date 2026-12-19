@@ -1849,6 +1849,7 @@ describe('chat editor webview', () => {
       ).toBeTruthy();
     });
 
+    // SPEC-CFG-09 AC-1
     it('shows the provider hint with its two buttons, and Send stays (SPEC-CFG-09)', async () => {
       await run(
         init({ connection: { state: 'connected', text: '', retry: false, noProvider: true } }),
@@ -2996,6 +2997,7 @@ describe('chat editor webview', () => {
       fireEvent.keyUp(field, { key: 'Enter', ...init });
     };
 
+    // SPEC-PERM-02 AC-1
     it('shows the tool, what it asks for and the subagent, announces it, and has no Stop of its own', async () => {
       await run(init({ messages: [] }));
       await pending(card('per_1', { subagent: 'explore' }));
@@ -3252,6 +3254,7 @@ describe('chat editor webview', () => {
       expect(within(one).queryByRole('group')).toBeNull();
     });
 
+    // SPEC-PERM-08 AC-2
     it('a deny of a step with other pending requests names them in its step and denies them all', async () => {
       await run(init({ messages: [] }));
       await pending(

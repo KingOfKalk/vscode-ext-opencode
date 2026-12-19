@@ -478,6 +478,7 @@ describe('the resync (SPEC-API-05)', () => {
 });
 
 describe('connection loss (SPEC-API-04)', () => {
+  // SPEC-API-04 AC-1
   it('AC-1: shows connecting at once, and disconnected after 30 s of failing reconnects', async () => {
     server.sessions = [session('ses_1')];
     start();
@@ -505,6 +506,7 @@ describe('connection loss (SPEC-API-04)', () => {
     expect(connection.state).toBe('connected');
   });
 
+  // SPEC-API-04 AC-2
   it('AC-2: Retry makes an attempt at once, and the state becomes connected after the resync', async () => {
     start();
     source.set('running', A);

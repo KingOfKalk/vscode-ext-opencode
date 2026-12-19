@@ -153,6 +153,7 @@ describe('metrics, clock times and the usage indicator', () => {
         node.getAttribute('data-oc-id'),
       );
 
+    // SPEC-CHAT-15 AC-3
     it('shows "09:41 AM" right of a user message and at the end of an answer, read as "at 09:41 AM", with the full time on hover', async () => {
       await show([
         user('msg_u', AT),
@@ -566,6 +567,7 @@ describe('metrics, clock times and the usage indicator', () => {
       expect(rowText()).toBe(`${DE['Done'] ?? ''} 9,8 s ⓘ 09:41`);
     });
 
+    // SPEC-CHAT-15 AC-2
     it('n: 50 steps, a switch of the model and the sums in one row under the last step', async () => {
       const steps = Array.from({ length: 50 }, (_, index) =>
         answer(`s${String(index)}`, {
@@ -626,6 +628,7 @@ describe('metrics, clock times and the usage indicator', () => {
       ).toEqual({ label: 'Models', value: 'gpt-5 (openai), gpt-5 (azure), o4' });
     });
 
+    // SPEC-CHAT-15 AC-5
     it('a duration of 1 min 7 s and one of over an hour read in the one format', async () => {
       await show([
         user('msg_u', AT),
@@ -802,6 +805,7 @@ describe('metrics, clock times and the usage indicator', () => {
       expect(indicator.contains(byID('chat.usage-detail')[0] ?? null)).toBe(true);
     });
 
+    // SPEC-CHAT-14 AC-3
     it('no usage before the first answer: the slot is empty', async () => {
       await show([]);
       expect(byID('chat.usage')).toHaveLength(0);
@@ -912,6 +916,7 @@ describe('metrics, clock times and the usage indicator', () => {
   });
 
   describe('live updates (SPEC-CHAT-15)', () => {
+    // SPEC-CHAT-15 AC-4
     it('500 messages: a step that changes renders its message and no other', async () => {
       const messages: ViewMessage[] = [];
       for (let turn = 0; turn < 250; turn++) {

@@ -1086,6 +1086,7 @@ describe('Reset (SPEC-CFG-03 AC-2) and an extension update (AC-1)', () => {
     expect(pick.visible).toBe(false);
   });
 
+  // SPEC-CFG-03 AC-1
   it('an update replaces only the shipped default: the user level and the override stay, untouched by the start, and the override says a newer default is available', async () => {
     mock.settings.set(SETTINGS.instructionsUser, 'MY USER LEVEL');
     setup();

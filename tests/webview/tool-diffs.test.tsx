@@ -173,6 +173,7 @@ describe('the diffs in the rows of edit and patch calls (SPEC-CHAT-04, #234)', (
   });
 
   describe('the row', () => {
+    // SPEC-CHAT-04 AC-5
     it('an edit of 1 file: "+3 −1" at the end of the row, in the name of the button', async () => {
       await show(MESSAGES(editOf([file('src/a.ts', { added: 3, removed: 1 })])));
       expect(byID('chat.tool-lines')[0]?.textContent).toBe('+3 −1');
@@ -319,6 +320,7 @@ describe('the diffs in the rows of edit and patch calls (SPEC-CHAT-04, #234)', (
   });
 
   describe('Show in changed files (opencode.chat.revealChange)', () => {
+    // SPEC-CHAT-04 AC-6
     it('a write row has the button; it names the call by its block and nothing else', async () => {
       await show(MESSAGES(call('write', { target: 'src/new.ts', reveal: true })));
       const button = screen.getByRole('button', { name: 'Show in changed files' });

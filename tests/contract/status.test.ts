@@ -59,6 +59,7 @@ function countMcpReads(setup: Setup): { count: () => number } {
 }
 
 describe.each(TARGETS)('OpenCode $version: the Status view reads', ({ binary, version }) => {
+  // SPEC-CFG-08 AC-1
   it('SPEC-CFG-08: the view model of a connected, a failed, a needs-login and a disabled server, an error cut and redacted; a server that fails later updates without Refresh', async () => {
     const login = await startMcpHttp('unauthorized');
     https.push(login);

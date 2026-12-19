@@ -90,6 +90,7 @@ describe('McpReader', () => {
     vi.useRealTimers();
   });
 
+  // SPEC-CFG-08 AC-4
   it('reads nothing while the view is not shown, however many events come', async () => {
     const { client, mcpServers } = mcpClient([[entry('a')]]);
     const reader = make(client);

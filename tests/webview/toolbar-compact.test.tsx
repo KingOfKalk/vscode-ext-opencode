@@ -130,6 +130,7 @@ describe('the compact input toolbar (issue 202, issue 193)', () => {
   });
 
   describe('the pickers: icon and value only', () => {
+    // SPEC-PERM-01 AC-1
     it('shows "Build", the model and the mode; the whole text is the name and the first line of the tooltip', async () => {
       await open();
       const agent = byId('chat.agent-picker')[0] as HTMLElement;
@@ -671,6 +672,7 @@ describe('the compact input toolbar (issue 202, issue 193)', () => {
       expect(press(box, ['Enter', 'Escape'])).toEqual(['Enter', 'Escape']);
     });
 
+    // SPEC-SES-02 AC-9
     it('the history and a button of the page let them through: there they act on the session', async () => {
       await open();
       expect(press(screen.getByRole('log'))).toEqual(SESSION_KEYS);

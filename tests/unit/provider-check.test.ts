@@ -343,6 +343,7 @@ describe('ProviderCheck (SPEC-CFG-09)', () => {
   });
 
   describe('a catalog that has not loaded', () => {
+    // SPEC-CFG-09 AC-3
     it('is read again before anything is said, and is none if it stays empty (the free provider is off, nothing else is configured)', async () => {
       connection.catalog.mockResolvedValue(EMPTY);
       await connect();
