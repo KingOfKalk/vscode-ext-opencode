@@ -166,11 +166,17 @@ function setup(world: World, gate?: RevertGate) {
           ...(more === undefined ? {} : { savedMore: more }),
         })),
       ],
-      resyncSaves: () =>
-        world.resyncSaves && {
-          saved: new Set(world.resyncSaves.saved),
-          ...(world.resyncSaves.more === undefined ? {} : { savedMore: world.resyncSaves.more }),
-        },
+      looseSaves: () =>
+        world.resyncSaves
+          ? [
+              {
+                saved: new Set(world.resyncSaves.saved),
+                ...(world.resyncSaves.more === undefined
+                  ? {}
+                  : { savedMore: world.resyncSaves.more }),
+              },
+            ]
+          : [],
       // As the store does: the answer's revert at once.
       applyStagedRevert: (_sessionID, staged) => {
         const revert = parseRevert(staged);

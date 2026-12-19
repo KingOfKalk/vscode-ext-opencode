@@ -139,6 +139,7 @@ A second build of the same commit with commands for manual checks (SPEC-DIST-06,
 Before merging the release PR, the owner checks by hand what CI cannot (SPEC-INST-15, SPEC-DIST-02):
 
 - DevContainer: build a DevContainer from [`docs/examples/devcontainer.json`](docs/examples/devcontainer.json) as it is on `main` (not on the release-PR branch: there it names the version being released, whose asset does not exist yet, so the `curl -f` download in `postCreateCommand` fails), and remove `postAttachCommand` from your copy (it installs the pinned release on every attach and would replace the build under test). Install the `.vsix` under test (the `vsix-<sha>` artifact of the Build job) by hand with **Extensions: Install from VSIX...**, reload the window, check that **OpenCode: Show Version** names the build of the artifact, then open the Sessions view, create a session, send a prompt, get the answer, and stop a turn.
+- Windows, end of the extension host (SPEC-INST-05, SPEC-INST-14; the `instance.pid` fallback is not built, #430): in VS Code on Windows, open a folder, send a prompt whose answer runs a shell tool that keeps running, then end the extension host (**Developer: Restart Extension Host**, and once more by ending its `Code.exe` process in the Task Manager) and check in the Task Manager that no `opencode.exe` and none of its shell tools is left.
 
 ## Dependencies
 

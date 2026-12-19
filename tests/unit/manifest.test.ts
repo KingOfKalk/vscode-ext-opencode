@@ -348,6 +348,7 @@ describe('commands', () => {
       ['opencode.status.refresh', 'Refresh Status', 'OpenCode'],
       ['opencode.status.guide', 'Open User Guide: Status', 'OpenCode'],
       ['opencode.status.mcpLogin', 'Log In to MCP Server', 'OpenCode'],
+      ['opencode.data.delete', 'Delete Data of This Workspace...', 'OpenCode'],
     ]);
   });
 

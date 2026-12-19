@@ -43,6 +43,7 @@
 // Logs name session, request and call IDs and counts, never a path or a patch. No VS Code API here:
 // the unit tests drive it with a real store and fakes.
 import { createHash } from 'node:crypto';
+import * as nodePath from 'node:path';
 import { isRecord, type Json, str } from '../api/json';
 import {
   comparablePath,
@@ -1096,6 +1097,9 @@ export class PerChangeReview {
   ): ReadonlySet<string> | 'all' {
     if (indexed === undefined || turn.at < this.startedAt) return 'all';
     if (indexed.resynced || indexed.gapAfter || (indexed.savedMore ?? 0) > 0) return 'all';
+    // A save the turn took as it opened, before data of the stream showed it outside every turn,
+    // is absolute (#266): no Git root here tells its path in the diff.
+    for (const path of indexed.saved ?? []) if (nodePath.isAbsolute(path)) return 'all';
     // What a resync moved counts until a judgement of the session took it (m2 of review 2 of #373):
     // a judgement runs only with the tree idle, so every turn that started later is newer than it.
     const resync = this.deps.store.resyncSaves?.(sessionID);

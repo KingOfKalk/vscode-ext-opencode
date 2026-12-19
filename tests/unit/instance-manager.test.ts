@@ -714,3 +714,147 @@ describe('Stop and Restart on request (SPEC-INST-08)', () => {
     expect(manager.state).toBe('stopped');
   });
 });
+
+describe('whileStopped: work while no instance runs (#430, the delete of the data)', () => {
+  /** Work that records what it saw and ends when `finish` is called. */
+  function heldWork(fakesNow: Fakes) {
+    const seen: { stopped: boolean | undefined; instances: number }[] = [];
+    let finish: (value: string) => void = () => undefined;
+    const work = vi.fn(
+      () =>
+        new Promise<string>((resolve) => {
+          seen.push({
+            stopped: fakesNow.instances.at(-1)?.stopped,
+            instances: fakesNow.instances.length,
+          });
+          finish = resolve;
+        }),
+    );
+    return { work, seen, finish: (value: string) => finish(value) };
+  }
+
+  it('stops a running instance first: the work runs after its exit; a use meanwhile waits, then starts a new one', async () => {
+    const manager = fakes.manager();
+    await manager.start();
+    const { work, seen, finish } = heldWork(fakes);
+    const result = manager.whileStopped(work, 15_000);
+    await settle();
+    expect(seen).toEqual([{ stopped: true, instances: 1 }]);
+    expect(manager.state).toBe('stopped');
+    const use = manager.start();
+    const retry = manager.retry();
+    const restart = manager.restart();
+    await vi.advanceTimersByTimeAsync(60_000);
+    // Nothing starts while the work runs.
+    expect(fakes.instances).toHaveLength(1);
+    finish('done');
+    expect(await result).toEqual({ ran: true, value: 'done' });
+    const [a, b, c] = await Promise.all([use, retry, restart]);
+    expect(a).toBe(fakes.last);
+    expect(b).toBe(a);
+    expect(c).toBe(a);
+    expect(fakes.instances).toHaveLength(2);
+    expect(manager.state).toBe('running');
+  });
+
+  it('a Restart asked for before the work starts nothing of its own', async () => {
+    const { manager, release } = (() => {
+      let releaseStop: () => void = () => undefined;
+      const built = new InstanceManager({
+        ...fakes.deps(),
+        beforeStop: () => new Promise<void>((resolve) => (releaseStop = resolve)),
+      });
+      return { manager: built, release: () => releaseStop() };
+    })();
+    await manager.start();
+    const restarting = manager.restart();
+    await settle();
+    const { work, finish } = heldWork(fakes);
+    const result = manager.whileStopped(work, 15_000);
+    release();
+    await settle();
+    expect(work).toHaveBeenCalledTimes(1);
+    finish('done');
+    expect(await result).toEqual({ ran: true, value: 'done' });
+    expect(await restarting).toBeUndefined();
+    expect(fakes.instances).toHaveLength(1);
+    expect(manager.state).toBe('stopped');
+  });
+
+  it.each(['idle', 'failed', 'untrusted'] as const)(
+    'with no instance (%s): the work runs at once and nothing starts',
+    async (state) => {
+      if (state === 'failed')
+        fakes.outcome = { ok: false, failure: { kind: 'notFound', configured: '' } };
+      if (state === 'untrusted') fakes.trusted = false;
+      const manager = fakes.manager();
+      if (state === 'failed') await manager.start();
+      expect(manager.state).toBe(state);
+      const work = vi.fn(() => Promise.resolve(3));
+      expect(await manager.whileStopped(work, 15_000)).toEqual({ ran: true, value: 3 });
+      expect(work).toHaveBeenCalledTimes(1);
+      expect(fakes.instances).toEqual([]);
+      expect(manager.state).toBe(state);
+    },
+  );
+
+  it('a stop that does not end in time: the work does not run, and a use still waits for the stop', async () => {
+    const manager = fakes.manager();
+    await manager.start();
+    let exit: () => void = () => undefined;
+    const stuck = fakes.last;
+    stuck.stop = () =>
+      new Promise<ExitInfo>((resolve) => {
+        exit = () => resolve({ code: 0, signal: null });
+      });
+    const work = vi.fn(() => Promise.resolve('never'));
+    const result = manager.whileStopped(work, 15_000);
+    await vi.advanceTimersByTimeAsync(15_000);
+    expect(await result).toEqual({ ran: false, reason: 'stopTimeout' });
+    expect(work).not.toHaveBeenCalled();
+    const use = manager.start();
+    await vi.advanceTimersByTimeAsync(60_000);
+    expect(fakes.instances).toHaveLength(1);
+    exit();
+    expect(await use).toBe(fakes.last);
+    expect(fakes.instances).toHaveLength(2);
+  });
+
+  it('disposed: the work does not run', async () => {
+    const manager = fakes.manager();
+    await manager.start();
+    await manager.dispose();
+    const work = vi.fn(() => Promise.resolve(1));
+    expect(await manager.whileStopped(work, 15_000)).toEqual({ ran: false, reason: 'disposed' });
+    expect(work).not.toHaveBeenCalled();
+  });
+
+  it('two calls run one after the other', async () => {
+    const manager = fakes.manager();
+    await manager.start();
+    const first = heldWork(fakes);
+    const second = heldWork(fakes);
+    const one = manager.whileStopped(first.work, 15_000);
+    const two = manager.whileStopped(second.work, 15_000);
+    await settle();
+    expect(first.work).toHaveBeenCalledTimes(1);
+    expect(second.work).not.toHaveBeenCalled();
+    first.finish('one');
+    await settle();
+    expect(second.work).toHaveBeenCalledTimes(1);
+    second.finish('two');
+    expect(await one).toEqual({ ran: true, value: 'one' });
+    expect(await two).toEqual({ ran: true, value: 'two' });
+    expect(fakes.instances).toHaveLength(1);
+  });
+
+  it('work that throws: the error comes back and starts are possible again', async () => {
+    const manager = fakes.manager();
+    await manager.start();
+    await expect(
+      manager.whileStopped(() => Promise.reject(new Error('EBUSY')), 15_000),
+    ).rejects.toThrow('EBUSY');
+    expect(await manager.start()).toBe(fakes.last);
+    expect(fakes.instances).toHaveLength(2);
+  });
+});

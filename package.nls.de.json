@@ -113,5 +113,6 @@
   "view.status.name": "Status",
   "command.status.refresh.title": "Status aktualisieren",
   "command.status.guide.title": "Benutzerhandbuch öffnen: Status",
-  "command.status.mcpLogin.title": "Beim MCP-Server anmelden"
+  "command.status.mcpLogin.title": "Beim MCP-Server anmelden",
+  "command.data.delete.title": "Daten dieses Arbeitsbereichs löschen..."
 }

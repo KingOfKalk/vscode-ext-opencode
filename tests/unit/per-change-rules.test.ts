@@ -2609,7 +2609,7 @@ describe('review mode "per change"', () => {
       expect(endsWith('ses_c').filter((each) => each.startsWith('rules'))).toEqual([]);
     });
 
-    it('m4.2: children created under a child whose give-back has started (0, 1, 5 and 50) follow its record as it is then, not the give-back, whether the give-back lands or fails', async () => {
+    it('m4.2, #385: children created under a child whose give-back has started (0, 1, 5 and 50) follow that give-back: back to "per change" with their own rules where it lands, in the failed mode with it where it fails', async () => {
       for (const lands of [true, false]) {
         for (const k of [0, 1, 5, 50]) {
           fresh();
@@ -2632,9 +2632,10 @@ describe('review mode "per change"', () => {
           expect(broken).toEqual([]);
           expect(isPerChange(opencode.sessions.get('ses_c')?.metadata)).toBe(lands);
           expect(endsWith('ses_c')).toEqual(lands ? ['rules+mode ses_c'] : []);
-          for (const id of below) {
-            expect(leftByTheSwitch(id)).toBe(true);
-            expect(endsWith(id)).toEqual([]);
+          for (const [i, id] of below.entries()) {
+            expect(leftByTheSwitch(id)).toBe(!lands);
+            expect(endsWith(id)).toEqual(lands ? [`rules+mode ${id}`] : []);
+            if (lands) expect(opencode.sessions.get(id)?.permissions).toEqual(rulesOf(i));
           }
         }
       }
@@ -2982,8 +2983,12 @@ describe('review mode "per change"', () => {
           failNextGet(waiting);
           const own = modes.set(waiting, 'perTask');
           await flush(10);
-          expect(await modes.set('ses_p', 'perTask')).toEqual({ ok: true });
+          // The parent's switch takes the child's own switch on its way over and writes the child
+          // too (#385), after the give-back's read.
+          const parent = modes.set('ses_p', 'perTask');
+          await flush(10);
           openGet();
+          expect(await parent).toEqual({ ok: true });
           expect((await own).ok).toBe(false);
           expect((await away).ok).toBe(false);
           await flush(10);
