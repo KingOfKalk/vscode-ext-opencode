@@ -49,6 +49,8 @@ describe('session commands', () => {
   /** Told when the selection of the view changes (`focusedRow`). */
   let selectionListeners: Set<() => void>;
   let clock: number;
+  /** How long the open of a row command (`keep`) takes; 0: at once. */
+  let keepOpenMs: number;
   let client: { createSession: typeof createSession } | undefined;
 
   const run = (command: string, ...args: unknown[]) => {
@@ -77,11 +79,26 @@ describe('session commands', () => {
     revealed = [];
     order = [];
     entries = [];
+    keepOpenMs = 0;
     const openers = new SessionOpeners();
     openers.register((id, target) => {
-      opened.push(id);
-      order.push(`open ${id}`);
-      targets.push(target);
+      const open = () => {
+        opened.push(id);
+        order.push(`open ${id}`);
+        targets.push(target);
+      };
+      // A chat editor that takes a moment to show (`keepOpenMs`), for the order of a key's open.
+      if (target !== 'keep' || keepOpenMs === 0) {
+        open();
+        return;
+      }
+      order.push(`start keep ${id}`);
+      return new Promise<void>((resolve) =>
+        setTimeout(() => {
+          open();
+          resolve();
+        }, keepOpenMs),
+      );
     });
     registerSessionCommands({
       connection: {
@@ -493,6 +510,51 @@ describe('session commands', () => {
         await run('opencode.session.open', { selected: true, focus: true });
         expect(Date.now() - started).toBeLessThan(SELECTION_WAIT_MS);
         expect(opened).toEqual(['b', 'b']);
+      });
+
+      /**
+       * `list.select` that returns at once; its selection change comes `eventMs` and its row
+       * command `rowMs` after it (the extension host may get them in either order).
+       */
+      const asyncListSelect = (
+        focused: string,
+        { eventMs, rowMs }: { eventMs: number; rowMs: number },
+      ) =>
+        vi.spyOn(commands, 'executeCommand').mockImplementation((...args: unknown[]) => {
+          if (args[0] !== 'list.select') return Promise.resolve(undefined);
+          setTimeout(() => {
+            selected = focused;
+            for (const listener of [...selectionListeners]) listener();
+          }, eventMs);
+          setTimeout(() => void click(focused), rowMs);
+          return Promise.resolve(undefined);
+        });
+
+      it('the key opens after the open of its row command is done: the row command first, its open slow', async () => {
+        selected = 'a';
+        keepOpenMs = 100;
+        asyncListSelect('b', { eventMs: 30, rowMs: 10 });
+        await run('opencode.session.open', { selected: true, focus: true });
+        expect(order).toEqual(['start keep b', 'open b', 'reveal b', 'open b', 'reveal b']);
+        expect(targets).toEqual(['keep', undefined]);
+      });
+
+      it('the key opens after the open of its row command is done: the selection change first', async () => {
+        selected = 'a';
+        keepOpenMs = 50;
+        asyncListSelect('b', { eventMs: 10, rowMs: 100 });
+        await run('opencode.session.open', { selected: true, focus: true });
+        expect(order).toEqual(['start keep b', 'open b', 'reveal b', 'open b', 'reveal b']);
+        expect(targets).toEqual(['keep', undefined]);
+      });
+
+      it('the selection changed but no row command comes: the key opens after the moment', async () => {
+        selected = 'a';
+        listSelect('b', { runs: 0 });
+        const started = Date.now();
+        await run('opencode.session.open', { selected: true, focus: true });
+        expect(Date.now() - started).toBeGreaterThanOrEqual(SELECTION_WAIT_MS - 20);
+        expect(targets).toEqual([undefined]);
       });
 
       it('neither a row command nor a change comes: nothing opens, not the old selection', async () => {

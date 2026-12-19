@@ -78,6 +78,8 @@ export const SELECTION_WAIT_MS = 500;
 interface KeyboardSelect {
   /** Told the ID of each row command in the window. */
   row?: (id: string) => void;
+  /** The opens (`keep`) of the row commands in the window: the key acts once they are done. */
+  readonly opens: Promise<unknown>[];
   timer?: ReturnType<typeof setTimeout>;
 }
 let keyboardSelect: KeyboardSelect | undefined;
@@ -87,11 +89,14 @@ function closeKeyboardSelect(): void {
   keyboardSelect = undefined;
 }
 
-/** A row command (`{id, click: true}`) in the window of a key: true if it is no click. */
-function rowCommand(id: string): boolean {
-  if (keyboardSelect === undefined) return false;
-  keyboardSelect.row?.(id);
-  return true;
+/**
+ * A row command (`{id, click: true}`) in the window of a key: the window if it is no click (the row
+ * command then hands its open to `opens`), else undefined.
+ */
+function rowCommand(id: string): KeyboardSelect | undefined {
+  const own = keyboardSelect;
+  own?.row?.(id);
+  return own;
 }
 
 /**
@@ -108,25 +113,48 @@ function rowCommand(id: string): boolean {
  * view), the key waits that long and acts on nothing, never on an old selection. The keys run only
  * with the focus in the view. The row command is no click: Enter and then F2 on a row are not a
  * double click, which would move the focus to the input box and close the rename box.
+ * The key acts only after the row command's own open (`keep`, it shows the chat editor) is done,
+ * also when the selection change came first (it waits for the row command within the same
+ * `SELECTION_WAIT_MS`): no reveal lands after the key's open, the rename box or the Delete prompt.
  */
 export async function focusedRow(
   source: SelectionSource,
   waitMs = SELECTION_WAIT_MS,
 ): Promise<string | undefined> {
   closeKeyboardSelect();
-  const own: KeyboardSelect = {};
+  const own: KeyboardSelect = { opens: [] };
   keyboardSelect = own;
   let done: (id: string | undefined) => void = () => undefined;
   const reported = new Promise<string | undefined>((resolve) => {
     done = resolve;
   });
-  own.row = (id) => done(id);
+  let rowCame: () => void = () => undefined;
+  const rowCommandCame = new Promise<void>((resolve) => {
+    rowCame = resolve;
+  });
+  own.row = (id) => {
+    done(id);
+    rowCame();
+  };
   const changed = source.onDidChangeSelection(() => done(source.selected()));
   // Nothing told which row has the focus: act on none, not on a selection that may be old.
-  const timeout = setTimeout(() => done(undefined), waitMs);
+  let late: () => void = () => undefined;
+  const deadline = new Promise<void>((resolve) => {
+    late = resolve;
+  });
+  const timeout = setTimeout(() => {
+    done(undefined);
+    late();
+  }, waitMs);
   try {
     await vscode.commands.executeCommand(BUILTIN_COMMANDS.listSelect);
-    return await reported;
+    const id = await reported;
+    if (id !== undefined) {
+      // The row command hands its open to `opens` in the same task as it names the row.
+      await Promise.race([rowCommandCame, deadline]);
+      await Promise.allSettled(own.opens);
+    }
+    return id;
   } finally {
     clearTimeout(timeout);
     changed.dispose();
@@ -264,11 +292,16 @@ async function openSession(
           ? await focusedRow(selectionOf(deps))
           : undefined;
     if (id !== undefined) {
-      // The row command `list.select` runs for a key (`focusedRow`) is no click.
-      const byKeyboard = target.click === true && rowCommand(id);
+      // The row command `list.select` runs for a key (`focusedRow`) is no click; the key waits for
+      // its open.
+      const byKeyboard = target.click === true ? rowCommand(id) : undefined;
       const keep =
-        target.click === true && target.focus !== true && (byKeyboard || !clicks.isDouble(id));
-      await openAndReveal(deps, id, keep ? 'keep' : undefined);
+        target.click === true &&
+        target.focus !== true &&
+        (byKeyboard !== undefined || !clicks.isDouble(id));
+      const opening = openAndReveal(deps, id, keep ? 'keep' : undefined);
+      byKeyboard?.opens.push(opening);
+      await opening;
       return;
     }
     // `{selected: true}` without a selection: nothing to open.
