@@ -1,8 +1,8 @@
 // What the Integration runner reads after each phase: the logs of that start of VS Code and the
 // ports of its OpenCode instances. Pure where it can be, for the unit tests.
-import { existsSync, globSync, readdirSync, readFileSync } from 'node:fs';
+import { existsSync, readdirSync, readFileSync } from 'node:fs';
 import { join } from 'node:path';
-import { EXTENSION_LOG_ID } from '../smoke/results.mjs';
+import { EXTENSION_LOG_ID, findFiles } from '../smoke/results.mjs';
 
 /**
  * The log directories of a profile that hold the logs of a window, oldest first: VS Code starts
@@ -26,7 +26,7 @@ export function logDirs(profile) {
  * @param {(file: string) => boolean} [keep]
  */
 function readAll(cwd, pattern, keep = () => true) {
-  return globSync(pattern, { cwd })
+  return findFiles(cwd, pattern)
     .filter(keep)
     .map((file) => readFileSync(join(cwd, file), 'utf8'))
     .join('');

@@ -41,16 +41,21 @@ describe('minimumVersion', () => {
 
 describe('updatePlatform', () => {
   it.each([
-    ['x64', 'linux-x64'],
-    ['arm64', 'linux-arm64'],
-  ])('knows %s', (arch, expected) => {
-    expect(updatePlatform('linux', arch)).toBe(expected);
+    ['linux', 'x64', 'linux-x64'],
+    ['linux', 'arm64', 'linux-arm64'],
+    // The zip builds of Windows and macOS (SPEC-DIST-05), not the installers.
+    ['win32', 'x64', 'win32-x64-archive'],
+    ['win32', 'arm64', 'win32-arm64-archive'],
+    ['darwin', 'arm64', 'darwin-arm64'],
+    ['darwin', 'x64', 'darwin'],
+  ])('knows %s-%s', (platform, arch, expected) => {
+    expect(updatePlatform(platform, arch)).toBe(expected);
   });
 
   it.each([
     ['linux', 'arm'],
-    ['darwin', 'arm64'],
-    ['win32', 'x64'],
+    ['freebsd', 'x64'],
+    ['win32', 'ia32'],
   ])('refuses %s-%s', (platform, arch) => {
     expect(() => updatePlatform(platform, arch)).toThrow(`${platform}-${arch}`);
   });
@@ -208,8 +213,8 @@ describe('ensureVscode', () => {
 
   it('refuses a platform without a download', async () => {
     await expect(
-      ensureVscode(VERSION, cache, { platform: 'darwin', arch: 'arm64' }),
-    ).rejects.toThrow('darwin-arm64');
+      ensureVscode(VERSION, cache, { platform: 'freebsd', arch: 'x64' }),
+    ).rejects.toThrow('freebsd-x64');
     expect(fetched).toEqual([]);
   });
 
