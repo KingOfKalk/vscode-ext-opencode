@@ -60,6 +60,46 @@ export interface ActiveChat {
   };
 }
 
+/**
+ * The tree item of a row of the Sessions view: label, description, icon, tooltip, the accessible
+ * label "<title>, <status>, last activity <time>" (SPEC-SES-01 AC-2, SPEC-PLAT-03), the menus it
+ * gets and the command of a click.
+ */
+export function sessionItem(row: SessionRow): vscode.TreeItem {
+  // Main sessions start collapsed (decision 7); the ID is the session's, so the state the user
+  // gave a row survives a refresh.
+  const item = new vscode.TreeItem(
+    row.label,
+    row.childCount > 0
+      ? vscode.TreeItemCollapsibleState.Collapsed
+      : vscode.TreeItemCollapsibleState.None,
+  );
+  item.id = row.id;
+  item.description = row.description;
+  item.iconPath = new vscode.ThemeIcon(
+    row.icon,
+    row.color === undefined ? undefined : new vscode.ThemeColor(row.color),
+  );
+  item.tooltip = new vscode.MarkdownString(row.tooltip);
+  item.accessibilityInformation = { label: row.accessibleLabel };
+  // The menus go by it (package.json): a subagent's row offers Open and Rename only (decision 8);
+  // an interrupted main session offers Continue as an inline action (SPEC-INST-07).
+  item.contextValue =
+    row.kind === 'child'
+      ? 'session.child'
+      : row.status === 'interrupted'
+        ? 'session.root.interrupted'
+        : 'session.root';
+  // A click runs it (Enter too, unless the own keybinding takes it over, package.json); `click`
+  // keeps the focus in the list, except on a double click (SPEC-SES-01, commands.ts).
+  item.command = {
+    command: COMMANDS.sessionOpen,
+    title: t('Open Session'),
+    arguments: [{ id: row.id, click: true }],
+  };
+  return item;
+}
+
 export class SessionsView implements vscode.TreeDataProvider<SessionRow>, vscode.Disposable {
   private readonly changed = new vscode.EventEmitter<void>();
   readonly onDidChangeTreeData = this.changed.event;
@@ -176,38 +216,7 @@ export class SessionsView implements vscode.TreeDataProvider<SessionRow>, vscode
   }
 
   getTreeItem(row: SessionRow): vscode.TreeItem {
-    // Main sessions start collapsed (decision 7); the ID is the session's, so the state the user
-    // gave a row survives a refresh.
-    const item = new vscode.TreeItem(
-      row.label,
-      row.childCount > 0
-        ? vscode.TreeItemCollapsibleState.Collapsed
-        : vscode.TreeItemCollapsibleState.None,
-    );
-    item.id = row.id;
-    item.description = row.description;
-    item.iconPath = new vscode.ThemeIcon(
-      row.icon,
-      row.color === undefined ? undefined : new vscode.ThemeColor(row.color),
-    );
-    item.tooltip = new vscode.MarkdownString(row.tooltip);
-    item.accessibilityInformation = { label: row.accessibleLabel };
-    // The menus go by it (package.json): a subagent's row offers Open and Rename only (decision 8);
-    // an interrupted main session offers Continue as an inline action (SPEC-INST-07).
-    item.contextValue =
-      row.kind === 'child'
-        ? 'session.child'
-        : row.status === 'interrupted'
-          ? 'session.root.interrupted'
-          : 'session.root';
-    // A click runs it (Enter too, unless the own keybinding takes it over, package.json); `click`
-    // keeps the focus in the list, except on a double click (SPEC-SES-01, commands.ts).
-    item.command = {
-      command: COMMANDS.sessionOpen,
-      title: t('Open Session'),
-      arguments: [{ id: row.id, click: true }],
-    };
-    return item;
+    return sessionItem(row);
   }
 
   dispose(): void {

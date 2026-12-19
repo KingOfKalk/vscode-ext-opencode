@@ -47,6 +47,41 @@ export interface StatusViewDeps {
   log?: { info(message: string): void };
 }
 
+/**
+ * The tree item of a row of the Status view: label, description, icon, plain-text tooltip, the
+ * accessible label "<name>, <state>" (SPEC-CFG-08, SPEC-PLAT-03), the menus it gets and, for an
+ * empty group, the command that opens the user guide.
+ */
+export function statusItem(row: StatusRow): vscode.TreeItem {
+  // A group with rows is open; the user's choice survives a refresh (the ID is stable).
+  const item = new vscode.TreeItem(
+    row.label,
+    row.children.length > 0
+      ? vscode.TreeItemCollapsibleState.Expanded
+      : vscode.TreeItemCollapsibleState.None,
+  );
+  item.id = row.id;
+  item.description = row.description;
+  item.iconPath = new vscode.ThemeIcon(
+    row.icon,
+    row.color === undefined ? undefined : new vscode.ThemeColor(row.color),
+  );
+  // Plain text: an outside text is never read as Markdown (a link would run a command).
+  item.tooltip = row.tooltip;
+  item.accessibilityInformation = { label: row.accessibleLabel };
+  // The action "Log In" belongs to the rows that have a server to log in to (package.json).
+  item.contextValue =
+    row.loginServer === undefined ? `status.${row.kind}` : `status.${row.kind}.needsLogin`;
+  if (row.guide !== undefined) {
+    item.command = {
+      command: COMMANDS.guideOpen,
+      title: t('Open User Guide'),
+      arguments: [row.guide],
+    };
+  }
+  return item;
+}
+
 export class StatusView implements vscode.TreeDataProvider<StatusRow>, vscode.Disposable {
   private readonly changed = new vscode.EventEmitter<void>();
   readonly onDidChangeTreeData = this.changed.event;
@@ -118,33 +153,7 @@ export class StatusView implements vscode.TreeDataProvider<StatusRow>, vscode.Di
   }
 
   getTreeItem(row: StatusRow): vscode.TreeItem {
-    // A group with rows is open; the user's choice survives a refresh (the ID is stable).
-    const item = new vscode.TreeItem(
-      row.label,
-      row.children.length > 0
-        ? vscode.TreeItemCollapsibleState.Expanded
-        : vscode.TreeItemCollapsibleState.None,
-    );
-    item.id = row.id;
-    item.description = row.description;
-    item.iconPath = new vscode.ThemeIcon(
-      row.icon,
-      row.color === undefined ? undefined : new vscode.ThemeColor(row.color),
-    );
-    // Plain text: an outside text is never read as Markdown (a link would run a command).
-    item.tooltip = row.tooltip;
-    item.accessibilityInformation = { label: row.accessibleLabel };
-    // The action "Log In" belongs to the rows that have a server to log in to (package.json).
-    item.contextValue =
-      row.loginServer === undefined ? `status.${row.kind}` : `status.${row.kind}.needsLogin`;
-    if (row.guide !== undefined) {
-      item.command = {
-        command: COMMANDS.guideOpen,
-        title: t('Open User Guide'),
-        arguments: [row.guide],
-      };
-    }
-    return item;
+    return statusItem(row);
   }
 
   dispose(): void {
