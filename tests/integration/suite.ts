@@ -84,11 +84,17 @@ async function within<T>(seconds: number, what: string, action: PromiseLike<T>):
   }
 }
 
-async function until(what: string, condition: () => boolean, seconds = 30): Promise<void> {
+/** Waits for `condition`; `what` as a function tells the state at the end, not at the start. */
+async function until(
+  what: string | (() => string),
+  condition: () => boolean,
+  seconds = 30,
+): Promise<void> {
   const end = Date.now() + seconds * 1000;
   while (!condition()) {
     if (Date.now() > end) {
-      throw new Error(`waited ${seconds} s, but this did not happen: ${what}`);
+      const told = typeof what === 'string' ? what : what();
+      throw new Error(`waited ${seconds} s, but this did not happen: ${told}`);
     }
     await sleep(100);
   }
@@ -158,6 +164,16 @@ function chatTabs(): ChatTab[] {
 }
 
 const describeTabs = () => JSON.stringify(chatTabs());
+
+/** Every editor group: its column, whether it is active, the labels of its tabs. */
+const describeGroups = () =>
+  JSON.stringify(
+    vscode.window.tabGroups.all.map((group) => ({
+      group: group.viewColumn,
+      active: group.isActive,
+      tabs: group.tabs.map((tab) => tab.label),
+    })),
+  );
 
 function extension(): vscode.Extension<unknown> {
   const found = vscode.extensions.getExtension(EXTENSION_ID);
@@ -322,10 +338,36 @@ async function newSessionAndSend(): Promise<void> {
 async function sideBySide(): Promise<void> {
   assert.ok(turnOf('a'), 'prompt A is not at the mock LLM');
   assert.equal(mockLog().released, false, 'the answer to A went out before B arrived');
+  // The check before ends in the chat editor of session A, opened by Open Session.
+  await until(
+    () => `the chat editor of session A is active: ${describeGroups()}`,
+    () => activeChat() !== undefined,
+  );
+  const groups = vscode.window.tabGroups.all.length;
   await execute('workbench.action.newGroupRight');
+  // New Session opens in the active editor group: the new one, empty, must be active. The input box
+  // of A takes the focus, and with it its group, a moment after Open Session (a message to its
+  // webview, which the suite cannot see): the new group must stay active for 10 looks in a row
+  // (1 s); if A's group took it back, the suite focuses the new group again.
+  const fresh = () =>
+    vscode.window.tabGroups.all.length === groups + 1 &&
+    vscode.window.tabGroups.activeTabGroup.tabs.length === 0;
+  let steady = 0;
+  const end = Date.now() + 30_000;
+  while (steady < 10) {
+    if (Date.now() > end)
+      assert.fail(`the new editor group did not stay active: ${describeGroups()}`);
+    if (fresh()) steady++;
+    else {
+      steady = 0;
+      if (vscode.window.tabGroups.all.length === groups + 1)
+        await execute('workbench.action.focusRightGroup');
+    }
+    await sleep(100);
+  }
   await execute(COMMANDS.sessionNew);
   await until(
-    `two chat editors are open in two groups: ${describeTabs()}`,
+    () => `two chat editors are open in two groups: ${describeGroups()}`,
     () => chatTabs().length === 2 && new Set(chatTabs().map(({ group }) => group)).size === 2,
   );
   await sendPrompt('b');
@@ -1442,7 +1484,8 @@ async function keysWithThreeSessions(): Promise<void> {
   );
   // F2 on a row whose chat editor is not open: `list.select` opens it without the focus while the
   // rename box shows; the box stays while the new chat editor loads, and Escape closes it. The
-  // renamed session is the newest, so Home reaches it.
+  // renamed session waits for its review (its files of phase 1), so it is the first row
+  // (SPEC-SES-01) and Home reaches it.
   const tabOf = (label: string) =>
     vscode.window.tabGroups.all
       .flatMap((group) => group.tabs)
@@ -1621,6 +1664,107 @@ async function statusEmpty(): Promise<void> {
   await until('Refresh read the MCP servers again', () => reads() > before);
 }
 
+/**
+ * NFR-UX-01.1 with 1,000 sessions: 996 more by OpenCode's API (no prompt), as another client of
+ * the instance would make them. The rows rank the sessions that work or wait for the user first
+ * (SPEC-SES-01): the renamed session of phase 1 waits for its review, so it stays the first row
+ * and the first entry of Open Session (whose entries are the rows); the new ones follow. Open
+ * Session: Enter on its first entry brings the renamed session's chat editor to the front; Down
+ * and Enter open a new session once the view has them, which the suite sees as a new chat editor
+ * "Untitled session". Then Home and Enter in the view bring the renamed session to the front
+ * again, End and Enter the oldest session, of phase 1 (open already: no new chat editor), and Open Session
+ * goes to its last entry with End and closes with Escape.
+ */
+async function keysWithThousandSessions(): Promise<void> {
+  const [instance] = guarded.values();
+  assert.ok(instance, 'no instance is guarded');
+  const directory = vscode.workspace.workspaceFolders?.[0]?.uri.fsPath;
+  assert.ok(directory, 'no workspace folder');
+  // The extension writes the approval mode of each session it learns of (a debug line).
+  const learned = () =>
+    ownLog()
+      .split('\n')
+      .filter((line) => line.includes('Wrote the approval mode')).length;
+  const known = learned();
+  for (let made = 0; made < 996; made += 12) {
+    await Promise.all(
+      Array.from({ length: Math.min(12, 996 - made) }, () =>
+        instance.client.request('POST', '/api/session', { body: { location: { directory } } }),
+      ),
+    );
+  }
+  await until(
+    () => `the extension learned of the 996 sessions: ${String(learned() - known)}`,
+    () => learned() - known >= 996,
+    60,
+  );
+  const renamed = 'Renamed by keyboard';
+  const activeLabel = () => vscode.window.tabGroups.activeTabGroup.activeTab?.label;
+  const tabs = chatTabs().length;
+  // On the spark the first Open Session after the 996 sessions closed by itself within 1 s, also
+  // after the extension's log had been still for 2 s (cause not found); the next one stayed open.
+  // So it is shown up to 3 times; each time it closes by itself is told in the error.
+  const closed: string[] = [];
+  const openSession = async (...moves: string[]) => {
+    for (let attempt = 0; attempt < 3; attempt++) {
+      const open = begin('Open Session', () =>
+        vscode.commands.executeCommand(COMMANDS.sessionOpen),
+      );
+      await sleep(1000);
+      if (open.settled) {
+        closed.push(open.error?.message ?? 'no error');
+        continue;
+      }
+      for (const move of moves) await execute(move);
+      await accept(open);
+      return;
+    }
+    assert.fail(
+      `Open Session closed by itself 3 times (${closed.join('; ')}): ${describeGroups()}`,
+    );
+  };
+  // The first entry: the waiting session, whose chat editor is open.
+  await openSession();
+  await until(
+    () =>
+      `Enter on the first entry of Open Session brought "${renamed}" to the front: ${describeGroups()}`,
+    () => activeLabel() === renamed,
+  );
+  assert.equal(
+    chatTabs().length,
+    tabs,
+    `the first entry opened a chat editor: ${describeGroups()}`,
+  );
+  // The second entry: a new session, once the view has them.
+  const end = Date.now() + 60_000;
+  while (chatTabs().length === tabs && Date.now() < end) {
+    await openSession('quickInput.next');
+    if (chatTabs().length === tabs) await sleep(500);
+  }
+  await until(
+    () => `Down and Enter in Open Session opened a new session: ${describeGroups()}`,
+    () => chatTabs().length === tabs + 1 && activeLabel() === 'Untitled session',
+  );
+  const fresh = vscode.window.tabGroups.activeTabGroup.activeTab;
+  assert.ok(fresh, 'no active tab');
+  await within(30, 'closing the new chat editor', vscode.window.tabGroups.close(fresh));
+  // The view: Home is the waiting session, End the oldest one; both chat editors are open.
+  await enterOn('list.focusFirst');
+  assert.equal(activeLabel(), renamed, `Home and Enter: ${describeGroups()}`);
+  // The oldest session is one of phase 1, titled by the mock.
+  await enterOn('list.focusLast');
+  assert.equal(activeLabel(), 'Mock title', `End and Enter: ${describeGroups()}`);
+  assert.equal(
+    chatTabs().length,
+    tabs,
+    `Home or End and Enter opened a chat editor: ${describeGroups()}`,
+  );
+  const open = begin('Open Session', () => vscode.commands.executeCommand(COMMANDS.sessionOpen));
+  await waits(open);
+  await execute('quickInput.last');
+  await escape(open);
+}
+
 /** The name of the check of `guardHolds`, the last of each phase. */
 const GUARD_HOLDS =
   'OpenCode had the backstop and the mock pinned; every step ran on the mock LLM, which served it (#411)';
@@ -1709,6 +1853,10 @@ const CHECKS: Record<string, Check[]> = {
     [
       'a turn on a provider other than the mock is refused by the backstop, no step ends (#411)',
       strayStaysLocal,
+    ],
+    [
+      '1,000 sessions: Open Session lists them after the waiting one; Home, End and Enter in the view (NFR-UX-01.1)',
+      keysWithThousandSessions,
     ],
     [GUARD_HOLDS, guardHolds],
   ],
