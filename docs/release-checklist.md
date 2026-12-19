@@ -51,18 +51,20 @@ Run the lines in each of the two VS Code versions, on any one environment, with 
 
 ## Keyboard and screen reader (once, on the MacBook with VoiceOver)
 
+The keys are the macOS ones (`package.json`): Cmd+Alt+P for the next pending request, Cmd+Backspace for Delete, Cmd+Shift+P for the Command Palette. Enter and F2 are the same as elsewhere.
+
 - [ ] RC-A11Y-1: VoiceOver on: a new permission request (a shell command in "As configured" mode) is announced, and the focus does not move. SPEC-PLAT-03 AC-2.
 - [ ] RC-A11Y-2: the keyboard walkthrough of the user guide ("Keyboard and screen readers", "A walk without the mouse") works with no mouse. Then Tab onto **Jump to latest** and press it: the button goes away and the focus moves to the history, not to the page. SPEC-PLAT-02 AC-1.
-- [ ] RC-A11Y-3: Sessions view, **Delete** by keyboard: the dialog takes Enter (deletes), Escape (cancels) and Tab between its buttons. Delete on a subagent's row does nothing. SPEC-SES-02 AC-2.
-- [ ] RC-A11Y-4: Sessions row menu with Shift+F10 (or the Menu key): Open, Rename, Compact and Delete; **Continue** on an interrupted session. SPEC-PLAT-02 AC-1.
+- [ ] RC-A11Y-3: Sessions view, **Delete** by keyboard (Cmd+Backspace): the dialog takes Enter (deletes), Escape (cancels) and Tab between its buttons. Delete on a subagent's row does nothing. SPEC-SES-02 AC-2.
+- [ ] RC-A11Y-4: Sessions row menu with Shift+F10: Open, Rename, Compact and Delete; **Continue** on an interrupted session. SPEC-PLAT-02 AC-1.
 - [ ] RC-A11Y-5: Status view: **Log In to MCP Server** through Shift+F10, and the row's sign-in button by keyboard. SPEC-PLAT-02 AC-1.
 - [ ] RC-A11Y-6: Sessions view with 0 sessions: Tab reaches the welcome button **New Session**; Enter presses it. SPEC-PLAT-02 AC-1.
 - [ ] RC-A11Y-7: in both views, Tab reaches the title buttons (**Refresh**, **Open User Guide**).
 - [ ] RC-A11Y-8: VoiceOver reads the Sessions rows as "<title>, <status>, last activity <time>", the Status rows as "<name>, <state>" and the Quick Pick entries; a 200-character title is clipped.
 - [ ] RC-A11Y-9: the focus is visible in both views and in every Quick Pick (Open Session, the Status Bar item, Select Model).
 - [ ] RC-A11Y-10: Sessions view, Enter on a session whose chat editor is closed: once it has loaded, the input box has the focus (type a letter).
-- [ ] RC-A11Y-11: Enter on a session, then at once Ctrl+Shift+P (or F2 in the Sessions view): the Command Palette (the rename box) stays open; Escape: the focus goes to the input box of the new chat editor.
-- [ ] RC-A11Y-12: focus in the terminal, Command Palette **OpenCode: Focus Input Box** (and Ctrl+Alt+P with a waiting card): the chat editor comes to the front and the input box (the card) has the focus.
+- [ ] RC-A11Y-11: Enter on a session, then at once Cmd+Shift+P (or F2 in the Sessions view): the Command Palette (the rename box) stays open; Escape: the focus goes to the input box of the new chat editor.
+- [ ] RC-A11Y-12: focus in the terminal, Command Palette **OpenCode: Focus Input Box** (and Cmd+Alt+P with a waiting card): the chat editor comes to the front and the input box (the card) has the focus.
 - [ ] RC-A11Y-13: focus in the terminal, **OpenCode: Edit Queued Message**: the chat editor comes to the front, the draft is in the input box and has the focus.
 - [ ] RC-A11Y-14: VoiceOver, after RC-A11Y-10: the input box is announced once, nothing else first.
 
