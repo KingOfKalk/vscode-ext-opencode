@@ -1156,7 +1156,9 @@ function activeChat(): string | undefined {
 /**
  * Moves in the Sessions view with `moves` (`list.focusFirst` is Home, `list.focusDown` Down, ...),
  * presses Enter and returns the chat editor that is active then. The view gets the focus first
- * (Enter moved it to the chat editor); the row that had the focus keeps it.
+ * (Enter moved it to the chat editor); the row that had the focus keeps it. It does not wait for
+ * the chat editor's page to load: Enter asks it for the focus in its input box, which the page takes
+ * only while it has the focus, so the next key, Quick Pick or input box keeps it (#457).
  */
 async function enterOn(...moves: string[]): Promise<string | undefined> {
   await execute(`${VIEWS.sessions}.focus`);
@@ -1166,11 +1168,52 @@ async function enterOn(...moves: string[]): Promise<string | undefined> {
   // The chat editor comes to the front a moment after the command; a row whose chat editor is in
   // front already changes nothing.
   const end = Date.now() + 3000;
-  while (activeChat() === before && Date.now() < end) await sleep(100);
-  // Enter puts the focus in the input box of the chat editor a moment later (a message to its
-  // webview, which the suite cannot see); a key before that would lose the focus to it.
-  await sleep(300);
+  while (activeChat() === before && Date.now() < end) await sleep(20);
   return activeChat();
+}
+
+/**
+ * #457: Enter on Home and End in turn (two chat editors in one group: the one Enter brings to the
+ * front loads its page again, and asks for the focus in its input box once loaded), and at once
+ * `open` shows a Quick Pick or an input box: it waits for a choice, the late page takes no focus
+ * from it, and Escape closes it. `times` Enters; no chat editor opens or closes.
+ */
+async function pickRightAfterEnter(
+  name: string,
+  open: () => Thenable<unknown>,
+  times: number,
+): Promise<void> {
+  const tabs = chatTabs().length;
+  for (let index = 0; index < times; index++) {
+    await enterOn(index % 2 === 0 ? 'list.focusFirst' : 'list.focusLast');
+    const running = begin(
+      `${name} right after Enter (${String(index + 1)} of ${String(times)})`,
+      open,
+    );
+    await waits(running);
+    await escape(running);
+  }
+  assert.equal(chatTabs().length, tabs, `the chat editors changed: ${describeTabs()}`);
+}
+
+/**
+ * NFR-UX-01.1, SPEC-SES-02 AC-1 (#457) with 3 sessions: Open Session and F2 right after Enter in
+ * the Sessions view wait for a choice, 4 times each.
+ */
+async function picksRightAfterEnter(): Promise<void> {
+  await pickRightAfterEnter(
+    'Open Session',
+    () => vscode.commands.executeCommand(COMMANDS.sessionOpen),
+    4,
+  );
+  await pickRightAfterEnter(
+    'F2 in the Sessions view',
+    async () => {
+      await execute(`${VIEWS.sessions}.focus`);
+      return press('f2');
+    },
+    4,
+  );
 }
 
 /** The labels of the chat editors, by their place ("<group>/<index>"). */
@@ -1345,6 +1388,23 @@ async function keysWithOneSession(): Promise<void> {
   await waits(open);
   await accept(open);
   await until(`its chat editor is in front: ${describeTabs()}`, () => activeChat() === opened);
+  assert.equal(chatTabs().length, 1, `a second chat editor opened: ${describeTabs()}`);
+  // #457: its chat editor closed, Enter opens a new one, whose page loads and then asks for the
+  // focus; Open Session at once waits for a choice all the same.
+  const chatEditors = vscode.window.tabGroups.all.flatMap((group) =>
+    group.tabs.filter(
+      (tab) =>
+        tab.input instanceof vscode.TabInputWebview && tab.input.viewType.endsWith(VIEW_TYPES.chat),
+    ),
+  );
+  await within(30, 'closing its chat editor', vscode.window.tabGroups.close(chatEditors));
+  assert.equal(chatTabs().length, 0, `its chat editor is still open: ${describeTabs()}`);
+  assert.ok(await enterOn('list.focusFirst'), `Enter opened no chat editor: ${describeTabs()}`);
+  const right = begin('Open Session right after Enter', () =>
+    vscode.commands.executeCommand(COMMANDS.sessionOpen),
+  );
+  await waits(right);
+  await escape(right);
   assert.equal(chatTabs().length, 1, `a second chat editor opened: ${describeTabs()}`);
 }
 
@@ -1672,8 +1732,11 @@ async function statusEmpty(): Promise<void> {
  * Session: Enter on its first entry brings the renamed session's chat editor to the front; Down
  * and Enter open a new session once the view has them, which the suite sees as a new chat editor
  * "Untitled session". Then Home and Enter in the view bring the renamed session to the front
- * again, End and Enter the oldest session, of phase 1 (open already: no new chat editor), and Open Session
- * goes to its last entry with End and closes with Escape.
+ * again, End and Enter the oldest session, of phase 1 (open already: no new chat editor), and Open
+ * Session goes to its last entry with End and closes with Escape. #457: 984 come in a burst; 6 are
+ * created while Open Session is open and 6 while the rename box is open (F2 on the oldest row):
+ * the view refreshes and both keep waiting for a choice; Open Session right after End and Enter
+ * waits too.
  */
 async function keysWithThousandSessions(): Promise<void> {
   const [instance] = guarded.values();
@@ -1686,45 +1749,36 @@ async function keysWithThousandSessions(): Promise<void> {
       .split('\n')
       .filter((line) => line.includes('Wrote the approval mode')).length;
   const known = learned();
-  for (let made = 0; made < 996; made += 12) {
-    await Promise.all(
-      Array.from({ length: Math.min(12, 996 - made) }, () =>
-        instance.client.request('POST', '/api/session', { body: { location: { directory } } }),
-      ),
+  let made = 0;
+  /** `count` more sessions, 12 at a time; resolves once the extension learned of them. */
+  const create = async (count: number) => {
+    for (let done = 0; done < count; done += 12) {
+      await Promise.all(
+        Array.from({ length: Math.min(12, count - done) }, () =>
+          instance.client.request('POST', '/api/session', { body: { location: { directory } } }),
+        ),
+      );
+    }
+    made += count;
+    await until(
+      () => `the extension learned of the ${String(made)} sessions: ${String(learned() - known)}`,
+      () => learned() - known >= made,
+      60,
     );
-  }
-  await until(
-    () => `the extension learned of the 996 sessions: ${String(learned() - known)}`,
-    () => learned() - known >= 996,
-    60,
-  );
+    // The view redraws at most every 250 ms (SPEC-API-10).
+    await sleep(1000);
+  };
+  await create(984);
   const renamed = 'Renamed by keyboard';
   const activeLabel = () => vscode.window.tabGroups.activeTabGroup.activeTab?.label;
   const tabs = chatTabs().length;
-  // On the spark the first Open Session after the 996 sessions closed by itself within 1 s, also
-  // after the extension's log had been still for 2 s (cause not found); the next one stayed open.
-  // So it is shown up to 3 times; each time it closes by itself is told in the error.
-  const closed: string[] = [];
-  const openSession = async (...moves: string[]) => {
-    for (let attempt = 0; attempt < 3; attempt++) {
-      const open = begin('Open Session', () =>
-        vscode.commands.executeCommand(COMMANDS.sessionOpen),
-      );
-      await sleep(1000);
-      if (open.settled) {
-        closed.push(open.error?.message ?? 'no error');
-        continue;
-      }
-      for (const move of moves) await execute(move);
-      await accept(open);
-      return;
-    }
-    assert.fail(
-      `Open Session closed by itself 3 times (${closed.join('; ')}): ${describeGroups()}`,
-    );
-  };
-  // The first entry: the waiting session, whose chat editor is open.
-  await openSession();
+  // The first entry: the waiting session, whose chat editor is open. Sessions created while the
+  // Quick Pick is open redraw the view; the Quick Pick stays.
+  const first = begin('Open Session', () => vscode.commands.executeCommand(COMMANDS.sessionOpen));
+  await waits(first);
+  await create(6);
+  assert.ok(!first.settled, 'Open Session closed when sessions were created');
+  await accept(first);
   await until(
     () =>
       `Enter on the first entry of Open Session brought "${renamed}" to the front: ${describeGroups()}`,
@@ -1735,12 +1789,19 @@ async function keysWithThousandSessions(): Promise<void> {
     tabs,
     `the first entry opened a chat editor: ${describeGroups()}`,
   );
-  // The second entry: a new session, once the view has them.
-  const end = Date.now() + 60_000;
-  while (chatTabs().length === tabs && Date.now() < end) {
-    await openSession('quickInput.next');
-    if (chatTabs().length === tabs) await sleep(500);
-  }
+  // VS Code itself focuses the chat editor Open Session brought to the front once its page has
+  // loaded; its check that nothing else took the focus meanwhile can pass just before a Quick Pick
+  // shows, and the late focus message lands after it: seen once in 3 runs on Linux (#457; the page
+  // reported the window's focus, not its input box's, whose request waited). That is VS Code's bug
+  // microsoft/vscode#353962, fixed by microsoft/vscode#354148 (merged 2026-12-18, after 1.151.1).
+  // The extension cannot see or delay that focus; it needs the next Quick Pick at the very moment
+  // the page has loaded. Drop this wait once the oldest VS Code the tests run has that fix.
+  await sleep(1000);
+  // The second entry: a new session.
+  const second = begin('Open Session', () => vscode.commands.executeCommand(COMMANDS.sessionOpen));
+  await waits(second);
+  await execute('quickInput.next');
+  await accept(second);
   await until(
     () => `Down and Enter in Open Session opened a new session: ${describeGroups()}`,
     () => chatTabs().length === tabs + 1 && activeLabel() === 'Untitled session',
@@ -1759,10 +1820,23 @@ async function keysWithThousandSessions(): Promise<void> {
     tabs,
     `Home or End and Enter opened a chat editor: ${describeGroups()}`,
   );
-  const open = begin('Open Session', () => vscode.commands.executeCommand(COMMANDS.sessionOpen));
+  const open = begin('Open Session right after Enter', () =>
+    vscode.commands.executeCommand(COMMANDS.sessionOpen),
+  );
   await waits(open);
   await execute('quickInput.last');
   await escape(open);
+  // F2 on the oldest row; sessions created while the rename box is open redraw the view; the box
+  // stays, and Escape keeps the title.
+  await execute(`${VIEWS.sessions}.focus`);
+  await execute('list.focusLast');
+  const rename = begin('F2 in the Sessions view', () => press('f2'));
+  await waits(rename);
+  await create(6);
+  assert.ok(!rename.settled, 'the rename box closed when sessions were created');
+  await escape(rename);
+  assert.equal(activeLabel(), 'Mock title', `Escape changed the title: ${describeGroups()}`);
+  assert.equal(made, 996);
 }
 
 /** The name of the check of `guardHolds`, the last of each phase. */
@@ -1793,7 +1867,7 @@ const CHECKS: Record<string, Check[]> = {
       newSessionAndSend,
     ],
     [
-      'one session: Home and Enter, F2 and Escape, Open Session and Enter (NFR-UX-01.1)',
+      'one session: Home and Enter, F2 and Escape, Open Session and Enter; Open Session right after Enter on a closed chat editor (NFR-UX-01.1, #457)',
       keysWithOneSession,
     ],
     ['two sessions side by side stream at the same time (SPEC-CHAT-01 AC-2)', sideBySide],
@@ -1843,6 +1917,10 @@ const CHECKS: Record<string, Check[]> = {
       keysWithThreeSessions,
     ],
     [
+      '3 sessions: Open Session and F2 right after Enter in the Sessions view wait for a choice, the chat editor that loads takes no focus from them (NFR-UX-01.1, #457)',
+      picksRightAfterEnter,
+    ],
+    [
       'every Quick Pick is in the Command Palette and works with Down, Enter and Escape (NFR-UX-01.1)',
       quickPicksByKeyboard,
     ],
@@ -1855,7 +1933,7 @@ const CHECKS: Record<string, Check[]> = {
       strayStaysLocal,
     ],
     [
-      '1,000 sessions: Open Session lists them after the waiting one; Home, End and Enter in the view (NFR-UX-01.1)',
+      '1,000 sessions: Open Session lists them after the waiting one; Home, End and Enter in the view; Open Session and F2 stay open while sessions are created (NFR-UX-01.1, #457)',
       keysWithThousandSessions,
     ],
     [GUARD_HOLDS, guardHolds],

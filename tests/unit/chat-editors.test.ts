@@ -809,10 +809,14 @@ describe('ChatEditors', () => {
         panel().receive({ type: 'ready' });
         // Only what the Edit posts: opening the editor focused its input box already.
         const before = posted(panel()).length;
+        const revealed = panel().revealed.length;
         await mock.commands.get(COMMANDS.queueEdit)?.('ses_a', { item: 'msg_q1' });
         expect(queue.editQueued.mock.calls).toEqual([
           ['ses_a', 'msg_q1', expect.any(Function) as () => number],
         ]);
+        // Revealed with the focus first, also from the Command Palette while the focus is
+        // elsewhere: the page takes the focus only once it has it (#457).
+        expect(panel().revealed.slice(revealed)).toEqual([[undefined, false]]);
         expect(
           posted(panel())
             .slice(before)
@@ -830,7 +834,10 @@ describe('ChatEditors', () => {
           error: 'The message was sent before it could be edited.',
           item: 'msg_q1',
         });
+        const revealedBeforeFailure = panel().revealed.length;
         await mock.commands.get(COMMANDS.queueEdit)?.();
+        // Nothing to edit: the focus stays where it is.
+        expect(panel().revealed).toHaveLength(revealedBeforeFailure);
         expect(queue.editQueued.mock.calls.at(-1)).toEqual([
           'ses_a',
           undefined,
@@ -2228,8 +2235,12 @@ describe('ChatEditors', () => {
       await openers.open('ses_a');
       panel().receive({ type: 'ready' });
       const before = posted(panel()).length;
+      const revealed = panel().revealed.length;
       await mock.commands.get(COMMANDS.chatFocusInput)?.();
       expect(posted(panel()).slice(before)).toEqual([{ type: 'focusInput', protocol: PROTOCOL }]);
+      // #457: the page takes the focus only once it has it; the reveal gives it, also from another
+      // part of VS Code.
+      expect(panel().revealed.slice(revealed)).toEqual([[undefined, false]]);
     });
 
     it('runs the provider hint buttons with their own arguments, not the session', async () => {
@@ -3004,6 +3015,16 @@ describe('ChatEditors', () => {
       ]);
       expect(panel().active).toBe(true);
       expect(replies).toEqual([]);
+      // #457: Focus Next on the active chat editor (a key pressed in another part of VS Code)
+      // reveals it with the focus too: the page takes the focus only once it has it.
+      const revealed = panel().revealed.length;
+      await mock.commands.get(COMMANDS.pendingFocusNext)?.();
+      expect(panel().revealed.slice(revealed)).toEqual([[undefined, false]]);
+      expect(posted(panel()).at(-1)).toEqual({
+        type: 'run',
+        protocol: PROTOCOL,
+        action: 'focusNext',
+      });
     });
 
     describe("the link on a subagent's card (opencode.pending.openRequester, SPEC-SUB-03, #304)", () => {

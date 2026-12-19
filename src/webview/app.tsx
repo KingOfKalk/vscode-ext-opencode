@@ -41,6 +41,7 @@ import { FormCard, formName } from './form';
 import { heldKeys } from './held-keys';
 import { keepSessionKeys, trackPageFocus } from './page-keys';
 import { HeaderMeta } from './pickers';
+import { hostFocus } from './host-focus';
 import { InputBox, reportFocus } from './input/inputBox';
 import { removeChip } from './input/chips';
 import type { CompletionSource } from './input/completion';
@@ -1508,6 +1509,15 @@ const isRun = (value: unknown): value is RunMessage =>
   (value as { type?: unknown }).type === 'run' &&
   (value as { protocol?: unknown }).protocol === PROTOCOL;
 
+/** A message of the host that moves the focus into the page: `focusInput`, `run` `focusNext`. */
+const asksFocus = (value: unknown): boolean =>
+  isRun(value)
+    ? value.action === 'focusNext'
+    : typeof value === 'object' &&
+      value !== null &&
+      (value as { type?: unknown }).type === 'focusInput' &&
+      (value as { protocol?: unknown }).protocol === PROTOCOL;
+
 /**
  * Starts the app in `root`: restores the view state VS Code kept, listens to the host, and tells
  * it that it is ready. Returns a function that stops it (for the tests). `options.sources` makes
@@ -1547,7 +1557,7 @@ export function start(
     clearTimeout(timer);
     timer = setTimeout(report, SAVE_DELAY_MS);
   };
-  const onMessage = (event: MessageEvent) => {
+  const dispatch = (event: MessageEvent) => {
     if (isRun(event.data)) {
       const items = state.contextItems.peek();
       run(event.data, state, api, root, controls.current);
@@ -1574,6 +1584,12 @@ export function start(
         save();
       }
     }
+  };
+  // Issue 457: the host's focus requests apply only while the page has the focus (host-focus.ts).
+  const focus = hostFocus(window);
+  const onMessage = (event: MessageEvent) => {
+    if (asksFocus(event.data)) focus.request(() => dispatch(event));
+    else dispatch(event);
   };
   const onVisibility = () => {
     if (document.visibilityState === 'hidden') save();
@@ -1617,6 +1633,7 @@ export function start(
     stopPageFocus();
     stopSessionKeys();
     window.removeEventListener('message', onMessage);
+    focus.dispose();
     window.removeEventListener('blur', onWindowBlur);
     window.removeEventListener('focus', onWindowFocus);
     document.removeEventListener('visibilitychange', onVisibility);
