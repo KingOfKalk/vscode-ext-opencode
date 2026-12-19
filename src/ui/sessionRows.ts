@@ -209,8 +209,11 @@ export interface RowOptions {
   t: Translate;
 }
 
-/** The longest label, tooltip title and accessible title of a subagent's row, in characters. */
-export const MAX_CHILD_TITLE = 200;
+/**
+ * The longest label, tooltip title and accessible title of a row, a main session's or a subagent's,
+ * in characters: a title from outside (the TUI, the API) may be longer than a rename allows.
+ */
+export const MAX_ROW_TITLE = 200;
 
 const flat = (text: string) => text.replace(/\s+/g, ' ').trim();
 
@@ -315,17 +318,19 @@ export function sessionTree(source: RowSource, options: RowOptions): SessionTree
     const words = statusLabel(status, t);
     const since = relativeTime(session.time.updated, now, language);
     const short = shortTime(session.time.updated, now, language);
-    const agent = clip(flat(session.agent ?? ''), MAX_CHILD_TITLE);
+    const agent = clip(flat(session.agent ?? ''), MAX_ROW_TITLE);
     // An empty title (a rename to nothing) is none: the row would have no label. A subagent's
-    // row says which agent it is instead; its texts are one line of at most MAX_CHILD_TITLE.
+    // row says which agent it is instead. Every title is one line of at most MAX_ROW_TITLE.
     const titled = session.title?.trim() ? session.title : undefined;
     const title = child
       ? titled !== undefined
-        ? clip(flat(titled), MAX_CHILD_TITLE)
+        ? clip(flat(titled), MAX_ROW_TITLE)
         : agent !== ''
           ? t('Subagent {0}', agent)
           : t('Subagent')
-      : (titled ?? t('Untitled session'));
+      : titled !== undefined
+        ? clip(flat(titled), MAX_ROW_TITLE)
+        : t('Untitled session');
     const lines = [`**${escapeMarkdown(title)}**`, escapeMarkdown(t('Status: {0}', words))];
     // SPEC-INST-07: why, next to the row's inline action Continue.
     if (status === 'interrupted')
