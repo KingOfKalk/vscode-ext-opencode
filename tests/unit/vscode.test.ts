@@ -5,13 +5,16 @@ import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import {
+  compareVersions,
   describeFailure,
   ensureVscode,
   minimumVersion,
+  resolveCommonVersion,
   resolveVersion,
   parseUpdate,
   updatePlatform,
 } from '../../scripts/vscode.mjs';
+import { parseTarget } from '../../scripts/vscode-version.mjs';
 
 const VERSION = '1.95.0';
 const URL = 'https://example.com/code.tar.gz';
@@ -294,5 +297,98 @@ describe('describeFailure', () => {
     );
     expect(describeFailure('text')).toBe('text');
     expect(describeFailure(new Error('a', { cause: 'why' }))).toBe('a\ncaused by: why');
+  });
+});
+
+// One VS Code version for all systems of a CI run (#455).
+describe('compareVersions', () => {
+  it('orders by the numbers, not the text', () => {
+    expect(['1.100.0', '1.99.3', '1.99.10', '2.0.0', '1.99.3'].sort(compareVersions)).toEqual([
+      '1.99.3',
+      '1.99.3',
+      '1.99.10',
+      '1.100.0',
+      '2.0.0',
+    ]);
+  });
+});
+
+describe('resolveCommonVersion', () => {
+  afterEach(() => {
+    vi.unstubAllGlobals();
+  });
+
+  /** The update service, with the latest stable release per platform of the URL. */
+  function service(latest: Record<string, string>) {
+    const fetch = vi.fn((url: string) => {
+      const platform = /\/api\/update\/([^/]+)\/stable\/latest$/.exec(url)?.[1] ?? '';
+      return Promise.resolve(Response.json({ productVersion: latest[platform] }));
+    });
+    vi.stubGlobal('fetch', fetch);
+    return fetch;
+  }
+  const ALL = [
+    { platform: 'linux', arch: 'x64' },
+    { platform: 'win32', arch: 'x64' },
+    { platform: 'darwin', arch: 'arm64' },
+  ];
+
+  it('one platform: its latest stable release', async () => {
+    service({ 'linux-x64': '1.148.0' });
+    expect(await resolveCommonVersion('stable', '^1.95.0', ALL.slice(0, 1), 0)).toEqual({
+      version: '1.148.0',
+      latest: { 'linux-x64': '1.148.0' },
+    });
+  });
+
+  it('several platforms with the same release: that one, asked once per platform', async () => {
+    const fetch = service({
+      'linux-x64': '1.148.0',
+      'win32-x64-archive': '1.148.0',
+      'darwin-arm64': '1.148.0',
+    });
+    expect((await resolveCommonVersion('stable', '^1.95.0', ALL, 0)).version).toBe('1.148.0');
+    expect(fetch).toHaveBeenCalledTimes(3);
+  });
+
+  it('during a rollout: the lowest of the latest releases, which every platform has', async () => {
+    service({ 'linux-x64': '1.149.0', 'win32-x64-archive': '1.148.2', 'darwin-arm64': '1.150.0' });
+    expect(await resolveCommonVersion('stable', '^1.95.0', ALL, 0)).toEqual({
+      version: '1.148.2',
+      latest: { 'linux-x64': '1.149.0', 'win32-x64': '1.148.2', 'darwin-arm64': '1.150.0' },
+    });
+  });
+
+  it('min and X.Y.Z are the same everywhere and need no network', async () => {
+    const fetch = vi.fn();
+    vi.stubGlobal('fetch', fetch);
+    expect(await resolveCommonVersion('min', '^1.95.0', ALL, 0)).toEqual({
+      version: '1.95.0',
+      latest: {},
+    });
+    expect((await resolveCommonVersion('1.99.3', '^1.95.0', ALL, 0)).version).toBe('1.99.3');
+    expect(fetch).not.toHaveBeenCalled();
+  });
+
+  it('refuses no platform, an unknown one and a bad answer', async () => {
+    await expect(resolveCommonVersion('stable', '^1.95.0', [], 0)).rejects.toThrow('no platform');
+    await expect(
+      resolveCommonVersion('min', '^1.95.0', [{ platform: 'freebsd', arch: 'x64' }], 0),
+    ).rejects.toThrow('freebsd-x64');
+    service({ 'linux-x64': '1.148.0', 'win32-x64-archive': 'insider', 'darwin-arm64': '1.148.0' });
+    await expect(resolveCommonVersion('stable', '^1.95.0', ALL, 0)).rejects.toThrow(
+      'no latest stable version',
+    );
+  });
+});
+
+describe('parseTarget', () => {
+  it('reads <platform>-<arch>', () => {
+    expect(parseTarget('win32-x64')).toEqual({ platform: 'win32', arch: 'x64' });
+    expect(parseTarget('darwin-arm64')).toEqual({ platform: 'darwin', arch: 'arm64' });
+  });
+
+  it.each(['', 'linux', 'linux-x64-extra', 'Linux-X64', ' linux-x64'])('refuses %j', (text) => {
+    expect(() => parseTarget(text)).toThrow('<platform>-<arch>');
   });
 });

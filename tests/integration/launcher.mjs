@@ -50,25 +50,53 @@ export function shScript({ dir, binary }) {
 }
 
 /**
+ * The variables the Windows `.cmd` reads its paths from (#455), by the option of `nodeScript`.
+ * `cmd.exe` reads a batch file in the OEM code page, so a path in the file itself with a character
+ * outside it (`C:\Users\Jürgen\…`) would name another file; a variable keeps every character.
+ */
+export const LAUNCHER_VARIABLES = Object.freeze({
+  node: 'INTEGRATION_HOLD_NODE',
+  hold: 'INTEGRATION_HOLD_SCRIPT',
+  dir: 'INTEGRATION_HOLD_DIR',
+  binary: 'INTEGRATION_HOLD_BINARY',
+});
+
+/**
  * The file that starts `hold.mjs`: an sh script that `exec`s node (the process the extension
  * started stays the one that runs it), on Windows a `.cmd` (the extension runs it through
- * `cmd.exe`, and ends the tree below it).
+ * `cmd.exe`, and ends the tree below it). The `.cmd` is ASCII only, whatever the paths: it reads
+ * them from the variables of `launcherEnv`, which the environment of VS Code must have.
  * @param {{ platform?: string, node: string, hold: string, dir: string, binary: string }} options
  *   node: the Node of this run; hold: hold.mjs; dir: the run directory; binary: the real OpenCode
  */
 export function nodeScript({ platform = process.platform, node, hold, dir, binary }) {
   if (platform === 'win32') {
-    for (const path of [node, hold, dir, binary]) {
-      if (/["%\r\n]/.test(path)) throw new Error(`${path} has a character the .cmd cannot quote`);
-    }
-    return [
-      '@echo off',
-      `"${node}" "${hold}" "${dir}" "${binary}" %*`,
-      'exit /b %ERRORLEVEL%',
-      '',
-    ].join('\r\n');
+    launcherEnv({ platform, node, hold, dir, binary });
+    const { node: n, hold: h, dir: d, binary: b } = LAUNCHER_VARIABLES;
+    return ['@echo off', `"%${n}%" "%${h}%" "%${d}%" "%${b}%" %*`, 'exit /b %ERRORLEVEL%', ''].join(
+      '\r\n',
+    );
   }
   return `#!/bin/sh\nexec ${[node, hold, dir, binary].map(shQuote).join(' ')} "$@"\n`;
+}
+
+/**
+ * The variables the launcher of `nodeScript` needs (#455): on Windows the paths, by
+ * `LAUNCHER_VARIABLES`; elsewhere none, the script holds them. A path with a character that
+ * cannot be quoted (`"`) or carried (a line break, NUL) is refused.
+ * @param {{ platform?: string, node: string, hold: string, dir: string, binary: string }} options
+ * @returns {Record<string, string>}
+ */
+export function launcherEnv({ platform = process.platform, ...paths }) {
+  if (platform !== 'win32') return {};
+  /** @type {Record<string, string>} */
+  const env = {};
+  for (const key of /** @type {const} */ (['node', 'hold', 'dir', 'binary'])) {
+    const path = paths[key];
+    if (/["\r\n\0]/.test(path)) throw new Error(`${path} has a character the .cmd cannot quote`);
+    env[LAUNCHER_VARIABLES[key]] = path;
+  }
+  return env;
 }
 
 /**

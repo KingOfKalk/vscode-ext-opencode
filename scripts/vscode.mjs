@@ -236,6 +236,49 @@ export async function resolveVersion(selector, range, target = {}) {
   return productVersion;
 }
 
+/**
+ * Orders two X.Y.Z versions by their numbers, for `sort`.
+ * @param {string} a
+ * @param {string} b
+ */
+export function compareVersions(a, b) {
+  const [x, y] = [a, b].map((version) => version.split('.').map(Number));
+  for (let i = 0; i < 3; i++) {
+    const delta = (x?.[i] ?? 0) - (y?.[i] ?? 0);
+    if (delta !== 0) return delta;
+  }
+  return 0;
+}
+
+/**
+ * The version behind a selector for several platforms at once (#455), so that the jobs of one CI
+ * run on Linux, Windows and macOS test the same VS Code. `stable` is the lowest of the latest
+ * stable releases of the platforms: during a rollout the update service can name a newer release
+ * for one platform first, and every release stays downloadable for every platform. `min` and
+ * X.Y.Z are the same everywhere.
+ * @param {string} selector
+ * @param {string} range `engines.vscode`
+ * @param {readonly { platform: string, arch: string }[]} targets at least one
+ * @param {number} [retryDelayMs]
+ * @returns {Promise<{ version: string, latest: Record<string, string> }>} latest: the latest stable
+ *   release per `<platform>-<arch>` (`stable` only)
+ */
+export async function resolveCommonVersion(selector, range, targets, retryDelayMs = 1000) {
+  if (targets.length === 0) throw new Error('no platform to resolve the VS Code version for');
+  for (const { platform, arch } of targets) updatePlatform(platform, arch);
+  if (selector !== 'stable') return { version: await resolveVersion(selector, range), latest: {} };
+  /** @type {Record<string, string>} */
+  const latest = {};
+  for (const target of targets) {
+    latest[`${target.platform}-${target.arch}`] = await resolveVersion(selector, range, {
+      ...target,
+      retryDelayMs,
+    });
+  }
+  const version = Object.values(latest).sort(compareVersions)[0] ?? '';
+  return { version, latest };
+}
+
 /** @param {string} file */
 async function sha256(file) {
   const hash = createHash('sha256');

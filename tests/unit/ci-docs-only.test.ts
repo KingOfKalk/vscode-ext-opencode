@@ -579,14 +579,25 @@ describe.skipIf(!hasGit && !process.env.CI)('the script in a real repository', (
 
 // The gate `CI` must need every other job of ci.yml: a job left out could fail without blocking
 // a merge once the ruleset requires only `CI`. The jobs of `NOT_REQUIRED` are left out on purpose:
-// new checks that must run green three times first (issue #433); the list is where the owner
-// makes them required, by moving a job from it to `needs` of `ci`. A small reader of the two parts of the file it
-// needs (the job IDs under `jobs:` and the `needs:` list of `ci`), with a clear failure if the
-// layout changes.
+// new checks that must run green three times first (issues #433, #455); the list is where the
+// owner makes them required, by moving a job from it to `needs` of `ci`. A small reader of the
+// parts of the file it needs (the job IDs under `jobs:`, the `needs:` list of a job, the text of
+// a job), with a clear failure if the layout changes.
 describe('the gate job of ci.yml', () => {
   const text = readFileSync(join(ROOT, '.github', 'workflows', 'ci.yml'), 'utf8');
-  /** Not required yet: VS Code on Windows and macOS (`Smoke (windows|macos)`, `Integration (windows|macos)`). */
-  const NOT_REQUIRED = ['smoke-os', 'integration-os'];
+  /**
+   * Not required yet. Empty since #455 put Windows and macOS into the gate; a further system's
+   * `Smoke (…)` and `Integration (…)` jobs go here until they have run green three times in a row.
+   */
+  const NOT_REQUIRED: string[] = [];
+  /** The jobs of VS Code on a desktop system: their steps' anchor, and per job its runner (#455). */
+  const OS_JOBS = {
+    'smoke-os-steps': { 'smoke-windows': 'windows-2025', 'smoke-macos': 'macos-26' },
+    'integration-os-steps': {
+      'integration-windows': 'windows-2025',
+      'integration-macos': 'macos-26',
+    },
+  };
 
   function jobIds(yaml: string): string[] {
     const lines = yaml.split('\n');
@@ -627,6 +638,33 @@ describe('the gate job of ci.yml', () => {
     return ids;
   }
 
+  /** The lines of a job, up to the next job. */
+  function jobText(yaml: string, job: string): string {
+    const lines = yaml.split('\n');
+    const start = lines.indexOf(`  ${job}:`);
+    if (start === -1) throw new Error(`ci.yml: no job \`${job}\``);
+    const end = lines.findIndex((line, i) => i > start && /^ {2}\S|^\S/.test(line));
+    return lines.slice(start, end === -1 ? undefined : end).join('\n');
+  }
+
+  /** The jobs whose steps are those of `anchor`: the one that defines it, then those that reuse it. */
+  function jobsWithSteps(yaml: string, anchor: string): string[] {
+    return jobIds(yaml).filter((id) =>
+      new RegExp(`^ {4}steps: [&*]${anchor}\\s*$`, 'm').test(jobText(yaml, id)),
+    );
+  }
+
+  it('reads the jobs that share their steps: 0, 1 and n', () => {
+    const steps = '      - run: x\n';
+    const none = `jobs:\n  a:\n    steps:\n${steps}`;
+    const one = `jobs:\n  a:\n    steps: &s\n${steps}  b:\n    steps:\n${steps}`;
+    const many = `jobs:\n  a:\n    steps: &s\n${steps}  b:\n    steps: *s\n  c:\n    steps: *t\n  d:\n    steps: *s\n`;
+    expect(jobsWithSteps(none, 's')).toEqual([]);
+    expect(jobsWithSteps(one, 's')).toEqual(['a']);
+    expect(jobsWithSteps(many, 's')).toEqual(['a', 'b', 'd']);
+    expect(jobText(many, 'b')).toBe('  b:\n    steps: *s');
+  });
+
   it('reads job IDs and the three forms of needs', () => {
     const yaml =
       'on: x\njobs:\n  a:\n    x: 1\n  b-1:\n    needs: a\n  c:\n    needs: [a, b-1]\n  d:\n    needs:\n      - a\n      - c\n    x: 1\nother: 1\n  e:\n';
@@ -659,19 +697,83 @@ describe('the gate job of ci.yml', () => {
     }
   });
 
-  it('the jobs not required yet run after Build, on pinned runners, with a timeout', () => {
-    for (const id of NOT_REQUIRED) {
-      const start = text.indexOf(`\n  ${id}:\n`);
-      expect(start).toBeGreaterThan(0);
-      const rest = text.slice(start + 1);
-      const end = rest.slice(1).search(/\n {2}[a-z][a-z0-9-]*:\n/);
-      const job = end < 0 ? rest : rest.slice(0, end + 1);
-      expect(job).toMatch(/needs: \[changes, build\]/);
-      expect(job).toMatch(/timeout-minutes: \d+/);
-      expect(job).toMatch(/runner: windows-2025/);
-      expect(job).toMatch(/runner: macos-26/);
-      expect(job).not.toMatch(/-latest/);
+  // One job per system and kind, so each system joins the gate on its own (#455). The first job of
+  // a kind defines the steps, the others reuse them: a further system is one more short job.
+  it('runs VS Code on Windows and macOS in one job per system, with shared steps, in the gate', () => {
+    const needs = needsOf(text, 'ci');
+    for (const [anchor, jobs] of Object.entries(OS_JOBS)) {
+      expect(jobsWithSteps(text, anchor)).toEqual(Object.keys(jobs));
+      const [first, ...rest] = Object.keys(jobs);
+      expect(jobText(text, first ?? '')).toMatch(new RegExp(`^ {4}steps: &${anchor}$`, 'm'));
+      for (const id of rest) expect(jobText(text, id)).toContain(`    steps: *${anchor}`);
+      for (const [id, runner] of Object.entries(jobs)) {
+        const job = jobText(text, id);
+        const label = id.slice(id.indexOf('-') + 1);
+        const kind = id.startsWith('smoke') ? 'Smoke' : 'Integration';
+        expect(job).toContain(`    name: ${kind} (${label})\n`);
+        expect(job).toContain(`    runs-on: ${runner}\n`);
+        expect(job).toContain(`      OS_LABEL: ${label}\n`);
+        expect(needsOf(text, id)).toEqual(['changes', 'build', 'vscode-versions']);
+        expect(job).toMatch(/^ {4}timeout-minutes: \d+$/m);
+        expect(job).not.toMatch(/-latest/);
+        expect(needs).toContain(id);
+      }
     }
+  });
+
+  // On a docs-only run every job but Changes, Lint and the gate is skipped, and the gate passes
+  // only then (fail-closed otherwise, see its script). `E2E` runs always and passes a docs-only run
+  // itself, as `Contract` does with its own condition.
+  it('every job but Changes, Lint, E2E and the gate is skipped on a docs-only run', () => {
+    for (const id of jobIds(text)) {
+      if (['changes', 'lint', 'e2e', 'ci'].includes(id)) continue;
+      expect(needsOf(text, id)).toContain('changes');
+      expect(jobText(text, id)).toMatch(
+        /^ {4}if: \$\{\{ (always\(\) && )?needs\.changes\.outputs\.docs_only != 'true' \}\}$/m,
+      );
+    }
+    expect(jobText(text, 'e2e')).toContain('if [ "$RESULT" = skipped ] && [ "$DOCS_ONLY" = true ]');
+    expect(jobText(text, 'ci')).toMatch(
+      /if \[ "\$DOCS_ONLY" != true \] \|\| \[ "\$job" = changes \]/,
+    );
+  });
+
+  // "stable" is resolved once per run (#455): during a rollout, jobs that each asked the update
+  // service could test different versions.
+  it('resolves the VS Code versions once, and every VS Code job takes them from there', () => {
+    const resolving = jobIds(text).filter((id) =>
+      jobText(text, id).includes('node scripts/vscode-version.mjs'),
+    );
+    expect(resolving).toEqual(['vscode-versions']);
+    expect(jobText(text, 'vscode-versions')).toContain(
+      'node scripts/vscode-version.mjs stable linux-x64 win32-x64 darwin-arm64',
+    );
+    const users = [
+      'smoke',
+      'integration',
+      ...Object.values(OS_JOBS).flatMap((jobs) => Object.keys(jobs)),
+      'uninstall',
+    ];
+    for (const id of users) {
+      expect(needsOf(text, id)).toContain('vscode-versions');
+      expect(jobText(text, id)).toContain('needs.vscode-versions.outputs');
+    }
+  });
+
+  it('runs the uninstall test on Linux after Build, in the minimum and the stable VS Code (#430)', () => {
+    const job = jobText(text, 'uninstall');
+    expect(job).toContain('    name: Uninstall (${{ matrix.label }})\n');
+    expect(job).toContain('    runs-on: ubuntu-26.04\n');
+    const { engines } = JSON.parse(readFileSync(join(ROOT, 'package.json'), 'utf8')) as {
+      engines: { vscode: string };
+    };
+    // The label names the check: the version in engines.vscode, as `Smoke (<minimum>)`.
+    expect(job).toContain(
+      `          - label: ${engines.vscode.slice(1)}\n            vscode: min\n`,
+    );
+    expect(job).toContain('          - label: stable\n            vscode: stable\n');
+    expect(job).toContain('npm run test:uninstall -- --vscode "$VSCODE_VERSION"');
+    expect(needsOf(text, 'uninstall')).toEqual(['changes', 'build', 'vscode-versions']);
   });
 });
 

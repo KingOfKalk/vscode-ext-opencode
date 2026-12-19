@@ -1,6 +1,6 @@
 // What the smoke tests and the live session share: a clean environment for VS Code, its command
-// line, processes in their own groups (Windows: a process tree), and Xvfb (Linux only: Windows and
-// macOS have a desktop).
+// line, processes in their own groups (Windows: a process tree, and the processes of a run found by
+// their command line), and Xvfb (Linux only: Windows and macOS have a desktop).
 import { spawn, spawnSync } from 'node:child_process';
 import { mkdtempSync, realpathSync } from 'node:fs';
 import { tmpdir } from 'node:os';
@@ -182,6 +182,221 @@ export function killGroup(pid, signal = 'SIGKILL') {
   } catch {
     // Already gone.
   }
+}
+
+/**
+ * A process of a snapshot of the system (Windows: `Win32_Process`).
+ * @typedef {{ pid: number, parent: number, name: string, created: string, command: string }} ProcessEntry
+ *   created: the creation time as a decimal number (Windows: FILETIME ticks), '' if unknown;
+ *   command: the whole command line, '' if unknown
+ */
+
+/** @param {string} text a path or command line, compared as Windows does: case-blind, `\` for `/` */
+const comparable = (text) => text.replaceAll('/', '\\').toLowerCase();
+
+/** @param {string} created */
+const creationTime = (created) => (/^\d+$/.test(created) ? BigInt(created) : undefined);
+
+/**
+ * The processes of one run (#455): those whose command line names one of `markers`, the run's own
+ * directories (unique to it), and every process they started, at any depth. A PID is no identity
+ * on Windows: an ended process's PID goes to new ones. So a process counts as the child of another
+ * only if it was created after it: an older process that names the reused PID as its parent is
+ * not. A helper that outlived its parent still counts if its own command line names a marker.
+ * Pure.
+ * @param {readonly ProcessEntry[]} processes
+ * @param {readonly string[]} markers absolute paths below a root (`C:\` alone would match all)
+ * @param {number} [self] the process that asks, never listed
+ * @returns {ProcessEntry[]} in the order of `processes`
+ */
+export function runProcesses(processes, markers, self = process.pid) {
+  for (const marker of markers) {
+    if (!/^(?:[A-Za-z]:[\\/]|[\\/]{1,2})[^\\/]/.test(marker)) {
+      throw new Error(`${JSON.stringify(marker)} is no directory of a run`);
+    }
+  }
+  if (markers.length === 0) return [];
+  const wanted = markers.map(comparable);
+  /** @type {Map<number, ProcessEntry>} */
+  const found = new Map();
+  for (const entry of processes) {
+    const command = comparable(entry.command);
+    if (entry.pid !== self && wanted.some((marker) => command.includes(marker))) {
+      found.set(entry.pid, entry);
+    }
+  }
+  for (let added = true; added;) {
+    added = false;
+    for (const entry of processes) {
+      const parent = found.get(entry.parent);
+      if (parent === undefined || found.has(entry.pid)) continue;
+      if (entry.pid === self || entry.pid === entry.parent) continue;
+      const born = creationTime(entry.created);
+      const parentBorn = creationTime(parent.created);
+      if (born === undefined || parentBorn === undefined || born < parentBorn) continue;
+      found.set(entry.pid, entry);
+      added = true;
+    }
+  }
+  return processes.filter((entry) => found.has(entry.pid));
+}
+
+/**
+ * Runs a PowerShell script (Windows), passed encoded so that no quoting can change it. Its output
+ * is UTF-8, so command lines with any characters come back as they are.
+ * @param {string} script
+ * @param {NodeJS.ProcessEnv} [env]
+ * @returns {string} its standard output
+ */
+function powershell(script, env = process.env) {
+  const full = [
+    "$ProgressPreference = 'SilentlyContinue'",
+    '[Console]::OutputEncoding = New-Object System.Text.UTF8Encoding $false',
+    script,
+  ].join('\n');
+  const result = spawnSync(
+    'powershell.exe',
+    [
+      '-NoProfile',
+      '-NonInteractive',
+      '-ExecutionPolicy',
+      'Bypass',
+      '-EncodedCommand',
+      Buffer.from(full, 'utf16le').toString('base64'),
+    ],
+    { encoding: 'utf8', env, maxBuffer: 64 * 1024 * 1024, timeout: 60_000, windowsHide: true },
+  );
+  if (result.error) throw result.error;
+  if (result.status !== 0) {
+    throw new Error(
+      `powershell.exe failed (exit ${String(result.status)}): ${result.stderr.trim()}`,
+    );
+  }
+  return result.stdout;
+}
+
+/**
+ * Every process of the system with its command line and creation time (Windows only).
+ * @returns {ProcessEntry[]}
+ */
+export function listProcesses() {
+  return parseProcessList(
+    powershell(
+      [
+        "$ErrorActionPreference = 'Stop'",
+        '$all = @(Get-CimInstance Win32_Process | ForEach-Object {',
+        '  [pscustomobject]@{',
+        '    pid = [int64]$_.ProcessId',
+        '    parent = [int64]$_.ParentProcessId',
+        '    name = [string]$_.Name',
+        "    created = $(if ($_.CreationDate) { [string]$_.CreationDate.ToFileTimeUtc() } else { '' })",
+        '    command = [string]$_.CommandLine',
+        '  }',
+        '})',
+        'ConvertTo-Json -InputObject $all -Compress -Depth 2',
+      ].join('\n'),
+    ),
+  );
+}
+
+/**
+ * Reads the JSON of `listProcesses`: an array, empty for no output. Pure.
+ * @param {string} text
+ * @returns {ProcessEntry[]}
+ */
+export function parseProcessList(text) {
+  const trimmed = text.replace(/^\uFEFF/, '').trim();
+  /** @type {unknown} */
+  const parsed = trimmed === '' ? [] : JSON.parse(trimmed);
+  if (!Array.isArray(parsed)) throw new Error('the process list is no array');
+  return parsed.map((/** @type {Record<string, unknown>} */ entry) => ({
+    pid: Number(entry.pid),
+    parent: Number(entry.parent),
+    name: typeof entry.name === 'string' ? entry.name : '',
+    created: typeof entry.created === 'string' ? entry.created : '',
+    command: typeof entry.command === 'string' ? entry.command : '',
+  }));
+}
+
+/**
+ * Ends each process, unless its PID now belongs to another one, created at another time (Windows
+ * only). Not `taskkill /T`: the tree it walks follows PIDs, which may have been reused.
+ * @param {readonly ProcessEntry[]} targets
+ */
+export function killVerified(targets) {
+  const list = targets
+    .filter(({ pid, created }) => Number.isInteger(pid) && pid > 0 && /^\d+$/.test(created))
+    .map(({ pid, created }) => `${String(pid)}:${created}`);
+  if (list.length === 0) return;
+  powershell(
+    [
+      "foreach ($entry in ($env:SWEEP_TARGETS -split ',')) {",
+      "  $id, $created = $entry -split ':'",
+      '  $p = Get-CimInstance Win32_Process -Filter "ProcessId = $id" -ErrorAction SilentlyContinue',
+      '  if ($null -ne $p -and $null -ne $p.CreationDate -and [string]$p.CreationDate.ToFileTimeUtc() -eq $created) {',
+      '    Stop-Process -Id ([int]$id) -Force -ErrorAction SilentlyContinue',
+      '  }',
+      '}',
+    ].join('\n'),
+    { ...process.env, SWEEP_TARGETS: list.join(',') },
+  );
+}
+
+/** @param {number} ms */
+function pause(ms) {
+  Atomics.wait(new Int32Array(new SharedArrayBuffer(4)), 0, 0, ms);
+}
+
+/**
+ * Ends the processes of a run (`runProcesses`), found by their command line, never by a PID of
+ * the past (#455). On Windows only; elsewhere the runs end process groups. Synchronous, so it
+ * can run on `exit`. Up to `rounds` rounds, for what a process started while it was ended.
+ * @param {readonly string[]} markers see `runProcesses`
+ * @param {{
+ *   platform?: string,
+ *   list?: () => ProcessEntry[],
+ *   kill?: (targets: readonly ProcessEntry[]) => void,
+ *   wait?: (ms: number) => void,
+ *   rounds?: number,
+ * }} [options] defaults: this machine, `listProcesses`, `killVerified`, 3 rounds
+ * @returns {{ ended: ProcessEntry[], left: ProcessEntry[] }} ended: each process it ended, once;
+ *   left: what still ran after the last round
+ */
+export function sweepProcesses(
+  markers,
+  {
+    platform = process.platform,
+    list = listProcesses,
+    kill = killVerified,
+    wait = pause,
+    rounds = 3,
+  } = {},
+) {
+  if (platform !== 'win32' || markers.length === 0) return { ended: [], left: [] };
+  /** @type {Map<string, ProcessEntry>} */
+  const ended = new Map();
+  for (let round = 0; ; round++) {
+    const targets = runProcesses(list(), markers);
+    if (targets.length === 0 || round === rounds) {
+      return { ended: [...ended.values()], left: targets };
+    }
+    kill(targets);
+    for (const entry of targets) ended.set(`${String(entry.pid)}:${entry.created}`, entry);
+    wait(300);
+  }
+}
+
+/**
+ * The processes for a log line, by name and count: `Code.exe (3), node.exe`.
+ * @param {readonly ProcessEntry[]} processes
+ */
+export function describeProcesses(processes) {
+  /** @type {Map<string, number>} */
+  const counts = new Map();
+  for (const { name } of processes) counts.set(name || '?', (counts.get(name || '?') ?? 0) + 1);
+  return [...counts]
+    .map(([name, count]) => (count === 1 ? name : `${name} (${String(count)})`))
+    .join(', ');
 }
 
 /**

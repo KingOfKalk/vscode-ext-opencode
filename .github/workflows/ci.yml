@@ -496,9 +496,45 @@ jobs:
             fi
           fi
 
+  # The VS Code versions of the run (issue #455), resolved once, so that Smoke, Integration and
+  # Uninstall test the same ones on every system: the minimum in engines.vscode, and the latest
+  # stable release that Linux x64, Windows x64 and macOS arm64 all have (during a rollout the update
+  # service can name a newer one for one platform first; scripts/vscode-version.mjs takes the
+  # lowest, and says so in the log).
+  vscode-versions:
+    name: VS Code versions
+    needs: changes
+    if: ${{ needs.changes.outputs.docs_only != 'true' }}
+    runs-on: ubuntu-26.04
+    timeout-minutes: 5
+    permissions:
+      contents: read
+    outputs:
+      min: ${{ steps.resolve.outputs.min }}
+      stable: ${{ steps.resolve.outputs.stable }}
+    steps:
+      - name: Check out
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      # Node only: the script has no dependencies, so no npm install.
+      - name: Set up Node
+        uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
+        with:
+          node-version-file: package.json
+          package-manager-cache: false
+      - name: Resolve the VS Code versions
+        id: resolve
+        run: |
+          min="$(node scripts/vscode-version.mjs min)"
+          stable="$(node scripts/vscode-version.mjs stable linux-x64 win32-x64 darwin-arm64)"
+          echo "min=$min" >> "$GITHUB_OUTPUT"
+          echo "stable=$stable" >> "$GITHUB_OUTPUT"
+          printf '## VS Code versions\n\nMinimum %s, stable %s\n' "$min" "$stable" >> "$GITHUB_STEP_SUMMARY"
+
   smoke:
     name: Smoke (${{ matrix.label }})
-    needs: [changes, build]
+    needs: [changes, build, vscode-versions]
     if: ${{ needs.changes.outputs.docs_only != 'true' }}
     runs-on: ubuntu-26.04
     timeout-minutes: 15
@@ -513,6 +549,8 @@ jobs:
             vscode: min
           - label: stable
             vscode: stable
+    env:
+      VSCODE_VERSION: ${{ needs.vscode-versions.outputs[matrix.vscode] }}
     steps:
       - name: Check out
         uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
@@ -524,27 +562,18 @@ jobs:
       - name: Install system packages
         id: system
         run: scripts/install-system-deps.sh
-      - name: Resolve the VS Code version
-        id: vscode
-        env:
-          SELECTOR: ${{ matrix.vscode }}
-        run: |
-          version="$(node scripts/vscode-version.mjs "$SELECTOR")"
-          echo "version=$version" >> "$GITHUB_OUTPUT"
       # Only the archive: scripts/vscode.mjs compares its SHA-256 before every use.
       - name: Cache VS Code
         uses: actions/cache@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
         with:
           path: .vscode-test/*.tar.gz
-          key: vscode-${{ steps.vscode.outputs.version }}-${{ runner.os }}-${{ runner.arch }}
+          key: vscode-${{ env.VSCODE_VERSION }}-${{ runner.os }}-${{ runner.arch }}
       - name: Download the .vsix
         uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
         with:
           name: ${{ needs.build.outputs.artifact }}
       - name: Smoke tests
         id: smoke
-        env:
-          VSCODE_VERSION: ${{ steps.vscode.outputs.version }}
         run: |
           shopt -s nullglob
           files=(vscode-ext-opencode-*.vsix)
@@ -558,16 +587,13 @@ jobs:
         env:
           SETUP_OUTCOME: ${{ steps.setup.outcome }}
           SYSTEM_OUTCOME: ${{ steps.system.outcome }}
-          VERSION_OUTCOME: ${{ steps.vscode.outcome }}
           SMOKE_OUTCOME: ${{ steps.smoke.outcome }}
           LABEL: ${{ matrix.label }}
-          VSCODE_VERSION: ${{ steps.vscode.outputs.version }}
         run: |
           # The first step that did not succeed before the tests, or the tests themselves.
           outcome="$SMOKE_OUTCOME"
           step="Smoke tests"
-          for pair in "Set up=$SETUP_OUTCOME" "Install system packages=$SYSTEM_OUTCOME" \
-            "Resolve the VS Code version=$VERSION_OUTCOME"; do
+          for pair in "Set up=$SETUP_OUTCOME" "Install system packages=$SYSTEM_OUTCOME"; do
             if [ "${pair#*=}" != success ]; then
               outcome="${pair#*=}"
               step="${pair%%=*}"
@@ -585,7 +611,7 @@ jobs:
   # VS Code only (decision 9 of #14): Contract covers the other versions, Smoke the minimum VS Code.
   integration:
     name: Integration
-    needs: [changes, build]
+    needs: [changes, build, vscode-versions]
     if: ${{ needs.changes.outputs.docs_only != 'true' }}
     runs-on: ubuntu-26.04
     timeout-minutes: 20
@@ -593,6 +619,7 @@ jobs:
       contents: read
     env:
       OPENCODE_CACHE_DIR: ${{ github.workspace }}/.opencode-test
+      VSCODE_VERSION: ${{ needs.vscode-versions.outputs.stable }}
     steps:
       - name: Check out
         uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
@@ -604,18 +631,13 @@ jobs:
       - name: Install system packages
         id: system
         run: scripts/install-system-deps.sh
-      - name: Resolve the VS Code version
-        id: vscode
-        run: |
-          version="$(node scripts/vscode-version.mjs stable)"
-          echo "version=$version" >> "$GITHUB_OUTPUT"
       # Restore only: Smoke saves this cache (the same key, stable), this job never writes one. Only
       # the archive: scripts/vscode.mjs compares its SHA-256 before every use; a miss downloads it.
       - name: Restore VS Code
         uses: actions/cache/restore@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
         with:
           path: .vscode-test/*.tar.gz
-          key: vscode-${{ steps.vscode.outputs.version }}-${{ runner.os }}-${{ runner.arch }}
+          key: vscode-${{ env.VSCODE_VERSION }}-${{ runner.os }}-${{ runner.arch }}
       # The newest tested version, which is the one of tests/integration/shared.mjs (a unit test
       # pins the two together).
       - name: Resolve the OpenCode version
@@ -637,8 +659,6 @@ jobs:
           name: ${{ needs.build.outputs.artifact }}
       - name: Integration tests
         id: integration
-        env:
-          VSCODE_VERSION: ${{ steps.vscode.outputs.version }}
         run: |
           shopt -s nullglob
           files=(vscode-ext-opencode-*.vsix)
@@ -653,15 +673,12 @@ jobs:
         env:
           SETUP_OUTCOME: ${{ steps.setup.outcome }}
           SYSTEM_OUTCOME: ${{ steps.system.outcome }}
-          VERSION_OUTCOME: ${{ steps.vscode.outcome }}
           INTEGRATION_OUTCOME: ${{ steps.integration.outcome }}
-          VSCODE_VERSION: ${{ steps.vscode.outputs.version }}
         run: |
           # The first step that did not succeed before the tests, or the tests themselves.
           outcome="$INTEGRATION_OUTCOME"
           step="Integration tests"
-          for pair in "Set up=$SETUP_OUTCOME" "Install system packages=$SYSTEM_OUTCOME" \
-            "Resolve the VS Code version=$VERSION_OUTCOME"; do
+          for pair in "Set up=$SETUP_OUTCOME" "Install system packages=$SYSTEM_OUTCOME"; do
             if [ "${pair#*=}" != success ]; then
               outcome="${pair#*=}"
               step="${pair%%=*}"
@@ -676,30 +693,26 @@ jobs:
             printf '\nVS Code %s, OpenCode %s\n' "$VSCODE_VERSION" "$opencode" >> "$GITHUB_STEP_SUMMARY"
           fi
 
-  # The .vsix in a real VS Code on Windows and macOS (issue #433, SPEC-DIST-05, SPEC-INST-15,
+  # The .vsix in a real VS Code on Windows and macOS (issues #433, #455, SPEC-DIST-05, SPEC-INST-15,
   # NFR-ENV-02): the minimum and the latest stable VS Code, on the runner's desktop (no Xvfb). Both
-  # versions run in one job, one after the other, and both report even if the first failed.
-  # NOT in the gate `CI` and so not required yet. Later, in a follow-up: the job is split per system
-  # first (it holds both), the Windows job goes into `needs` of `ci` after three green runs in a row
-  # of both `Smoke (windows)` and `Integration (windows)`, the macOS job when it is green too
-  # (tests/unit/ci-docs-only.test.ts keeps the gate in step).
-  smoke-os:
-    name: Smoke (${{ matrix.label }})
-    needs: [changes, build]
+  # versions run in one job, one after the other, and both report even if the first failed. One job
+  # per system, each in `needs` of the gate `CI` since #455 (three clean runs in a row of both
+  # systems first). The systems share their steps (the YAML anchor `smoke-os-steps`): a further
+  # system is one more job with `steps: *smoke-os-steps` and its own `env`, kept out of the gate in
+  # `NOT_REQUIRED` of tests/unit/ci-docs-only.test.ts until it has run green.
+  smoke-windows:
+    name: Smoke (windows)
+    needs: [changes, build, vscode-versions]
     if: ${{ needs.changes.outputs.docs_only != 'true' }}
-    runs-on: ${{ matrix.runner }}
+    runs-on: windows-2025
     timeout-minutes: 30
     permissions:
       contents: read
-    strategy:
-      fail-fast: false
-      matrix:
-        include:
-          - label: windows
-            runner: windows-2025
-          - label: macos
-            runner: macos-26
-    steps:
+    env:
+      OS_LABEL: windows
+      MIN_VERSION: ${{ needs.vscode-versions.outputs.min }}
+      STABLE_VERSION: ${{ needs.vscode-versions.outputs.stable }}
+    steps: &smoke-os-steps
       - name: Check out
         uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
@@ -707,23 +720,18 @@ jobs:
       - name: Set up
         id: setup
         uses: ./.github/actions/setup
-      - name: Resolve the VS Code versions
-        id: vscode
-        run: |
-          echo "min=$(node scripts/vscode-version.mjs min)" >> "$GITHUB_OUTPUT"
-          echo "stable=$(node scripts/vscode-version.mjs stable)" >> "$GITHUB_OUTPUT"
       # Only the archives (.zip): scripts/vscode.mjs compares their SHA-256 before every use. One
       # cache per version; `Integration (windows|macos)` restores the one of the stable version.
       - name: Cache VS Code (minimum)
         uses: actions/cache@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
         with:
-          path: .vscode-test/vscode-${{ steps.vscode.outputs.min }}-*.zip
-          key: vscode-${{ steps.vscode.outputs.min }}-${{ runner.os }}-${{ runner.arch }}
+          path: .vscode-test/vscode-${{ env.MIN_VERSION }}-*.zip
+          key: vscode-${{ env.MIN_VERSION }}-${{ runner.os }}-${{ runner.arch }}
       - name: Cache VS Code (stable)
         uses: actions/cache@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
         with:
-          path: .vscode-test/vscode-${{ steps.vscode.outputs.stable }}-*.zip
-          key: vscode-${{ steps.vscode.outputs.stable }}-${{ runner.os }}-${{ runner.arch }}
+          path: .vscode-test/vscode-${{ env.STABLE_VERSION }}-*.zip
+          key: vscode-${{ env.STABLE_VERSION }}-${{ runner.os }}-${{ runner.arch }}
       - name: Download the .vsix
         id: vsix
         uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
@@ -733,8 +741,6 @@ jobs:
       - name: Smoke tests (minimum)
         id: smoke-min
         timeout-minutes: 12
-        env:
-          VSCODE_VERSION: ${{ steps.vscode.outputs.min }}
         run: |
           shopt -s nullglob
           files=(vscode-ext-opencode-*.vsix)
@@ -758,16 +764,14 @@ jobs:
             watcher=$!
           fi
           status=0
-          npm run test:smoke -- --vscode "$VSCODE_VERSION" --report "$RUNNER_TEMP/smoke-min.json" "${files[0]}" || status=$?
+          npm run test:smoke -- --vscode "$MIN_VERSION" --report "$RUNNER_TEMP/smoke-min.json" "${files[0]}" || status=$?
           if [ -n "${watcher:-}" ]; then kill "$watcher" 2>/dev/null || true; fi
           exit "$status"
       # Also after a failure of the minimum: both results in one run (not if a step before them failed).
       - name: Smoke tests (stable)
         id: smoke-stable
-        if: ${{ !cancelled() && steps.vscode.outcome == 'success' && steps.vsix.outcome == 'success' }}
+        if: ${{ !cancelled() && steps.vsix.outcome == 'success' }}
         timeout-minutes: 12
-        env:
-          VSCODE_VERSION: ${{ steps.vscode.outputs.stable }}
         run: |
           shopt -s nullglob
           files=(vscode-ext-opencode-*.vsix)
@@ -791,7 +795,7 @@ jobs:
             watcher=$!
           fi
           status=0
-          npm run test:smoke -- --vscode "$VSCODE_VERSION" --report "$RUNNER_TEMP/smoke-stable.json" "${files[0]}" || status=$?
+          npm run test:smoke -- --vscode "$STABLE_VERSION" --report "$RUNNER_TEMP/smoke-stable.json" "${files[0]}" || status=$?
           if [ -n "${watcher:-}" ]; then kill "$watcher" 2>/dev/null || true; fi
           exit "$status"
       # The folders `minimum` and `stable` of the artifact say which leg a screenshot belongs to.
@@ -807,13 +811,9 @@ jobs:
         if: ${{ !cancelled() }}
         env:
           SETUP_OUTCOME: ${{ steps.setup.outcome }}
-          VERSION_OUTCOME: ${{ steps.vscode.outcome }}
           VSIX_OUTCOME: ${{ steps.vsix.outcome }}
           MIN_OUTCOME: ${{ steps.smoke-min.outcome }}
           STABLE_OUTCOME: ${{ steps.smoke-stable.outcome }}
-          LABEL: ${{ matrix.label }}
-          MIN: ${{ steps.vscode.outputs.min }}
-          STABLE: ${{ steps.vscode.outputs.stable }}
         run: |
           # Vitest-style names with forward slashes, also on Windows.
           root="$(node -p "process.cwd().split(require('node:path').sep).join('/')")"
@@ -822,53 +822,60 @@ jobs:
           for leg in min stable; do
             if [ "$leg" = min ]; then
               outcome="$MIN_OUTCOME"
-              version="$MIN"
+              version="$MIN_VERSION"
               step="Smoke tests (minimum)"
             else
               outcome="$STABLE_OUTCOME"
-              version="$STABLE"
+              version="$STABLE_VERSION"
               step="Smoke tests (stable)"
             fi
             # The first step that did not succeed before the tests, or the tests themselves.
-            for pair in "Set up=$SETUP_OUTCOME" "Resolve the VS Code versions=$VERSION_OUTCOME" \
-              "Download the .vsix=$VSIX_OUTCOME"; do
+            for pair in "Set up=$SETUP_OUTCOME" "Download the .vsix=$VSIX_OUTCOME"; do
               if [ "${pair#*=}" != success ]; then
                 outcome="${pair#*=}"
                 step="${pair%%=*}"
                 break
               fi
             done
-            node scripts/ci-summary.mjs test --title "Smoke ($LABEL, VS Code $version)" \
+            node scripts/ci-summary.mjs test --title "Smoke ($OS_LABEL, VS Code $version)" \
               --report "$RUNNER_TEMP/smoke-$leg.json" --root "$root" \
               --outcome "$outcome" --step "$step" >> "$GITHUB_STEP_SUMMARY" || status=1
           done
           exit "$status"
 
-  # The .vsix in the latest stable VS Code on Windows and macOS with a real OpenCode (the windows-x64
-  # or darwin-arm64 binary of the newest tested version) and the mock LLM, with the network test of
-  # the extension host (issue #433, SPEC-DIST-05, SPEC-INST-15, NFR-ENV-02). The guard of #411
-  # reads the environment of the instance from the file the launcher `tests/integration/hold.mjs`
-  # writes (Linux reads /proc). macOS needs 127.0.0.2 on its loopback for the stray provider.
-  # NOT in the gate `CI` and so not required yet, like `smoke-os`.
-  integration-os:
-    name: Integration (${{ matrix.label }})
-    needs: [changes, build]
+  smoke-macos:
+    name: Smoke (macos)
+    needs: [changes, build, vscode-versions]
     if: ${{ needs.changes.outputs.docs_only != 'true' }}
-    runs-on: ${{ matrix.runner }}
+    runs-on: macos-26
     timeout-minutes: 30
     permissions:
       contents: read
-    strategy:
-      fail-fast: false
-      matrix:
-        include:
-          - label: windows
-            runner: windows-2025
-          - label: macos
-            runner: macos-26
     env:
+      OS_LABEL: macos
+      MIN_VERSION: ${{ needs.vscode-versions.outputs.min }}
+      STABLE_VERSION: ${{ needs.vscode-versions.outputs.stable }}
+    steps: *smoke-os-steps
+
+  # The .vsix in the latest stable VS Code on Windows and macOS with a real OpenCode (the windows-x64
+  # or darwin-arm64 binary of the newest tested version) and the mock LLM, with the network test of
+  # the extension host (issues #433, #455, SPEC-DIST-05, SPEC-INST-15, NFR-ENV-02). The guard of
+  # #411 reads the environment of the instance from the file the launcher `tests/integration/hold.mjs`
+  # writes (Linux reads /proc). macOS needs 127.0.0.2 on its loopback for the stray provider. One job
+  # per system in the gate `CI`, with shared steps (`integration-os-steps`), like the Smoke jobs.
+  integration-windows:
+    name: Integration (windows)
+    needs: [changes, build, vscode-versions]
+    if: ${{ needs.changes.outputs.docs_only != 'true' }}
+    runs-on: windows-2025
+    timeout-minutes: 30
+    permissions:
+      contents: read
+    env:
+      OS_LABEL: windows
       OPENCODE_CACHE_DIR: ${{ github.workspace }}/.opencode-test
-    steps:
+      VSCODE_VERSION: ${{ needs.vscode-versions.outputs.stable }}
+    steps: &integration-os-steps
       - name: Check out
         uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
@@ -882,19 +889,14 @@ jobs:
         id: loopback
         if: ${{ runner.os == 'macOS' }}
         run: sudo ifconfig lo0 alias 127.0.0.2 up
-      - name: Resolve the VS Code version
-        id: vscode
-        run: |
-          version="$(node scripts/vscode-version.mjs stable)"
-          echo "version=$version" >> "$GITHUB_OUTPUT"
       # Restore only: `Smoke (windows|macos)` saves this cache (the same key), this job never writes
       # one. Only the archive: scripts/vscode.mjs compares its SHA-256 before every use; a miss
       # downloads it.
       - name: Restore VS Code
         uses: actions/cache/restore@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
         with:
-          path: .vscode-test/vscode-${{ steps.vscode.outputs.version }}-*.zip
-          key: vscode-${{ steps.vscode.outputs.version }}-${{ runner.os }}-${{ runner.arch }}
+          path: .vscode-test/vscode-${{ env.VSCODE_VERSION }}-*.zip
+          key: vscode-${{ env.VSCODE_VERSION }}-${{ runner.os }}-${{ runner.arch }}
       # The newest tested version, which is the one of tests/integration/shared.mjs (a unit test
       # pins the two together).
       - name: Resolve the OpenCode version
@@ -918,8 +920,6 @@ jobs:
       - name: Integration tests
         id: integration
         timeout-minutes: 12
-        env:
-          VSCODE_VERSION: ${{ steps.vscode.outputs.version }}
         run: |
           shopt -s nullglob
           files=(vscode-ext-opencode-*.vsix)
@@ -960,16 +960,12 @@ jobs:
         env:
           SETUP_OUTCOME: ${{ steps.setup.outcome }}
           LOOPBACK_OUTCOME: ${{ steps.loopback.outcome }}
-          VERSION_OUTCOME: ${{ steps.vscode.outcome }}
           INTEGRATION_OUTCOME: ${{ steps.integration.outcome }}
-          LABEL: ${{ matrix.label }}
-          VSCODE_VERSION: ${{ steps.vscode.outputs.version }}
         run: |
           # The first step that did not succeed before the tests, or the tests themselves.
           outcome="$INTEGRATION_OUTCOME"
           step="Integration tests"
-          for pair in "Set up=$SETUP_OUTCOME" "Add 127.0.0.2 to the loopback=$LOOPBACK_OUTCOME" \
-            "Resolve the VS Code version=$VERSION_OUTCOME"; do
+          for pair in "Set up=$SETUP_OUTCOME" "Add 127.0.0.2 to the loopback=$LOOPBACK_OUTCOME"; do
             # A skipped step (no loopback alias off macOS) is no failure.
             if [ "${pair#*=}" != success ] && [ "${pair#*=}" != skipped ]; then
               outcome="${pair#*=}"
@@ -979,9 +975,119 @@ jobs:
           done
           # Vitest-style names with forward slashes, also on Windows.
           root="$(node -p "process.cwd().split(require('node:path').sep).join('/')")"
-          node scripts/ci-summary.mjs test --title "Integration ($LABEL)" \
+          node scripts/ci-summary.mjs test --title "Integration ($OS_LABEL)" \
             --report "$RUNNER_TEMP/integration.json" --root "$root" \
             --outcome "$outcome" --step "$step" >> "$GITHUB_STEP_SUMMARY"
+          if [ -n "$VSCODE_VERSION" ]; then
+            opencode="$(node -p "require('./tests/integration/shared.mjs').OPENCODE_VERSION")"
+            printf '\nVS Code %s, OpenCode %s\n' "$VSCODE_VERSION" "$opencode" >> "$GITHUB_STEP_SUMMARY"
+          fi
+
+  integration-macos:
+    name: Integration (macos)
+    needs: [changes, build, vscode-versions]
+    if: ${{ needs.changes.outputs.docs_only != 'true' }}
+    runs-on: macos-26
+    timeout-minutes: 30
+    permissions:
+      contents: read
+    env:
+      OS_LABEL: macos
+      OPENCODE_CACHE_DIR: ${{ github.workspace }}/.opencode-test
+      VSCODE_VERSION: ${{ needs.vscode-versions.outputs.stable }}
+    steps: *integration-os-steps
+
+  # The uninstall test on Linux (issues #430, #455; SPEC-INST-14, NFR-REL-07.1, NFR-REL-07.2): the
+  # .vsix in the minimum and in the latest stable VS Code (AC-2 names both) under Xvfb with the
+  # newest tested OpenCode and the mock LLM. `code --uninstall-extension` removes the extension while
+  # its instance runs, then VS Code starts again on the same profile. Fails if an OpenCode process
+  # is left, if the extension still loads, if the user's OpenCode configuration changed, or if VS
+  # Code now treats the extension's storage folders otherwise than `EXPECTED` of
+  # tests/integration/uninstall.mjs. Linux only: the test reads /proc.
+  uninstall:
+    name: Uninstall (${{ matrix.label }})
+    needs: [changes, build, vscode-versions]
+    if: ${{ needs.changes.outputs.docs_only != 'true' }}
+    runs-on: ubuntu-26.04
+    timeout-minutes: 20
+    permissions:
+      contents: read
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          # As in Smoke: the minimum is the version in engines.vscode.
+          - label: 1.95.0
+            vscode: min
+          - label: stable
+            vscode: stable
+    env:
+      OPENCODE_CACHE_DIR: ${{ github.workspace }}/.opencode-test
+      VSCODE_VERSION: ${{ needs.vscode-versions.outputs[matrix.vscode] }}
+    steps:
+      - name: Check out
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - name: Set up
+        id: setup
+        uses: ./.github/actions/setup
+      - name: Create log directory
+        run: mkdir -p "$RUNNER_TEMP/logs"
+      - name: Install system packages
+        id: system
+        run: scripts/install-system-deps.sh
+      # Restore only, as in `Integration`: Smoke saves this cache (the same version); a miss
+      # downloads it.
+      - name: Restore VS Code
+        uses: actions/cache/restore@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+        with:
+          path: .vscode-test/*.tar.gz
+          key: vscode-${{ env.VSCODE_VERSION }}-${{ runner.os }}-${{ runner.arch }}
+      - name: Resolve the OpenCode version
+        id: opencode
+        run: |
+          version="$(node -p "require('./opencode-versions.json').tested.at(-1).version")"
+          echo "version=$version" >> "$GITHUB_OUTPUT"
+      # Restore only, as in `Integration`: `Lifecycle (linux)` saves this cache; a miss downloads it.
+      - name: Restore OpenCode
+        uses: actions/cache/restore@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+        with:
+          path: .opencode-test/*.tgz
+          key: opencode-${{ steps.opencode.outputs.version }}-${{ hashFiles('opencode-versions.json') }}-${{ runner.os }}-${{ runner.arch }}
+      - name: Download the .vsix
+        id: vsix
+        uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+        with:
+          name: ${{ needs.build.outputs.artifact }}
+      # A hang ends after 12 minutes, so the summary still follows.
+      - name: Uninstall test
+        id: uninstall
+        timeout-minutes: 12
+        run: |
+          shopt -s nullglob
+          files=(vscode-ext-opencode-*.vsix)
+          if [ "${#files[@]}" -ne 1 ]; then
+            echo "expected exactly one .vsix, found ${#files[@]}" | tee "$RUNNER_TEMP/logs/uninstall.log" >&2
+            exit 1
+          fi
+          npm run test:uninstall -- --vscode "$VSCODE_VERSION" "${files[0]}" 2>&1 |
+            tee "$RUNNER_TEMP/logs/uninstall.log"
+      - name: Job summary
+        if: ${{ !cancelled() }}
+        env:
+          SETUP_OUTCOME: ${{ steps.setup.outcome }}
+          SYSTEM_OUTCOME: ${{ steps.system.outcome }}
+          VSIX_OUTCOME: ${{ steps.vsix.outcome }}
+          UNINSTALL_OUTCOME: ${{ steps.uninstall.outcome }}
+          LABEL: ${{ matrix.label }}
+        run: |
+          node scripts/ci-summary.mjs steps --title "Uninstall ($LABEL)" \
+            --step "Set up=$SETUP_OUTCOME=" \
+            --step "Install system packages=$SYSTEM_OUTCOME=" \
+            --step "Download the .vsix=$VSIX_OUTCOME=" \
+            --step "Uninstall test=$UNINSTALL_OUTCOME=$RUNNER_TEMP/logs/uninstall.log" \
+            >> "$GITHUB_STEP_SUMMARY"
           if [ -n "$VSCODE_VERSION" ]; then
             opencode="$(node -p "require('./tests/integration/shared.mjs').OPENCODE_VERSION")"
             printf '\nVS Code %s, OpenCode %s\n' "$VSCODE_VERSION" "$opencode" >> "$GITHUB_STEP_SUMMARY"
@@ -1273,7 +1379,8 @@ jobs:
   # The gate (issue #397): one check over every job, for the `main` ruleset. It always runs and
   # fails on any failed or cancelled job. A skipped job passes only on a docs-only run (and never
   # `Changes` or `Lint`): on a full run a skipped job means a job did not run that should have.
-  # `needs` must name every other job: tests/unit/ci-docs-only.test.ts checks it.
+  # `needs` must name every other job but those still to prove themselves (`NOT_REQUIRED`):
+  # tests/unit/ci-docs-only.test.ts checks it. Windows and macOS joined in #455.
   ci:
     name: CI
     needs:
@@ -1286,8 +1393,14 @@ jobs:
       - contract
       - lifecycle
       - build
+      - vscode-versions
       - smoke
       - integration
+      - smoke-windows
+      - smoke-macos
+      - integration-windows
+      - integration-macos
+      - uninstall
       - e2e-part
       - e2e
     if: ${{ always() }}
