@@ -34,7 +34,7 @@ import type { DisplayStatus } from '../../src/store/status';
 import type { McpServer } from '../../src/status/mcp';
 import type { ProviderInfo } from '../../src/status/providers';
 import { loginText, mcpStateLabel, type StatusRow, statusRows } from '../../src/status/rows';
-import { sessionTree, statusLabel } from '../../src/ui/sessionRows';
+import { MAX_ROW_TITLE, sessionTree, statusLabel } from '../../src/ui/sessionRows';
 import { sessionItem } from '../../src/ui/sessionsView';
 import { statusItem } from '../../src/ui/statusView';
 import { vscodeOpenEditorsHost } from '../../src/review/openEditorsHost';
@@ -1055,6 +1055,8 @@ function begin(name: string, run: () => Thenable<unknown>): Running {
 
 /** It still waits after `ms`: what it showed waits for a choice. */
 async function waits(running: Running, ms = 1500): Promise<void> {
+  // An extension sees no Quick Pick or input box of another one (no API tells what the Quick Input
+  // shows), so a command still running after a moment is the sign that it waits for the user.
   await sleep(ms);
   assert.ok(!running.settled, `${running.name} did not wait for a choice`);
 }
@@ -1089,7 +1091,9 @@ async function accept(running: Running): Promise<void> {
 /** The Command Palette (Ctrl+Shift+P): types `title` and presses Enter on the first match. */
 async function palette(title: string): Promise<void> {
   await execute('workbench.action.quickOpen', `>${title}`);
-  // The palette filters as it opens; Enter takes the first match.
+  // The palette filters as it opens; Enter takes the first match. The suite cannot see the matches
+  // (no API shows the Quick Open list), so it gives the filter a moment; every caller then checks
+  // the effect of the command it wanted (a log line, a chat editor, a tab).
   await sleep(700);
   await execute('workbench.action.acceptSelectedQuickOpenItem');
 }
@@ -1121,6 +1125,8 @@ async function enterOn(...moves: string[]): Promise<string | undefined> {
   // front already changes nothing.
   const end = Date.now() + 3000;
   while (activeChat() === before && Date.now() < end) await sleep(100);
+  // Enter puts the focus in the input box of the chat editor a moment later (a message to its
+  // webview, which the suite cannot see); a key before that would lose the focus to it.
   await sleep(300);
   return activeChat();
 }
@@ -1193,13 +1199,20 @@ function rowsRead(): Promise<void> {
       { root: '/work', now, language: 'en', t },
     );
     assert.equal(tree.roots.length, count, `not ${String(count)} rows`);
+    // The title as the row must show it, from the data, not from the row: one line of at most
+    // MAX_ROW_TITLE characters, a longer one cut with an ellipsis.
+    const titles = new Map(sessions.map((session) => [session.id, session.title ?? '']));
+    const shown = (title: string) =>
+      title.length > MAX_ROW_TITLE ? `${title.slice(0, MAX_ROW_TITLE - 1)}…` : title;
     for (const row of tree.roots) {
       const item = sessionItem(row);
       assert.ok(item instanceof vscode.TreeItem);
-      assert.equal(item.label, row.label);
+      const title = shown(titles.get(row.id) ?? '');
+      assert.equal(item.label, title);
+      assert.ok(title.length <= MAX_ROW_TITLE, `the label of ${row.id} is too long`);
       const label = item.accessibilityInformation?.label ?? '';
       assert.ok(
-        label.startsWith(`${row.label}, ${statusLabel(row.status, t)}, `),
+        label.startsWith(`${title}, ${statusLabel(row.status, t)}, `),
         `the row of ${row.id} reads "${label.slice(0, 80)}"`,
       );
     }
@@ -1324,6 +1337,15 @@ async function statusLogin(): Promise<void> {
   assert.ok(!ownLog().includes(MCP_LOGIN.name), 'the log names the server');
 }
 
+/** The empty text editors that `showSessions` opens. */
+const untitledTabs = () =>
+  vscode.window.tabGroups.all
+    .flatMap((group) => group.tabs)
+    .filter(
+      (tab) => tab.input instanceof vscode.TabInputText && tab.input.uri.scheme === 'untitled',
+    );
+const untitledOpen = () => untitledTabs().length > 0;
+
 /**
  * Show Sessions from the Command Palette, `moves` in its list, Enter: returns the chat editor that
  * comes to the front. An empty text editor is in front before, so a chat editor in front means the
@@ -1333,20 +1355,16 @@ async function showSessions(...moves: string[]): Promise<string | undefined> {
   await execute('workbench.action.files.newUntitledFile');
   assert.equal(activeChat(), undefined, `a chat editor is still in front: ${describeTabs()}`);
   await palette('OpenCode: Show Sessions');
+  // Its Quick Pick opens a moment later; the suite cannot see it (see `waits`).
   await sleep(1000);
   for (const move of moves) await execute(move);
   await execute('quickInput.accept');
   const end = Date.now() + 10_000;
   while (activeChat() === undefined && Date.now() < end) await sleep(100);
   const opened = activeChat() !== undefined;
-  const untitled = vscode.window.tabGroups.all
-    .flatMap((group) => group.tabs)
-    .filter(
-      (tab) => tab.input instanceof vscode.TabInputText && tab.input.uri.scheme === 'untitled',
-    );
-  await vscode.window.tabGroups.close(untitled);
+  await vscode.window.tabGroups.close(untitledTabs());
   // The text editor opened next to the active one: its place counts only once it is closed.
-  await sleep(300);
+  await until('the empty text editor closed', () => !untitledOpen());
   return opened ? activeChat() : undefined;
 }
 
@@ -1366,6 +1384,7 @@ async function reviveChats(): Promise<void> {
     await execute(focus);
     for (let tab = 1; tab <= group.tabs.length; tab++) {
       await execute(`workbench.action.openEditorAtIndex${String(tab)}`);
+      // The webview loads in its own time; the suite sees no sign of it (the tab is active at once).
       await sleep(500);
     }
   }
@@ -1414,12 +1433,35 @@ async function keysWithThreeSessions(): Promise<void> {
   await waits(rename);
   // The rename box has the title selected: Paste replaces it.
   await execute('editor.action.clipboardPasteAction');
+  // The input box takes the paste in its own time; it is not visible to the suite either.
   await sleep(300);
   await accept(rename);
   await until(
     `the tab shows the new title: ${describeTabs()}`,
     () => chatLabels().get(first ?? '') === title,
   );
+  // F2 on a row whose chat editor is not open: `list.select` opens it without the focus while the
+  // rename box shows; the box stays while the new chat editor loads, and Escape closes it. The
+  // renamed session is the newest, so Home reaches it.
+  const tabOf = (label: string) =>
+    vscode.window.tabGroups.all
+      .flatMap((group) => group.tabs)
+      .filter(
+        (tab) =>
+          tab.input instanceof vscode.TabInputWebview &&
+          tab.input.viewType.endsWith(VIEW_TYPES.chat) &&
+          tab.label === label,
+      );
+  await within(30, 'closing its chat editor', vscode.window.tabGroups.close(tabOf(title)));
+  assert.equal(chatTabs().length, 2, `its chat editor is still open: ${describeTabs()}`);
+  await execute(`${VIEWS.sessions}.focus`);
+  await execute('list.focusFirst');
+  const unopened = begin('F2 on a row without a chat editor', () => press('f2'));
+  await until(`F2 opened its chat editor: ${describeTabs()}`, () => tabOf(title).length === 1);
+  await waits(unopened, 2500);
+  await escape(unopened);
+  assert.equal(chatTabs().length, 3, `the chat editors changed: ${describeTabs()}`);
+  assert.equal(tabOf(title).length, 1, 'Escape changed the title');
 }
 
 /**
