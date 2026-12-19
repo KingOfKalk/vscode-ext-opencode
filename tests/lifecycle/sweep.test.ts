@@ -84,9 +84,11 @@ describe.runIf(WINDOWS)('sweepProcesses on Windows (#455)', () => {
     for (let i = 0; i < 20 && pids.some(alive); i++) await sleep(250);
     expect(pids.filter(alive)).toEqual([]);
     expect(runProcesses(listProcesses(), [dir])).toEqual([]);
-    // Another run's process stays.
+    // Another run's process stays (with the conhost.exe Windows may give it).
     expect(alive(stranger.pid)).toBe(true);
-    expect(runProcesses(listProcesses(), [other]).map(({ pid }) => pid)).toEqual([stranger.pid]);
+    const others = runProcesses(listProcesses(), [other]);
+    expect(others.map(({ pid }) => pid)).toContain(stranger.pid);
+    expect(others.filter(({ name }) => name === 'node.exe')).toHaveLength(1);
   });
 });
 
