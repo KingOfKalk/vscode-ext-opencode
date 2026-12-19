@@ -2228,8 +2228,12 @@ describe('ChatEditors', () => {
       await openers.open('ses_a');
       panel().receive({ type: 'ready' });
       const before = posted(panel()).length;
+      const revealed = panel().revealed.length;
       await mock.commands.get(COMMANDS.chatFocusInput)?.();
       expect(posted(panel()).slice(before)).toEqual([{ type: 'focusInput', protocol: PROTOCOL }]);
+      // #457: the page takes the focus only once it has it; the reveal gives it, also from another
+      // part of VS Code.
+      expect(panel().revealed.slice(revealed)).toEqual([[undefined, false]]);
     });
 
     it('runs the provider hint buttons with their own arguments, not the session', async () => {
@@ -3004,6 +3008,16 @@ describe('ChatEditors', () => {
       ]);
       expect(panel().active).toBe(true);
       expect(replies).toEqual([]);
+      // #457: Focus Next on the active chat editor (a key pressed in another part of VS Code)
+      // reveals it with the focus too: the page takes the focus only once it has it.
+      const revealed = panel().revealed.length;
+      await mock.commands.get(COMMANDS.pendingFocusNext)?.();
+      expect(panel().revealed.slice(revealed)).toEqual([[undefined, false]]);
+      expect(posted(panel()).at(-1)).toEqual({
+        type: 'run',
+        protocol: PROTOCOL,
+        action: 'focusNext',
+      });
     });
 
     describe("the link on a subagent's card (opencode.pending.openRequester, SPEC-SUB-03, #304)", () => {

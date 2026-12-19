@@ -104,8 +104,17 @@ describe('chat editor webview', () => {
     await host(message);
   };
 
+  /**
+   * Whether the page has the focus (`document.hasFocus()`): as in VS Code once the chat editor
+   * shows with the focus. jsdom says so only once an element had the focus (#457).
+   */
+  let pageFocused: boolean;
+  let hasFocus: { mockRestore(): void } | undefined;
+
   beforeEach(() => {
     vi.useFakeTimers();
+    pageFocused = true;
+    hasFocus = vi.spyOn(document, 'hasFocus').mockImplementation(() => pageFocused);
     posted = [];
     saved = [];
     restored = undefined;
@@ -118,6 +127,7 @@ describe('chat editor webview', () => {
     stop = undefined;
     root.remove();
     vi.useRealTimers();
+    hasFocus?.mockRestore();
     setDiagramRenderer(undefined);
   });
 
@@ -1496,6 +1506,46 @@ describe('chat editor webview', () => {
   it('focuses the input box on focusInput (SPEC-SES-02 AC-1)', async () => {
     await run();
     await host({ type: 'focusInput', protocol: PROTOCOL });
+    expect(document.activeElement).toBe(screen.getByRole('textbox'));
+  });
+
+  // #457: a chat editor that was hidden or new loads after the open; meanwhile the user may have
+  // opened a Quick Pick or an input box, which VS Code closes when it loses the focus.
+  it('takes no focus for focusInput while the page has none; once the focus comes, the input box gets it', async () => {
+    pageFocused = false;
+    await run();
+    await host({ type: 'focusInput', protocol: PROTOCOL });
+    expect(document.activeElement).toBe(document.body);
+    // The Quick Pick closes and VS Code gives the focus back to the chat editor.
+    pageFocused = true;
+    await act(() => {
+      window.dispatchEvent(new FocusEvent('focus'));
+    });
+    expect(document.activeElement).toBe(screen.getByRole('textbox'));
+  });
+
+  it('drops a focusInput that waits for the focus when the user presses into the page', async () => {
+    pageFocused = false;
+    await run();
+    await host({ type: 'focusInput', protocol: PROTOCOL });
+    fireEvent.pointerDown(screen.getByRole('log'));
+    pageFocused = true;
+    await act(() => {
+      window.dispatchEvent(new FocusEvent('focus'));
+    });
+    expect(document.activeElement).not.toBe(screen.getByRole('textbox'));
+  });
+
+  it('takes no focus for focusNext while the page has none; the focus coming applies it', async () => {
+    pageFocused = false;
+    await run();
+    // No card waits: the first "card" is the input box (an open from the Status Bar list).
+    await host({ type: 'run', protocol: PROTOCOL, action: 'focusNext', first: true });
+    expect(document.activeElement).toBe(document.body);
+    pageFocused = true;
+    await act(() => {
+      window.dispatchEvent(new FocusEvent('focus'));
+    });
     expect(document.activeElement).toBe(screen.getByRole('textbox'));
   });
 

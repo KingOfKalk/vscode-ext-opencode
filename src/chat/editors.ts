@@ -1040,7 +1040,10 @@ export class ChatEditors implements vscode.Disposable {
       ),
       vscode.commands.registerCommand(COMMANDS.chatFocusInput, (sessionID?: unknown) => {
         const chat = this.target(sessionID);
-        if (chat) this.focusInput(chat);
+        if (!chat) return;
+        // The page takes the focus only once it has it (#457): VS Code gives it to the chat editor.
+        chat.panel.reveal(undefined, false);
+        this.focusInput(chat);
       }),
       vscode.commands.registerCommand(COMMANDS.chatRetry, (sessionID?: unknown, args?: unknown) =>
         this.retry(sessionID, args, false),
@@ -2943,12 +2946,14 @@ export class ChatEditors implements vscode.Disposable {
 
   /**
    * SPEC-PLAT-02: the focus goes to the next pending card. With a session ID (a notification's
-   * "Open", #80), its chat editor is revealed first; else the active chat editor's.
+   * "Open", #80), that session's chat editor; else the active chat editor's. The chat editor is
+   * revealed with the focus first: the page takes the focus only once it has it (#457), also when
+   * the key was pressed in another part of VS Code.
    */
   private focusNextCard(sessionID: unknown): void {
     const chat = this.target(sessionID);
     if (!chat) return;
-    if (typeof sessionID === 'string' && !chat.panel.active) chat.panel.reveal(undefined, false);
+    chat.panel.reveal(undefined, false);
     this.focusCard(chat, 'next');
   }
 
