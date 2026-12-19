@@ -29,7 +29,14 @@ import { ReviewActions } from '../../src/review/discard';
 import { discardFiles } from '../../src/review/discardHost';
 import { workspaceFiles } from '../../src/review/files';
 import type { Change } from '../../src/review/manager';
-import type { FileDiff } from '../../src/store/model';
+import type { FileDiff, SessionRecord } from '../../src/store/model';
+import type { DisplayStatus } from '../../src/store/status';
+import type { McpServer } from '../../src/status/mcp';
+import type { ProviderInfo } from '../../src/status/providers';
+import { loginText, mcpStateLabel, type StatusRow, statusRows } from '../../src/status/rows';
+import { sessionTree, statusLabel } from '../../src/ui/sessionRows';
+import { sessionItem } from '../../src/ui/sessionsView';
+import { statusItem } from '../../src/ui/statusView';
 import { vscodeOpenEditorsHost } from '../../src/review/openEditorsHost';
 import type { CheckResult } from '../smoke/results.mjs';
 import {
@@ -44,6 +51,7 @@ import {
   EDITED,
   FILES,
   HANGING,
+  MCP_LOGIN,
   MCP_SERVERS,
   type MockLog,
   OPENCODE_VERSION,
@@ -226,9 +234,10 @@ async function viewStartsInstance(): Promise<void> {
 }
 
 /**
- * SPEC-CFG-08: the Status view is collapsed at first and reads nothing; opened, it lists the two MCP
- * servers of the config, one connected and one failed. A real VS Code shows the suite no tree, so
- * it reads the log line the view writes when its lists change (counts only).
+ * SPEC-CFG-08: the Status view is collapsed at first and reads nothing; opened, it lists the three
+ * MCP servers of the config, one connected, one failed and one that needs a login. A real VS Code
+ * shows the suite no tree, so it reads the log line the view writes when its lists change (counts
+ * only).
  */
 async function statusViewListsServers(): Promise<void> {
   // The servers of the config run since OpenCode started; the collapsed view has read nothing.
@@ -240,12 +249,17 @@ async function statusViewListsServers(): Promise<void> {
   // The command of the view exists only if the view is contributed; it opens and expands it.
   await execute(`${VIEWS.status}.focus`);
   await until(
-    `the Status view lists ${MCP_SERVERS.ok.name} (connected) and ${MCP_SERVERS.fails.name} (failed)`,
-    () => /Status view: 2 MCP servers \(connected 1, failed 1, needs login 0\)/.test(ownLog()),
+    `the Status view lists ${MCP_SERVERS.ok.name} (connected), ${MCP_SERVERS.fails.name} (failed) and ${MCP_LOGIN.name} (needs login)`,
+    () => /Status view: 3 MCP servers \(connected 1, failed 1, needs login 1\)/.test(ownLog()),
     60,
   );
   // Nothing of the servers is logged: no name, title or error.
-  for (const text of [MCP_SERVERS.ok.name, MCP_SERVERS.fails.name, 'Fixture title']) {
+  for (const text of [
+    MCP_SERVERS.ok.name,
+    MCP_SERVERS.fails.name,
+    MCP_LOGIN.name,
+    'Fixture title',
+  ]) {
     assert.ok(!ownLog().includes(text), `the log names ${text}`);
   }
 }
@@ -983,6 +997,588 @@ function guardHolds(): Promise<void> {
   return Promise.resolve();
 }
 
+// NFR-UX-01, SPEC-PLAT-02, SPEC-PLAT-03 (#429): the native views and the Quick Picks by keyboard.
+// A key is what its keybinding runs: the suite runs the command the key is bound to, with the
+// arguments of the binding in the installed manifest (Enter, F2 and Delete of the Sessions view), or
+// the command VS Code binds the key to (`list.focusDown` is Down, `quickInput.accept` is Enter in a
+// Quick Pick, `workbench.action.closeQuickOpen` is Escape). The suite sees no tree and no Quick
+// Pick: it sees which chat editor is active, the tabs, the terminals, the log and whether a command
+// still waits for the user. What it cannot drive (a modal dialog, a context menu, Tab between the
+// parts of VS Code, a screen reader) is on the release checklist.
+
+/** A keybinding of the manifest. */
+interface Binding {
+  command: string;
+  key: string;
+  when?: string;
+  args?: unknown;
+}
+
+/** The keybinding of `key` in the Sessions view, from the manifest of the installed extension. */
+function sessionsKey(key: 'enter' | 'f2' | 'delete'): Binding {
+  const { contributes } = extension().packageJSON as { contributes: { keybindings: Binding[] } };
+  const found = contributes.keybindings.find(
+    (binding) =>
+      binding.key === key && (binding.when ?? '').includes(`focusedView == ${VIEWS.sessions}`),
+  );
+  assert.ok(found, `the Sessions view has no key ${key}`);
+  return found;
+}
+
+/** Presses `key` in the Sessions view: runs what its keybinding runs, with its arguments. */
+function press(key: 'enter' | 'f2' | 'delete'): Thenable<unknown> {
+  const { command, args } = sessionsKey(key);
+  return vscode.commands.executeCommand(command, args);
+}
+
+/** A command that may wait for the user (a Quick Pick, an input box): whether it has ended. */
+interface Running {
+  name: string;
+  settled: boolean;
+  error: Error | undefined;
+  done: Promise<void>;
+}
+
+function begin(name: string, run: () => Thenable<unknown>): Running {
+  const running: Running = { name, settled: false, error: undefined, done: Promise.resolve() };
+  running.done = Promise.resolve(run()).then(
+    () => {
+      running.settled = true;
+    },
+    (error: unknown) => {
+      running.settled = true;
+      running.error = error instanceof Error ? error : new Error(String(error));
+    },
+  );
+  return running;
+}
+
+/** It still waits after `ms`: what it showed waits for a choice. */
+async function waits(running: Running, ms = 1500): Promise<void> {
+  await sleep(ms);
+  assert.ok(!running.settled, `${running.name} did not wait for a choice`);
+}
+
+/** It ends without waiting for anyone: nothing was shown that waits (an empty list says so). */
+async function endsAtOnce(running: Running): Promise<void> {
+  await within(5, running.name, running.done);
+  if (running.error !== undefined) throw running.error;
+}
+
+/**
+ * Escape (`workbench.action.closeQuickOpen`) until the command ends: a list that reads first (the
+ * models, the agents) shows a moment later. It must end within 10 s.
+ */
+async function escape(running: Running): Promise<void> {
+  const end = Date.now() + 10_000;
+  while (!running.settled && Date.now() < end) {
+    await execute('workbench.action.closeQuickOpen');
+    await sleep(300);
+  }
+  assert.ok(running.settled, `Escape did not end ${running.name}`);
+  if (running.error !== undefined) throw running.error;
+}
+
+/** Enter in an open Quick Pick or input box (`quickInput.accept`); the command must end. */
+async function accept(running: Running): Promise<void> {
+  await execute('quickInput.accept');
+  await within(10, `Enter in ${running.name}`, running.done);
+  if (running.error !== undefined) throw running.error;
+}
+
+/** The Command Palette (Ctrl+Shift+P): types `title` and presses Enter on the first match. */
+async function palette(title: string): Promise<void> {
+  await execute('workbench.action.quickOpen', `>${title}`);
+  // The palette filters as it opens; Enter takes the first match.
+  await sleep(700);
+  await execute('workbench.action.acceptSelectedQuickOpenItem');
+}
+
+/** The active chat editor as "<group>/<index>", the tab a key opened; undefined if none is. */
+function activeChat(): string | undefined {
+  const group = vscode.window.tabGroups.activeTabGroup;
+  const tab = group.activeTab;
+  if (
+    !(tab?.input instanceof vscode.TabInputWebview) ||
+    !tab.input.viewType.endsWith(VIEW_TYPES.chat)
+  ) {
+    return undefined;
+  }
+  return `${String(group.viewColumn)}/${String(group.tabs.indexOf(tab))}`;
+}
+
+/**
+ * Moves in the Sessions view with `moves` (`list.focusFirst` is Home, `list.focusDown` Down, ...),
+ * presses Enter and returns the chat editor that is active then. The view gets the focus first
+ * (Enter moved it to the chat editor); the row that had the focus keeps it.
+ */
+async function enterOn(...moves: string[]): Promise<string | undefined> {
+  await execute(`${VIEWS.sessions}.focus`);
+  for (const move of moves) await execute(move);
+  const before = activeChat();
+  await within(30, 'Enter in the Sessions view', press('enter'));
+  // The chat editor comes to the front a moment after the command; a row whose chat editor is in
+  // front already changes nothing.
+  const end = Date.now() + 3000;
+  while (activeChat() === before && Date.now() < end) await sleep(100);
+  await sleep(300);
+  return activeChat();
+}
+
+/** The labels of the chat editors, by their place ("<group>/<index>"). */
+function chatLabels(): Map<string, string> {
+  const labels = new Map<string, string>();
+  for (const group of vscode.window.tabGroups.all) {
+    group.tabs.forEach((tab, index) => {
+      if (
+        tab.input instanceof vscode.TabInputWebview &&
+        tab.input.viewType.endsWith(VIEW_TYPES.chat)
+      )
+        labels.set(`${String(group.viewColumn)}/${String(index)}`, tab.label);
+    });
+  }
+  return labels;
+}
+
+/** A session of the stand-in store of `rowsRead`. */
+function record(id: string, title: string, updated: number): SessionRecord {
+  return {
+    id,
+    title,
+    directory: '/work',
+    cost: 0,
+    tokens: { input: 0, output: 0, reasoning: 0, cache: { read: 0, write: 0 } },
+    archived: false,
+    metadata: {},
+    time: { created: updated, updated },
+  };
+}
+
+/**
+ * NFR-UX-01.2, SPEC-PLAT-03, SPEC-CFG-08: the tree items the extension gives VS Code read "<name>,
+ * <state>". A real VS Code shows the suite no tree, so the suite builds the items with the
+ * extension's own code (`sessionItem`, `statusItem`) on the real API, from rows of stand-in data:
+ * Sessions with 0, 1, 3 and 1,000 sessions in every status, a very long title; Status with 0 MCP
+ * servers and with every state, one of them needing a login (its row gets the menus of "Log In to
+ * MCP Server"), and the providers.
+ */
+function rowsRead(): Promise<void> {
+  const t = vscode.l10n.t;
+  const now = Date.now();
+  const statuses: DisplayStatus[] = [
+    'idle',
+    'working',
+    'waiting-permission',
+    'waiting-answer',
+    'waiting-review',
+    'done',
+    'cancelled',
+    'interrupted',
+    'error',
+  ];
+  for (const count of [0, 1, 3, 1000]) {
+    const sessions = Array.from({ length: count }, (_, index) =>
+      record(
+        `ses_${String(index)}`,
+        index === 1 ? 'x'.repeat(5000) : `Session ${String(index)}`,
+        now - index * 60_000,
+      ),
+    );
+    const tree = sessionTree(
+      {
+        sessions: () => sessions,
+        displayStatus: (id) => statuses[Number(id.slice(4)) % statuses.length] ?? 'idle',
+        hasFlag: () => false,
+      },
+      { root: '/work', now, language: 'en', t },
+    );
+    assert.equal(tree.roots.length, count, `not ${String(count)} rows`);
+    for (const row of tree.roots) {
+      const item = sessionItem(row);
+      assert.ok(item instanceof vscode.TreeItem);
+      assert.equal(item.label, row.label);
+      const label = item.accessibilityInformation?.label ?? '';
+      assert.ok(
+        label.startsWith(`${row.label}, ${statusLabel(row.status, t)}, `),
+        `the row of ${row.id} reads "${label.slice(0, 80)}"`,
+      );
+    }
+  }
+  const servers: McpServer[] = [
+    { name: 'ok', state: 'connected' },
+    { name: 'starting', state: 'pending' },
+    { name: 'off', state: 'disabled' },
+    { name: 'broken', state: 'failed', error: 'exit 3' },
+    { name: 'login', state: 'needs_auth', error: 'unauthorized' },
+    { name: 'odd', state: 'unknown' },
+  ];
+  const providers: ProviderInfo[] = [
+    { id: 'mock', name: 'Mock', login: 'logged-in', kinds: ['key'] },
+    { id: 'other', name: 'Other', login: 'needs-login', kinds: [] },
+  ];
+  for (const mcp of [[], servers]) {
+    const groups = statusRows({
+      mcp: { servers: mcp, loaded: true },
+      providers: { list: providers, loaded: true },
+      canLogin: true,
+      acceptsLogin: () => true,
+      language: 'en',
+      t,
+    });
+    const [mcpGroup, providerGroup] = groups;
+    assert.ok(mcpGroup && providerGroup);
+    const read = (row: StatusRow) => statusItem(row).accessibilityInformation?.label;
+    if (mcp.length === 0) {
+      // The empty group says so in its one row, which opens the guide (Enter, see statusEmpty).
+      assert.equal(read(mcpGroup), 'MCP servers');
+      assert.deepEqual(
+        mcpGroup.children.map((row) => [read(row), statusItem(row).command?.command]),
+        [['No MCP servers are configured.', COMMANDS.guideOpen]],
+      );
+    } else {
+      assert.equal(read(mcpGroup), 'MCP servers, 6 servers, 1 of 6 connected');
+      assert.deepEqual(
+        mcpGroup.children.map(read),
+        servers.map(({ name, state }) => `${name}, ${mcpStateLabel(state, t)}`),
+      );
+      // Only the row that needs a login has the menus of "Log In to MCP Server" (package.json).
+      assert.deepEqual(
+        mcpGroup.children.map((row) => statusItem(row).contextValue),
+        servers.map(({ state }) =>
+          state === 'needs_auth' ? 'status.mcp.needsLogin' : 'status.mcp',
+        ),
+      );
+    }
+    assert.deepEqual(
+      providerGroup.children.map(read),
+      providers.map((provider) => `${provider.name}, ${loginText(provider, t)}`),
+    );
+  }
+  return Promise.resolve();
+}
+
+/**
+ * NFR-UX-01.1 with 0 sessions: Enter, F2 and Delete of the Sessions view act on nothing (no row is
+ * selected; the view shows its welcome content), and Open Session and Show Sessions from the
+ * Command Palette say there is none instead of an empty Quick Pick. Nothing waits for the user.
+ */
+async function keysWithoutSessions(): Promise<void> {
+  await execute(`${VIEWS.sessions}.focus`);
+  for (const key of ['enter', 'f2', 'delete'] as const) {
+    await endsAtOnce(begin(`${key} in the Sessions view`, () => press(key)));
+  }
+  for (const command of [COMMANDS.sessionOpen, COMMANDS.sessionQuickPick]) {
+    await endsAtOnce(begin(command, () => vscode.commands.executeCommand(command)));
+  }
+  assert.equal(chatTabs().length, 0, `a chat editor opened: ${describeTabs()}`);
+}
+
+/**
+ * NFR-UX-01.1 with 1 session: Home and Enter focus its chat editor, no second one opens; F2 opens
+ * the rename box, Escape closes it and the title stays; Open Session lists it, Enter opens it.
+ */
+async function keysWithOneSession(): Promise<void> {
+  const opened = await enterOn('list.focusFirst');
+  assert.ok(opened, `Enter did not bring a chat editor to the front: ${describeTabs()}`);
+  assert.equal(chatTabs().length, 1, `a second chat editor opened: ${describeTabs()}`);
+  await execute(`${VIEWS.sessions}.focus`);
+  const rename = begin('F2 in the Sessions view', () => press('f2'));
+  await waits(rename);
+  await escape(rename);
+  assert.deepEqual([...chatLabels().values()], ['Mock title'], 'Escape changed the title');
+  const open = begin('Open Session', () => vscode.commands.executeCommand(COMMANDS.sessionOpen));
+  await waits(open);
+  await accept(open);
+  await until(`its chat editor is in front: ${describeTabs()}`, () => activeChat() === opened);
+  assert.equal(chatTabs().length, 1, `a second chat editor opened: ${describeTabs()}`);
+}
+
+/**
+ * NFR-UX-01.1 and SPEC-CFG-08 with n MCP servers, one of them needing a login: Refresh from the
+ * Command Palette reads them again, and "Log In to MCP Server" opens the login terminal of the
+ * server, which the suite closes at once (no login). The action is in the row's context menu and
+ * inline; the suite cannot open a menu, so it runs the menu's command with what the menu passes,
+ * the row of the server (its `loginServer`).
+ */
+async function statusLogin(): Promise<void> {
+  await execute(`${VIEWS.status}.focus`);
+  const reads = () =>
+    ownLog()
+      .split('\n')
+      .filter((line) => line.includes('MCP servers read: ')).length;
+  const before = reads();
+  await palette('OpenCode: Refresh Status');
+  await until('Refresh read the MCP servers again', () => reads() > before);
+  const opened = new Promise<vscode.Terminal>((resolve) => {
+    const listener = vscode.window.onDidOpenTerminal((terminal) => {
+      if (terminal.name !== 'OpenCode MCP Login') return;
+      listener.dispose();
+      resolve(terminal);
+    });
+  });
+  await execute(COMMANDS.statusMcpLogin, { loginServer: MCP_LOGIN.name });
+  const terminal = await within(30, 'the login terminal', opened);
+  terminal.dispose();
+  await until('the login terminal is closed', () => !vscode.window.terminals.includes(terminal));
+  assert.ok(ownLog().includes('Opened the MCP login terminal'), 'the log does not say so');
+  assert.ok(!ownLog().includes(MCP_LOGIN.name), 'the log names the server');
+}
+
+/**
+ * Show Sessions from the Command Palette, `moves` in its list, Enter: returns the chat editor that
+ * comes to the front. An empty text editor is in front before, so a chat editor in front means the
+ * pick opened it; the text editor is closed again.
+ */
+async function showSessions(...moves: string[]): Promise<string | undefined> {
+  await execute('workbench.action.files.newUntitledFile');
+  assert.equal(activeChat(), undefined, `a chat editor is still in front: ${describeTabs()}`);
+  await palette('OpenCode: Show Sessions');
+  await sleep(1000);
+  for (const move of moves) await execute(move);
+  await execute('quickInput.accept');
+  const end = Date.now() + 10_000;
+  while (activeChat() === undefined && Date.now() < end) await sleep(100);
+  const opened = activeChat() !== undefined;
+  const untitled = vscode.window.tabGroups.all
+    .flatMap((group) => group.tabs)
+    .filter(
+      (tab) => tab.input instanceof vscode.TabInputText && tab.input.uri.scheme === 'untitled',
+    );
+  await vscode.window.tabGroups.close(untitled);
+  // The text editor opened next to the active one: its place counts only once it is closed.
+  await sleep(300);
+  return opened ? activeChat() : undefined;
+}
+
+/**
+ * Shows every chat editor once, group by group, so that each is revived: VS Code revives a restored
+ * background tab only when it shows, and until then the extension does not know it, so opening its
+ * session would open a second tab (which merges into the first when that one shows, chat/editors.ts).
+ */
+async function reviveChats(): Promise<void> {
+  const groups = [
+    'workbench.action.focusFirstEditorGroup',
+    'workbench.action.focusSecondEditorGroup',
+  ];
+  for (const [index, group] of vscode.window.tabGroups.all.entries()) {
+    const focus = groups[index];
+    assert.ok(focus, `more than ${String(groups.length)} editor groups: ${describeTabs()}`);
+    await execute(focus);
+    for (let tab = 1; tab <= group.tabs.length; tab++) {
+      await execute(`workbench.action.openEditorAtIndex${String(tab)}`);
+      await sleep(500);
+    }
+  }
+}
+
+/**
+ * NFR-UX-01.1 with 3 sessions: Home, Down, Down, each with Enter, bring the 3 chat editors to the
+ * front one by one (the row with the focus is the one Enter opens, not the selected one), Up and
+ * End go back; Show Sessions from the Command Palette opens one with Enter and another with Down
+ * and Enter (its own order, SPEC-SES-04); F2 and Escape change nothing, F2, a new title and Enter
+ * rename the session of the row (its tab shows it).
+ */
+async function keysWithThreeSessions(): Promise<void> {
+  await reviveChats();
+  const walk = [
+    await enterOn('list.focusFirst'),
+    await enterOn('list.focusDown'),
+    await enterOn('list.focusDown'),
+  ];
+  const [first, second, third] = walk;
+  assert.equal(
+    new Set(walk.filter((tab) => tab !== undefined)).size,
+    3,
+    `Home, Down, Down with Enter did not reach 3 chat editors: ${JSON.stringify(walk)}; ${describeTabs()}`,
+  );
+  assert.equal(await enterOn('list.focusUp'), second, 'Up and Enter');
+  assert.equal(await enterOn('list.focusLast'), third, 'End and Enter');
+  assert.equal(chatTabs().length, 3, `a chat editor opened: ${describeTabs()}`);
+  // The Command Palette: Show Sessions, Enter on the first entry, then Down and Enter. Its order
+  // is its own (those waiting first, SPEC-SES-04), so the two need only differ.
+  const picked = [await showSessions(), await showSessions('quickInput.next')];
+  assert.ok(
+    picked.every((tab) => tab !== undefined && walk.includes(tab)) && picked[0] !== picked[1],
+    `Enter and Down, Enter in Show Sessions did not open 2 of the chat editors: ${JSON.stringify(picked)}; ${describeTabs()}`,
+  );
+  // F2 on the first row: Escape keeps the title, a new one is taken with Enter.
+  await enterOn('list.focusFirst');
+  await execute(`${VIEWS.sessions}.focus`);
+  const kept = begin('F2 in the Sessions view', () => press('f2'));
+  await waits(kept);
+  await escape(kept);
+  assert.equal(chatLabels().get(first ?? ''), 'Mock title', 'Escape changed the title');
+  const title = 'Renamed by keyboard';
+  await vscode.env.clipboard.writeText(title);
+  const rename = begin('F2 in the Sessions view', () => press('f2'));
+  await waits(rename);
+  // The rename box has the title selected: Paste replaces it.
+  await execute('editor.action.clipboardPasteAction');
+  await sleep(300);
+  await accept(rename);
+  await until(
+    `the tab shows the new title: ${describeTabs()}`,
+    () => chatLabels().get(first ?? '') === title,
+  );
+}
+
+/**
+ * The commands that open a Quick Pick of the extension (`showQuickPick`, `createQuickPick` in
+ * src/): each is in the Command Palette, in a chat editor at least. Rename, Delete and Compact list
+ * the sessions only without an active chat editor (the list of Open Session); Revert lists the
+ * messages of the session. The pick of `openEditorsHost.ts` belongs to "Use agent's version" of a
+ * card, not to a command.
+ */
+const QUICK_PICKS = [
+  COMMANDS.sessionOpen,
+  COMMANDS.sessionQuickPick,
+  COMMANDS.sessionRename,
+  COMMANDS.sessionDelete,
+  COMMANDS.sessionCompact,
+  COMMANDS.sessionActions,
+  COMMANDS.sessionSetReviewMode,
+  COMMANDS.sessionSetApprovalMode,
+  COMMANDS.sessionSelectModel,
+  COMMANDS.sessionSelectAgent,
+  COMMANDS.sessionRevert,
+  COMMANDS.chatAddContext,
+  COMMANDS.approvalsShow,
+  COMMANDS.sessionShowSavedEditApprovals,
+  COMMANDS.subagentsShow,
+  COMMANDS.instructionsEdit,
+];
+
+/**
+ * NFR-UX-01.1: every Quick Pick of the extension is reached from the Command Palette and works by
+ * keyboard. Each command is registered and not hidden from the palette. With a chat editor active,
+ * those with entries wait for a choice and close with Down and Escape (n: 3 sessions, the 6
+ * session actions, the review and approval modes, the models and agents, the kinds of context);
+ * those with none say so and wait for nothing (0: saved approvals, saved edit approvals, running
+ * subagents). Client Instructions (a Quick Pick that does not hold its command): End and Enter
+ * open the combined text.
+ */
+async function quickPicksByKeyboard(): Promise<void> {
+  const registered = new Set(await vscode.commands.getCommands(true));
+  const { contributes } = extension().packageJSON as {
+    contributes: {
+      commands: { command: string }[];
+      menus: { commandPalette: { command: string; when?: string }[] };
+    };
+  };
+  for (const command of QUICK_PICKS) {
+    assert.ok(registered.has(command), `${command} is not registered`);
+    assert.ok(
+      contributes.commands.some((entry) => entry.command === command),
+      `${command} is not contributed`,
+    );
+    assert.ok(
+      !contributes.menus.commandPalette.some(
+        (entry) => entry.command === command && entry.when === 'false',
+      ),
+      `${command} is hidden from the Command Palette`,
+    );
+  }
+  // The chat editor in front has the focus, as after Enter in the Sessions view.
+  await execute('workbench.action.focusActiveEditorGroup');
+  assert.ok(activeChat(), `no chat editor is active: ${describeTabs()}`);
+  const front = activeChat();
+  for (const command of [
+    COMMANDS.sessionOpen,
+    COMMANDS.sessionQuickPick,
+    COMMANDS.sessionActions,
+    COMMANDS.sessionSetReviewMode,
+    COMMANDS.sessionSetApprovalMode,
+    COMMANDS.sessionSelectModel,
+    COMMANDS.sessionSelectAgent,
+    COMMANDS.chatAddContext,
+  ]) {
+    const running = begin(command, () => vscode.commands.executeCommand(command));
+    await waits(running);
+    await execute('quickInput.next');
+    await escape(running);
+    assert.equal(activeChat(), front, `Escape in ${command} left another editor in front`);
+  }
+  for (const command of [
+    COMMANDS.approvalsShow,
+    COMMANDS.sessionShowSavedEditApprovals,
+    COMMANDS.subagentsShow,
+  ]) {
+    await endsAtOnce(begin(command, () => vscode.commands.executeCommand(command)));
+  }
+  const texts = () => textTabs().length;
+  const before = texts();
+  await execute(COMMANDS.instructionsEdit);
+  // The list reads the levels before it shows: End and Enter until the combined text opens.
+  const end = Date.now() + 15_000;
+  while (texts() === before && Date.now() < end) {
+    await sleep(500);
+    await execute('quickInput.last');
+    await execute('quickInput.accept');
+  }
+  assert.ok(
+    texts() > before,
+    'End and Enter in Client Instructions did not open the combined text',
+  );
+  await within(30, 'closing the text editors', vscode.window.tabGroups.close(textTabs()));
+  assert.equal(chatTabs().length, 3, `the chat editors changed: ${describeTabs()}`);
+}
+
+/** The Markdown previews of the user guide (a webview panel, or the preview editor). */
+const guideTabs = () =>
+  vscode.window.tabGroups.all.flatMap((group) =>
+    group.tabs.filter(
+      (tab) =>
+        (tab.input instanceof vscode.TabInputWebview ||
+          tab.input instanceof vscode.TabInputCustom) &&
+        tab.input.viewType.includes('markdown'),
+    ),
+  );
+
+/** Every tab: its kind, the view type of a webview and its label. */
+const allTabs = () =>
+  JSON.stringify(
+    vscode.window.tabGroups.all.flatMap((group) =>
+      group.tabs.map((tab) => [
+        tab.input?.constructor.name,
+        tab.input instanceof vscode.TabInputWebview ? tab.input.viewType : undefined,
+        tab.label,
+      ]),
+    ),
+  );
+
+/**
+ * NFR-UX-01.1 and SPEC-CFG-08 with 0 MCP servers (phase 2 configures none): the Status view lists
+ * none; Home, Down and Enter reach the row "No MCP servers are configured.", which opens the user
+ * guide; Refresh from the Command Palette reads again.
+ */
+async function statusEmpty(): Promise<void> {
+  await execute(`${VIEWS.status}.focus`);
+  await until(
+    'the Status view lists 0 MCP servers',
+    () => /Status view: 0 MCP servers \(connected 0, failed 0, needs login 0\)/.test(ownLog()),
+    60,
+  );
+  assert.equal(guideTabs().length, 0, 'the user guide is open');
+  // The view draws its rows a moment after it opens: Home, Down and Enter until the guide opens.
+  const end = Date.now() + 30_000;
+  while (guideTabs().length === 0 && Date.now() < end) {
+    await execute(`${VIEWS.status}.focus`);
+    await execute('list.focusFirst');
+    await execute('list.focusDown');
+    await execute('list.select');
+    await sleep(1000);
+  }
+  assert.equal(guideTabs().length, 1, `Enter on the row did not open the user guide: ${allTabs()}`);
+  await within(30, 'closing the user guide', vscode.window.tabGroups.close(guideTabs()));
+  const reads = () =>
+    ownLog()
+      .split('\n')
+      .filter((line) => line.includes('MCP servers read: 0')).length;
+  const before = reads();
+  await palette('OpenCode: Refresh Status');
+  await until('Refresh read the MCP servers again', () => reads() > before);
+}
+
 /** The name of the check of `guardHolds`, the last of each phase. */
 const GUARD_HOLDS =
   'OpenCode had the backstop and the mock pinned; every step ran on the mock LLM, which served it (#411)';
@@ -993,7 +1589,15 @@ type Check = [name: string, check: () => Promise<void>];
 const CHECKS: Record<string, Check[]> = {
   '1': [
     ['is installed from the .vsix', installed],
+    [
+      'the rows of the Sessions and Status views read "<name>, <state>" (NFR-UX-01.2, SPEC-PLAT-03)',
+      rowsRead,
+    ],
     ['opening the view starts OpenCode, which runs (SPEC-INST-02 AC-2)', viewStartsInstance],
+    [
+      'no session: Enter, F2 and Delete in the Sessions view act on nothing, the session Quick Picks say so (NFR-UX-01.1)',
+      keysWithoutSessions,
+    ],
     [
       'the Status view is collapsed and reads nothing; opened, it lists the MCP servers (SPEC-CFG-08)',
       statusViewListsServers,
@@ -1001,6 +1605,10 @@ const CHECKS: Record<string, Check[]> = {
     [
       'New session opens a chat editor; a message reaches the mock LLM (SPEC-SES-02)',
       newSessionAndSend,
+    ],
+    [
+      'one session: Home and Enter, F2 and Escape, Open Session and Enter (NFR-UX-01.1)',
+      keysWithOneSession,
     ],
     ['two sessions side by side stream at the same time (SPEC-CHAT-01 AC-2)', sideBySide],
     [
@@ -1025,6 +1633,10 @@ const CHECKS: Record<string, Check[]> = {
     ],
     ['no terminal is created (SPEC-CHAT-01 AC-3)', noTerminal],
     [
+      'the Status view with 3 MCP servers: Refresh from the Command Palette, Log In to MCP Server opens its terminal (NFR-UX-01.1, SPEC-CFG-08)',
+      statusLogin,
+    ],
+    [
       'a third chat editor in a group works when VS Code quits (SPEC-INST-07, -09)',
       thirdEditorWorks,
     ],
@@ -1039,6 +1651,18 @@ const CHECKS: Record<string, Check[]> = {
     [
       'the session that worked when VS Code quit is interrupted (SPEC-INST-07 AC-1)',
       workingOneInterrupted,
+    ],
+    [
+      '3 sessions: Home, Down, Up, End and Enter open their chat editors; Show Sessions from the Command Palette; F2 renames (NFR-UX-01.1)',
+      keysWithThreeSessions,
+    ],
+    [
+      'every Quick Pick is in the Command Palette and works with Down, Enter and Escape (NFR-UX-01.1)',
+      quickPicksByKeyboard,
+    ],
+    [
+      'the Status view with 0 MCP servers: Home, Down and Enter open the guide; Refresh (NFR-UX-01.1, SPEC-CFG-08)',
+      statusEmpty,
     ],
     [
       'a turn on a provider other than the mock is refused by the backstop, no step ends (#411)',

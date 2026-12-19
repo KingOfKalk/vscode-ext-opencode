@@ -126,12 +126,20 @@ export const STRAY = {
 };
 
 /**
- * The MCP servers of the Integration config (SPEC-CFG-08, #428): the stdio fixture of the contract
- * tests, one that connects and one that exits at once. The Status view lists them, and the log says
- * how many connected and failed (`Status view: 2 MCP servers (connected 1, failed 1, ...)`), which
- * is all the suite can observe of a tree view.
+ * The MCP servers of the Integration config in phase 1 (SPEC-CFG-08, #428): the stdio fixture of
+ * the contract tests, one that connects and one that exits at once, and `MCP_LOGIN`. The Status view
+ * lists them, and the log says how many connected, failed and need a login (`Status view: 3 MCP
+ * servers (connected 1, failed 1, needs login 1)`), which is all the suite can observe of a tree
+ * view. Phase 2 configures none: the Status view shows its empty group (#429: 0 and n).
  */
 export const MCP_SERVERS = {
   ok: { name: 'fixture-ok', mode: 'ok:1:Fixture title' },
   fails: { name: 'fixture-fails', mode: 'exit:3' },
 };
+
+/**
+ * NFR-UX-01 (#429): the remote MCP server of phase 1 that needs a login, at the loopback HTTP
+ * fixture of the contract tests in its `unauthorized` mode (every request is 401): OpenCode lists
+ * it as `needs_auth`, and its row has the action "Log In to MCP Server". No real server, no login.
+ */
+export const MCP_LOGIN = { name: 'fixture-login' };
