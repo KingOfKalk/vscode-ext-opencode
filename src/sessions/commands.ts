@@ -5,7 +5,7 @@
 import * as vscode from 'vscode';
 import type { Connection } from '../api/connection';
 import { isRecord } from '../api/json';
-import { COMMANDS, GUIDE_SECTIONS } from '../ids';
+import { BUILTIN_COMMANDS, COMMANDS, GUIDE_SECTIONS } from '../ids';
 import type { Logger } from '../log/logger';
 import type { RunningInstance } from '../instance/process';
 import type { ReviewMode } from '../permissions/modes';
@@ -44,6 +44,28 @@ export interface SessionCommandDeps {
   enterPerChange?(sessionID: string): Promise<void>;
 }
 
+/** The row commands `focusedRow` has VS Code run that have not come yet (they may come later). */
+const keyboardSelects = { pending: 0 };
+
+/**
+ * The row of the Sessions view that Enter, F2 and Delete act on (`{selected: true}`): the one with
+ * the keyboard focus (NFR-UX-01, #429). In a tree view of an extension the arrow keys, Home and End
+ * move only the focus, and VS Code tells the extension the selection, never the focus, so the
+ * selection may still be a row the user has left. `list.select`, VS Code's own Enter in a list,
+ * selects the focused row first (it also runs the row's command: it opens like a click, without
+ * taking the focus); then the selection is that row. The keys run only with the focus in the view.
+ * The row's command it runs is no click (`keyboardSelects`): Enter and then F2 on a row are not a
+ * double click, which would move the focus to the input box and close the rename box.
+ */
+export async function focusedRow(selected: () => string | undefined): Promise<string | undefined> {
+  keyboardSelects.pending++;
+  await vscode.commands.executeCommand(BUILTIN_COMMANDS.listSelect);
+  const id = selected();
+  // No row: VS Code ran no row command.
+  if (id === undefined) keyboardSelects.pending = 0;
+  return id;
+}
+
 /** Two clicks on one row within this time are a double click (the usual double-click time). */
 export const DOUBLE_CLICK_MS = 500;
 
@@ -73,6 +95,7 @@ export function registerSessionCommands(
   create: () => Promise<string | undefined> = sessionCreator(deps),
 ): vscode.Disposable[] {
   const clicks = new ClickTracker(() => deps.now?.() ?? Date.now());
+  keyboardSelects.pending = 0;
   return [
     vscode.commands.registerCommand(COMMANDS.sessionNew, () => create()),
     vscode.commands.registerCommand(COMMANDS.sessionOpen, (target?: unknown) =>
@@ -144,8 +167,8 @@ class ClickTracker {
  * - `{id, click: true}`: a click on a row (the tree item's command). It shows the chat editor and
  *   keeps the focus in the list (`keep`), so arrow keys, F2 and Delete go on working; a double click
  *   (a second click on the row within `DOUBLE_CLICK_MS`) focuses the input box;
- * - `{selected: true, focus: true}`: Enter in the view (a keybinding): the selected row opens with
- *   the focus in the input box; nothing selected opens nothing;
+ * - `{selected: true, focus: true}`: Enter in the view (a keybinding): the row with the keyboard
+ *   focus (`focusedRow`) opens with the focus in the input box; no row opens nothing;
  * - a session ID: opens it with the focus in the input box;
  * - nothing (the Command Palette): a Quick Pick of the sessions in the order of the view.
  * Anything else is nothing, so a TreeItem passed by a menu falls through to the Quick Pick.
@@ -164,10 +187,14 @@ async function openSession(
       typeof target.id === 'string' && target.id !== ''
         ? target.id
         : target.selected === true
-          ? deps.selectedSessionID()
+          ? await focusedRow(() => deps.selectedSessionID())
           : undefined;
     if (id !== undefined) {
-      const keep = target.click === true && target.focus !== true && !clicks.isDouble(id);
+      // The row command of `focusedRow` is no click.
+      const byKeyboard = target.click === true && keyboardSelects.pending > 0;
+      if (byKeyboard) keyboardSelects.pending--;
+      const keep =
+        target.click === true && target.focus !== true && (byKeyboard || !clicks.isDouble(id));
       await openAndReveal(deps, id, keep ? 'keep' : undefined);
       return;
     }

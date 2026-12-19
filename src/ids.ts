@@ -591,4 +591,6 @@ export const BUILTIN_COMMANDS = {
   markdownPreview: 'markdown.showPreview',
   openSettings: 'workbench.action.openSettings',
   manageTrust: 'workbench.trust.manage',
+  /** VS Code's Enter in a list: selects the row with the keyboard focus and opens it. */
+  listSelect: 'list.select',
 } as const;

@@ -14,7 +14,7 @@ import {
 } from '../../src/sessions/commands';
 import type { PickEntry } from '../../src/ui/sessionOverview';
 import type { SessionRow } from '../../src/ui/sessionRows';
-import { mock } from './vscode-mock';
+import { commands, mock } from './vscode-mock';
 
 const row = (id: string, label: string, statusText: string): SessionRow => ({
   id,
@@ -425,6 +425,33 @@ describe('session commands', () => {
         expect(opened).toEqual(['a']);
         expect(targets).toEqual([undefined]);
         expect(revealed).toEqual(['a']);
+      });
+
+      it('Enter opens the row with the keyboard focus: VS Code`s list.select makes it the selection first (NFR-UX-01, #429)', async () => {
+        // The selection is a, Down moved the focus to b: list.select selects b.
+        selected = 'a';
+        const spy = vi
+          .spyOn(commands, 'executeCommand')
+          .mockImplementation((...args: unknown[]) => {
+            if (args[0] !== 'list.select') return Promise.resolve(undefined);
+            // Like VS Code: it selects the focused row and runs its command, as a click does.
+            selected = 'b';
+            return Promise.resolve(run('opencode.session.open', { id: 'b', click: true })).then(
+              () => undefined,
+            );
+          });
+        try {
+          await run('opencode.session.open', { selected: true, focus: true });
+          expect(spy.mock.calls).toEqual([['list.select']]);
+          // The row command it ran is no click: Enter again, then a click, are no double click.
+          await run('opencode.session.open', { selected: true, focus: true });
+          await click('b');
+        } finally {
+          spy.mockRestore();
+        }
+        expect(opened).toEqual(['b', 'b', 'b', 'b', 'b']);
+        expect(targets).toEqual(['keep', undefined, 'keep', undefined, 'keep']);
+        expect(revealed).toEqual(['b', 'b', 'b', 'b', 'b']);
       });
 
       it('Enter after a click on the same row is not a click: the focus goes to the input box', async () => {

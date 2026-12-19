@@ -9,7 +9,7 @@ import { type ManageClient, type ManageStore, SessionManager } from '../../src/s
 import { registerManageCommands, SESSION_ACTIONS } from '../../src/sessions/manageCommands';
 import type { SessionRow } from '../../src/ui/sessionRows';
 import { format } from './l10n-format';
-import { mock } from './vscode-mock';
+import { commands, mock } from './vscode-mock';
 
 const row = (id: string, label: string): SessionRow => ({
   id,
@@ -137,6 +137,26 @@ describe('session management commands', () => {
       selected = 'a';
       await run('opencode.session.rename', { selected: true });
       expect(updateSession.mock.calls.map(([id]) => id)).toEqual(['a', 'b', 'a']);
+    });
+
+    it('F2 and Delete act on the row with the keyboard focus: VS Code`s list.select makes it the selection first (NFR-UX-01, #429)', async () => {
+      // The selection is a, Down moved the focus to b: list.select selects b.
+      const spy = vi.spyOn(commands, 'executeCommand').mockImplementation((...args: unknown[]) => {
+        if (args[0] === 'list.select') selected = 'b';
+        return Promise.resolve(undefined);
+      });
+      try {
+        selected = 'a';
+        await run('opencode.session.rename', { selected: true });
+        selected = 'a';
+        mock.answer = () => undefined;
+        await run('opencode.session.delete', { selected: true });
+        expect(spy.mock.calls).toEqual([['list.select'], ['list.select']]);
+      } finally {
+        spy.mockRestore();
+      }
+      expect(updateSession.mock.calls.map(([id]) => id)).toEqual(['b']);
+      expect(mock.notifications[0]?.message).toBe('Delete the session "Beta"?');
     });
 
     it('nothing selected in the view, an empty ID or something else: nothing happens, nothing is asked', async () => {

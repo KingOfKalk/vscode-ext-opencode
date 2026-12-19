@@ -9,7 +9,7 @@ import type { Logger } from '../log/logger';
 import { plural } from '../plural';
 import type { SessionRow } from '../ui/sessionRows';
 import { notifyText } from '../ui/safeText';
-import { escapeCodicons } from './commands';
+import { escapeCodicons, focusedRow } from './commands';
 import {
   checkTitle,
   cleanTitle,
@@ -102,8 +102,9 @@ export function registerManageCommands(deps: ManageCommandDeps): vscode.Disposab
 /**
  * The session a command acts on, by what it was given: a session ID (the chat editor's button), a
  * row of the Sessions view (its context menu: `{id}`), `{selected: true}` (F2 and Delete in the
- * view: the selected row); nothing (the Command Palette): the active chat editor's session, else a
- * Quick Pick of the sessions. Anything else, an empty ID included, acts on nothing.
+ * view: the row with the keyboard focus, `focusedRow`); nothing (the Command Palette): the active
+ * chat editor's session, else a Quick Pick of the sessions. Anything else, an empty ID included,
+ * acts on nothing.
  */
 async function targetOf(
   deps: ManageCommandDeps,
@@ -113,7 +114,7 @@ async function targetOf(
   if (typeof target === 'string') return target === '' ? undefined : target;
   if (isRecord(target)) {
     if (typeof target.id === 'string' && target.id !== '') return target.id;
-    return target.selected === true ? deps.selectedSessionID() : undefined;
+    return target.selected === true ? focusedRow(() => deps.selectedSessionID()) : undefined;
   }
   if (target !== undefined) return undefined;
   const active = deps.activeSessionID();
