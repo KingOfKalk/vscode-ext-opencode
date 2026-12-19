@@ -367,6 +367,7 @@ describe('Open diff and Open all (SPEC-CHG-04, FR-CHG-02, -11)', () => {
   const args = (execute: ReturnType<typeof opener>['execute'], index = 0) =>
     (execute.mock.calls[index] ?? []).map((arg) => (arg instanceof Uri ? arg.toString() : arg));
 
+  // SPEC-CHG-04 AC-1
   it('modified: the content before against the file, titled "<name> (before agent change) ↔ current", beside the chat editor', async () => {
     const { diffs, execute } = opener({ 'src/a.ts': {} });
     await diffs.openDiff(SID, TURN, 'src/a.ts', 2);
@@ -441,6 +442,7 @@ describe('Open diff and Open all (SPEC-CHG-04, FR-CHG-02, -11)', () => {
   const many = (n: number) =>
     Object.fromEntries(Array.from({ length: n }, (_, index) => [`f${String(index)}.ts`, {}]));
 
+  // SPEC-CHG-04 AC-2
   it('Open all of 1 and 4 files: one multi-file diff editor, [file, before, after] each, no message', async () => {
     for (const n of [1, 4]) {
       mock.reset();

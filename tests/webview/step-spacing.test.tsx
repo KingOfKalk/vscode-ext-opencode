@@ -129,6 +129,7 @@ describe('the space between the steps of an answer (issue #109)', () => {
     expect(bottom(one as HTMLElement)).toBe(TAIL);
   });
 
+  // SPEC-CHAT-04 AC-4
   it('text after text: one line', () => {
     const [article] = articles(history(assistant('a', [text('One'), text('Two')])));
     expect(gaps(article as HTMLElement)).toEqual([LINE_GAP]);

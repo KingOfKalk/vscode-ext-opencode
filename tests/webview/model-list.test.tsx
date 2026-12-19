@@ -219,6 +219,7 @@ describe('the model list (SPEC-CFG-07, issue 204)', () => {
       );
     });
 
+    // SPEC-CFG-07 AC-4
     it('groups by provider, names the provider of every entry, and checks the current model', async () => {
       await open();
       await show([OPUS, SONNET, GPT], { notSetUp: [LATER], current: SONNET });

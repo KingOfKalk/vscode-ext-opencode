@@ -58,6 +58,7 @@ afterEach(() => {
 });
 
 describe('errors (SPEC-API-01)', () => {
+  // SPEC-API-01 AC-1
   it('AC-1: a 409 with a _tag gives the type and the message', async () => {
     const { api } = client([
       json(409, { _tag: 'SessionBusyError', sessionID: 'ses_1', message: 'Session is busy' }),
@@ -95,6 +96,7 @@ describe('errors (SPEC-API-01)', () => {
     });
   });
 
+  // SPEC-API-01 AC-2
   it('AC-2: a response with unknown extra fields decodes, and the known fields are used', async () => {
     const { api } = client([
       json(200, {

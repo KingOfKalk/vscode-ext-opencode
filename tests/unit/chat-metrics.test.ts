@@ -67,6 +67,7 @@ describe('the usage indicator (SPEC-CHAT-14)', () => {
     });
   });
 
+  // SPEC-CHAT-14 AC-2
   it('1: the context fill is the latest answer over the context window of its model', () => {
     const store = storeWith({ cost: 0.01, tokens: TOKENS }, [
       answer('msg_1', 10, { tokens: { input: 1, output: 1 } }),
@@ -171,6 +172,7 @@ describe('the context fill after a compaction (SPEC-CHAT-14, #192)', () => {
     expect(view(store).usage?.context).toEqual({ used: 5035 });
   });
 
+  // SPEC-CHAT-14 AC-4
   it('1: a compaction as the latest step reads as the summary, not the old context', () => {
     const store = storeWith({ cost: 1 }, [
       answer('msg_1', 10, { tokens: big }),
@@ -453,6 +455,7 @@ describe('the metrics of an answer (SPEC-CHAT-15)', () => {
     expect(turnFooters([], true).size).toBe(0);
   });
 
+  // SPEC-CHAT-15 AC-1
   it('1: sums one step, with the times from the user message (AC-1)', () => {
     const metrics = turnMetrics(user(1000), [
       step('a', {
@@ -848,6 +851,7 @@ describe('the usage over the session tree (SPEC-CHAT-14, FR-CHAT-08, #302)', () 
     const viewOf = (store: SessionStore, id: string) =>
       viewSession(store, { sessionID: id, deleted: false, folder: undefined, t: format });
 
+    // SPEC-CHAT-14 AC-1
     it('1 subagent: the total and the split, the fill still the session’s own', () => {
       const store = storeWith({ cost: 0.01, tokens: TOKENS }, [answer('msg_1', 10)]);
       created(store, 'ses_c', 'ses_a', 5);

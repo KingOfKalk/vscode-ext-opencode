@@ -1112,7 +1112,9 @@
     "package:dev": "node scripts/package.mjs --dev",
     "check:vsix": "node scripts/check-vsix.mjs",
     "api-types": "node scripts/api-types.mjs",
-    "test:uninstall": "node tests/integration/uninstall.mjs"
+    "test:uninstall": "node tests/integration/uninstall.mjs",
+    "traceability": "node scripts/check-traceability.mjs --write",
+    "check:traceability": "node scripts/check-traceability.mjs"
   },
   "devDependencies": {
     "@axe-core/playwright": "4.14.1",

@@ -2361,6 +2361,7 @@ test.describe('content security policy (SPEC-CHAT-11)', () => {
   // The controls: the watch sees what the policy blocks, and a script with the page's nonce runs.
   // Without them, "no violation" proves nothing. Eval is tried from a script with the nonce: the
   // code of Playwright's `evaluate` runs with eval allowed, so only a page script can show it.
+  // SPEC-CHAT-11 AC-1
   test('the policy blocks inline script, eval, network and foreign images, the nonce lets a script run, and the test sees both', async ({
     page,
   }) => {

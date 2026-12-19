@@ -99,6 +99,7 @@ function managerOf(setup: Setup): ReviewManager {
 }
 
 describe.each(TARGETS)('OpenCode $version: the review manager', ({ binary, version }) => {
+  // SPEC-CHG-01 AC-1
   it('lists the files of a turn, gives their diffs and states, and drops the turn with a committed revert (SPEC-CHG-01, SPEC-CHG-02, FR-CHG-01, FR-CHG-18)', async () => {
     const setup = await connect(binary, version, { beforeStart: repo });
     const { store, connection } = setup;

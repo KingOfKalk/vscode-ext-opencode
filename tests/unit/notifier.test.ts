@@ -85,6 +85,7 @@ describe('Notifier', () => {
       expect(texts()).toEqual(['warning: Fix the build: needs your approval']);
     });
 
+    // SPEC-PERM-07 AC-2
     it('tells always for an unattended session, also with its chat editor in sight (AC-2)', () => {
       visible.add('U');
       store.setFlag('U', 'unattended', true);
@@ -154,6 +155,7 @@ describe('Notifier', () => {
       ]);
     });
 
+    // SPEC-PERM-07 AC-1
     it('a finished task only 1 s after the tree went idle, in a background tab (AC-1)', () => {
       started(store, 'R');
       vi.advanceTimersByTime(5_000);

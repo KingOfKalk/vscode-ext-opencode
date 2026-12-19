@@ -247,6 +247,7 @@ describe('the states of a diagram (SPEC-CHAT-10)', () => {
     );
   });
 
+  // SPEC-CHAT-10 AC-2
   it('still being written: the source and the notice, nothing rendered (AC-2)', () => {
     const { container } = answer('```mermaid\ngraph TD; A-->', true);
     const [diagram] = diagrams(container);
@@ -273,6 +274,7 @@ describe('the states of a diagram (SPEC-CHAT-10)', () => {
     expect(calls).toEqual(['graph TD; A-->B']);
   });
 
+  // SPEC-CHAT-10 AC-3
   it('invalid: the source and the message as text (AC-3)', async () => {
     const { container } = answer(fence('broken <b>x</b>'));
     const [diagram] = diagrams(container);
@@ -327,6 +329,7 @@ describe('the states of a diagram (SPEC-CHAT-10)', () => {
 });
 
 describe('Copy source and Show source', () => {
+  // SPEC-CHAT-10 AC-4
   it('Copy source copies exactly the fenced content (AC-4)', async () => {
     const body = 'graph TD\n  A["a <b>&amp;</b>"] --> B\n\n  %% comment  ';
     const { container } = answer(fence(body));

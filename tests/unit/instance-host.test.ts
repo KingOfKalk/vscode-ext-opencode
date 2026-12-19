@@ -484,6 +484,7 @@ describe('Stop Server and Restart Server (SPEC-INST-08)', () => {
     return handler();
   };
 
+  // SPEC-INST-08 AC-1
   it('0 working: no question, the server stops or restarts at once', async () => {
     const current = createHost();
     sessions(current, 3, 0);

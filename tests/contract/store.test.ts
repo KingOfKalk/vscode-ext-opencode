@@ -699,6 +699,7 @@ describe.each(TARGETS)('OpenCode $version: Sessions view', ({ binary, version })
     ...extra,
   });
 
+  // SPEC-CFG-09 AC-2
   it('SPEC-CFG-09 (a): a key in an environment variable is a connection, so the check is ok', async () => {
     const setup = await connect(binary, version);
     await until('the provider check is ok', () => setup.providers.state === 'ok');

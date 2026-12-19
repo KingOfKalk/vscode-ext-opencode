@@ -315,6 +315,7 @@ describe('a full turn (SPEC-API-03)', () => {
 });
 
 describe('unknown and incomplete events (SPEC-API-08)', () => {
+  // SPEC-API-08 AC-1
   it('AC-1: an unknown event type changes nothing and is logged once at debug', () => {
     apply(create('ses_1'));
     const before = JSON.stringify(store.sessions());
@@ -1160,6 +1161,7 @@ describe('the session status (SPEC-API-06)', () => {
     expect(store.displayStatus('ses_1')).toBe('working');
   });
 
+  // SPEC-API-06 AC-3
   it('a held edit request waits for review, any other request of the session for permission (F10, #359)', () => {
     working();
     store.held = (request) => request.action === 'edit';

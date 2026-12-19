@@ -607,6 +607,7 @@ describe('history rendering', () => {
       );
     });
 
+    // SPEC-CHAT-04 AC-3
     it('shows reasoning without text as a plain row with no toggle: "Thinking..." while it streams, then "Thought for N s" (#44)', async () => {
       const empty = (state: 'streaming' | 'done' | 'incomplete', duration?: number): ViewPart => ({
         kind: 'reasoning',
@@ -1698,6 +1699,7 @@ describe('history rendering', () => {
       }));
     const list = () => screen.queryByRole('list', { name: 'Context' });
 
+    // SPEC-CHAT-09 AC-5
     it('1: a read-only list named "Context" below the text, one list item per chip in words', async () => {
       await show([
         sent([

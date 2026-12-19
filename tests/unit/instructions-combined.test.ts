@@ -372,6 +372,7 @@ describe('defaultBody (SPEC-CFG-05, FR-CFG-15)', () => {
 });
 
 describe('the shipped default.md (SPEC-CFG-05)', () => {
+  // SPEC-CFG-05 AC-1
   it('AC-1: every statement has a tag, and every tag is registered', () => {
     expect(tagProblems(DEFAULT_MD)).toEqual([]);
     expect(tagsOf(DEFAULT_MD).length).toBeGreaterThan(0);

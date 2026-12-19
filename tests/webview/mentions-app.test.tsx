@@ -135,6 +135,7 @@ describe('the @-mentions in the input box (SPEC-CHAT-09, #169)', () => {
     expect(forwarded).toEqual(['Enter']);
   });
 
+  // SPEC-CHAT-09 AC-4
   it('1 entry, then 50 in two groups, files and folders first, a subagent with its own icon', async () => {
     await type('@a');
     await wait(MENTION_DEBOUNCE_MS);

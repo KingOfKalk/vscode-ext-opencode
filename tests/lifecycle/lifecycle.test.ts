@@ -616,6 +616,7 @@ describe(`OpenCode ${version} on ${process.platform}-${process.arch}`, () => {
     // passes: it does, but late (about 2 s after the parent died, and Stop ends OpenCode with 143 after
     // its grace), so the limits for it are those of what was observed, not the 1 s of AC-1.
     describe.each([['ok'], ['deaf']])('servers in mode %s', (kind) => {
+      // SPEC-INST-05 AC-4
       it.each([0, 1, 3])('Stop of the instance with %i MCP servers ends them', async (count) => {
         const { sandbox, marker } = await withServers(count, `${kind}:1`);
         const instance = await start(spawnOptions(sandbox));
@@ -1018,6 +1019,7 @@ describe(`OpenCode ${version} on ${process.platform}-${process.arch}`, () => {
       return (created.body as { data: { id: string } }).data.id;
     }
 
+    // SPEC-INST-14 AC-1
     it('AC-1: a turn with a tool asking permission (answered once, nothing saved), client instructions and the todo tool on: ~/.config/opencode, the opencode.json and the rules file for agents of the project stay byte-identical', async () => {
       const { mock, sandbox } = await prepare();
       const project = {
@@ -1099,6 +1101,7 @@ describe(`OpenCode ${version} on ${process.platform}-${process.arch}`, () => {
       }
     });
 
+    // SPEC-INST-14 AC-3
     it('the delete while the database is in use: the instance stops first, the folders go (a storage path with spaces and non-ASCII characters; a link to a folder outside in the target, a junction on Windows, is removed and not followed), the next start has none of the old sessions', async () => {
       const { sandbox } = await prepare();
       const storage = join(

@@ -220,6 +220,7 @@ describe('file links in the chat editor (SPEC-CHAT-12)', () => {
     expect(asked()).toHaveLength(1);
   });
 
+  // SPEC-CHAT-12 AC-4
   it('decision 8.2: asks again when the turn ends, so a file written later in the turn gets its link', async () => {
     await host(
       init({

@@ -197,6 +197,7 @@ describe("a subagent's chat editor (SPEC-SUB-06)", () => {
   });
 
   describe('the input box while the subagent works (FR-SUB-07.4)', () => {
+    // SPEC-SUB-06 AC-1
     it('is read-only with aria-readonly, says why, and its name says it too', async () => {
       await open(WORKING);
       const box = input();

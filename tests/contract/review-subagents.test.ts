@@ -95,6 +95,7 @@ describe.each(TARGETS)(
       return { ...w, child: child!, task };
     }
 
+    // SPEC-CHG-10 AC-1
     it('P8 (AC-1): one row per file names the main session and the subagent; each has its own diff of it, the root’s from the file before the task, the subagent’s from the root’s write; Open all and Open diff take the root’s set first', async () => {
       const { setup, stack, root, child, task } = await foreground();
       // #343 (review 1 of #342): the size bound of a record's source list assumes OpenCode's IDs of

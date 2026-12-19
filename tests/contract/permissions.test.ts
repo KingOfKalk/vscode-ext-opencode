@@ -260,6 +260,7 @@ describe.each(TARGETS)('OpenCode $version: permission cards', ({ binary, version
     dispose();
   });
 
+  // SPEC-SUB-03 AC-1
   it("SPEC-SUB-03: a subagent's request is answered from its parent's chat editor, on the subagent's route; a deny of the parent's step does not reach it", async () => {
     const setup = await connect(binary, version);
     const { store, mock, sandbox } = setup;
@@ -321,6 +322,7 @@ describe.each(TARGETS)('OpenCode $version: permission cards', ({ binary, version
     // Two turns, a subagent and a resync of the request list: more than the default.
   }, 120_000);
 
+  // SPEC-SUB-03 AC-2
   it("SPEC-SUB-03 at depth 2 (#304): a grandchild's request is answered from the root's chat editor, on the grandchild's own route; its card names the chain, and every chat editor's card goes", async () => {
     const setup = await connect(binary, version, { config: deepConfig(2) });
     const { store, mock, sandbox } = setup;
@@ -472,6 +474,7 @@ describe.each(TARGETS)('OpenCode $version: permission cards', ({ binary, version
     // Two turns and a subagent: more than the default.
   }, 120_000);
 
+  // SPEC-PERM-08 AC-1
   it('SPEC-PERM-08: answered in another client: the card goes, the tool call says so, and a late answer from here is no error', async () => {
     const setup = await connect(binary, version);
     const { store, mock, sandbox } = setup;
