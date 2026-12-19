@@ -32,7 +32,13 @@ import type { Change } from '../../src/review/manager';
 import type { FileDiff } from '../../src/store/model';
 import { vscodeOpenEditorsHost } from '../../src/review/openEditorsHost';
 import type { CheckResult } from '../smoke/results.mjs';
-import { type GuardedInstance, guardInstance, instanceStarts, type StreamEvent } from './guard';
+import {
+  type GuardedInstance,
+  guardInstance,
+  instanceEnvironment,
+  instanceStarts,
+  type StreamEvent,
+} from './guard';
 import {
   EDIT,
   EDITED,
@@ -151,10 +157,13 @@ function extension(): vscode.Extension<unknown> {
   return found;
 }
 
+/** Windows paths differ in case (VS Code writes the drive letter in lower case). */
+const comparable = (path: string) => (process.platform === 'win32' ? path.toLowerCase() : path);
+
 function installed(): Promise<void> {
   const { extensionPath } = extension();
   assert.ok(
-    extensionPath.startsWith(`${EXTENSIONS}${sep}`),
+    comparable(extensionPath).startsWith(comparable(`${EXTENSIONS}${sep}`)),
     `${extensionPath} is not in the extensions directory of this run (${EXTENSIONS})`,
   );
   return Promise.resolve();
@@ -190,7 +199,15 @@ const HOME = { home: join(DIR, 'home'), config: join(DIR, 'home', '.config') };
 async function guardStarts(): Promise<void> {
   for (const start of instanceStarts(ownLog())) {
     if (guarded.has(start.pid)) continue;
-    guarded.set(start.pid, await guardInstance(start, HOME, () => mockLog().served));
+    guarded.set(
+      start.pid,
+      await guardInstance(
+        start,
+        HOME,
+        () => mockLog().served,
+        (pid) => instanceEnvironment(DIR, pid),
+      ),
+    );
   }
 }
 
@@ -322,23 +339,35 @@ async function sideBySide(): Promise<void> {
  */
 async function openAgainFocuses(): Promise<void> {
   const activeGroup = () => chatTabs().find(({ active }) => active)?.group;
-  const groups: (vscode.ViewColumn | undefined)[] = [];
-  for (const row of ['list.focusFirst', 'list.focusLast']) {
-    const before = activeGroup();
-    await execute(`${VIEWS.sessions}.focus`);
-    await execute(row);
-    await execute('list.select');
-    await execute(COMMANDS.sessionOpen, { selected: true, focus: true });
-    // The open takes a moment; a row of the active session changes nothing to wait for.
-    const end = Date.now() + 5000;
-    while (activeGroup() === before && Date.now() < end) await sleep(100);
-    assert.equal(chatTabs().length, 2, `a second tab opened: ${describeTabs()}`);
-    groups.push(activeGroup());
+  const reached = new Set<vscode.ViewColumn | undefined>();
+  const trail: string[] = [];
+  // A round opens both rows. The focus command of the view takes a moment on a slow system (a
+  // Windows runner): until the list has it, the row command moves nothing and both rows open the
+  // same session. So the rounds go on until both chat editors were focused by a row (at most 30 s,
+  // no fixed wait); each open is checked on its own: no second tab, ever.
+  const end = Date.now() + 30_000;
+  for (let round = 1; reached.size < 2 && Date.now() < end; round++) {
+    for (const row of ['list.focusFirst', 'list.focusLast']) {
+      const before = activeGroup();
+      await execute(`${VIEWS.sessions}.focus`);
+      await execute(row);
+      await execute('list.select');
+      await execute(COMMANDS.sessionOpen, { selected: true, focus: true });
+      // The open takes a moment; a row of the active session changes nothing to wait for.
+      const opened = Date.now() + 5000;
+      while (activeGroup() === before && Date.now() < opened) await sleep(100);
+      assert.equal(chatTabs().length, 2, `a second tab opened: ${describeTabs()}`);
+      const group = activeGroup();
+      if (group !== undefined) reached.add(group);
+      trail.push(
+        `round ${String(round)}, ${row}: group ${String(before)} before, ${String(activeGroup())} after`,
+      );
+    }
   }
   assert.equal(
-    new Set(groups).size,
+    reached.size,
     2,
-    `the two rows did not focus the two chat editors: groups ${groups.join(', ')}`,
+    `the two rows did not focus the two chat editors: ${trail.join('; ')}; tabs ${describeTabs()}`,
   );
 }
 

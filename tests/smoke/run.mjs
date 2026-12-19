@@ -1,26 +1,25 @@
-// Smoke tests: installs the .vsix into an empty profile of a real VS Code and starts it under
-// Xvfb. suite.ts runs in the extension host (test mode) and checks that the extension is installed,
+// Smoke tests: installs the .vsix into an empty profile of a real VS Code and starts it (Linux: under
+// Xvfb; Windows and macOS: on their desktop). suite.ts runs in the extension host (test mode) and checks that the extension is installed,
 // activates and has its command.
 // Usage: npm run test:smoke -- [--vscode <min|stable|X.Y.Z>] [--report <file>] [<file.vsix>]
 // --vscode: `min` (default) is the version in `engines.vscode`, `stable` the latest stable release.
 // Without a .vsix it builds and packages one. `--report` writes a JSON report for ci-summary.mjs.
 import { build } from 'esbuild';
-import {
-  cpSync,
-  existsSync,
-  mkdirSync,
-  mkdtempSync,
-  readFileSync,
-  rmSync,
-  writeFileSync,
-} from 'node:fs';
+import { cpSync, existsSync, mkdirSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
 import { join, resolve } from 'node:path';
 import { parseArgs } from 'node:util';
-import { describeFailure, ensureVscode, resolveVersion } from '../../scripts/vscode.mjs';
+import {
+  describeFailure,
+  ensureVscode,
+  resolveVersion,
+  vscodeExecutable,
+} from '../../scripts/vscode.mjs';
 import {
   cleanEnv,
   installVsix,
   killGroup,
+  makeRunDir,
+  needsXvfb,
   QUIET_FLAGS,
   QUIET_SETTINGS,
   run,
@@ -88,8 +87,9 @@ function runVscode(command, args, env) {
     vscode.once('error', reject);
     vscode.once('exit', (code, signal) => {
       clearTimeout(timer);
-      // Its zygote and utility processes must not outlive it.
-      killGroup(vscode.pid);
+      // Its zygote and utility processes must not outlive it. Not on Windows: the process is gone
+      // and its PID may belong to another one by now; VS Code ends its own processes there.
+      if (process.platform !== 'win32') killGroup(vscode.pid);
       children.delete(vscode);
       resolve({ ending: signal ?? `exit ${String(code)}`, output });
     });
@@ -147,11 +147,13 @@ async function main() {
   const vsix = resolve(positionals[0] ?? join(ROOT, `${manifest.name}-${manifest.version}.vsix`));
   if (!existsSync(vsix)) throw new Error(`${vsix} does not exist`);
   const version = await resolveVersion(values.vscode, manifest.engines.vscode);
-  const display = await startXvfb({ onSpawn: (child) => children.add(child) });
+  const display = needsXvfb()
+    ? await startXvfb({ onSpawn: (child) => children.add(child) })
+    : undefined;
   const vscode = await ensureVscode(version, CACHE);
 
-  // Not os.tmpdir(): VS Code does not start with a profile under a long path.
-  const dir = mkdtempSync('/tmp/vsx-');
+  // A short path: VS Code does not start with a profile under a long one.
+  const dir = makeRunDir('vsx-');
   const extensions = join(dir, 'extensions');
   const profile = join(dir, 'profile');
   const driver = join(dir, 'driver');
@@ -172,7 +174,7 @@ async function main() {
   console.log(`Running the smoke tests in VS Code ${version}, in ${dir}`);
   const startTime = Date.now();
   const { ending, output } = await runVscode(
-    join(vscode, 'code'),
+    vscodeExecutable(vscode),
     [
       ...vscodeFlags(profile, extensions),
       ...QUIET_FLAGS,
@@ -180,7 +182,7 @@ async function main() {
       `--extensionTestsPath=${join(driver, 'suite.js')}`,
       workspace,
     ],
-    { ...cleanEnv(home), DISPLAY: display },
+    { ...cleanEnv(home), ...(display === undefined ? {} : { DISPLAY: display }) },
   );
 
   /** @type {CheckResult[]} none if the suite did not start */

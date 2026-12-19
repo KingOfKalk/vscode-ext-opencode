@@ -1,6 +1,6 @@
 // What the smoke suite (in the extension host) and the runner (outside) share.
-import { globSync, readdirSync, readFileSync } from 'node:fs';
-import { join, posix } from 'node:path';
+import { readdirSync, readFileSync, statSync } from 'node:fs';
+import { join, posix, sep } from 'node:path';
 
 /**
  * @typedef {{ name: string, status: 'pending' | 'running' | 'passed' | 'failed', error?: string }} CheckResult
@@ -16,13 +16,53 @@ export const LOGS = {
 };
 
 /**
+ * The files below `cwd` that match a pattern, as paths with `/` (also on Windows), sorted. A
+ * small glob, the same on every system (`fs.globSync` is not): `/` separates segments, `*` is
+ * any run of characters within one, `**` as a whole segment any number of segments; the rest is
+ * literal. No directory, or none readable, is no file; an entry that cannot be read is skipped.
+ * @param {string} cwd
+ * @param {string} pattern
+ * @returns {string[]}
+ */
+export function findFiles(cwd, pattern) {
+  const literal = (/** @type {string} */ text) => text.replace(/[.+?^${}()|[\]\\]/g, '\\$&');
+  const source = pattern
+    .split('/')
+    .map((segment) =>
+      segment === '**' ? '(?:[^/]+/)*' : `${segment.split('*').map(literal).join('[^/]*')}/`,
+    )
+    .join('')
+    .replace(/\/$/, '');
+  const matcher = new RegExp(`^${source}$`);
+  /** @type {string[]} */
+  let entries;
+  try {
+    entries = readdirSync(cwd, { recursive: true, encoding: 'utf8' });
+  } catch {
+    return [];
+  }
+  // An entry that cannot be read (gone since the walk, a dangling link) is no file; the others stay.
+  const isFile = (/** @type {string} */ file) => {
+    try {
+      return statSync(join(cwd, file)).isFile();
+    } catch {
+      return false;
+    }
+  };
+  return entries
+    .map((file) => file.split(sep).join('/'))
+    .filter((file) => matcher.test(file) && isFile(file))
+    .sort();
+}
+
+/**
  * The text of a log, or '' if it does not exist (yet).
  * @param {string} profile
  * @param {string} pattern one of `LOGS`
  */
 export function readLog(profile, pattern) {
   const cwd = join(profile, 'logs');
-  return globSync(pattern, { cwd })
+  return findFiles(cwd, pattern)
     .map((file) => readFileSync(join(cwd, file), 'utf8'))
     .join('');
 }
@@ -35,7 +75,7 @@ export function readLog(profile, pattern) {
  */
 export function readChannelLog(profile, name) {
   const cwd = join(profile, 'logs');
-  return globSync(`**/${name}.log`, { cwd })
+  return findFiles(cwd, `**/${name}.log`)
     .filter((file) => file.toLowerCase().split(/[\\/]/).includes(EXTENSION_LOG_ID))
     .map((file) => readFileSync(join(cwd, file), 'utf8'))
     .join('');
@@ -92,13 +132,13 @@ export function hostProblems(text) {
   const [running, ending] = end < 0 ? [text, ''] : [text.slice(0, end), text.slice(end)];
   const ours = (/** @type {string} */ entry) => entry.includes(EXTENSION_LOG_ID);
   const suite = (/** @type {string} */ entry) =>
-    /Could not identify extension for 'vscode' require call from \S+\/suite\.js\./.test(entry);
+    /Could not identify extension for 'vscode' require call from \S+[\\/]suite\.js\./.test(entry);
   return [
     ...problems(running).filter(
       (entry) =>
         (ours(entry) && !suite(entry)) ||
         (/^\S+ \S+ \[error\] /.test(entry) &&
-          !/\[vscode\.|\/resources\/app\/extensions\//.test(entry)),
+          !/\[vscode\.|[\\/]resources[\\/]app[\\/]extensions[\\/]/i.test(entry)),
     ),
     ...problems(ending).filter(ours),
   ];
