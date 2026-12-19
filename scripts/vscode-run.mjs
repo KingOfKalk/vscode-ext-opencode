@@ -2,10 +2,9 @@
 // line, processes in their own groups (Windows: a process tree), and Xvfb (Linux only: Windows and
 // macOS have a desktop).
 import { spawn, spawnSync } from 'node:child_process';
-import { randomBytes } from 'node:crypto';
-import { mkdirSync, mkdtempSync, realpathSync } from 'node:fs';
-import { homedir, tmpdir } from 'node:os';
-import { dirname, join } from 'node:path';
+import { mkdtempSync, realpathSync } from 'node:fs';
+import { tmpdir } from 'node:os';
+import { join } from 'node:path';
 import { vscodeCli, vscodeExecutable } from './vscode.mjs';
 
 /** For a clean profile: no updates, no telemetry, nothing that opens on its own. */
@@ -32,9 +31,11 @@ const DROPPED =
   /^(VSCODE|ELECTRON|WAYLAND|XDG_SESSION)_|^(NODE_OPTIONS|XDG_CONFIG_HOME|XDG_CACHE_HOME|XDG_DATA_HOME)$/;
 
 /**
- * The environment for VS Code with its own HOME, so nothing of the real home (config, caches,
- * credentials) is read or written. On Windows the home is `USERPROFILE` (what `os.homedir()`
- * reads), `HOME` is kept for the tools that know it.
+ * The environment for VS Code with its own home, so the tools it starts do not read the config or
+ * credentials of the real home. On Linux and macOS that is `HOME`; on Windows `USERPROFILE`
+ * (what `os.homedir()` reads) and `HOME` for the tools that know it. `APPDATA`, `LOCALAPPDATA`
+ * and `TEMP` stay those of the real user on Windows, so caches of VS Code and of the system may
+ * still be written there; the profile and the extensions of a run are its own folders.
  * @param {string} home
  * @param {NodeJS.ProcessEnv} [env]
  * @param {string} [platform] `process.platform`
@@ -46,70 +47,6 @@ export function cleanEnv(home, env = process.env, platform = process.platform) {
     HOME: home,
     ...(platform === 'win32' ? { USERPROFILE: home } : {}),
   };
-}
-
-/**
- * macOS: a keychain of its own in the isolated HOME, unlocked, without auto-lock and the default
- * of that HOME. VS Code keeps a key for its safe storage in the default keychain (Chromium's
- * "Code Key"); with its own HOME it finds none, and macOS asks in a modal dialog that blocks the
- * window (commands time out, no editor opens). The keychain is a file of the run directory, which
- * goes with it. The password is made up per run and only protects this empty keychain; it is a
- * command line argument, never printed (a failure prints the command name and the answer of
- * `security` with the password masked) and the run goes on, with a warning.
- * Only if the HOME is really the isolated one: `security` must not see the real default keychain
- * under it, or the setting would change the real one. Nothing happens on other systems.
- * @param {string} home the isolated HOME of the run
- * @param {object} [options]
- * @param {string} [options.platform] `process.platform`
- * @param {NodeJS.ProcessEnv} [options.env] the environment of VS Code, `cleanEnv(home)`
- * @param {string} [options.realHome] the real home, `os.homedir()`
- * @param {string} [options.password] default: made up
- * @param {(command: string, args: string[], options: { env: NodeJS.ProcessEnv, encoding: 'utf8', timeout: number }) => { status: number | null, stdout?: string, stderr?: string, error?: Error }} [options.exec]
- * @returns {boolean} whether the keychain is set up
- */
-export function setUpKeychain(
-  home,
-  {
-    platform = process.platform,
-    env = cleanEnv(home, process.env, platform),
-    realHome = homedir(),
-    password = randomBytes(16).toString('hex'),
-    exec = spawnSync,
-  } = {},
-) {
-  if (platform !== 'darwin') return false;
-  const keychain = join(home, 'Library', 'Keychains', 'login.keychain-db');
-  mkdirSync(dirname(keychain), { recursive: true });
-  const mask = (/** @type {string | undefined} */ text) =>
-    (text ?? '').split(password).join('***').trim();
-  const security = (/** @type {string[]} */ args) =>
-    exec('security', args, { env, encoding: 'utf8', timeout: 30_000 });
-
-  // The probe: with the isolated HOME the default keychain is none (or ours, from an earlier try);
-  // if it is the real one, the HOME is not what `security` goes by.
-  const probe = security(['default-keychain', '-d', 'user']);
-  if (`${probe.stdout ?? ''}${probe.stderr ?? ''}`.includes(realHome)) {
-    console.warn(
-      'Keychain: security uses the real home, not the isolated one; no keychain of its own is set up.',
-    );
-    return false;
-  }
-  const steps = [
-    ['create-keychain', '-p', password, keychain],
-    ['set-keychain-settings', keychain],
-    ['unlock-keychain', '-p', password, keychain],
-    ['default-keychain', '-d', 'user', '-s', keychain],
-    ['list-keychains', '-d', 'user', '-s', keychain],
-  ];
-  for (const args of steps) {
-    const result = security(args);
-    if (result.error !== undefined || result.status !== 0) {
-      const why = mask(result.error?.message ?? result.stderr);
-      console.warn(`Keychain: "security ${args[0]}" failed (${String(result.status)}): ${why}`);
-      return false;
-    }
-  }
-  return true;
 }
 
 /**
@@ -133,17 +70,15 @@ export function makeRunDir(prefix, platform = process.platform) {
  * (no animation frames, throttled timers), and every command that waits for an editor to open
  * would time out; these flags keep it running. macOS draws with the GPU of the runner (the latest
  * stable VS Code did not answer with `--disable-gpu` there, the minimum did).
- * `VSCODE_FLAGS_DROP` and `VSCODE_FLAGS_ADD` (space separated) take flags out and put others in,
- * to find which ones a system needs.
+ * macOS also keeps the built-in GitHub Authentication extension off: it reads its sessions from
+ * the keychain at startup (VS Code 1.110 and later), and with the isolated home the test VS Code
+ * has no keychain, so macOS shows the modal dialog "Keychain Not Found", which blocks the window
+ * (commands time out, no editor opens). The tests do not sign in.
  * @param {string} profile
  * @param {string} extensions
  * @param {string} [platform] `process.platform`
- * @param {NodeJS.ProcessEnv} [env]
  */
-export function vscodeFlags(profile, extensions, platform = process.platform, env = process.env) {
-  const words = (/** @type {string | undefined} */ text) =>
-    (text ?? '').split(/\s+/).filter(Boolean);
-  const drop = words(env.VSCODE_FLAGS_DROP);
+export function vscodeFlags(profile, extensions, platform = process.platform) {
   return [
     `--user-data-dir=${profile}`,
     `--extensions-dir=${extensions}`,
@@ -151,9 +86,6 @@ export function vscodeFlags(profile, extensions, platform = process.platform, en
     ...(platform === 'darwin' ? [] : ['--disable-gpu']),
     '--disable-dev-shm-usage',
     '--password-store=basic',
-    // macOS: the built-in GitHub Authentication extension reads its sessions from the keychain at
-    // startup (VS Code 1.110 and later), and a missing keychain makes macOS show a modal dialog
-    // that blocks the window. The tests do not sign in; see `setUpKeychain` for the rest.
     ...(platform === 'darwin' ? ['--disable-extension=vscode.github-authentication'] : []),
     ...(platform === 'linux'
       ? []
@@ -165,9 +97,7 @@ export function vscodeFlags(profile, extensions, platform = process.platform, en
             ? '--disable-features=CalculateNativeWinOcclusion'
             : '--disable-features=MacWebContentsOcclusion',
         ]),
-  ]
-    .filter((flag) => !drop.includes(flag))
-    .concat(words(env.VSCODE_FLAGS_ADD));
+  ];
 }
 
 /**

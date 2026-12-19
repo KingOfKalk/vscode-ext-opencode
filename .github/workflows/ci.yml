@@ -679,9 +679,10 @@ jobs:
   # The .vsix in a real VS Code on Windows and macOS (issue #433, SPEC-DIST-05, SPEC-INST-15,
   # NFR-ENV-02): the minimum and the latest stable VS Code, on the runner's desktop (no Xvfb). Both
   # versions run in one job, one after the other, and both report even if the first failed.
-  # NOT in the gate `CI` and so not required yet: the owner makes `Smoke (windows)` and
-  # `Smoke (macos)` required (by adding the job `smoke-os` to `needs` of `ci`, which
-  # tests/unit/ci-docs-only.test.ts keeps in step) after they ran green three times.
+  # NOT in the gate `CI` and so not required yet. Later, in a follow-up: the job is split per system
+  # first (it holds both), the Windows job goes into `needs` of `ci` after three green runs in a row
+  # of both `Smoke (windows)` and `Integration (windows)`, the macOS job when it is green too
+  # (tests/unit/ci-docs-only.test.ts keeps the gate in step).
   smoke-os:
     name: Smoke (${{ matrix.label }})
     needs: [changes, build]
@@ -724,11 +725,14 @@ jobs:
           path: .vscode-test/vscode-${{ steps.vscode.outputs.stable }}-*.zip
           key: vscode-${{ steps.vscode.outputs.stable }}-${{ runner.os }}-${{ runner.arch }}
       - name: Download the .vsix
+        id: vsix
         uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
         with:
           name: ${{ needs.build.outputs.artifact }}
+      # A hang ends after 12 minutes, so the other leg, the summary and the screenshots still follow.
       - name: Smoke tests (minimum)
         id: smoke-min
+        timeout-minutes: 12
         env:
           VSCODE_VERSION: ${{ steps.vscode.outputs.min }}
         run: |
@@ -738,14 +742,32 @@ jobs:
             echo "expected exactly one .vsix, found ${#files[@]}" >&2
             exit 1
           fi
-          npm run test:smoke -- --vscode "$VSCODE_VERSION" --report "$RUNNER_TEMP/smoke-min.json" "${files[0]}"
-      # Also after a failure of the minimum: both results in one run.
+          # macOS only: a screenshot every 30 s, for the artifact of a failed run (a dialog of the
+          # system blocks the window and leaves no trace in the logs).
+          shots="$RUNNER_TEMP/screenshots/minimum"
+          if [ "$RUNNER_OS" = macOS ]; then
+            mkdir -p "$shots"
+            (
+              n=0
+              while true; do
+                n=$((n + 1))
+                screencapture -x -t jpg "$shots/screen-$(printf '%03d' "$n").jpg" || true
+                sleep 30
+              done
+            ) > /dev/null 2>&1 &
+            watcher=$!
+          fi
+          status=0
+          npm run test:smoke -- --vscode "$VSCODE_VERSION" --report "$RUNNER_TEMP/smoke-min.json" "${files[0]}" || status=$?
+          if [ -n "${watcher:-}" ]; then kill "$watcher" 2>/dev/null || true; fi
+          exit "$status"
+      # Also after a failure of the minimum: both results in one run (not if a step before them failed).
       - name: Smoke tests (stable)
         id: smoke-stable
-        if: ${{ !cancelled() && steps.setup.outcome == 'success' }}
+        if: ${{ !cancelled() && steps.vscode.outcome == 'success' && steps.vsix.outcome == 'success' }}
+        timeout-minutes: 12
         env:
           VSCODE_VERSION: ${{ steps.vscode.outputs.stable }}
-          LABEL: ${{ matrix.label }}
         run: |
           shopt -s nullglob
           files=(vscode-ext-opencode-*.vsix)
@@ -755,7 +777,7 @@ jobs:
           fi
           # macOS only: a screenshot every 30 s, for the artifact of a failed run (a dialog of the
           # system blocks the window and leaves no trace in the logs).
-          shots="$RUNNER_TEMP/screenshots-$LABEL"
+          shots="$RUNNER_TEMP/screenshots/stable"
           if [ "$RUNNER_OS" = macOS ]; then
             mkdir -p "$shots"
             (
@@ -772,12 +794,13 @@ jobs:
           npm run test:smoke -- --vscode "$VSCODE_VERSION" --report "$RUNNER_TEMP/smoke-stable.json" "${files[0]}" || status=$?
           if [ -n "${watcher:-}" ]; then kill "$watcher" 2>/dev/null || true; fi
           exit "$status"
+      # The folders `minimum` and `stable` of the artifact say which leg a screenshot belongs to.
       - name: Upload the screenshots
         if: ${{ failure() && runner.os == 'macOS' }}
         uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         with:
           name: macos-screenshots-smoke
-          path: ${{ runner.temp }}/screenshots-${{ matrix.label }}
+          path: ${{ runner.temp }}/screenshots
           if-no-files-found: warn
           retention-days: 3
       - name: Job summary
@@ -785,6 +808,7 @@ jobs:
         env:
           SETUP_OUTCOME: ${{ steps.setup.outcome }}
           VERSION_OUTCOME: ${{ steps.vscode.outcome }}
+          VSIX_OUTCOME: ${{ steps.vsix.outcome }}
           MIN_OUTCOME: ${{ steps.smoke-min.outcome }}
           STABLE_OUTCOME: ${{ steps.smoke-stable.outcome }}
           LABEL: ${{ matrix.label }}
@@ -799,13 +823,15 @@ jobs:
             if [ "$leg" = min ]; then
               outcome="$MIN_OUTCOME"
               version="$MIN"
+              step="Smoke tests (minimum)"
             else
               outcome="$STABLE_OUTCOME"
               version="$STABLE"
+              step="Smoke tests (stable)"
             fi
-            step="Smoke tests ($leg)"
             # The first step that did not succeed before the tests, or the tests themselves.
-            for pair in "Set up=$SETUP_OUTCOME" "Resolve the VS Code versions=$VERSION_OUTCOME"; do
+            for pair in "Set up=$SETUP_OUTCOME" "Resolve the VS Code versions=$VERSION_OUTCOME" \
+              "Download the .vsix=$VSIX_OUTCOME"; do
               if [ "${pair#*=}" != success ]; then
                 outcome="${pair#*=}"
                 step="${pair%%=*}"
@@ -888,11 +914,12 @@ jobs:
         uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
         with:
           name: ${{ needs.build.outputs.artifact }}
+      # A hang ends after 12 minutes, so the summary and the screenshots still follow.
       - name: Integration tests
         id: integration
+        timeout-minutes: 12
         env:
           VSCODE_VERSION: ${{ steps.vscode.outputs.version }}
-          LABEL: ${{ matrix.label }}
         run: |
           shopt -s nullglob
           files=(vscode-ext-opencode-*.vsix)
@@ -902,7 +929,7 @@ jobs:
           fi
           # macOS only: a screenshot every 30 s, for the artifact of a failed run (a dialog of the
           # system blocks the window and leaves no trace in the logs).
-          shots="$RUNNER_TEMP/screenshots-$LABEL"
+          shots="$RUNNER_TEMP/screenshots/integration"
           if [ "$RUNNER_OS" = macOS ]; then
             mkdir -p "$shots"
             (
@@ -925,7 +952,7 @@ jobs:
         uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         with:
           name: macos-screenshots-integration
-          path: ${{ runner.temp }}/screenshots-${{ matrix.label }}
+          path: ${{ runner.temp }}/screenshots
           if-no-files-found: warn
           retention-days: 3
       - name: Job summary

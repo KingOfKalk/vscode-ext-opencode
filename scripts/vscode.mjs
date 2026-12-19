@@ -288,7 +288,13 @@ export async function ensureVscode(version, cacheDir, target = {}) {
       `${basename(command)} failed (${unpack.error?.message ?? `exit ${String(unpack.status)}`})`,
     );
   }
-  await renameDirectory(temporary, dir);
+  try {
+    await renameDirectory(temporary, dir);
+  } catch (error) {
+    // No half of an extract is left behind, whatever the reason.
+    await rm(temporary, { recursive: true, force: true, maxRetries: 3 }).catch(() => undefined);
+    throw error;
+  }
   return dir;
 }
 

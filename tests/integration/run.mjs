@@ -44,7 +44,6 @@ import {
   QUIET_FLAGS,
   QUIET_SETTINGS,
   run,
-  setUpKeychain,
   spawnGroup,
   startXvfb,
   vscodeFlags,
@@ -414,7 +413,6 @@ async function main() {
   writeFileSync(emptyConfig, '');
   repository(workspace, emptyConfig);
   mkdirSync(join(profile, 'User'), { recursive: true });
-  setUpKeychain(home);
   // The workspace is a Git repository for OpenCode's snapshots (SPEC-CHG-08); the Git extension
   // of VS Code stays off, as it was in a folder without one.
   const settings = {

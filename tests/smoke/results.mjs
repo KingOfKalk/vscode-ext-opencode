@@ -19,7 +19,7 @@ export const LOGS = {
  * The files below `cwd` that match a pattern, as paths with `/` (also on Windows), sorted. A
  * small glob, the same on every system (`fs.globSync` is not): `/` separates segments, `*` is
  * any run of characters within one, `**` as a whole segment any number of segments; the rest is
- * literal. No directory, or none readable, is no file.
+ * literal. No directory, or none readable, is no file; an entry that cannot be read is skipped.
  * @param {string} cwd
  * @param {string} pattern
  * @returns {string[]}
@@ -34,14 +34,25 @@ export function findFiles(cwd, pattern) {
     .join('')
     .replace(/\/$/, '');
   const matcher = new RegExp(`^${source}$`);
+  /** @type {string[]} */
+  let entries;
   try {
-    return readdirSync(cwd, { recursive: true, encoding: 'utf8' })
-      .map((file) => file.split(sep).join('/'))
-      .filter((file) => matcher.test(file) && statSync(join(cwd, file)).isFile())
-      .sort();
+    entries = readdirSync(cwd, { recursive: true, encoding: 'utf8' });
   } catch {
     return [];
   }
+  // An entry that cannot be read (gone since the walk, a dangling link) is no file; the others stay.
+  const isFile = (/** @type {string} */ file) => {
+    try {
+      return statSync(join(cwd, file)).isFile();
+    } catch {
+      return false;
+    }
+  };
+  return entries
+    .map((file) => file.split(sep).join('/'))
+    .filter((file) => matcher.test(file) && isFile(file))
+    .sort();
 }
 
 /**
