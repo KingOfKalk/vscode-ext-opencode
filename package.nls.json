@@ -110,5 +110,9 @@
   "command.instructions.dismissNewerDefault.title": "Dismiss the Notice of a Newer Default",
   "config.instructions.defaultOverrideBase.markdownDescription": "Set by the extension when you change the default client instructions: the SHA-256 of the shipped default your version was made from, so its editor can say when a newer default is available. Leave it as it is.",
   "command.instructions.showCombined.title": "Show Combined Client Instructions",
+  "view.status.name": "Status",
+  "command.status.refresh.title": "Refresh Status",
+  "command.status.guide.title": "Open User Guide: Status",
+  "command.status.mcpLogin.title": "Log In to MCP Server",
   "command.data.delete.title": "Delete Data of This Workspace..."
 }

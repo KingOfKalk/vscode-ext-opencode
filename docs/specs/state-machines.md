@@ -41,7 +41,8 @@ How to read it:
 16. [Sessions view welcome content](#16-sessions-view-welcome-content)
 17. [Status Bar item](#17-status-bar-item)
 18. [Review of a change](#18-review-of-a-change)
-19. [Not built yet](#19-not-built-yet)
+19. [Status view reads](#19-status-view-reads)
+20. [Not built yet](#20-not-built-yet)
 
 ## 1. How the machines feed each other
 
@@ -910,7 +911,34 @@ stateDiagram-v2
 
 In review mode "per change" (v0.7.0, #359, `src/review/perChangeReview.ts`) a change becomes `accepted` without a click in the list: once the turn of a held edit accepted on its card in this window ended and the whole tree of its chat is idle, its file is written `accepted` if every write of it in the turn came through such a card that showed it in full, the card's diff equals what the call wrote, nothing else wrote it, and the turn's whole diff proves it (decision 1 of #18, review 1 of #373). Anything else, and whatever cannot be told, leaves it `unreviewed`, with a mark on its row where the reason is known: "Written without review", "Changed by formatter" or "Changed after you accepted it" (SPEC-CHG-09). The marks are no state: they show only while the change is `unreviewed`.
 
-## 19. Not built yet
+## 19. Status view reads
+
+`src/status/reader.ts`, `mcp.ts`, `providers.ts` (SPEC-CFG-08). The Status view shows the MCP servers and the providers of OpenCode. Each list has a reader that reads only while the view is shown: OpenCode starts its MCP servers with the first read of a folder, so a collapsed or hidden view reads nothing. It is no state of the instance, only of the reads.
+
+```mermaid
+stateDiagram-v2
+  state "hidden" as hidden
+  state "shown, waiting" as shown
+  state "reading" as reading
+  [*] --> hidden
+  hidden --> reading: the view is shown and connected
+  shown --> reading: an event of its kind (one read per burst of 250 ms), Refresh, a reconnect
+  reading --> shown: the list is read, or the read failed (the old list stays, with the reason)
+  reading --> reading: a request came meanwhile: read once more
+  shown --> shown: the list is empty and was not believed yet: read again after 1 s (MCP servers) or 1, 2 and 4 s (providers), "Reading…" meanwhile
+  shown --> hidden: the view is collapsed or hidden (a read in flight ends)
+  reading --> hidden: the view is collapsed or hidden
+  shown --> hidden: the connection ends (the lists are cleared)
+```
+
+| What | What the user sees |
+| --- | --- |
+| hidden | the rows of the last read, nothing is read |
+| shown, connected | the groups "MCP servers" and "Providers" with their rows; the first read of a folder lists no MCP server, the events that follow fill it |
+| a read failed | the old rows and a message above them: "Could not read the MCP servers: ... · Use Refresh to try again." |
+| not connected | no rows, and a message: "OpenCode is starting.", "OpenCode is not running." or "OpenCode does not run in Restricted Mode." |
+
+## 20. Not built yet
 
 These states exist in the specs or in the code's types, but the code never reaches them yet:
 

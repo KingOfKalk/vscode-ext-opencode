@@ -4,6 +4,7 @@ import { describe, expect, it } from 'vitest';
 import versions from '../../opencode-versions.json';
 import { GUIDE_SECTIONS } from '../../src/ids';
 import type { DisplayStatus } from '../../src/store/status';
+import { mcpStateLabel } from '../../src/status/rows';
 import { statusLabel } from '../../src/ui/sessionRows';
 import { format } from './l10n-format';
 
@@ -264,5 +265,48 @@ describe('docs/user-guide.md: revert and undo revert (SPEC-CHG-07)', () => {
     ]) {
       expect(guide, phrase).toContain(phrase);
     }
+  });
+});
+
+describe('docs/user-guide.md: the Status view (SPEC-CFG-08, #428)', () => {
+  const section = guide.slice(
+    guide.indexOf('## The Status view'),
+    guide.indexOf('## Chat editors'),
+  );
+
+  it('has the section the view and the empty row open, by its anchor', () => {
+    expect(GUIDE_SECTIONS.status).toBe('the-status-view');
+    expect(anchors).toContain(GUIDE_SECTIONS.status);
+    expect(section.length).toBeGreaterThan(500);
+  });
+
+  it('names every state of an MCP server in words, as the view says them, and the action that logs in', () => {
+    for (const state of ['connected', 'pending', 'disabled', 'failed', 'needs_auth'] as const) {
+      expect(section, state).toContain(`| ${mcpStateLabel(state, format)} |`);
+    }
+    expect(section).toContain('**Log In to MCP Server**');
+    expect(section).toContain('opencode mcp auth --server <url> -- <name>');
+    expect(section).toContain('The action is offered only while OpenCode runs');
+    expect(section).not.toContain('The extension runs no login');
+  });
+
+  it('says what the view never shows, the cut of an error, and when it reads', () => {
+    for (const phrase of [
+      'What is never shown',
+      '**redacted**',
+      '**cut at 500 characters**',
+      'only while it is expanded',
+      'Refresh',
+      'and 300 more',
+    ]) {
+      expect(section, phrase).toContain(phrase);
+    }
+  });
+
+  it('says the texts of the view and its buttons as the manifest has them', () => {
+    expect(nls['command.status.refresh.title']).toBe('Refresh Status');
+    expect(section).toContain('**OpenCode: Refresh Status**');
+    expect(nls['command.status.guide.title']).toBe('Open User Guide: Status');
+    expect(section).toContain(`**${nls['command.status.guide.title']}**`);
   });
 });

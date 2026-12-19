@@ -124,3 +124,14 @@ export const STRAY = {
   model: 'x',
   prompt: 'Integration prompt E: to a provider other than the mock.',
 };
+
+/**
+ * The MCP servers of the Integration config (SPEC-CFG-08, #428): the stdio fixture of the contract
+ * tests, one that connects and one that exits at once. The Status view lists them, and the log says
+ * how many connected and failed (`Status view: 2 MCP servers (connected 1, failed 1, ...)`), which
+ * is all the suite can observe of a tree view.
+ */
+export const MCP_SERVERS = {
+  ok: { name: 'fixture-ok', mode: 'ok:1:Fixture title' },
+  fails: { name: 'fixture-fails', mode: 'exit:3' },
+};

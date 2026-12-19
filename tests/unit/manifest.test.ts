@@ -72,7 +72,7 @@ interface Manifest {
       { description: string; default: { fontPath: string; fontCharacter: string } }
     >;
     viewsContainers: { activitybar: { id: string; title: string; icon: string }[] };
-    views: Record<string, { id: string; name: string }[]>;
+    views: Record<string, { id: string; name: string; visibility?: string }[]>;
     viewsWelcome: WelcomeEntry[];
     menus: Record<string, MenuEntry[]>;
     keybindings?: { command: string; key: string; when?: string; mac?: string; args?: unknown }[];
@@ -345,6 +345,9 @@ describe('commands', () => {
         'OpenCode',
       ],
       ['opencode.instructions.showCombined', 'Show Combined Client Instructions', 'OpenCode'],
+      ['opencode.status.refresh', 'Refresh Status', 'OpenCode'],
+      ['opencode.status.guide', 'Open User Guide: Status', 'OpenCode'],
+      ['opencode.status.mcpLogin', 'Log In to MCP Server', 'OpenCode'],
       ['opencode.data.delete', 'Delete Data of This Workspace...', 'OpenCode'],
     ]);
   });
@@ -428,6 +431,7 @@ describe('commands', () => {
       { command: COMMANDS.instructionsSetEnabled, when: 'false' },
       { command: COMMANDS.instructionsCompareDefault, when: 'false' },
       { command: COMMANDS.instructionsDismissNewerDefault, when: 'false' },
+      { command: COMMANDS.statusMcpLogin, when: 'false' },
     ]);
   });
 
@@ -455,7 +459,11 @@ describe('commands', () => {
   it('offers Continue as an inline action of an interrupted row of the Sessions view only (SPEC-INST-07), and Open and Rename in the menu of every row, Compact and Delete in that of a main session only (SPEC-SES-02, decision 8 of v0.6.0)', () => {
     const any = `view == ${VIEWS.sessions} && viewItem =~ /^session\\./`;
     const root = `view == ${VIEWS.sessions} && viewItem =~ /^session\\.root/`;
-    expect(pkg.contributes.menus['view/item/context']).toEqual([
+    expect(
+      pkg.contributes.menus['view/item/context']?.filter((entry) =>
+        (entry.when ?? '').includes(VIEWS.sessions),
+      ),
+    ).toEqual([
       {
         command: COMMANDS.chatContinueInterrupted,
         when: `view == ${VIEWS.sessions} && viewItem == session.root.interrupted`,
@@ -609,16 +617,66 @@ describe('Sessions view (SPEC-SES-01)', () => {
     expect(glyph).not.toMatch(/<text|<image|<script|href=|font|stroke/i);
   });
 
-  it('has the view `opencode.sessions` named "Sessions" in the container', () => {
+  it('has the views `opencode.sessions` "Sessions" and `opencode.status` "Status" in the container, Status below Sessions and collapsed (SPEC-CFG-08)', () => {
     expect(Object.keys(contributes.views)).toEqual([VIEWS.container]);
     expect(contributes.views[VIEWS.container]?.map((v) => [v.id, english(v.name)])).toEqual([
       [VIEWS.sessions, 'Sessions'],
+      [VIEWS.status, 'Status'],
     ]);
     expect(nlsDe['view.sessions.name']).toBe('Sitzungen');
+    expect(nlsDe['view.status.name']).toBe('Status');
+    const [sessions, status] = contributes.views[VIEWS.container] ?? [];
+    expect(sessions).not.toHaveProperty('visibility');
+    expect(status).toHaveProperty('visibility', 'collapsed');
+  });
+
+  it('puts Refresh and "Open User Guide: Status" in the title bar of the Status view; the only item of its rows with a menu is Log In to MCP Server (SPEC-CFG-08, Q7(a))', () => {
+    const forStatus = contributes.menus['view/title']?.filter((entry) =>
+      (entry.when ?? '').includes(VIEWS.status),
+    );
+    expect(forStatus).toEqual([
+      {
+        command: COMMANDS.statusRefresh,
+        when: `view == ${VIEWS.status}`,
+        group: 'navigation@1',
+      },
+      { command: COMMANDS.statusGuide, when: `view == ${VIEWS.status}`, group: 'navigation@2' },
+    ]);
+    for (const [command, icon] of [
+      [COMMANDS.statusRefresh, '$(refresh)'],
+      [COMMANDS.statusGuide, '$(question)'],
+    ] as const) {
+      expect(contributes.commands.find((c) => c.command === command)?.icon).toBe(icon);
+    }
+    expect(nlsDe['command.status.refresh.title']).toBe('Status aktualisieren');
+    expect(nlsDe['command.status.guide.title']).toBe('Benutzerhandbuch öffnen: Status');
+    // The only action of the rows: Log In to MCP Server, inline and in the context menu, for a
+    // server that needs a login, and not in the Command Palette (it needs the row).
+    const onRows = contributes.menus['view/item/context']?.filter((entry) =>
+      (entry.when ?? '').includes(VIEWS.status),
+    );
+    const when = `view == ${VIEWS.status} && viewItem == status.mcp.needsLogin`;
+    expect(onRows).toEqual([
+      { command: COMMANDS.statusMcpLogin, when, group: 'inline' },
+      { command: COMMANDS.statusMcpLogin, when, group: '0_login@1' },
+    ]);
+    expect(contributes.commands.find((c) => c.command === COMMANDS.statusMcpLogin)?.icon).toBe(
+      '$(sign-in)',
+    );
+    expect(pkg.contributes.menus.commandPalette).toContainEqual({
+      command: COMMANDS.statusMcpLogin,
+      when: 'false',
+    });
+    expect(nls['command.status.mcpLogin.title']).toBe('Log In to MCP Server');
+    expect(nlsDe['command.status.mcpLogin.title']).toBe('Beim MCP-Server anmelden');
   });
 
   it('puts `+` (New Session) in the title bar of the view, and Client Instructions in its `...` menu (#393)', () => {
-    expect(contributes.menus['view/title']).toEqual([
+    expect(
+      contributes.menus['view/title']?.filter((entry) =>
+        (entry.when ?? '').includes(VIEWS.sessions),
+      ),
+    ).toEqual([
       { command: COMMANDS.sessionNew, when: `view == ${VIEWS.sessions}`, group: 'navigation' },
       {
         command: COMMANDS.instructionsEdit,

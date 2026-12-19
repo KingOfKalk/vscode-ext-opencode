@@ -441,7 +441,10 @@ async function main() {
     // No models.dev: the catalog in the binary is enough for the mock provider.
     OPENCODE_DISABLE_MODELS_FETCH: '1',
     // The highest config layer pins the mock; the extension adds its keys to it (SPEC-CFG-01).
-    OPENCODE_CONFIG_CONTENT: mock.opencodeConfig(llm.url, stray.url),
+    OPENCODE_CONFIG_CONTENT: mock.opencodeConfig(llm.url, stray.url, {
+      node: process.execPath,
+      script: join(ROOT, 'tests/contract/fixtures/mcp-stdio.mjs'),
+    }),
     // The backstop of #404, for VS Code and so for the extension's OpenCode.
     ...mock.BACKSTOP,
   };

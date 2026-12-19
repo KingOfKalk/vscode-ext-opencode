@@ -481,6 +481,24 @@
         "category": "OpenCode"
       },
       {
+        "command": "opencode.status.refresh",
+        "title": "%command.status.refresh.title%",
+        "category": "OpenCode",
+        "icon": "$(refresh)"
+      },
+      {
+        "command": "opencode.status.guide",
+        "title": "%command.status.guide.title%",
+        "category": "OpenCode",
+        "icon": "$(question)"
+      },
+      {
+        "command": "opencode.status.mcpLogin",
+        "title": "%command.status.mcpLogin.title%",
+        "category": "OpenCode",
+        "icon": "$(sign-in)"
+      },
+      {
         "command": "opencode.data.delete",
         "title": "%command.data.delete.title%",
         "category": "OpenCode"
@@ -658,6 +676,11 @@
         {
           "id": "opencode.sessions",
           "name": "%view.sessions.name%"
+        },
+        {
+          "id": "opencode.status",
+          "name": "%view.status.name%",
+          "visibility": "collapsed"
         }
       ]
     },
@@ -719,6 +742,16 @@
           "command": "opencode.instructions.showCombined",
           "when": "view == opencode.sessions",
           "group": "instructions@2"
+        },
+        {
+          "command": "opencode.status.refresh",
+          "when": "view == opencode.status",
+          "group": "navigation@1"
+        },
+        {
+          "command": "opencode.status.guide",
+          "when": "view == opencode.status",
+          "group": "navigation@2"
         }
       ],
       "commandPalette": [
@@ -989,6 +1022,10 @@
         {
           "command": "opencode.instructions.dismissNewerDefault",
           "when": "false"
+        },
+        {
+          "command": "opencode.status.mcpLogin",
+          "when": "false"
         }
       ],
       "view/item/context": [
@@ -1016,6 +1053,16 @@
           "command": "opencode.session.delete",
           "when": "view == opencode.sessions && viewItem =~ /^session\\.root/",
           "group": "1_modification@3"
+        },
+        {
+          "command": "opencode.status.mcpLogin",
+          "when": "view == opencode.status && viewItem == status.mcp.needsLogin",
+          "group": "inline"
+        },
+        {
+          "command": "opencode.status.mcpLogin",
+          "when": "view == opencode.status && viewItem == status.mcp.needsLogin",
+          "group": "0_login@1"
         }
       ],
       "editor/context": [

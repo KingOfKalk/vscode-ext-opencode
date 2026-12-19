@@ -51,7 +51,7 @@ interface Context {
 type Reducer = (context: Context) => void;
 
 /** Types in SPEC-API-03 or the catalog events of overview §4 that later sub-issues reduce. */
-const DEFERRED = new Set(['server.connected', 'session.compaction.delta', 'mcp.status.changed']);
+const DEFERRED = new Set(['server.connected', 'session.compaction.delta']);
 
 function need<T>({ event }: Context, name: string, value: T | undefined): T {
   if (value === undefined) throw new DroppedEvent(event.type, name);
@@ -713,6 +713,11 @@ const REDUCERS: Record<string, Reducer> = {
   // it again. Not a `catalog` change: the pickers and the provider check need not read theirs.
   'command.updated': (context) => {
     context.state.touch('commands');
+  },
+  // An MCP server changed its state (SPEC-CFG-08; `data: {server}` and the location, no status):
+  // the Status view reads `GET /api/mcp` again. Nothing of the event is kept.
+  'mcp.status.changed': (context) => {
+    context.state.touch('mcp');
   },
   'form.created': (context) => {
     const form = need(

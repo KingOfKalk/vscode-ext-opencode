@@ -451,6 +451,25 @@ export class ApiClient {
   }
 
   /**
+   * `GET /api/mcp?location[directory]=…`: the MCP servers of the location as `{name, status, title?,
+   * integrationID?}`, sorted by name (SPEC-CFG-08, #426 probes P1 to P3). `status` is an object
+   * `{status, error?}`. The first read of a location starts its servers and lists none; the
+   * `mcp.status.changed` events follow, so the Status view reads again on them. The `error` of a
+   * failed server repeats command arguments, URLs, stderr and HTTP bodies and is not cut by
+   * OpenCode: the caller cuts and redacts it. The API log names the route only, never the body.
+   */
+  async mcpServers(directory: string, signal?: AbortSignal): Promise<Json[]> {
+    return records(
+      dataOf(
+        await this.request('GET', '/api/mcp', {
+          query: { 'location[directory]': directory },
+          signal,
+        }),
+      ),
+    );
+  }
+
+  /**
    * `GET /api/agent?location[directory]=…`: the agents of the location, with `mode` and `hidden`
    * (SPEC-CFG-07, 2.4.1–2.4.3 `probes-instance` "SPEC-CFG-07 (P8)…"). Empty until the catalog of
    * the location has loaded (`agent.updated` announces it).

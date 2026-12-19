@@ -264,3 +264,61 @@ describe('redact: more shapes (#447)', () => {
     expect(performance.now() - start).toBeLessThan(1_000);
   });
 });
+
+describe('redact: a flag whose value is the next word (#428, SPEC-CFG-08)', () => {
+  const secret = '9f8e7d6c5b4a39281706f5e4d3c2b1a0';
+
+  it('--token, --api-key, --password, --secret and a short -key, in a command line', () => {
+    for (const flag of [
+      '--token',
+      '--api-key',
+      '--password',
+      '--secret',
+      '--access-token',
+      '-key',
+    ]) {
+      expect(redact(`uvx server ${flag} ${secret} --verbose`), flag).toBe(
+        `uvx server ${flag} [REDACTED] --verbose`,
+      );
+      expect(redact(`${flag}\t${secret}`), flag).toBe(`${flag}\t[REDACTED]`);
+      expect(redact(`${flag}   ${secret}`), flag).toBe(`${flag}   [REDACTED]`);
+    }
+    expect(redact('--API-KEY abc')).toBe('--API-KEY [REDACTED]');
+  });
+
+  it('several flags in one line, and doing it twice changes nothing', () => {
+    const once = redact(`srv --token ${secret} --password hunter2 --name x`);
+    expect(once).toBe('srv --token [REDACTED] --password [REDACTED] --name x');
+    expect(redact(once)).toBe(once);
+  });
+
+  it('does not touch a flag that only starts like one, or words that are no flag', () => {
+    for (const line of [
+      '--token-file path/to/file',
+      '--keyword value',
+      '--key-size 4096',
+      '--secretary x',
+      'token count 5',
+      'the token is valid',
+      'key press 5',
+      'password required',
+      '--verbose --debug',
+      'a-token x',
+      '--token',
+      '--token ',
+    ]) {
+      expect(redact(line), line).toBe(line);
+    }
+  });
+
+  it('is fast on a long line of dashes, spaces and flags', () => {
+    const lines = [
+      '-'.repeat(200_000),
+      `${'--token '.repeat(30_000)}x`,
+      `--${'a'.repeat(200_000)}`,
+    ];
+    const begin = Date.now();
+    for (const line of lines) redact(line);
+    expect(Date.now() - begin).toBeLessThan(2000);
+  });
+});

@@ -329,12 +329,19 @@ describe('unknown and incomplete events (SPEC-API-08)', () => {
   });
 
   it('does not log the event types that later sub-issues reduce', () => {
-    apply(
-      ev('server.connected'),
-      ev('session.compaction.started', { sessionID: 'ses_1' }),
-      ev('mcp.status.changed', { server: 'x' }),
-    );
+    apply(ev('server.connected'), ev('session.compaction.started', { sessionID: 'ses_1' }));
     expect(log.debug).not.toHaveBeenCalled();
+  });
+
+  it('reports `mcp.status.changed` as a change of the MCP servers and keeps nothing of it (SPEC-CFG-08)', () => {
+    const kinds: string[][] = [];
+    store.onDidChange((change) => kinds.push([...change.kinds]));
+    const before = JSON.stringify(store.sessions());
+    apply(ev('mcp.status.changed', { server: 'x' }), ev('mcp.status.changed', {}));
+    expect(kinds).toEqual([['mcp'], ['mcp']]);
+    expect(JSON.stringify(store.sessions())).toBe(before);
+    expect(log.debug).not.toHaveBeenCalled();
+    expect(log.warn).not.toHaveBeenCalled();
   });
 
   it('drops an event that lacks a required field, with a warning, and goes on', () => {

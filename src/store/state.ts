@@ -49,7 +49,9 @@ export type ChangeKind =
   /** The agents changed (`agent.updated`): their rules are read again (SPEC-PERM-06). */
   | 'agents'
   /** The user config changed (`config.updated`): `agent.updated` follows (SPEC-PERM-06). */
-  | 'config';
+  | 'config'
+  /** An MCP server changed its state (`mcp.status.changed`): the Status view reads the list again (SPEC-CFG-08). */
+  | 'mcp';
 
 /**
  * A file OpenCode saw change (`filesystem.changed`, SPEC-CHG-08): only for files watched with
