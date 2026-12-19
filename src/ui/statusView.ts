@@ -60,7 +60,10 @@ export function statusItem(row: StatusRow): vscode.TreeItem {
       ? vscode.TreeItemCollapsibleState.Expanded
       : vscode.TreeItemCollapsibleState.None,
   );
-  item.id = row.id;
+  // VS Code keeps the state of an item whose ID it knows: a group first drawn without rows
+  // (OpenCode is not connected yet) would stay closed once it has rows. Without rows it has
+  // another ID (#429).
+  item.id = row.kind === 'group' && row.children.length === 0 ? `${row.id}:empty` : row.id;
   item.description = row.description;
   item.iconPath = new vscode.ThemeIcon(
     row.icon,
