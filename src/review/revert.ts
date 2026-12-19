@@ -73,10 +73,14 @@ export interface RevertStore {
     sessionID: string,
   ): readonly { id: string; saved?: ReadonlySet<string>; savedMore?: number }[];
   /**
-   * The files the user saved before a resync while the session worked (`saves.ts`, W7 of verify 3
-   * of #247): the turn they ran in is not known, so every pre-check counts them.
+   * The files the user saved whose turn is not known that a revert to before `target` may lose
+   * (`saves.ts`): before a resync (W7 of verify 3 of #247, #266), while the session's events were
+   * held (#266), in a turn that left the index. Paths relative to the Git root, or absolute.
    */
-  resyncSaves(sessionID: string): { saved?: ReadonlySet<string>; savedMore?: number } | undefined;
+  looseSaves(
+    sessionID: string,
+    target: string,
+  ): readonly { saved?: ReadonlySet<string>; savedMore?: number }[];
   /**
    * The answer of `revert/stage` (the `Session.Revert`): the revert at once, so a second `/undo`
    * right after sees the new boundary before `session.revert.staged` arrives.
@@ -434,25 +438,33 @@ export class RevertPlanner {
   /**
    * The files the user saved in VS Code while one of `turns` ran (the review index, `saves.ts`),
    * and whether a turn had more than it kept. A turn the extension saw only in the middle and has
-   * not named yet counts too: it is a recent one. So do the saves a resync handed to the session
-   * (W7): the turn they ran in is not known.
+   * not named yet counts too: it is a recent one. So do the saves whose turn is not known that a
+   * revert to before `target` may lose (`looseSaves`: W7, #266). An absolute path (a save no
+   * session was known for, #266) is made relative to the Git root `root` (`fromRoot`); one outside
+   * it, or any without a root, names no file of a diff.
    */
   private saves(
     sessionID: string,
     turns: readonly HistoryTurn[],
+    target: string,
+    root: string | undefined,
+    directory: string | undefined,
   ): { paths: Set<string>; more: boolean } {
     const { store } = this.deps;
     const ids = new Set(turns.map((turn) => turn.id));
     const paths = new Set<string>();
     let more = false;
-    const add = (saves: { saved?: ReadonlySet<string>; savedMore?: number } | undefined) => {
-      for (const path of saves?.saved ?? []) paths.add(path);
-      if ((saves?.savedMore ?? 0) > 0) more = true;
+    const add = (saves: { saved?: ReadonlySet<string>; savedMore?: number }) => {
+      for (const path of saves.saved ?? []) {
+        if (!nodePath.isAbsolute(path)) paths.add(path);
+        else if (root !== undefined) paths.add(fromRoot(root, directory ?? root, path));
+      }
+      if ((saves.savedMore ?? 0) > 0) more = true;
     };
     for (const indexed of store.reviewTurns(sessionID)) {
       if (ids.has(indexed.id) || isUnnamed(indexed.id)) add(indexed);
     }
-    add(store.resyncSaves(sessionID));
+    for (const loose of store.looseSaves(sessionID, target)) add(loose);
     return { paths, more };
   }
 
@@ -598,6 +610,9 @@ export class RevertPlanner {
       const saves = this.saves(
         sessionID,
         turns.filter((turn) => reaches(turn, target)),
+        target,
+        root,
+        directory,
       );
       for (const path of saves.paths) if (atStake.has(path)) changed.add(path);
       if (saves.more) {

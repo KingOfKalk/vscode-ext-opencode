@@ -122,9 +122,9 @@ Status: "specified" = covered by spec items with acceptance criteria; "extension
 | FR-CHG-14 | Should | - | extension point (changes-review) |
 | FR-CHG-15 | Must | SPEC-CHG-05 (FR-CHG-15.2), SPEC-CHG-09 (FR-CHG-15.1) | specified; FR-CHG-15.2 built in v0.5.0 (#233): the file restored, one synthetic note per burst (`tests/unit/review-discard.test.ts`, the Integration check of Ctrl+Z and Undo, the Contract check of the note in the next request); FR-CHG-15.1 built in v0.7.0 with the review cards (#358, #360): Reject with the feedback, or "The user rejected this change." (`tests/unit/held-edits.test.ts`, `tests/contract/review-cards.test.ts`) |
 | FR-CHG-16 | Must | SPEC-CHG-06 | specified; "waiting for review" in "per task" built in v0.5.0 (#235; `tests/unit/review-summary.test.ts`, `tests/unit/signals.test.ts`); a task file is resolved only when every turn that changed it has a state (#293; `tests/unit/review-manager.test.ts`); the task records stay within a size budget of 4 MiB (#343; `tests/unit/review-states.test.ts`, `tests/contract/probes-review.test.ts` P12); a failed or cut-off write of task records is retried and replayed after a reload as a join (#352; `tests/unit/review-retry.test.ts`); "waiting for review" in "per change" while a held edit waits, a shell request keeps "waiting for permission" (#359, F10; `tests/unit/per-change-review.test.ts`), built in v0.7.0 (#360) |
-| FR-CHG-17 | Must | SPEC-CHG-11 (FR-CHG-17.1), SPEC-CHG-11 (FR-CHG-17.2), SPEC-CHG-11 (FR-CHG-17.3) | specified; the review mode in v0.5.0 (#229); inherited by a grandchild in v0.6.0 (#304); "per change" as the default (a session without a mode of its own shows "per task"; a new session is switched before its chat editor opens) built in v0.7.0 (#360; `tests/unit/review-modes.test.ts`, `tests/unit/session-commands.test.ts`, `tests/unit/manifest.test.ts`) |
+| FR-CHG-17 | Must | SPEC-CHG-11 (FR-CHG-17.1), SPEC-CHG-11 (FR-CHG-17.2), SPEC-CHG-11 (FR-CHG-17.3) | specified; the review mode in v0.5.0 (#229); inherited by a grandchild in v0.6.0 (#304); "per change" as the default (a session without a mode of its own shows "per task"; a new session is switched before its chat editor opens) built in v0.7.0 (#360; `tests/unit/review-modes.test.ts`, `tests/unit/session-commands.test.ts`, `tests/unit/manifest.test.ts`); overlapping switches of one session leave every subagent in its parent's mode in v1.0.0 (#385; `tests/unit/review-mode-races.test.ts`) |
 | FR-CHG-18 | Must | SPEC-CHG-02 | specified; kinds, sizes and `opencode.diff.maxTextSizeKB` in the review manager built in v0.5.0 (#227), the rows and the sizes of binary files (`workspace.fs.stat`) in the lists (#228); Discard where the patch holds the "before" content, else "Use Revert to before this message" (decision 10 of #16, #233) |
-| FR-CHG-19 | Must | SPEC-CHG-07 | specified; the pre-checks of Revert and Undo revert built in v0.5.0 (#230) |
+| FR-CHG-19 | Must | SPEC-CHG-07 | specified; the pre-checks of Revert and Undo revert built in v0.5.0 (#230); saves during an outage while the session is idle, while its events are held, and the lifetime of those records in v1.0.0 (#266) |
 | FR-CHG-20 | Must | SPEC-CHG-07 | specified; revert actions inert while the session or a subagent works, built in v0.5.0 (#230) |
 | FR-PERM-01 | Must | SPEC-PERM-02 (FR-PERM-01.1), SPEC-PERM-02 (FR-PERM-01.2) | specified |
 | FR-PERM-02 | Must | SPEC-SES-03, SPEC-SES-05 | specified |
@@ -199,7 +199,7 @@ Status: "specified" = covered by spec items with acceptance criteria; "extension
 | NFR-SEC-05 | Must | SPEC-INST-10 | specified |
 | NFR-SEC-06 | Must | SPEC-CHAT-10, SPEC-CHAT-11 | specified; Mermaid in strict mode, its SVG cleaned again, its chunks under the nonce-only policy, built in v0.8.0 (issue 390; `tests/e2e/diagram.spec.ts`) |
 | NFR-ENV-01 | Must | SPEC-INST-15 | specified |
-| NFR-ENV-02 | Must | SPEC-INST-01, SPEC-INST-15 | specified; the `.vsix` smoke and integration tests run in a real VS Code on Windows and macOS too, built in v1.0.0 (#433; `Smoke (windows)`, `Smoke (macos)`, `Integration (windows)`, `Integration (macos)`, not required yet) |
+| NFR-ENV-02 | Must | SPEC-INST-01, SPEC-INST-15 | specified; on Windows a failed `taskkill` of the stop is logged, built in v1.0.0 (#430; `tests/unit/instance-process-windows.test.ts`); the `.vsix` smoke and integration tests run in a real VS Code on Windows and macOS too, built in v1.0.0 (#433; `Smoke (windows)`, `Smoke (macos)`, `Integration (windows)`, `Integration (macos)`, not required yet) |
 | NFR-ENV-03 | Must | SPEC-INST-03, SPEC-INST-15 | specified |
 | NFR-ENV-04 | Should | SPEC-DIST-02 | specified (pulled in: delivered with v0.2.0, PR #39) |
 | NFR-PERF-01 | Should | SPEC-API-10 | specified (beyond v1 scope) |
@@ -223,7 +223,7 @@ Status: "specified" = covered by spec items with acceptance criteria; "extension
 | NFR-REL-04 | Must | SPEC-INST-13 | specified |
 | NFR-REL-05 | Should | - | not planned (owner, 2026-12-02; i18n-a11y-logging) |
 | NFR-REL-06 | Should | - | extension point (i18n-a11y-logging), planned for v1.0.0 (#20) |
-| NFR-REL-07 | Must | SPEC-DIST-03 (NFR-REL-07.3), SPEC-INST-05 (NFR-REL-07.1), SPEC-INST-14 (NFR-REL-07.1), SPEC-INST-14 (NFR-REL-07.2), SPEC-INST-14 (NFR-REL-07.3) | specified |
+| NFR-REL-07 | Must | SPEC-DIST-03 (NFR-REL-07.3), SPEC-INST-05 (NFR-REL-07.1), SPEC-INST-14 (NFR-REL-07.1), SPEC-INST-14 (NFR-REL-07.2), SPEC-INST-14 (NFR-REL-07.3) | specified; VS Code 1.95.0 and 1.151.0 keep the extension's storage on uninstall, so v1.0.0 builds "Delete Data of This Workspace" and the guide says where the storage is (#430; `tests/integration/uninstall.mjs`, `tests/lifecycle/lifecycle.test.ts`, `tests/unit/data-delete.test.ts`, `tests/unit/data-command.test.ts`) |
 
 ## Errata
 

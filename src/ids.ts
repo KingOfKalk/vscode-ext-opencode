@@ -432,6 +432,12 @@ export const COMMANDS = {
    * a header with each level and its state, and below it exactly the text OpenCode reads.
    */
   instructionsShowCombined: 'opencode.instructions.showCombined',
+  /**
+   * SPEC-INST-14, NFR-REL-07 (#430): after a modal that names what goes, stops the instance and
+   * deletes `opencode` and `instructions` of the workspace storage; its second choice also those of
+   * the global storage (windows without a folder). Never settings, never the project file.
+   */
+  dataDelete: 'opencode.data.delete',
 } as const;
 
 /** The webview panels (SPEC-CHAT-01). */

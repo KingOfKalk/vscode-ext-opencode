@@ -32,7 +32,8 @@
 // - a session that has the mode (set by another window or client, a child OpenCode copied it into,
 //   a resync) gets its rules written here: on `session.created` (a child's own agent),
 //   `session.agent.selected`, a change of its rules or metadata, `agent.updated` and
-//   `config.updated` (every such session again, at most once a second), and a resync. Only what
+//   `config.updated` (every such session again, at most once a second), a resync, and once a switch
+//   of this window no longer wants a mode for it (`check`, #385). Only what
 //   differs is written; rules of another window at least as strict as ours are left (M6), and
 //   after repeated overwrites by another window this one stops and says so. A failed write is
 //   tried again with a growing delay up to every minute (M4, N5) and reported once ("Edits of …
@@ -644,14 +645,20 @@ export class PerChangeRules {
    * when they could not be written, and the mode is not either. Writes nothing once the switch no
    * longer wants "per change" (M2), nor where `only` refuses the metadata as read (a give-back
    * whose session got another mode meanwhile, #379: then the state of its syncs stays as it is,
-   * M6, and so it does when such a write fails, #382). Resolves whether a `PATCH` went.
+   * M6, and so it does when such a write fails, #382). Resolves whether a `PATCH` went. `fresh`: a
+   * switch of the user, whose `only` refuses an older switch's write only (#385): the state of the
+   * syncs is reset first, as without `only`.
    */
-  async enter(sessionID: string, only?: (metadata: unknown) => boolean): Promise<boolean> {
+  async enter(
+    sessionID: string,
+    only?: (metadata: unknown) => boolean,
+    fresh = only === undefined,
+  ): Promise<boolean> {
     const reset = () => {
       this.contested.delete(sessionID);
       this.attempts.delete(sessionID);
     };
-    if (only === undefined) reset();
+    if (fresh) reset();
     // With `only`, the state of its syncs is reset only by a write that went through or found the
     // rules right: one refused or failed leaves it (#382, n2, n6).
     const result = await this.run(sessionID, () => this.writeRules(sessionID, 'enter', only));
@@ -659,6 +666,15 @@ export class PerChangeRules {
     if (only !== undefined) reset();
     this.told.delete(sessionID);
     return result === 'wrote';
+  }
+
+  /**
+   * Checks the rules of a session once no switch of this window wants a mode for it any more
+   * (`ReviewModes`, #385): a wish for another mode kept them from being synced, and a switch that
+   * ends without a write leaves a child in "per change" with the copy of its parent's rules.
+   */
+  check(sessionID: string): void {
+    this.sync(sessionID);
   }
 
   /**

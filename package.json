@@ -479,6 +479,11 @@
         "command": "opencode.instructions.showCombined",
         "title": "%command.instructions.showCombined.title%",
         "category": "OpenCode"
+      },
+      {
+        "command": "opencode.data.delete",
+        "title": "%command.data.delete.title%",
+        "category": "OpenCode"
       }
     ],
     "keybindings": [
@@ -1059,7 +1064,8 @@
     "package": "node scripts/package.mjs",
     "package:dev": "node scripts/package.mjs --dev",
     "check:vsix": "node scripts/check-vsix.mjs",
-    "api-types": "node scripts/api-types.mjs"
+    "api-types": "node scripts/api-types.mjs",
+    "test:uninstall": "node tests/integration/uninstall.mjs"
   },
   "devDependencies": {
     "@axe-core/playwright": "4.14.1",

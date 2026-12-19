@@ -7,11 +7,16 @@
 // until the session is idle; while the session works with no turn open, after a resync or an
 // activation in the middle of a turn, the next turn that opens takes them). A resync moves the
 // saves of the turn it closes to the session (W7 of verify 3 of #247: while the stream was down,
-// that turn may have ended and a later one taken the save into its snapshot), and every pre-check
-// names those; so do an unnamed turn the next one replaces and a save whose turn left the index
-// before its Git root was found. The record lives in memory: a reload loses it.
-// Only saves in VS Code are seen; a file outside the workspace folders or the session's Git root
-// is not kept. No VS Code API here: the host passes the saved file's path. Logs name counts only.
+// that turn may have ended and a later one taken the save into its snapshot), and the pre-checks
+// name those; so do an unnamed turn the next one replaces and a save whose turn left the index
+// before its Git root was found. A session the store has idle may run a turn the store does not
+// see (the stream died, a resync runs, an activation before the first snapshot): every save is
+// also kept, as an absolute path, until data of the stream shows the store knew every turn then,
+// and a resync hands what is left to the pre-checks of every session; a save made while a chat
+// editor holds a session's events goes to that session as a resync's would (#266). The record
+// lives in memory: a reload loses it. Only saves in VS Code are seen; a file outside the workspace
+// folders or the session's Git root is not kept. No VS Code API here: the host passes the saved
+// file's path. Logs name counts only.
 import * as nodePath from 'node:path';
 import type { SessionRecord } from '../store/model';
 import type { RunningTurn } from '../store/state';
@@ -19,10 +24,15 @@ import { fromRoot, type RevertFiles } from './revert';
 
 /** What the recorder needs of the session store (`SessionStore` has all of it). */
 export interface SaveStore {
-  /** Running turns, and working sessions with no turn open (no `turn`, their pending saves). */
+  /**
+   * Running turns, working sessions with no turn open (no `turn`, their pending saves), and
+   * sessions whose events are held (`held`).
+   */
   runningTurns(): readonly RunningTurn[];
   session(id: string): SessionRecord | undefined;
   recordSave(at: RunningTurn, path: string): void;
+  /** Keeps an absolute path until data of the stream shows no unseen turn took it (#266). */
+  noteSave(path: string): void;
 }
 
 export interface SaveDeps {
@@ -42,13 +52,15 @@ export class SaveRecorder {
    * that turn, as a path relative to the session's Git root. The turns are taken at once, before
    * the root is looked up: a turn that ends meanwhile still keeps it. A session that works with
    * no turn open keeps it for the next turn that opens, also one that opens meanwhile (W6); a
-   * resync meanwhile hands it to the session (W7).
+   * resync meanwhile hands it to the session (W7), and so does a session whose events are held
+   * then. The store keeps the absolute path too, at once, for a turn it does not see (#266).
    */
   async saved(path: string): Promise<void> {
     const { store, log } = this.deps;
     // The workspace check first: `runningTurns` sets up the pending saves of a session that works
     // with no turn open, which a save kept nowhere does not need.
     if (!this.deps.inWorkspace(path)) return;
+    store.noteSave(path);
     const running = store.runningTurns();
     if (running.length === 0) return;
     let kept = 0;

@@ -345,6 +345,7 @@ describe('commands', () => {
         'OpenCode',
       ],
       ['opencode.instructions.showCombined', 'Show Combined Client Instructions', 'OpenCode'],
+      ['opencode.data.delete', 'Delete Data of This Workspace...', 'OpenCode'],
     ]);
   });
 

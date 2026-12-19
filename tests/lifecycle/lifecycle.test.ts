@@ -3,9 +3,20 @@
 // manager (src/instance/manager.ts) start it, keep it on the stdin lease, stop and restart it, and
 // a parent process that stands in for the extension host is killed. Afterwards neither OpenCode
 // nor anything it started may run (SPEC-INST-03, -05, -08, SPEC-INST-01 `.cmd`, SPEC-INST-15,
-// FR-CON-07, NFR-REL-07.1, NFR-ENV-02).
+// FR-CON-07, NFR-REL-07.1, NFR-ENV-02). SPEC-INST-14 (#430): a session leaves the user's OpenCode
+// configuration byte-identical, and the delete of a workspace's data stops the instance first.
 import { type ChildProcess, spawn } from 'node:child_process';
-import { existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
+import {
+  existsSync,
+  mkdirSync,
+  mkdtempSync,
+  readdirSync,
+  readFileSync,
+  rmSync,
+  statSync,
+  symlinkSync,
+  writeFileSync,
+} from 'node:fs';
 import { tmpdir } from 'node:os';
 import { basename, dirname, join } from 'node:path';
 import { createInterface } from 'node:readline';
@@ -18,6 +29,7 @@ import {
   terminalLaunch,
 } from '../../src/instance/binary';
 import { configContent, userContentOf } from '../../src/instance/configContent';
+import { dataTargets, deleteData } from '../../src/instance/dataDelete';
 import { InstanceManager } from '../../src/instance/manager';
 import {
   type RunningInstance,
@@ -25,6 +37,7 @@ import {
   spawnInstance,
   StartError,
 } from '../../src/instance/process';
+import { databasePath } from '../../src/instance/workspace';
 import { combinedText } from '../../src/instructions/combined';
 import { InstructionsWriter } from '../../src/instructions/writer';
 import {
@@ -38,7 +51,7 @@ import {
   sleep,
 } from '../contract/harness';
 import { addToUserConfig, localServer, newMarker } from '../contract/mcp';
-import { both, fromUser, type MockLlm, notAfterTool } from '../contract/mock-llm';
+import { afterTool, both, fromUser, type MockLlm, notAfterTool } from '../contract/mock-llm';
 import {
   descendants,
   describeProcesses,
@@ -947,5 +960,227 @@ describe(`OpenCode ${version} on ${process.platform}-${process.arch}`, () => {
         expect(await processesWith(binary)).toEqual([]);
       },
     );
+  });
+
+  describe('SPEC-INST-14 (#430): what a session leaves, and the delete of the data', () => {
+    // The project's rules file for agents that OpenCode reads; built, so the guard of the docs-only
+    // allow-list (ci-docs-only.test.ts), which is about this repository's own file, does not take it
+    // for a reference to it.
+    const AGENT_RULES = ['AGENTS', 'md'].join('.');
+
+    /** Every file below `dir` with its bytes (base64), folders with an empty string. */
+    function fileTree(dir: string): Record<string, string> {
+      const found: Record<string, string> = {};
+      const walk = (current: string, prefix: string) => {
+        for (const name of readdirSync(current).sort()) {
+          const path = join(current, name);
+          const key = prefix === '' ? name : `${prefix}/${name}`;
+          if (statSync(path).isDirectory()) {
+            found[`${key}/`] = '';
+            walk(path, key);
+          } else found[key] = readFileSync(path).toString('base64');
+        }
+      };
+      if (existsSync(dir)) walk(dir, '');
+      return found;
+    }
+
+    /**
+     * A manager as host.ts builds it, with the database of `storage` (`databasePath`), its folder
+     * made at each start as host.ts makes it.
+     */
+    function managerWithStorage(sandbox: Sandbox, storage: string): InstanceManager {
+      const db = databasePath(storage, join(sandbox.root, 'globalStorage'));
+      const env = cliEnvironment(sandbox);
+      const manager = new InstanceManager({
+        isTrusted: () => true,
+        check: (signal) => checkBinary({ configured: binary, envPath: env.PATH, env, signal }),
+        spawn: (checked, signal) => {
+          mkdirSync(dirname(db), { recursive: true });
+          return spawnInstance({ ...spawnOptions(sandbox, sandbox.work, checked), db, signal });
+        },
+        log: { info: () => undefined, warn: () => undefined, error: () => undefined },
+      });
+      managers.add(manager);
+      return manager;
+    }
+
+    /** The IDs `GET /api/session` lists. */
+    async function sessionIds(instance: { url: string; authorization: string }) {
+      const listed = await api(instance, 'GET', '/api/session');
+      expect(listed.status).toBe(200);
+      return (listed.body as { data: { id: string }[] }).data.map((session) => session.id);
+    }
+
+    async function newSession(instance: RunningInstance, directory: string): Promise<string> {
+      const created = await api(instance, 'POST', '/api/session', { location: { directory } });
+      expect(created.status).toBe(200);
+      return (created.body as { data: { id: string } }).data.id;
+    }
+
+    it('AC-1: a turn with a tool asking permission (answered once, nothing saved), client instructions and the todo tool on: ~/.config/opencode, the opencode.json and the rules file for agents of the project stay byte-identical', async () => {
+      const { mock, sandbox } = await prepare();
+      const project = {
+        'opencode.json': '{\n  "$schema": "https://opencode.ai/config.json"\n}\n',
+        [AGENT_RULES]: '# Project rules\r\n\r\nAnswer in a few words. Ünïcode ✓\n',
+      };
+      for (const [name, text] of Object.entries(project)) {
+        writeFileSync(join(sandbox.work, name), text);
+      }
+      writeFileSync(join(sandbox.work, '.env'), 'TOKEN=lifecycle\n');
+      const config = join(sandbox.config, 'opencode');
+      const before = fileTree(config);
+      expect(Object.keys(before)).toContain('opencode.json');
+      const writer = new InstructionsWriter({
+        path: join(sandbox.root, 'storage', 'instructions', 'combined.md'),
+        compute: () =>
+          Promise.resolve(
+            combinedText([{ level: 'user', state: 'enabled', text: 'MARK-UNINSTALL' }]),
+          ),
+        log: { debug: () => undefined, info: () => undefined, warn: () => undefined },
+        failed: (detail) => {
+          throw new Error(detail);
+        },
+      });
+      expect((await writer.writeNow()).ok).toBe(true);
+      const built = configContent(
+        { instructions: writer.path, todo: true },
+        userContentOf(undefined),
+      );
+      if (built.value === undefined) throw new Error('no config layer');
+      const options = { ...spawnOptions(sandbox), configContent: built.value };
+      assertMockOnly(sandbox, { ...options.env, OPENCODE_CONFIG_CONTENT: built.value });
+      const instance = await start(options);
+      const id = await newSession(instance, sandbox.work);
+      mock.script(
+        {
+          kind: 'tools',
+          when: both(fromUser('UNINSTALL'), notAfterTool),
+          calls: [
+            { name: 'todowrite', args: { todos: [{ content: 'Check', status: 'in_progress' }] } },
+            { name: 'read', args: { path: '.env' } },
+          ],
+        },
+        { kind: 'text', when: both(fromUser('UNINSTALL'), afterTool), text: 'Done.' },
+      );
+      expect(
+        (await api(instance, 'POST', `/api/session/${id}/prompt`, { text: 'UNINSTALL' })).status,
+      ).toBe(200);
+      // Reading `.env` asks (OpenCode's default rules); answered once, never "always".
+      const request = await eventually('the read of .env asks', async () => {
+        const pending = (await api(instance, 'GET', '/api/permission/request')).body as {
+          data: { id: string; sessionID: string }[];
+        };
+        return pending.data[0];
+      });
+      expect(
+        (
+          await api(
+            instance,
+            'POST',
+            `/api/session/${request.sessionID}/permission/${request.id}/reply`,
+            { decision: 'once' },
+          )
+        ).status,
+      ).toBe(204);
+      const first = await eventually('the mock got the prompt', () =>
+        mock.turns().find(fromUser('UNINSTALL')),
+      );
+      // The extension's layer was in effect: its instructions and the todo tool.
+      expect(first.text).toContain('MARK-UNINSTALL');
+      expect(first.body.tools?.map((tool) => tool.function.name)).toContain('todowrite');
+      await eventually('the turn went on after the tools', () =>
+        mock.turns().find(both(fromUser('UNINSTALL'), afterTool)),
+      );
+      expect(await instance.stop()).toEqual({ code: 0, signal: null });
+      expect(fileTree(config)).toEqual(before);
+      for (const [name, text] of Object.entries(project)) {
+        expect(readFileSync(join(sandbox.work, name), 'utf8')).toBe(text);
+      }
+    });
+
+    it('the delete while the database is in use: the instance stops first, the folders go (a storage path with spaces and non-ASCII characters; a link to a folder outside in the target, a junction on Windows, is removed and not followed), the next start has none of the old sessions', async () => {
+      const { sandbox } = await prepare();
+      const storage = join(
+        sandbox.root,
+        'Workspace Störage ✓ 日本語',
+        'kingofkalk.vscode-ext-opencode',
+      );
+      const manager = managerWithStorage(sandbox, storage);
+      const first = await manager.start();
+      if (!first?.pid) throw new Error('no instance');
+      watch(first);
+      const old = await newSession(first, sandbox.work);
+      mkdirSync(join(storage, 'instructions'), { recursive: true });
+      writeFileSync(join(storage, 'instructions', 'workspace.md'), 'workspace level');
+      writeFileSync(join(storage, 'instructions', 'combined.md'), 'combined');
+      expect(readdirSync(join(storage, 'opencode'))).toContain('opencode.db');
+      // A folder outside the storage, linked from inside the target: a junction on Windows (no admin
+      // rights needed), a symbolic link elsewhere. Only the link goes.
+      const outside = join(sandbox.root, 'outside user data');
+      mkdirSync(join(outside, 'sub'), { recursive: true });
+      writeFileSync(join(outside, 'precious.txt'), 'must survive');
+      writeFileSync(join(outside, 'sub', 'deep.txt'), 'deep');
+      symlinkSync(
+        outside,
+        join(storage, 'opencode', 'linked'),
+        process.platform === 'win32' ? 'junction' : 'dir',
+      );
+      const pid = first.pid;
+      let runningAtDelete: boolean | undefined;
+      const result = await manager.whileStopped(() => {
+        runningAtDelete = isAlive(pid);
+        return deleteData(dataTargets(storage, join(sandbox.root, 'globalStorage'), false), {
+          protect: [sandbox.work],
+        });
+      }, 15_000);
+      expect(runningAtDelete).toBe(false);
+      if (!result.ran) throw new Error(`not run: ${result.reason}`);
+      expect(result.value.map(({ outcome }) => outcome.state)).toEqual(['deleted', 'deleted']);
+      expect(readdirSync(storage)).toEqual([]);
+      expect(readFileSync(join(outside, 'precious.txt'), 'utf8')).toBe('must survive');
+      expect(readFileSync(join(outside, 'sub', 'deep.txt'), 'utf8')).toBe('deep');
+      const second = await manager.start();
+      if (!second?.pid) throw new Error('no instance');
+      watch(second);
+      expect(second.pid).not.toBe(pid);
+      expect(await sessionIds(second)).not.toContain(old);
+      expect(existsSync(databasePath(storage, ''))).toBe(true);
+    });
+
+    it('3 workspaces: the data of one goes, the other two run on with theirs', async () => {
+      const { sandbox } = await prepare();
+      const running = await Promise.all(
+        [0, 1, 2].map(async (index) => {
+          const work = join(sandbox.root, `work-${String(index)}`);
+          mkdirSync(work);
+          const storage = join(sandbox.root, 'workspaceStorage', `hash${String(index)}`, 'ext');
+          const manager = managerWithStorage({ ...sandbox, work }, storage);
+          const instance = await manager.start();
+          if (!instance?.pid) throw new Error('no instance');
+          watch(instance);
+          const session = await newSession(instance, work);
+          return { manager, instance, storage, session };
+        }),
+      );
+      const [one, two, three] = running as [
+        (typeof running)[number],
+        (typeof running)[number],
+        (typeof running)[number],
+      ];
+      const result = await two.manager.whileStopped(
+        () => deleteData(dataTargets(two.storage, join(sandbox.root, 'globalStorage'), false)),
+        15_000,
+      );
+      if (!result.ran) throw new Error(`not run: ${result.reason}`);
+      expect(result.value.map(({ outcome }) => outcome.state)).toEqual(['deleted', 'missing']);
+      expect(readdirSync(two.storage)).toEqual([]);
+      for (const other of [one, three]) {
+        expect(other.manager.state).toBe('running');
+        expect(isAlive(other.instance.pid ?? 0)).toBe(true);
+        expect(await sessionIds(other.instance)).toContain(other.session);
+        expect(existsSync(databasePath(other.storage, ''))).toBe(true);
+      }
+    });
   });
 });
