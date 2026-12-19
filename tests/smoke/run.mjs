@@ -23,6 +23,7 @@ import {
   QUIET_FLAGS,
   QUIET_SETTINGS,
   run,
+  setUpKeychain,
   spawnGroup,
   startXvfb,
   vscodeFlags,
@@ -161,6 +162,7 @@ async function main() {
   const workspace = join(dir, 'workspace');
   for (const folder of [extensions, home, workspace]) mkdirSync(folder);
   mkdirSync(join(profile, 'User'), { recursive: true });
+  setUpKeychain(home);
   // A binary that does not exist: a machine with OpenCode on its PATH must not start a real
   // instance when the view container opens, so the binary check fails the same way everywhere.
   const settings = {
