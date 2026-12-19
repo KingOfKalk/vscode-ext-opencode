@@ -3,14 +3,15 @@
 // the events, through the extension's own stack (instance manager, connection, store). MCP servers
 // are the stdio and loopback fixtures of the probes (#426), the provider is the mock LLM, and the
 // logins are made up by the test; nothing reaches the network and the backstop of #404 is on.
+import { spawnSync } from 'node:child_process';
 import { afterEach, describe, expect, it } from 'vitest';
 import { CatalogReader } from '../../src/api/catalogReader';
-import { McpReader } from '../../src/status/mcp';
+import { McpReader, mcpLoginArgs } from '../../src/status/mcp';
 import { ProviderReader } from '../../src/status/providers';
 import { statusRows } from '../../src/status/rows';
 import { format } from '../unit/l10n-format';
 import { type McpHttp, startMcpHttp } from './fixtures/mcp-http';
-import { cleanUp, KEY_VARIABLE, sleep } from './harness';
+import { assertBackstop, cleanUp, cliEnvironment, KEY_VARIABLE, sleep } from './harness';
 import { addToUserConfig, localServer, remoteServer } from './mcp';
 import { closeStacks, connect, type Setup, until } from './stack';
 import { TARGETS } from './versions';
@@ -94,6 +95,7 @@ describe.each(TARGETS)('OpenCode $version: the Status view reads', ({ binary, ve
       statusRows({
         mcp: { servers: reader.state.value, loaded: reader.state.loaded },
         providers: { list: [], loaded: false },
+        canLogin: true,
         language: 'en',
         t: format,
       })[0]?.children ?? [];
@@ -114,7 +116,7 @@ describe.each(TARGETS)('OpenCode $version: the Status view reads', ({ binary, ve
     expect(row('exits').tooltip).toContain('exited with code 3');
     // `needs_auth` since the first tested version: a 401 with a `WWW-Authenticate` challenge.
     expect(row('login')).toMatchObject({ description: 'Needs login', icon: 'lock' });
-    expect(row('login').tooltip).toContain('Log in from a terminal: opencode mcp auth login');
+    expect(row('login').tooltip).toContain('Use "Log In to MCP Server" on this row');
 
     // What is never shown: the token of the arguments, and 50,000 characters of an error.
     const missing = row('missing');
@@ -253,5 +255,49 @@ describe.each(TARGETS)('OpenCode $version: the Status view reads', ({ binary, ve
       expect(everything, secret).not.toContain(secret);
     }
     expect(setup.lines.join('\n')).not.toContain('probe-key-secret-1');
+  });
+
+  it('SPEC-CFG-08, Q7(a): the login command of the Status view, `mcp auth <name> --server <url>` with the password in the environment, asks this instance (no real OAuth server, no LLM)', async () => {
+    const login = await startMcpHttp('unauthorized');
+    https.push(login);
+    const setup = await connect(binary, version, {
+      beforeStart: (sandbox) =>
+        addToUserConfig(sandbox, { 'needs login': remoteServer(login.url) }),
+    });
+    const instance = setup.manager.instance;
+    if (!instance) throw new Error('no instance');
+    // The server is known to this instance, and to no other: it is the only one that lists it.
+    const reader = mcpReader(setup, []);
+    reader.setActive(true);
+    await until('the server needs a login', () =>
+      reader.state.value.some(
+        (server) => server.name === 'needs login' && server.state !== 'pending',
+      ),
+    );
+
+    const env = { ...cliEnvironment(setup.sandbox), OPENCODE_PASSWORD: instance.password };
+    assertBackstop(env);
+    const run = (name: string, timeout: number) => {
+      const args = mcpLoginArgs(name, instance.url);
+      // The password is in the environment only, never in the arguments.
+      expect(args.join(' ')).not.toContain(instance.password);
+      const finished = spawnSync(binary, args, {
+        cwd: setup.sandbox.work,
+        env,
+        encoding: 'utf8',
+        input: '',
+        timeout,
+      });
+      return `${finished.stdout}\n${finished.stderr}`;
+    };
+
+    // A name this instance does not have: its list is the one the command reads.
+    const unknown = run('no such server; $(touch x)', 15_000);
+    expect(unknown).toContain('MCP server not found: no such server; $(touch x)');
+    // A name that only this instance has (a name with a space is one argument) is found, whatever
+    // the command makes of it next: it needs a real OAuth server and a browser to go on.
+    const known = run('needs login', 5000);
+    expect(known).not.toContain('MCP server not found');
+    expect(known).not.toContain(instance.password);
   });
 });

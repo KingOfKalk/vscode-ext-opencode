@@ -1069,8 +1069,6 @@
   "Needs login": "Needs login",
   "Unknown": "Unknown",
   "Configured as: {0}": "Configured as: {0}",
-  "Log in from a terminal: opencode mcp auth {0}": "Log in from a terminal: opencode mcp auth {0}",
-  "Log in from a terminal: opencode mcp auth": "Log in from a terminal: opencode mcp auth",
   "API key": "API key",
   "OAuth": "OAuth",
   "External login": "External login",
@@ -1101,5 +1099,9 @@
   "Could not read the providers: {0} · Use Refresh to try again.": "Could not read the providers: {0} · Use Refresh to try again.",
   "Open User Guide": "Open User Guide",
   "Reading the MCP servers…": "Reading the MCP servers…",
-  "Reading the providers…": "Reading the providers…"
+  "Reading the providers…": "Reading the providers…",
+  "Use \"Log In to MCP Server\" on this row to sign in from a terminal.": "Use \"Log In to MCP Server\" on this row to sign in from a terminal.",
+  "\"Log In to MCP Server\" is not available: the name of this server cannot be passed to the login command.": "\"Log In to MCP Server\" is not available: the name of this server cannot be passed to the login command.",
+  "OpenCode MCP Login": "OpenCode MCP Login",
+  "This server does not need a login any more.": "This server does not need a login any more."
 }

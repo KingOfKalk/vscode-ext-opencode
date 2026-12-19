@@ -1,6 +1,8 @@
-// The Status view (SPEC-CFG-08, FR-CFG-04): read-only rows of the MCP servers and the providers of
-// OpenCode, below the Sessions view and collapsed by default. It only shows: no row logs in,
-// starts or stops anything; a server that needs a login names the terminal command in its tooltip.
+// The Status view (SPEC-CFG-08, FR-CFG-04): rows of the MCP servers and the providers of OpenCode,
+// below the Sessions view and collapsed by default. It only shows, with one action: a server that
+// needs a login has "Log In to MCP Server", which opens a terminal that logs in to this instance
+// (owner decision Q7(a), replaces the read-only hint of decision 2 (a)); nothing else starts, stops
+// or changes anything.
 // The readers (src/status/) read only while the view is shown, because reading starts OpenCode's
 // MCP servers (#426, P2); the rows are built in src/status/rows.ts and redrawn at most every
 // 250 ms (SPEC-API-10).
@@ -37,6 +39,8 @@ export interface StatusViewDeps {
   };
   /** The first use of the instance: starts it unless it runs (SPEC-INST-02). */
   start(): void;
+  /** "Log In to MCP Server": opens the login terminal of a server (Q7(a)); nothing starts for it. */
+  login(name: string): void | Promise<void>;
   /** One info line per change of what the lists hold: counts only (`summaryLine`). */
   log?: { info(message: string): void };
 }
@@ -86,6 +90,22 @@ export class StatusView implements vscode.TreeDataProvider<StatusRow>, vscode.Di
     this.deps.providers.refresh();
   }
 
+  /**
+   * "Log In to MCP Server" (Q7(a)): for the row it was run on. The server must still need a login
+   * (the row may be older than the last read); a name the row did not offer is not taken.
+   */
+  logIn(row: StatusRow | undefined): void {
+    const name = row?.loginServer;
+    if (name === undefined) return;
+    const server = this.deps.mcp.state.value.find((entry) => entry.name === name);
+    if (server?.state !== 'needs_auth') {
+      void vscode.window.showInformationMessage(t('This server does not need a login any more.'));
+      this.deps.mcp.refresh();
+      return;
+    }
+    void this.deps.login(name);
+  }
+
   getChildren(row?: StatusRow): StatusRow[] {
     return [...(row === undefined ? this.roots : row.children)];
   }
@@ -107,7 +127,9 @@ export class StatusView implements vscode.TreeDataProvider<StatusRow>, vscode.Di
     // Plain text: an outside text is never read as Markdown (a link would run a command).
     item.tooltip = row.tooltip;
     item.accessibilityInformation = { label: row.accessibleLabel };
-    item.contextValue = `status.${row.kind}`;
+    // The action "Log In" belongs to the rows that have a server to log in to (package.json).
+    item.contextValue =
+      row.loginServer === undefined ? `status.${row.kind}` : `status.${row.kind}.needsLogin`;
     if (row.guide !== undefined) {
       item.command = {
         command: COMMANDS.guideOpen,
@@ -149,6 +171,7 @@ export class StatusView implements vscode.TreeDataProvider<StatusRow>, vscode.Di
         loaded: providers.state.loaded,
         reading: reading(providers.state),
       },
+      canLogin: connection.status.state === 'connected',
       language: vscode.env.language,
       t,
     });

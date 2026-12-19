@@ -24,7 +24,7 @@ import { plural } from '../plural';
 import { SessionOpeners } from '../sessions/actions';
 import { modelLimits } from '../store/model';
 import { SessionStore } from '../store/store';
-import { McpReader } from '../status/mcp';
+import { canLogInTo, McpReader, mcpLoginArgs } from '../status/mcp';
 import { ProviderReader } from '../status/providers';
 import { StatusBar } from '../ui/statusBar';
 import {
@@ -510,9 +510,56 @@ export class InstanceHost implements vscode.Disposable {
     const instance = await this.ensureInstance();
     const binary = this.manager.checkedBinary;
     if (!instance || !binary) return;
+    // The provider check reads the catalog again when the terminal closes: the login is done by
+    // then. OpenCode's own `credential.updated` event does the same (debounced, SPEC-CFG-09); this
+    // covers an instance that does not send it.
+    this.openLoginTerminal(
+      instance,
+      binary,
+      ['auth', 'login', '--server', instance.url],
+      t('OpenCode Login'),
+      () => this.providers.refresh(),
+      'Opened the login terminal',
+    );
+  }
+
+  /**
+   * "Log In to MCP Server" of the Status view (SPEC-CFG-08, owner decision Q7(a)): the same terminal
+   * for `opencode mcp auth <name> --server <url>`. The name is one argument of the binary, never
+   * part of a shell string, and `--server` makes OpenCode store the credential in this instance's
+   * database like `auth login` does (the command only calls the server's API). Unlike `login`, it
+   * starts nothing: with no running instance there is nothing to log in to. The log names no server.
+   */
+  mcpLogin(name: string): void {
+    const instance = this.manager.instance;
+    const binary = this.manager.checkedBinary;
+    if (!instance || !binary) {
+      void vscode.window.showInformationMessage(t('OpenCode is not running.'));
+      return;
+    }
+    if (!canLogInTo(name)) return;
+    this.openLoginTerminal(
+      instance,
+      binary,
+      mcpLoginArgs(name, instance.url),
+      t('OpenCode MCP Login'),
+      // The terminal ends when the login is done or cancelled: read the servers again.
+      () => this.mcp.refresh(),
+      'Opened the MCP login terminal',
+    );
+  }
+
+  private openLoginTerminal(
+    instance: RunningInstance,
+    binary: CheckedBinary,
+    args: readonly string[],
+    title: string,
+    onClosed: () => void,
+    logLine: string,
+  ): void {
     let launch: TerminalLaunch;
     try {
-      launch = terminalLaunch(binary, ['auth', 'login', '--server', instance.url]);
+      launch = terminalLaunch(binary, args);
     } catch (error) {
       const detail = error instanceof Error ? error.message : String(error);
       this.logger.error(`The login terminal cannot start: ${detail}`);
@@ -520,7 +567,7 @@ export class InstanceHost implements vscode.Disposable {
       return;
     }
     const terminal = vscode.window.createTerminal({
-      name: t('OpenCode Login'),
+      name: title,
       shellPath: launch.shellPath,
       shellArgs: launch.shellArgs,
       cwd: sessionRoot(
@@ -530,16 +577,13 @@ export class InstanceHost implements vscode.Disposable {
       env: { OPENCODE_PASSWORD: instance.password },
       isTransient: true,
     });
-    // The provider check reads the catalog again when the terminal closes: the login is done by
-    // then. OpenCode's own `credential.updated` event does the same (debounced, SPEC-CFG-09); this
-    // covers an instance that does not send it.
     const closed = vscode.window.onDidCloseTerminal((closing) => {
       if (closing !== terminal) return;
       closed.dispose();
-      this.providers.refresh();
+      onClosed();
     });
     this.disposables.push(closed);
     terminal.show();
-    this.logger.info('Opened the login terminal');
+    this.logger.info(logLine);
   }
 }

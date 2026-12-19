@@ -491,6 +491,12 @@
         "title": "%command.status.guide.title%",
         "category": "OpenCode",
         "icon": "$(question)"
+      },
+      {
+        "command": "opencode.status.mcpLogin",
+        "title": "%command.status.mcpLogin.title%",
+        "category": "OpenCode",
+        "icon": "$(sign-in)"
       }
     ],
     "keybindings": [
@@ -1011,6 +1017,10 @@
         {
           "command": "opencode.instructions.dismissNewerDefault",
           "when": "false"
+        },
+        {
+          "command": "opencode.status.mcpLogin",
+          "when": "false"
         }
       ],
       "view/item/context": [
@@ -1038,6 +1048,16 @@
           "command": "opencode.session.delete",
           "when": "view == opencode.sessions && viewItem =~ /^session\\.root/",
           "group": "1_modification@3"
+        },
+        {
+          "command": "opencode.status.mcpLogin",
+          "when": "view == opencode.status && viewItem == status.mcp.needsLogin",
+          "group": "inline"
+        },
+        {
+          "command": "opencode.status.mcpLogin",
+          "when": "view == opencode.status && viewItem == status.mcp.needsLogin",
+          "group": "0_login@1"
         }
       ],
       "editor/context": [

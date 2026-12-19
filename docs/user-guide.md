@@ -190,7 +190,7 @@ When the view cannot list sessions it says why and offers the fix; see [Troubles
 
 ## The Status view
 
-The **Status** view, below Sessions in the OpenCode container and collapsed at first, shows which MCP servers OpenCode has and whether they work, and which model providers are logged in. It only shows: nothing in it logs in, starts, stops or changes anything. Change the servers and providers in your OpenCode configuration (see [Your OpenCode configuration](#your-opencode-configuration)) or log in as described in [Provider login](#provider-login).
+The **Status** view, below Sessions in the OpenCode container and collapsed at first, shows which MCP servers OpenCode has and whether they work, and which model providers are logged in. It only shows, with one action: **Log In to MCP Server** on a server that needs a login. Nothing in it starts, stops or changes anything else.Change the servers and providers in your OpenCode configuration (see [Your OpenCode configuration](#your-opencode-configuration)) or log in as described in [Provider login](#provider-login).
 
 - **MCP servers:** one row per server of your OpenCode configuration (`mcp`), by name (a server's own title, if it sends one, replaces the name and the tooltip says how it is configured). The group says "2 of 3 connected". The state is a word and an icon, and screen readers read "<name>, <state>". In a tooltip, an error shows what OpenCode reports with secrets taken out: the arguments of a command that was not found are replaced by "…", an invalid URL shows only its scheme, host and port, and your home folder shows as "~".
 - **Providers:** the providers OpenCode has active, by name, each with how it is logged in.
@@ -205,7 +205,7 @@ The **Status** view, below Sessions in the OpenCode container and collapsed at f
 | Starting | spinning arrows | OpenCode is starting the server or waiting for its answer, until the startup timeout of the server (`timeout.startup`). |
 | Off | crossed circle | The server is turned off in the configuration (`disabled: true`). |
 | Failed | cross | The server did not start, ended, or does not answer. The tooltip has the error. |
-| Needs login | lock | A remote server wants a login. The tooltip says how: run `opencode mcp auth <name>` in a terminal (without the name, the command asks which server). The extension runs no login, and a login made in a terminal in the OpenCode of your own account may not be the one this window's OpenCode uses (see [Provider login](#provider-login)); press **Refresh** to see. |
+| Needs login | lock | A remote server wants a login. Use **Log In to MCP Server** on the row (the sign-in button at its end, or its context menu): a terminal opens in your session folder and runs the login against the OpenCode of this window (`opencode mcp auth <name> --server <url>`), so the login is stored where this window's OpenCode looks for it, not in the OpenCode of your own account (see [Provider login](#provider-login)). The password of the OpenCode instance is in the terminal's environment only, never in the command line. The action is offered only while OpenCode runs. When the terminal closes, the view reads again; press **Refresh** if the row still says "Needs login". |
 
 | Provider login | Meaning |
 | --- | --- |

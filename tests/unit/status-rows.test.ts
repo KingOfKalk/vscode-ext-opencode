@@ -4,7 +4,7 @@
 import { readFileSync } from 'node:fs';
 import { describe, expect, it } from 'vitest';
 import type { ConnectionStatus } from '../../src/api/connection';
-import type { McpServer } from '../../src/status/mcp';
+import { canLogInTo, type McpServer, mcpLoginArgs } from '../../src/status/mcp';
 import type { ProviderInfo } from '../../src/status/providers';
 import {
   LABEL_LENGTH,
@@ -37,11 +37,18 @@ const provider = (id: string, extra: Partial<ProviderInfo> = {}): ProviderInfo =
 function rows(
   servers: McpServer[],
   providers: ProviderInfo[] = [],
-  options: { loaded?: boolean; reading?: boolean; language?: string; t?: typeof format } = {},
+  options: {
+    loaded?: boolean;
+    reading?: boolean;
+    canLogin?: boolean;
+    language?: string;
+    t?: typeof format;
+  } = {},
 ): { mcp: StatusRow; providers: StatusRow } {
   const [mcp, list] = statusRows({
     mcp: { servers, loaded: options.loaded ?? true, reading: options.reading },
     providers: { list: providers, loaded: options.loaded ?? true, reading: options.reading },
+    canLogin: options.canLogin ?? true,
     language: options.language ?? 'en',
     t: options.t ?? format,
   });
@@ -169,20 +176,13 @@ describe('the MCP servers group (SPEC-CFG-08)', () => {
     expect(good?.tooltip).toBe('good\nConnected');
   });
 
-  it('needs login: the tooltip names the terminal command with the server name (decision 2 a)', () => {
+  it('needs login: the tooltip says how to log in, and no plain command with a name is left (Q7 a)', () => {
     const row = rows([server('remote-docs', { state: 'needs_auth', error: 'Unauthorized' })]).mcp
       .children[0];
     expect(row?.tooltip).toBe(
-      'remote-docs\nNeeds login\nUnauthorized\nLog in from a terminal: opencode mcp auth remote-docs',
+      'remote-docs\nNeeds login\nUnauthorized\nUse "Log In to MCP Server" on this row to sign in from a terminal.',
     );
-  });
-
-  it('needs login with a name a shell would not take: the command alone, which asks which server', () => {
-    const row = rows([server('my server; rm -rf /', { state: 'needs_auth' })]).mcp.children[0];
-    expect(row?.tooltip).toContain('Log in from a terminal: opencode mcp auth');
-    expect(row?.tooltip.split('\n').at(-1)).toBe('Log in from a terminal: opencode mcp auth');
-    const long = rows([server('x'.repeat(100), { state: 'needs_auth' })]).mcp.children[0];
-    expect(long?.tooltip.split('\n').at(-1)).toBe('Log in from a terminal: opencode mcp auth');
+    expect(row?.tooltip).not.toContain('opencode mcp auth');
   });
 });
 
@@ -356,9 +356,9 @@ describe('German texts (formal "Sie")', () => {
     expect(many(300)?.tooltip).toBe('300 weitere Server werden nicht angezeigt.');
   });
 
-  it('the hint to log in, with the command that exists', () => {
+  it('the action "Log In to MCP Server" in German, in the tooltip', () => {
     const row = de([server('a', { state: 'needs_auth' })]).mcp.children[0];
-    expect(row?.tooltip).toContain('Melden Sie sich in einem Terminal an: opencode mcp auth a');
+    expect(row?.tooltip).toContain('„Beim MCP-Server anmelden“');
   });
 });
 
@@ -463,25 +463,119 @@ describe('an empty answer that is not believed yet shows "reading" (B1)', () => 
   });
 });
 
-describe('the login hint of a server whose name a shell would not take (B4)', () => {
-  const hint = (name: string) =>
-    rows([server(name, { state: 'needs_auth' })])
-      .mcp.children[0]?.tooltip.split('\n')
-      .at(-1);
-  const bare = 'Log in from a terminal: opencode mcp auth';
+describe('the action "Log In to MCP Server" (Q7(a))', () => {
+  const login = 'Use "Log In to MCP Server" on this row to sign in from a terminal.';
+  const unavailable =
+    '"Log In to MCP Server" is not available: the name of this server cannot be passed to the login command.';
+  const rowOf = (name: string, options: Parameters<typeof rows>[2] = {}) =>
+    rows([server(name, { state: 'needs_auth' })], [], options).mcp.children[0];
 
-  it('a name that starts with "-" would be read as an option: the command alone', () => {
-    expect(hint('-h')).toBe(bare);
-    expect(hint('--help')).toBe(bare);
-    expect(hint('-x-y')).toBe(bare);
+  it('a server that needs a login has the action, with its name; the tooltip names it', () => {
+    const row = rowOf('docs');
+    expect(row?.loginServer).toBe('docs');
+    expect(row?.tooltip.split('\n').at(-1)).toBe(login);
+    expect(row?.tooltip).not.toContain('opencode mcp auth');
   });
 
-  it('a name with a letter, digit or "_" first, "-" or "." later, is named', () => {
-    expect(hint('docs')).toBe(`${bare} docs`);
-    expect(hint('a-b.c_d')).toBe(`${bare} a-b.c_d`);
-    expect(hint('_x')).toBe(`${bare} _x`);
-    expect(hint('9lives')).toBe(`${bare} 9lives`);
-    expect(hint('x'.repeat(64))).toBe(`${bare} ${'x'.repeat(64)}`);
-    expect(hint('x'.repeat(65))).toBe(bare);
+  it('0, 1 and n servers: only the one that needs a login has the action', () => {
+    expect(rows([]).mcp.children.map((row) => row.loginServer)).toEqual([undefined]);
+    expect(
+      rows([server('a', { state: 'needs_auth' })]).mcp.children.map((row) => row.loginServer),
+    ).toEqual(['a']);
+    const list = rows([
+      server('a'),
+      server('b', { state: 'needs_auth' }),
+      server('c', { state: 'failed', error: 'x' }),
+      server('d', { state: 'pending' }),
+      server('e', { state: 'disabled' }),
+      server('f', { state: 'unknown' }),
+      server('g'),
+    ]).mcp.children;
+    expect(list.map((row) => [row.id, row.loginServer])).toEqual([
+      ['mcp:a', undefined],
+      ['mcp:b', 'b'],
+      ['mcp:c', undefined],
+      ['mcp:d', undefined],
+      ['mcp:e', undefined],
+      ['mcp:f', undefined],
+      ['mcp:g', undefined],
+    ]);
+    for (const row of list.filter((entry) => entry.loginServer === undefined)) {
+      expect(row.tooltip, row.id).not.toContain('Log In');
+    }
+  });
+
+  it('500 servers that all need a login: 200 rows with the action, none for "and 300 more"', () => {
+    const many = Array.from({ length: 500 }, (_, index) =>
+      server(`s${String(index).padStart(3, '0')}`, { state: 'needs_auth' }),
+    );
+    const children = rows(many).mcp.children;
+    expect(children).toHaveLength(MAX_ROWS + 1);
+    expect(children.slice(0, MAX_ROWS).every((row) => row.loginServer !== undefined)).toBe(true);
+    expect(children.at(-1)?.loginServer).toBeUndefined();
+  });
+
+  it('while OpenCode does not run, the row has no action and no hint', () => {
+    const row = rowOf('docs', { canLogin: false });
+    expect(row?.loginServer).toBeUndefined();
+    expect(row?.tooltip).toBe('docs\nNeeds login');
+  });
+
+  it('a name with spaces, quotes, ";" or "$()" is one argument: it has the action, and the name is as given', () => {
+    for (const name of ['my server', "it's", 'a;b', '$(touch x)', 'say "hi"', 'x'.repeat(256)]) {
+      expect(rowOf(name)?.loginServer, name).toBe(name);
+    }
+  });
+
+  it('a name that an option parser would read as a flag, or one that cannot be an argument, has none, and says so', () => {
+    for (const name of ['-h', '--help', 'a\nb', 'a\u0000b', 'x'.repeat(257)]) {
+      const row = rowOf(name);
+      expect(row?.loginServer, name).toBeUndefined();
+      expect(row?.tooltip.split('\n').at(-1), name).toBe(unavailable);
+    }
+  });
+
+  it('German: the tooltip names the action as the menu does', () => {
+    const row = rowOf('a', { language: 'de', t: inGerman });
+    expect(row?.tooltip.split('\n').at(-1)).toBe(
+      'Verwenden Sie „Beim MCP-Server anmelden“ in dieser Zeile, um sich in einem Terminal anzumelden.',
+    );
+    expect(rowOf('-a', { language: 'de', t: inGerman })?.tooltip.split('\n').at(-1)).toContain(
+      '„Beim MCP-Server anmelden“ ist nicht verfügbar',
+    );
+  });
+
+  it('the label of the action in the manifest is the one the tooltip names', () => {
+    const nls = JSON.parse(
+      readFileSync(new URL('../../package.nls.json', import.meta.url), 'utf8'),
+    ) as Record<string, string>;
+    const nlsDe = JSON.parse(
+      readFileSync(new URL('../../package.nls.de.json', import.meta.url), 'utf8'),
+    ) as Record<string, string>;
+    expect(login).toContain(`"${nls['command.status.mcpLogin.title']}"`);
+    expect(german[login]).toContain(`„${nlsDe['command.status.mcpLogin.title']}“`);
+  });
+});
+
+describe('the arguments of the login command (Q7(a))', () => {
+  it('the name is one element between "mcp auth" and "--server <url>", whatever it holds', () => {
+    for (const name of ['docs', 'my server', 'a;b', '$(x)', '"q"', "it's", '`id`', 'a\\b']) {
+      expect(mcpLoginArgs(name, 'http://127.0.0.1:4096')).toEqual([
+        'mcp',
+        'auth',
+        name,
+        '--server',
+        'http://127.0.0.1:4096',
+      ]);
+    }
+  });
+
+  it('canLogInTo: any name but an empty one, one that starts with "-", a control character or over 256 characters', () => {
+    for (const name of ['a', 'my server', '$(x)', 'a-b', 'a--b', ' -', 'x'.repeat(256), '日本語']) {
+      expect(canLogInTo(name), name).toBe(true);
+    }
+    for (const name of ['', '-', '-a', '--', 'a\tb', 'a\r', '\u007f', 'x'.repeat(257)]) {
+      expect(canLogInTo(name), JSON.stringify(name)).toBe(false);
+    }
   });
 });

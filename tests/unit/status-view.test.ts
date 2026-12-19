@@ -77,6 +77,7 @@ describe('StatusView', () => {
   let manager: FakeManager;
   let start: Mock<() => void>;
   let log: { info: Mock<(message: string) => void> };
+  let login: Mock<(name: string) => void>;
   let view: StatusView;
 
   const tree = (): FakeTreeView => {
@@ -99,7 +100,8 @@ describe('StatusView', () => {
     manager = new FakeManager();
     start = vi.fn<() => void>();
     log = { info: vi.fn<(message: string) => void>() };
-    view = new StatusView({ mcp, providers, connection, manager, start, log });
+    login = vi.fn<(name: string) => void>();
+    view = new StatusView({ mcp, providers, connection, manager, start, login, log });
   });
   afterEach(() => {
     view.dispose();
@@ -163,6 +165,61 @@ describe('StatusView', () => {
         manager.listenerCount,
       ]).toEqual([0, 0, 0, 0]);
       expect(tree().disposed).toBe(true);
+    });
+  });
+
+  describe('"Log In to MCP Server" (Q7(a))', () => {
+    const needs = { name: 'remote', state: 'needs_auth', error: 'Unauthorized' } as const;
+    const rowOfServer = (id: string): StatusRow => {
+      const [group] = roots();
+      const found = (group ? children(group) : []).find((row) => row.id === id);
+      if (!found) throw new Error(`no row ${id}`);
+      return found;
+    };
+
+    it('logs in to the server of the row it ran on: its name, once, nothing else', () => {
+      mcp.set({ loaded: true, value: [{ name: 'docs', state: 'connected' }, needs] });
+      redraw();
+      view.logIn(rowOfServer('mcp:remote'));
+      expect(login.mock.calls).toEqual([['remote']]);
+    });
+
+    it('does nothing for a row without the action, no row at all, or a group', () => {
+      mcp.set({ loaded: true, value: [{ name: 'docs', state: 'connected' }, needs] });
+      redraw();
+      view.logIn(rowOfServer('mcp:docs'));
+      view.logIn(undefined);
+      view.logIn(roots()[0]);
+      expect(login).not.toHaveBeenCalled();
+      expect(mock.notifications).toEqual([]);
+    });
+
+    it('a server that does not need a login any more (the row is older than the read) says so, reads again, and opens nothing', () => {
+      mcp.set({ loaded: true, value: [needs] });
+      redraw();
+      const row = rowOfServer('mcp:remote');
+      mcp.set({ value: [{ name: 'remote', state: 'connected' }] });
+      view.logIn(row);
+      expect(login).not.toHaveBeenCalled();
+      expect(mock.notifications.map(({ kind, message }) => [kind, message])).toEqual([
+        ['info', 'This server does not need a login any more.'],
+      ]);
+      expect(mcp.refreshes).toBe(1);
+      mcp.set({ value: [] });
+      view.logIn(row);
+      expect(login).not.toHaveBeenCalled();
+    });
+
+    it('has no action while OpenCode is not connected', () => {
+      mcp.set({ loaded: true, value: [needs] });
+      redraw();
+      expect(item(rowOfServer('mcp:remote')).contextValue).toBe('status.mcp.needsLogin');
+      connection.set({ state: 'disconnected' });
+      redraw();
+      const [group] = roots();
+      const row = (group ? children(group) : []).find((entry) => entry.id === 'mcp:remote');
+      expect(row?.loginServer).toBeUndefined();
+      expect(row && item(row).contextValue).toBe('status.mcp');
     });
   });
 
@@ -233,15 +290,20 @@ describe('StatusView', () => {
       expect(drawn.command).toBeUndefined();
     });
 
-    it('a server that needs a login names the terminal command and has no login action', () => {
+    it('a server that needs a login has the action "Log In" (contextValue) and no row command', () => {
       fill();
       const [group] = roots();
       const remote = (group ? children(group) : []).find((row) => row.id === 'mcp:remote');
       const drawn = remote ? item(remote) : undefined;
       expect(drawn?.description).toBe('Needs login');
-      expect(drawn?.tooltip).toContain('Log in from a terminal: opencode mcp auth remote');
+      expect(drawn?.tooltip).toContain('Use "Log In to MCP Server" on this row');
+      expect(drawn?.tooltip).not.toContain('opencode mcp auth');
       expect(drawn?.command).toBeUndefined();
-      expect(drawn?.contextValue).toBe('status.mcp');
+      expect(drawn?.contextValue).toBe('status.mcp.needsLogin');
+      // The other rows have none.
+      const others = (group ? children(group) : []).filter((row) => row.id !== 'mcp:remote');
+      expect(others.length).toBeGreaterThan(0);
+      for (const row of others) expect(item(row).contextValue, row.id).toBe('status.mcp');
     });
 
     it('the title of a server is its label, and the accessible label reads "<name>, <state>"', () => {
@@ -377,6 +439,7 @@ describe('StatusView log', () => {
       connection: new FakeConnection(),
       manager: new FakeManager(),
       start: () => undefined,
+      login: () => undefined,
       log: { info },
     });
     vi.advanceTimersByTime(300);

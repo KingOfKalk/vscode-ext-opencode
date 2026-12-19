@@ -57,6 +57,7 @@ import {
 import { SessionManager } from './sessions/manage';
 import { registerManageCommands } from './sessions/manageCommands';
 import { perChangeDefault } from './sessions/perChangeDefault';
+import type { StatusRow } from './status/rows';
 import { pickEntries, WaitClock } from './ui/sessionOverview';
 import { SessionsView } from './ui/sessionsView';
 import { StatusView } from './ui/statusView';
@@ -97,6 +98,7 @@ export function activate(context: vscode.ExtensionContext): void {
     connection: host.connection,
     manager: host.manager,
     start: () => host?.startForView(),
+    login: (name) => host?.mcpLogin(name),
     log: host.logger,
   });
   const instance = host;
@@ -792,6 +794,9 @@ export function activate(context: vscode.ExtensionContext): void {
     sessions,
     status,
     vscode.commands.registerCommand(COMMANDS.statusRefresh, () => status.refresh()),
+    vscode.commands.registerCommand(COMMANDS.statusMcpLogin, (row?: StatusRow) =>
+      status.logIn(row),
+    ),
     vscode.commands.registerCommand(COMMANDS.statusGuide, () =>
       instance.openGuide(GUIDE_SECTIONS.status),
     ),

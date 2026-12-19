@@ -288,6 +288,131 @@ describe('the login terminal (OS-5, SPEC-CFG-09)', () => {
   });
 });
 
+describe('the MCP login terminal (Q7(a), SPEC-CFG-08)', () => {
+  type Options = {
+    shellPath: string;
+    shellArgs: string[] | string;
+    env: Record<string, string>;
+    cwd: string;
+    name: string;
+    isTransient: boolean;
+  };
+  const options = (): Options => {
+    const terminal = mock.terminals[0];
+    if (!terminal) throw new Error('no terminal');
+    return terminal.options as Options;
+  };
+
+  it('runs `mcp auth <name> --server <url>` with the password in the environment only, in the session root', async () => {
+    const instance = createHost();
+    const running = await instance.ensureInstance();
+    instance.mcpLogin('docs');
+    expect(mock.terminals).toHaveLength(1);
+    expect(options().shellPath).toBe(FAKE);
+    expect(options().shellArgs).toEqual(['mcp', 'auth', 'docs', '--server', running?.url]);
+    expect(options().env).toEqual({ OPENCODE_PASSWORD: running?.password });
+    expect(options().cwd).toBe(instance.rootFolder());
+    expect(options().isTransient).toBe(true);
+    expect(options().name).toBe('OpenCode MCP Login');
+    expect(mock.terminals[0]?.shown).toBe(1);
+    // No password in the arguments and none in the log; the log names no server.
+    expect(JSON.stringify(options().shellArgs)).not.toContain(running?.password ?? 'x');
+    const log = mock.text('OpenCode');
+    expect(log).toContain('Opened the MCP login terminal');
+    expect(log).not.toContain(running?.password ?? 'x');
+    expect(log).not.toContain('docs');
+  });
+
+  it('passes a name with spaces, quotes, ";", "$()" and the like as exactly one argument, to no shell', async () => {
+    const instance = createHost();
+    const running = await instance.ensureInstance();
+    const names = [
+      'my server',
+      "it's",
+      'say "hi"',
+      'a;b',
+      'a && b | c > d',
+      '$(touch /tmp/x)',
+      '`id`',
+      '$HOME ${HOME} %PATH% !x',
+      'a\\b',
+      'ünï 日本語',
+      ' ',
+      'x'.repeat(256),
+    ];
+    for (const [index, name] of names.entries()) {
+      instance.mcpLogin(name);
+      const terminal = mock.terminals[index]?.options as Options | undefined;
+      expect(terminal?.shellPath, name).toBe(FAKE);
+      expect(terminal?.shellArgs, name).toEqual(['mcp', 'auth', name, '--server', running?.url]);
+      expect(terminal?.env, name).toEqual({ OPENCODE_PASSWORD: running?.password });
+    }
+    expect(mock.terminals).toHaveLength(names.length);
+  });
+
+  it('takes no name that an option parser would read as a flag, an empty one, a control character or one that is too long', async () => {
+    const instance = createHost();
+    await instance.ensureInstance();
+    for (const name of ['-h', '--help', '--server', '', 'a\nb', 'a\u0000b', 'x'.repeat(257)]) {
+      instance.mcpLogin(name);
+    }
+    expect(mock.terminals).toEqual([]);
+  });
+
+  it('on Windows a .cmd shim gets one quoted command line, the name quoted; one that cannot be quoted opens no terminal', async () => {
+    const instance = createHost();
+    const running = await instance.ensureInstance();
+    const shimPath = 'C:\\tools\\opencode.cmd';
+    vi.spyOn(instance.manager, 'checkedBinary', 'get').mockReturnValue({
+      path: shimPath,
+      shell: true,
+      version: '2.4.3',
+      verdict: 'supported',
+    });
+    instance.mcpLogin('my server;$(x)');
+    expect(options().shellPath).toMatch(/\\System32\\cmd\.exe$/);
+    expect(options().shellArgs).toBe(
+      `/d /s /v:off /c ""${shimPath}" mcp auth "my server;$(x)" --server ${running?.url ?? 'x'}"`,
+    );
+    expect(options().env).toEqual({ OPENCODE_PASSWORD: running?.password });
+    expect(String(options().shellArgs)).not.toContain(running?.password ?? 'x');
+    for (const name of ['say "hi"', '100%', 'x!y', '${HOME}']) {
+      instance.mcpLogin(name);
+    }
+    expect(mock.terminals).toHaveLength(1);
+    expect(mock.notifications.filter(({ kind }) => kind === 'error')).toHaveLength(4);
+  });
+
+  it('is not available while the instance does not run: no terminal, a message, nothing started', () => {
+    const instance = createHost();
+    expect(instance.manager.instance).toBeUndefined();
+    instance.mcpLogin('docs');
+    expect(mock.terminals).toEqual([]);
+    expect(instance.manager.instance).toBeUndefined();
+    expect(instance.manager.state).toBe('idle');
+    expect(mock.notifications.map(({ kind, message }) => [kind, message])).toEqual([
+      ['info', 'OpenCode is not running.'],
+    ]);
+  });
+
+  it('reads the servers again when the terminal closes, once, and for no other terminal', async () => {
+    const instance = createHost();
+    await instance.ensureInstance();
+    const refresh = vi.spyOn(instance.mcp, 'refresh');
+    const providers = vi.spyOn(instance.providers, 'refresh');
+    instance.mcpLogin('docs');
+    const terminal = mock.terminals[0];
+    if (!terminal) throw new Error('no terminal');
+    mock.closeTerminal({ options: {}, shown: 0, show: () => undefined });
+    expect(refresh).not.toHaveBeenCalled();
+    mock.closeTerminal(terminal);
+    expect(refresh).toHaveBeenCalledTimes(1);
+    mock.closeTerminal(terminal);
+    expect(refresh).toHaveBeenCalledTimes(1);
+    expect(providers).not.toHaveBeenCalled();
+  });
+});
+
 describe('Stop Server and Restart Server (SPEC-INST-08)', () => {
   /** `count` sessions, the first `working` of them working (server status `busy`). */
   function sessions(current: InstanceHost, count: number, working: number): void {

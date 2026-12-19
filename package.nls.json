@@ -112,5 +112,6 @@
   "command.instructions.showCombined.title": "Show Combined Client Instructions",
   "view.status.name": "Status",
   "command.status.refresh.title": "Refresh Status",
-  "command.status.guide.title": "Open User Guide: Status"
+  "command.status.guide.title": "Open User Guide: Status",
+  "command.status.mcpLogin.title": "Log In to MCP Server"
 }

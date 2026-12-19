@@ -916,6 +916,8 @@ describe.each(TARGETS)('OpenCode $version', ({ binary, version }) => {
       expect(auth.status).toBe(0);
       expect(auth.stdout).toContain('opencode mcp auth [flags] [<name>]');
       expect(auth.stdout).toContain('Authenticate with an OAuth-capable remote MCP server');
+      // `--server` is a global flag of the command: the login of the Status view targets an instance (Q7(a)).
+      expect(auth.stdout).toContain('--server');
       const mcp = cli(sandbox, ['mcp', '--help']);
       expect(mcp.status).toBe(0);
       expect(mcp.stdout).toMatch(/\n {2}auth\s+/);

@@ -279,11 +279,14 @@ describe('docs/user-guide.md: the Status view (SPEC-CFG-08, #428)', () => {
     expect(section.length).toBeGreaterThan(500);
   });
 
-  it('names every state of an MCP server in words, as the view says them, and the command that logs in', () => {
+  it('names every state of an MCP server in words, as the view says them, and the action that logs in', () => {
     for (const state of ['connected', 'pending', 'disabled', 'failed', 'needs_auth'] as const) {
       expect(section, state).toContain(`| ${mcpStateLabel(state, format)} |`);
     }
-    expect(section).toContain('opencode mcp auth <name>');
+    expect(section).toContain('**Log In to MCP Server**');
+    expect(section).toContain('opencode mcp auth <name> --server <url>');
+    expect(section).toContain('The action is offered only while OpenCode runs');
+    expect(section).not.toContain('The extension runs no login');
   });
 
   it('says what the view never shows, the cut of an error, and when it reads', () => {

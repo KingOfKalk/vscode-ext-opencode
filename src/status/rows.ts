@@ -12,7 +12,7 @@ import type { Translate } from '../instance/messages';
 import { plural } from '../plural';
 import { pickText } from '../ui/safeText';
 import { cleanError } from './errorText';
-import type { McpServer, McpState } from './mcp';
+import { canLogInTo, type McpServer, type McpState } from './mcp';
 import type { LoginKind, ProviderInfo } from './providers';
 
 /** More rows than this in a group are not drawn; the last row says how many (a very long list). */
@@ -38,12 +38,19 @@ export interface StatusRow {
   children: readonly StatusRow[];
   /** A click opens this section of the user guide (an empty group says where to read more). */
   guide: string | undefined;
+  /**
+   * A server that needs a login, with OpenCode running and a name the login command can take: the
+   * row has the action "Log In" for it (Q7(a)). The name is the argument of the terminal command.
+   */
+  loginServer?: string | undefined;
 }
 
 export interface StatusInput {
   /** `reading`: connected, nothing read yet (or an empty answer not yet believed), no failure. */
   mcp: { servers: readonly McpServer[]; loaded: boolean; reading?: boolean };
   providers: { list: readonly ProviderInfo[]; loaded: boolean; reading?: boolean };
+  /** OpenCode runs: a server that needs a login has the action "Log In". */
+  canLogin?: boolean;
   language: string;
   t: Translate;
 }
@@ -80,10 +87,7 @@ export function mcpStateLabel(state: McpState, t: Translate): string {
 /** Outside text for a label or description: escapes, no icons, cut. */
 const shown = (text: string, max = LABEL_LENGTH): string => pickText(text, max).text;
 
-/** A name that can stand in a command line as it is (no leading `-`: it would be read as an option). */
-const PLAIN_NAME = /^[A-Za-z0-9_][A-Za-z0-9_.-]{0,63}$/;
-
-function mcpRow(server: McpServer, t: Translate): StatusRow {
+function mcpRow(server: McpServer, canLogin: boolean, t: Translate): StatusRow {
   const name = server.title ?? server.name;
   const label = shown(name);
   const state = mcpStateLabel(server.state, t);
@@ -93,13 +97,17 @@ function mcpRow(server: McpServer, t: Translate): StatusRow {
   }
   lines.push(state);
   if (server.error !== undefined) lines.push(cleanError(server.error));
-  if (server.state === 'needs_auth') {
-    // `opencode mcp auth [<name>]` exists on every tested version (#426 P6). A name that would not
-    // survive a shell is left out: the command asks which server.
+  // Q7(a): a server that needs a login has the action "Log In" (a terminal that runs
+  // `opencode mcp auth <name> --server <url>`), while OpenCode runs and its name can be an argument.
+  const loginServer =
+    server.state === 'needs_auth' && canLogin && canLogInTo(server.name) ? server.name : undefined;
+  if (loginServer !== undefined) {
+    lines.push(t('Use "Log In to MCP Server" on this row to sign in from a terminal.'));
+  } else if (server.state === 'needs_auth' && canLogin) {
     lines.push(
-      PLAIN_NAME.test(server.name)
-        ? t('Log in from a terminal: opencode mcp auth {0}', server.name)
-        : t('Log in from a terminal: opencode mcp auth'),
+      t(
+        '"Log In to MCP Server" is not available: the name of this server cannot be passed to the login command.',
+      ),
     );
   }
   const { icon, color } = ICONS[server.state];
@@ -112,6 +120,7 @@ function mcpRow(server: McpServer, t: Translate): StatusRow {
     color,
     tooltip: lines.join('\n'),
     accessibleLabel: `${label}, ${state}`,
+    loginServer,
     children: [],
     guide: undefined,
   };
@@ -257,7 +266,9 @@ function emptyRow(group: 'mcp' | 'providers', t: Translate): StatusRow {
 export function statusRows(input: StatusInput): StatusRow[] {
   const { t, language } = input;
   const servers = input.mcp.servers;
-  const mcpChildren: StatusRow[] = servers.slice(0, MAX_ROWS).map((server) => mcpRow(server, t));
+  const mcpChildren: StatusRow[] = servers
+    .slice(0, MAX_ROWS)
+    .map((server) => mcpRow(server, input.canLogin === true, t));
   if (servers.length > MAX_ROWS) {
     mcpChildren.push(moreRow('mcp', servers.length - MAX_ROWS, language, t));
   }

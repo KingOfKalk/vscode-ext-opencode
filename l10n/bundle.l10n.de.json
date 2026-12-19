@@ -1069,8 +1069,6 @@
   "Needs login": "Anmeldung erforderlich",
   "Unknown": "Unbekannt",
   "Configured as: {0}": "Konfiguriert als: {0}",
-  "Log in from a terminal: opencode mcp auth {0}": "Melden Sie sich in einem Terminal an: opencode mcp auth {0}",
-  "Log in from a terminal: opencode mcp auth": "Melden Sie sich in einem Terminal an: opencode mcp auth",
   "API key": "API-Schlüssel",
   "OAuth": "OAuth",
   "External login": "Externe Anmeldung",
@@ -1101,5 +1099,9 @@
   "Could not read the providers: {0} · Use Refresh to try again.": "Die Anbieter konnten nicht gelesen werden: {0} · Versuchen Sie es mit „Aktualisieren“ erneut.",
   "Open User Guide": "Benutzerhandbuch öffnen",
   "Reading the MCP servers…": "Die MCP-Server werden gelesen …",
-  "Reading the providers…": "Die Anbieter werden gelesen …"
+  "Reading the providers…": "Die Anbieter werden gelesen …",
+  "Use \"Log In to MCP Server\" on this row to sign in from a terminal.": "Verwenden Sie „Beim MCP-Server anmelden“ in dieser Zeile, um sich in einem Terminal anzumelden.",
+  "\"Log In to MCP Server\" is not available: the name of this server cannot be passed to the login command.": "„Beim MCP-Server anmelden“ ist nicht verfügbar: Der Name dieses Servers kann nicht an den Anmeldebefehl übergeben werden.",
+  "OpenCode MCP Login": "OpenCode MCP-Anmeldung",
+  "This server does not need a login any more.": "Dieser Server benötigt keine Anmeldung mehr."
 }

@@ -436,6 +436,11 @@ export const COMMANDS = {
   statusRefresh: 'opencode.status.refresh',
   /** SPEC-CFG-08: "Open User Guide: Status" in the title bar of the Status view. */
   statusGuide: 'opencode.status.guide',
+  /**
+   * SPEC-CFG-08, Q7(a): "Log In" on a "Needs login" MCP server of the Status view: a terminal runs
+   * `opencode mcp auth <name> --server <url>` against this instance. Not in the Command Palette.
+   */
+  statusMcpLogin: 'opencode.status.mcpLogin',
 } as const;
 
 /** The webview panels (SPEC-CHAT-01). */
