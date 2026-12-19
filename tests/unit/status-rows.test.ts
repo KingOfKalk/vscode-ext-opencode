@@ -41,6 +41,7 @@ function rows(
     loaded?: boolean;
     reading?: boolean;
     canLogin?: boolean;
+    acceptsLogin?: (name: string) => boolean;
     language?: string;
     t?: typeof format;
   } = {},
@@ -49,6 +50,7 @@ function rows(
     mcp: { servers, loaded: options.loaded ?? true, reading: options.reading },
     providers: { list: providers, loaded: options.loaded ?? true, reading: options.reading },
     canLogin: options.canLogin ?? true,
+    acceptsLogin: options.acceptsLogin,
     language: options.language ?? 'en',
     t: options.t ?? format,
   });
@@ -527,12 +529,38 @@ describe('the action "Log In to MCP Server" (Q7(a))', () => {
     }
   });
 
-  it('a name that an option parser would read as a flag, or one that cannot be an argument, has none, and says so', () => {
-    for (const name of ['-h', '--help', 'a\nb', 'a\u0000b', 'x'.repeat(257)]) {
+  it('a name that starts with "-" has the action too: the command takes it after "--"', () => {
+    for (const name of ['-h', '--help', '--server', '--', '-x']) {
+      expect(rowOf(name)?.loginServer, name).toBe(name);
+    }
+  });
+
+  it('a name that cannot be an argument has none, and says so', () => {
+    for (const name of ['a\nb', 'a\u0000b', 'x'.repeat(257)]) {
       const row = rowOf(name);
       expect(row?.loginServer, name).toBeUndefined();
       expect(row?.tooltip.split('\n').at(-1), name).toBe(unavailable);
     }
+  });
+
+  it('a name the host cannot put on the command line (a Windows shim) has none, and says so; the others keep it', () => {
+    const accepts = (name: string) => !name.includes('%');
+    const result = rows(
+      [
+        server('100%', { state: 'needs_auth' }),
+        server('fine', { state: 'needs_auth' }),
+        server('also fine', { state: 'needs_auth' }),
+      ],
+      [],
+      { acceptsLogin: accepts },
+    ).mcp.children;
+    expect(result.map((row) => row.loginServer)).toEqual([undefined, 'fine', 'also fine']);
+    expect(
+      result
+        .find((row) => row.id === 'mcp:100%')
+        ?.tooltip.split('\n')
+        .at(-1),
+    ).toBe(unavailable);
   });
 
   it('German: the tooltip names the action as the menu does', () => {
@@ -540,7 +568,7 @@ describe('the action "Log In to MCP Server" (Q7(a))', () => {
     expect(row?.tooltip.split('\n').at(-1)).toBe(
       'Verwenden Sie „Beim MCP-Server anmelden“ in dieser Zeile, um sich in einem Terminal anzumelden.',
     );
-    expect(rowOf('-a', { language: 'de', t: inGerman })?.tooltip.split('\n').at(-1)).toContain(
+    expect(rowOf('a\nb', { language: 'de', t: inGerman })?.tooltip.split('\n').at(-1)).toContain(
       '„Beim MCP-Server anmelden“ ist nicht verfügbar',
     );
   });
@@ -558,23 +586,35 @@ describe('the action "Log In to MCP Server" (Q7(a))', () => {
 });
 
 describe('the arguments of the login command (Q7(a))', () => {
-  it('the name is one element between "mcp auth" and "--server <url>", whatever it holds', () => {
-    for (const name of ['docs', 'my server', 'a;b', '$(x)', '"q"', "it's", '`id`', 'a\\b']) {
+  it('the name is the one element after "--server <url> --", whatever it holds', () => {
+    for (const name of ['docs', 'my server', 'a;b', '$(x)', '"q"', "it's", '`id`', 'a\\b', '-h']) {
       expect(mcpLoginArgs(name, 'http://127.0.0.1:4096')).toEqual([
         'mcp',
         'auth',
-        name,
         '--server',
         'http://127.0.0.1:4096',
+        '--',
+        name,
       ]);
     }
   });
 
-  it('canLogInTo: any name but an empty one, one that starts with "-", a control character or over 256 characters', () => {
-    for (const name of ['a', 'my server', '$(x)', 'a-b', 'a--b', ' -', 'x'.repeat(256), '日本語']) {
+  it('canLogInTo: any name but an empty one, a control character or one over 256 characters', () => {
+    for (const name of [
+      'a',
+      'my server',
+      '$(x)',
+      'a-b',
+      'a--b',
+      ' -',
+      '-a',
+      '--',
+      'x'.repeat(256),
+      '日本語',
+    ]) {
       expect(canLogInTo(name), name).toBe(true);
     }
-    for (const name of ['', '-', '-a', '--', 'a\tb', 'a\r', '\u007f', 'x'.repeat(257)]) {
+    for (const name of ['', 'a\tb', 'a\r', '\u007f', 'x'.repeat(257)]) {
       expect(canLogInTo(name), JSON.stringify(name)).toBe(false);
     }
   });

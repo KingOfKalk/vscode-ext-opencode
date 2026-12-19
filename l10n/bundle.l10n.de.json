@@ -1128,5 +1128,6 @@
   "Deleted the OpenCode data of windows without a folder.": "Die OpenCode-Daten der Fenster ohne Ordner wurden gelöscht.",
   "The storage of the extension is not on a local file system here: nothing was deleted.": "Der Speicher der Erweiterung liegt hier nicht in einem lokalen Dateisystem: Es wurde nichts gelöscht.",
   "Deleting OpenCode data...": "OpenCode-Daten werden gelöscht...",
-  "The OpenCode server did not stop within 15 s. Nothing was deleted.": "Der OpenCode-Server wurde nicht innerhalb von 15 s beendet. Es wurde nichts gelöscht."
+  "The OpenCode server did not stop within 15 s. Nothing was deleted.": "Der OpenCode-Server wurde nicht innerhalb von 15 s beendet. Es wurde nichts gelöscht.",
+  "The command line cannot be quoted for the Windows shell.": "Die Befehlszeile lässt sich für die Windows-Shell nicht in Anführungszeichen setzen."
 }

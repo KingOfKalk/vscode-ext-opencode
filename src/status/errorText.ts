@@ -48,18 +48,17 @@ function shortenHome(text: string, home: string): string {
 
 /**
  * `NotFound: ChildProcess.spawn (uvx server --token abc)`: the command stays, its arguments (which
- * can hold any secret, with or without `=`) become "…".
+ * can hold any secret, with or without `=`, and can span lines) and everything after them become
+ * "…". With no argument the text stays as it is.
  */
 function dropArguments(text: string): string {
-  return text.replace(/ChildProcess\.spawn \(([^\r\n]*)/g, (_all, rest: string) => {
-    const close = rest.lastIndexOf(')');
-    const inner = close >= 0 ? rest.slice(0, close) : rest;
-    const tail = close >= 0 ? rest.slice(close) : ')';
-    const split = /^(\S*)\s+(\S[\s\S]*)$/.exec(inner.trim());
-    return split === null
-      ? `ChildProcess.spawn (${inner.trim()}${tail}`
-      : `ChildProcess.spawn (${split[1] ?? ''} …${tail}`;
-  });
+  return text.replace(
+    /ChildProcess\.spawn \(([^\s)]*)\s*([\s\S]*)/g,
+    (_all, command: string, rest: string) =>
+      rest === '' || rest.startsWith(')')
+        ? `ChildProcess.spawn (${command}${rest}`
+        : `ChildProcess.spawn (${command} …)`,
+  );
 }
 
 /**

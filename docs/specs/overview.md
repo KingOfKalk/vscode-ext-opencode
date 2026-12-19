@@ -106,7 +106,7 @@ flowchart LR
 | Webview app | Rendering of history, streaming, tool blocks, Mermaid, diffs, input box with mentions and slash commands | 03 |
 | Review manager | Changed files per message and task, accept/discard, revert and undo revert, conflict handling, result summary | 04 |
 | Permission broker | Permission and form prompts, approval mode "unattended" auto-reply, review mode "per change" holds, session-scoped "allow always" | 05 |
-| Sessions UI | Sessions tree view, Status view (MCP servers and providers, read-only, SPEC-CFG-08), Status Bar item, Activity Bar badge, Quick Pick, notifications | 06 |
+| Sessions UI | Sessions tree view, Status view (MCP servers and providers, read-only except Log In to MCP Server, SPEC-CFG-08), Status Bar item, Activity Bar badge, Quick Pick, notifications | 06 |
 | Subagent tracker | Parent/child mapping, subagent blocks, task-end detection, cascading cancel | 07 |
 | Instructions manager | Client instruction levels, combined file for the instance, models and agents, config status | 08 |
 | Platform | Commands and keybindings, l10n, accessibility helpers, log channels, bug report | 09 |

@@ -41,6 +41,8 @@ export interface StatusViewDeps {
   start(): void;
   /** "Log In to MCP Server": opens the login terminal of a server (Q7(a)); nothing starts for it. */
   login(name: string): void | Promise<void>;
+  /** Whether the login can start for a server of this name (the host knows the binary). */
+  acceptsLogin?: (name: string) => boolean;
   /** One info line per change of what the lists hold: counts only (`summaryLine`). */
   log?: { info(message: string): void };
 }
@@ -97,6 +99,11 @@ export class StatusView implements vscode.TreeDataProvider<StatusRow>, vscode.Di
   logIn(row: StatusRow | undefined): void {
     const name = row?.loginServer;
     if (name === undefined) return;
+    // A row older than the connection: nothing is started for a login.
+    if (this.deps.connection.status.state !== 'connected') {
+      void vscode.window.showInformationMessage(t('OpenCode is not running.'));
+      return;
+    }
     const server = this.deps.mcp.state.value.find((entry) => entry.name === name);
     if (server?.state !== 'needs_auth') {
       void vscode.window.showInformationMessage(t('This server does not need a login any more.'));
@@ -172,6 +179,7 @@ export class StatusView implements vscode.TreeDataProvider<StatusRow>, vscode.Di
         reading: reading(providers.state),
       },
       canLogin: connection.status.state === 'connected',
+      acceptsLogin: this.deps.acceptsLogin,
       language: vscode.env.language,
       t,
     });

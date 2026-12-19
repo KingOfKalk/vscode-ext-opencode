@@ -93,15 +93,14 @@ export class McpReader extends StatusReader<McpServer[]> {
 }
 
 /**
- * Whether a server name can be the argument of `opencode mcp auth <name>`: the terminal runs the
- * binary itself, so the name is one argument and no shell reads it, but OpenCode's parser would
- * take a name that starts with `-` for an option, and no argument holds a control character.
+ * Whether a server name can be the argument of `opencode mcp auth -- <name>`: the terminal runs the
+ * binary itself, so the name is one argument and no shell reads it, and after `--` OpenCode takes
+ * a name that starts with `-` as a name; but no argument holds a control character or is empty.
  */
 export function canLogInTo(name: string): boolean {
   return (
     name !== '' &&
     name.length <= 256 &&
-    !name.startsWith('-') &&
     ![...name].some((char) => {
       const code = char.codePointAt(0) ?? 0;
       return code < 0x20 || code === 0x7f;
@@ -112,8 +111,9 @@ export function canLogInTo(name: string): boolean {
 /**
  * The arguments of the login command of a server (Q7(a)): `--server` makes OpenCode store the
  * credential in the database of the instance at `url`, not in that of the user's own account. The
- * name is one element: no shell reads it.
+ * name is one element after `--` (every tested version takes it as a name, also one that starts
+ * with `-`, `tests/contract/status.test.ts`), and no shell reads it.
  */
 export function mcpLoginArgs(name: string, url: string): string[] {
-  return ['mcp', 'auth', name, '--server', url];
+  return ['mcp', 'auth', '--server', url, '--', name];
 }

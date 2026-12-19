@@ -1128,5 +1128,6 @@
   "Deleted the OpenCode data of windows without a folder.": "Deleted the OpenCode data of windows without a folder.",
   "The storage of the extension is not on a local file system here: nothing was deleted.": "The storage of the extension is not on a local file system here: nothing was deleted.",
   "Deleting OpenCode data...": "Deleting OpenCode data...",
-  "The OpenCode server did not stop within 15 s. Nothing was deleted.": "The OpenCode server did not stop within 15 s. Nothing was deleted."
+  "The OpenCode server did not stop within 15 s. Nothing was deleted.": "The OpenCode server did not stop within 15 s. Nothing was deleted.",
+  "The command line cannot be quoted for the Windows shell.": "The command line cannot be quoted for the Windows shell."
 }

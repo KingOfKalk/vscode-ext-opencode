@@ -303,13 +303,13 @@ describe('the MCP login terminal (Q7(a), SPEC-CFG-08)', () => {
     return terminal.options as Options;
   };
 
-  it('runs `mcp auth <name> --server <url>` with the password in the environment only, in the session root', async () => {
+  it('runs `mcp auth --server <url> -- <name>` with the password in the environment only, in the session root', async () => {
     const instance = createHost();
     const running = await instance.ensureInstance();
     instance.mcpLogin('docs');
     expect(mock.terminals).toHaveLength(1);
     expect(options().shellPath).toBe(FAKE);
-    expect(options().shellArgs).toEqual(['mcp', 'auth', 'docs', '--server', running?.url]);
+    expect(options().shellArgs).toEqual(['mcp', 'auth', '--server', running?.url, '--', 'docs']);
     expect(options().env).toEqual({ OPENCODE_PASSWORD: running?.password });
     expect(options().cwd).toBe(instance.rootFolder());
     expect(options().isTransient).toBe(true);
@@ -339,21 +339,35 @@ describe('the MCP login terminal (Q7(a), SPEC-CFG-08)', () => {
       'ünï 日本語',
       ' ',
       'x'.repeat(256),
+      // After `--` a name that starts with `-` is a name (checked against OpenCode 2.4.1, 2.4.6, 2.5.1).
+      '-h',
+      '--help',
+      '--server',
+      '--',
+      '-x y',
     ];
     for (const [index, name] of names.entries()) {
       instance.mcpLogin(name);
       const terminal = mock.terminals[index]?.options as Options | undefined;
       expect(terminal?.shellPath, name).toBe(FAKE);
-      expect(terminal?.shellArgs, name).toEqual(['mcp', 'auth', name, '--server', running?.url]);
+      expect(terminal?.shellArgs, name).toEqual([
+        'mcp',
+        'auth',
+        '--server',
+        running?.url,
+        '--',
+        name,
+      ]);
       expect(terminal?.env, name).toEqual({ OPENCODE_PASSWORD: running?.password });
     }
     expect(mock.terminals).toHaveLength(names.length);
   });
 
-  it('takes no name that an option parser would read as a flag, an empty one, a control character or one that is too long', async () => {
+  it('takes no empty name, no control character and no name that is too long', async () => {
     const instance = createHost();
     await instance.ensureInstance();
-    for (const name of ['-h', '--help', '--server', '', 'a\nb', 'a\u0000b', 'x'.repeat(257)]) {
+    for (const name of ['', 'a\nb', 'a\u0000b', 'a\tb', 'x'.repeat(257)]) {
+      expect(instance.mcpLoginAccepts(name), JSON.stringify(name)).toBe(false);
       instance.mcpLogin(name);
     }
     expect(mock.terminals).toEqual([]);
@@ -369,18 +383,32 @@ describe('the MCP login terminal (Q7(a), SPEC-CFG-08)', () => {
       version: '2.4.3',
       verdict: 'supported',
     });
+    expect(instance.mcpLoginAccepts('my server;$(x)')).toBe(true);
     instance.mcpLogin('my server;$(x)');
     expect(options().shellPath).toMatch(/\\System32\\cmd\.exe$/);
     expect(options().shellArgs).toBe(
-      `/d /s /v:off /c ""${shimPath}" mcp auth "my server;$(x)" --server ${running?.url ?? 'x'}"`,
+      `/d /s /v:off /c ""${shimPath}" mcp auth --server ${running?.url ?? 'x'} -- "my server;$(x)""`,
     );
     expect(options().env).toEqual({ OPENCODE_PASSWORD: running?.password });
     expect(String(options().shellArgs)).not.toContain(running?.password ?? 'x');
-    for (const name of ['say "hi"', '100%', 'x!y', '${HOME}']) {
+    // What `cmdQuote` and `terminalLaunch` cannot take: `"`, `%`, `!`, `${` and a trailing `\`.
+    const unquotable = ['say "hi"', '100%', 'x!y', '${HOME}', 'a\\'];
+    for (const name of unquotable) {
+      expect(instance.mcpLoginAccepts(name), name).toBe(false);
       instance.mcpLogin(name);
     }
     expect(mock.terminals).toHaveLength(1);
-    expect(mock.notifications.filter(({ kind }) => kind === 'error')).toHaveLength(4);
+    // The message and the log say why, in general words: the text of the error quotes the name.
+    const errors = mock.notifications.filter(({ kind }) => kind === 'error');
+    expect(errors.map(({ message }) => message)).toEqual(
+      unquotable.map(
+        () =>
+          'The login terminal cannot start: The command line cannot be quoted for the Windows shell.',
+      ),
+    );
+    const everything = `${JSON.stringify(mock.notifications)}\n${mock.text('OpenCode')}`;
+    for (const name of unquotable) expect(everything, name).not.toContain(name);
+    expect(mock.text('OpenCode')).toContain('The login terminal cannot start');
   });
 
   it('is not available while the instance does not run: no terminal, a message, nothing started', () => {
@@ -393,6 +421,30 @@ describe('the MCP login terminal (Q7(a), SPEC-CFG-08)', () => {
     expect(mock.notifications.map(({ kind, message }) => [kind, message])).toEqual([
       ['info', 'OpenCode is not running.'],
     ]);
+    expect(instance.mcpLoginAccepts('docs')).toBe(false);
+  });
+
+  it('keeps one close listener per open terminal: it is gone with its terminal', async () => {
+    const instance = createHost();
+    await instance.ensureInstance();
+    const listeners = () => (instance as unknown as { disposables: unknown[] }).disposables.length;
+    const before = listeners();
+    instance.mcpLogin('a');
+    instance.mcpLogin('b');
+    expect(listeners()).toBe(before + 2);
+    const [first, second] = mock.terminals;
+    if (!first || !second) throw new Error('two terminals expected');
+    mock.closeTerminal(first);
+    expect(listeners()).toBe(before + 1);
+    mock.closeTerminal(second);
+    expect(listeners()).toBe(before);
+    // 50 logins in a row, each closed: nothing piles up.
+    for (let index = 0; index < 50; index++) {
+      instance.mcpLogin(`s${String(index)}`);
+      const terminal = mock.terminals.at(-1);
+      if (terminal) mock.closeTerminal(terminal);
+    }
+    expect(listeners()).toBe(before);
   });
 
   it('reads the servers again when the terminal closes, once, and for no other terminal', async () => {

@@ -285,7 +285,7 @@ describe('docs/user-guide.md: the Status view (SPEC-CFG-08, #428)', () => {
       expect(section, state).toContain(`| ${mcpStateLabel(state, format)} |`);
     }
     expect(section).toContain('**Log In to MCP Server**');
-    expect(section).toContain('opencode mcp auth <name> --server <url>');
+    expect(section).toContain('opencode mcp auth --server <url> -- <name>');
     expect(section).toContain('The action is offered only while OpenCode runs');
     expect(section).not.toContain('The extension runs no login');
   });

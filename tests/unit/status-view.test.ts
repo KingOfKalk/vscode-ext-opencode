@@ -78,6 +78,7 @@ describe('StatusView', () => {
   let start: Mock<() => void>;
   let log: { info: Mock<(message: string) => void> };
   let login: Mock<(name: string) => void>;
+  let accepted: (name: string) => boolean;
   let view: StatusView;
 
   const tree = (): FakeTreeView => {
@@ -101,7 +102,17 @@ describe('StatusView', () => {
     start = vi.fn<() => void>();
     log = { info: vi.fn<(message: string) => void>() };
     login = vi.fn<(name: string) => void>();
-    view = new StatusView({ mcp, providers, connection, manager, start, login, log });
+    accepted = () => true;
+    view = new StatusView({
+      mcp,
+      providers,
+      connection,
+      manager,
+      start,
+      login,
+      acceptsLogin: (name) => accepted(name),
+      log,
+    });
   });
   afterEach(() => {
     view.dispose();
@@ -210,16 +221,37 @@ describe('StatusView', () => {
       expect(login).not.toHaveBeenCalled();
     });
 
-    it('has no action while OpenCode is not connected', () => {
+    it('a name the host cannot put on a command line (a Windows shim) has no action', () => {
+      mcp.set({ loaded: true, value: [needs, { name: 'plain', state: 'needs_auth' }] });
+      accepted = (name) => name !== 'remote';
+      redraw();
+      expect(children(roots()[0] as StatusRow).map((row) => item(row).contextValue)).toEqual([
+        'status.mcp',
+        'status.mcp.needsLogin',
+      ]);
+      accepted = () => true;
+      mcp.set({ value: [needs] });
+      redraw();
+      expect(item(rowOfServer('mcp:remote')).contextValue).toBe('status.mcp.needsLogin');
+    });
+
+    it('has no action while OpenCode is not connected, and a row from before says so', () => {
       mcp.set({ loaded: true, value: [needs] });
       redraw();
       expect(item(rowOfServer('mcp:remote')).contextValue).toBe('status.mcp.needsLogin');
+      const staleRow = rowOfServer('mcp:remote');
       connection.set({ state: 'disconnected' });
       redraw();
       const [group] = roots();
       const row = (group ? children(group) : []).find((entry) => entry.id === 'mcp:remote');
       expect(row?.loginServer).toBeUndefined();
       expect(row && item(row).contextValue).toBe('status.mcp');
+      // A row that was drawn before: nothing starts, the reason is the one that is true.
+      view.logIn(staleRow);
+      expect(login).not.toHaveBeenCalled();
+      expect(mock.notifications.map(({ kind, message }) => [kind, message])).toEqual([
+        ['info', 'OpenCode is not running.'],
+      ]);
     });
   });
 

@@ -99,6 +99,7 @@ export function activate(context: vscode.ExtensionContext): void {
     manager: host.manager,
     start: () => host?.startForView(),
     login: (name) => host?.mcpLogin(name),
+    acceptsLogin: (name) => host?.mcpLoginAccepts(name) ?? false,
     log: host.logger,
   });
   const instance = host;

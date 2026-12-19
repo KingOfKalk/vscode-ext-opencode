@@ -550,10 +550,11 @@ export class InstanceHost implements vscode.Disposable {
 
   /**
    * "Log In to MCP Server" of the Status view (SPEC-CFG-08, owner decision Q7(a)): the same terminal
-   * for `opencode mcp auth <name> --server <url>`. The name is one argument of the binary, never
+   * for `opencode mcp auth --server <url> -- <name>`. The name is one argument of the binary, never
    * part of a shell string, and `--server` makes OpenCode store the credential in this instance's
    * database like `auth login` does (the command only calls the server's API). Unlike `login`, it
-   * starts nothing: with no running instance there is nothing to log in to. The log names no server.
+   * starts nothing: with no running instance there is nothing to log in to. Neither the log nor a
+   * message names a server.
    */
   mcpLogin(name: string): void {
     const instance = this.manager.instance;
@@ -562,6 +563,8 @@ export class InstanceHost implements vscode.Disposable {
       void vscode.window.showInformationMessage(t('OpenCode is not running.'));
       return;
     }
+    // A name the binary cannot take as an argument at all: no action, nothing to say. A name only
+    // a Windows shim cannot quote gets the message of `openLoginTerminal`, without the name.
     if (!canLogInTo(name)) return;
     this.openLoginTerminal(
       instance,
@@ -571,7 +574,25 @@ export class InstanceHost implements vscode.Disposable {
       // The terminal ends when the login is done or cancelled: read the servers again.
       () => this.mcp.refresh(),
       'Opened the MCP login terminal',
+      true,
     );
+  }
+
+  /**
+   * Whether the login terminal can start for this server name: it can be an argument, and the
+   * command line can be built for this binary (a Windows `.cmd` shim cannot take every name, see
+   * `cmdQuote`). The Status view shows the action only then.
+   */
+  mcpLoginAccepts(name: string): boolean {
+    const instance = this.manager.instance;
+    const binary = this.manager.checkedBinary;
+    if (!instance || !binary || !canLogInTo(name)) return false;
+    try {
+      terminalLaunch(binary, mcpLoginArgs(name, instance.url));
+      return true;
+    } catch {
+      return false;
+    }
   }
 
   private openLoginTerminal(
@@ -581,13 +602,22 @@ export class InstanceHost implements vscode.Disposable {
     title: string,
     onClosed: () => void,
     logLine: string,
+    generic = false,
   ): void {
     let launch: TerminalLaunch;
     try {
       launch = terminalLaunch(binary, args);
     } catch (error) {
-      const detail = error instanceof Error ? error.message : String(error);
-      this.logger.error(`The login terminal cannot start: ${detail}`);
+      // The text of the error quotes the word it could not quote: for a server that is its name,
+      // which neither the log nor a message carries.
+      const detail = generic
+        ? t('The command line cannot be quoted for the Windows shell.')
+        : error instanceof Error
+          ? error.message
+          : String(error);
+      this.logger.error(
+        generic ? 'The login terminal cannot start' : `The login terminal cannot start: ${detail}`,
+      );
       void vscode.window.showErrorMessage(t('The login terminal cannot start: {0}', detail));
       return;
     }
@@ -605,6 +635,9 @@ export class InstanceHost implements vscode.Disposable {
     const closed = vscode.window.onDidCloseTerminal((closing) => {
       if (closing !== terminal) return;
       closed.dispose();
+      // One listener per terminal: it goes when its terminal has closed.
+      const index = this.disposables.indexOf(closed);
+      if (index >= 0) this.disposables.splice(index, 1);
       onClosed();
     });
     this.disposables.push(closed);

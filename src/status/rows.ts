@@ -51,6 +51,11 @@ export interface StatusInput {
   providers: { list: readonly ProviderInfo[]; loaded: boolean; reading?: boolean };
   /** OpenCode runs: a server that needs a login has the action "Log In". */
   canLogin?: boolean;
+  /**
+   * Whether the login command can take a server's name (the host knows the binary: a Windows shim
+   * cannot quote every name). Default: any name an argument can be (`canLogInTo`).
+   */
+  acceptsLogin?: (name: string) => boolean;
   language: string;
   t: Translate;
 }
@@ -87,7 +92,12 @@ export function mcpStateLabel(state: McpState, t: Translate): string {
 /** Outside text for a label or description: escapes, no icons, cut. */
 const shown = (text: string, max = LABEL_LENGTH): string => pickText(text, max).text;
 
-function mcpRow(server: McpServer, canLogin: boolean, t: Translate): StatusRow {
+function mcpRow(
+  server: McpServer,
+  canLogin: boolean,
+  accepts: (name: string) => boolean,
+  t: Translate,
+): StatusRow {
   const name = server.title ?? server.name;
   const label = shown(name);
   const state = mcpStateLabel(server.state, t);
@@ -100,7 +110,7 @@ function mcpRow(server: McpServer, canLogin: boolean, t: Translate): StatusRow {
   // Q7(a): a server that needs a login has the action "Log In" (a terminal that runs
   // `opencode mcp auth <name> --server <url>`), while OpenCode runs and its name can be an argument.
   const loginServer =
-    server.state === 'needs_auth' && canLogin && canLogInTo(server.name) ? server.name : undefined;
+    server.state === 'needs_auth' && canLogin && accepts(server.name) ? server.name : undefined;
   if (loginServer !== undefined) {
     lines.push(t('Use "Log In to MCP Server" on this row to sign in from a terminal.'));
   } else if (server.state === 'needs_auth' && canLogin) {
@@ -268,7 +278,7 @@ export function statusRows(input: StatusInput): StatusRow[] {
   const servers = input.mcp.servers;
   const mcpChildren: StatusRow[] = servers
     .slice(0, MAX_ROWS)
-    .map((server) => mcpRow(server, input.canLogin === true, t));
+    .map((server) => mcpRow(server, input.canLogin === true, input.acceptsLogin ?? canLogInTo, t));
   if (servers.length > MAX_ROWS) {
     mcpChildren.push(moreRow('mcp', servers.length - MAX_ROWS, language, t));
   }

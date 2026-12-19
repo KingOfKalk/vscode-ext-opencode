@@ -41,6 +41,10 @@ const PATTERNS: [RegExp, string][] = [
     ),
     `$1$2${REDACTED}`,
   ],
+  // A command-line flag whose value is the next word: --token abc, --api-key abc, -key abc. The
+  // flag name ends in a secret word and white space follows at once, so `--token-file x` and the
+  // words "token count 5" are not touched.
+  [new RegExp(String.raw`(?<![\w-])(--?${NAME})([ \t]+)\S+`, 'gi'), `$1$2${REDACTED}`],
   // The OAuth authorization code in a query string.
   [/([?&]code=)[^\s&#]+/gi, `$1${REDACTED}`],
   // The user info of a URL, user and password: https://user:password@host, ssh://git@host

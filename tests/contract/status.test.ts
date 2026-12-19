@@ -4,6 +4,8 @@
 // are the stdio and loopback fixtures of the probes (#426), the provider is the mock LLM, and the
 // logins are made up by the test; nothing reaches the network and the backstop of #404 is on.
 import { spawnSync } from 'node:child_process';
+import { existsSync, mkdirSync, mkdtempSync, writeFileSync } from 'node:fs';
+import { join } from 'node:path';
 import { afterEach, describe, expect, it } from 'vitest';
 import { CatalogReader } from '../../src/api/catalogReader';
 import { McpReader, mcpLoginArgs } from '../../src/status/mcp';
@@ -66,6 +68,11 @@ describe.each(TARGETS)('OpenCode $version: the Status view reads', ({ binary, ve
           connected: localServer('ok:2:Fixture title'),
           exits: localServer('exit:3'),
           // The arguments of a command that is not found are repeated in the error.
+          missing2: {
+            type: 'local',
+            // The flag and its value are two arguments.
+            command: ['/nonexistent/mcp-binary-probe', '--token', TOKEN],
+          },
           missing: {
             type: 'local',
             command: ['/nonexistent/mcp-binary-probe', `--token=${TOKEN}`],
@@ -87,7 +94,7 @@ describe.each(TARGETS)('OpenCode $version: the Status view reads', ({ binary, ve
     await until(
       'every server but `dies` has settled',
       () =>
-        ['connected', 'exits', 'missing', 'huge', 'login', 'off'].every(
+        ['connected', 'exits', 'missing', 'missing2', 'huge', 'login', 'off'].every(
           (name) => state(name) !== undefined && state(name) !== 'pending',
         ) && state('dies') !== undefined,
     );
@@ -124,6 +131,14 @@ describe.each(TARGETS)('OpenCode $version: the Status view reads', ({ binary, ve
     expect(missing.tooltip).toContain('NotFound');
     expect(missing.tooltip).not.toContain(TOKEN);
     expect(reader.state.value.find((server) => server.name === 'missing')?.error).not.toContain(
+      TOKEN,
+    );
+    // The flag and its value as two arguments: the value is not shown either.
+    const missing2 = row('missing2');
+    expect(missing2.description).toBe('Failed');
+    expect(missing2.tooltip).toContain('NotFound');
+    expect(missing2.tooltip).not.toContain(TOKEN);
+    expect(reader.state.value.find((server) => server.name === 'missing2')?.error).not.toContain(
       TOKEN,
     );
     const huge = row('huge');
@@ -257,47 +272,94 @@ describe.each(TARGETS)('OpenCode $version: the Status view reads', ({ binary, ve
     expect(setup.lines.join('\n')).not.toContain('probe-key-secret-1');
   });
 
-  it('SPEC-CFG-08, Q7(a): the login command of the Status view, `mcp auth <name> --server <url>` with the password in the environment, asks this instance (no real OAuth server, no LLM)', async () => {
+  it('SPEC-CFG-08, Q7(a): `mcp auth <name> --server <url>` asks this instance: its user and project servers are found by a CLI that has no configuration of its own, and the same CLI without `--server` finds none (no real OAuth server, no LLM)', async () => {
     const login = await startMcpHttp('unauthorized');
     https.push(login);
     const setup = await connect(binary, version, {
-      beforeStart: (sandbox) =>
-        addToUserConfig(sandbox, { 'needs login': remoteServer(login.url) }),
+      beforeStart: (sandbox) => {
+        addToUserConfig(sandbox, { 'user server': remoteServer(login.url) });
+        // A server of the project, in the workspace folder the instance runs in.
+        writeFileSync(
+          join(sandbox.work, 'opencode.json'),
+          JSON.stringify({ mcp: { servers: { 'project server': remoteServer(login.url) } } }),
+        );
+      },
     });
     const instance = setup.manager.instance;
     if (!instance) throw new Error('no instance');
-    // The server is known to this instance, and to no other: it is the only one that lists it.
     const reader = mcpReader(setup, []);
     reader.setActive(true);
-    await until('the server needs a login', () =>
-      reader.state.value.some(
-        (server) => server.name === 'needs login' && server.state !== 'pending',
+    await until('both servers are listed and settled', () =>
+      ['user server', 'project server'].every((name) =>
+        reader.state.value.some((server) => server.name === name && server.state !== 'pending'),
       ),
     );
 
-    const env = { ...cliEnvironment(setup.sandbox), OPENCODE_PASSWORD: instance.password };
-    assertBackstop(env);
-    const run = (name: string, timeout: number) => {
-      const args = mcpLoginArgs(name, instance.url);
-      // The password is in the environment only, never in the arguments.
+    // A CLI of its own: its home, its XDG folders and its working folder hold no configuration, so
+    // the only place that knows the servers is the instance.
+    const alone = mkdtempSync(join(setup.sandbox.root, 'cli-'));
+    const elsewhere = join(alone, 'elsewhere');
+    mkdirSync(elsewhere);
+    const bare = {
+      ...cliEnvironment(setup.sandbox),
+      HOME: alone,
+      USERPROFILE: alone,
+      XDG_CONFIG_HOME: join(alone, 'config'),
+      XDG_DATA_HOME: join(alone, 'data'),
+      XDG_STATE_HOME: join(alone, 'state'),
+      XDG_CACHE_HOME: join(alone, 'cache'),
+    };
+    const withPassword = { ...bare, OPENCODE_PASSWORD: instance.password };
+    assertBackstop(withPassword);
+    const run = (
+      args: string[],
+      options: { cwd: string; env: Record<string, string>; timeout: number },
+    ) => {
       expect(args.join(' ')).not.toContain(instance.password);
       const finished = spawnSync(binary, args, {
-        cwd: setup.sandbox.work,
-        env,
+        cwd: options.cwd,
+        env: options.env,
         encoding: 'utf8',
         input: '',
-        timeout,
+        timeout: options.timeout,
       });
-      return `${finished.stdout}\n${finished.stderr}`;
+      const output = `${finished.stdout}\n${finished.stderr}`;
+      expect(output).not.toContain(instance.password);
+      return output;
     };
+    const asked = (name: string, cwd: string, timeout = 4000) =>
+      run(mcpLoginArgs(name, instance.url), { cwd, env: withPassword, timeout });
+    const notFound = (name: string) => `MCP server not found: ${name}`;
 
-    // A name this instance does not have: its list is the one the command reads.
-    const unknown = run('no such server; $(touch x)', 15_000);
-    expect(unknown).toContain('MCP server not found: no such server; $(touch x)');
-    // A name that only this instance has (a name with a space is one argument) is found, whatever
-    // the command makes of it next: it needs a real OAuth server and a browser to go on.
-    const known = run('needs login', 5000);
-    expect(known).not.toContain('MCP server not found');
-    expect(known).not.toContain(instance.password);
+    // The user's server is found from a folder that holds no configuration.
+    const user = asked('user server', elsewhere);
+    expect(user, user).toContain('Starting authorization');
+    expect(user, user).not.toContain('MCP server not found');
+    // The project's server is found from the session root folder, where the instance runs.
+    const project = asked('project server', setup.sandbox.work);
+    expect(project, project).toContain('Starting authorization');
+    expect(project, project).not.toContain('MCP server not found');
+    // From another folder the command asks for that location: the project's server is not there.
+    const other = asked('project server', elsewhere);
+    expect(other, other).toContain(notFound('project server'));
+    // A name this instance does not have, with what a shell would run: never run, never found.
+    const unknown = asked('no such server; $(touch x)', setup.sandbox.work);
+    expect(unknown).toContain(notFound('no such server; $(touch x)'));
+    expect(existsSync(join(setup.sandbox.work, 'x'))).toBe(false);
+
+    // The control: the same CLI, the same folder, without `--server` (its own private server, so
+    // that no background service is left behind): the user's server is not there.
+    const control = run(['mcp', 'auth', 'user server', '--standalone'], {
+      cwd: elsewhere,
+      env: bare,
+      timeout: 30_000,
+    });
+    expect(control, control).toContain(notFound('user server'));
+
+    // `--` before a name that starts with `-`: OpenCode takes the name as it is, not as an option.
+    for (const name of ['-dashed', '--server', '--']) {
+      const dashed = asked(name, setup.sandbox.work, 15_000);
+      expect(dashed, dashed).toContain(notFound(name));
+    }
   });
 });

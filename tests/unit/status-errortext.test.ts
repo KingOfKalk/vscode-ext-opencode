@@ -56,9 +56,22 @@ describe('cleanError: the arguments of a command that was not found', () => {
     expect(clean('NotFound: ChildProcess.spawn (srv --token zzzzzzzzzz')).toBe(
       'NotFound: ChildProcess.spawn (srv …)',
     );
+    // What is after the arguments goes with them: the message ends with the command.
     expect(
       clean('first line\nNotFound: ChildProcess.spawn (srv --token zzzzzzzzzz)\nnext line'),
-    ).toBe('first line\nNotFound: ChildProcess.spawn (srv …)\nnext line');
+    ).toBe('first line\nNotFound: ChildProcess.spawn (srv …)');
+  });
+
+  it('an argument that spans lines leaks nothing after the first line', () => {
+    const text =
+      'NotFound: ChildProcess.spawn (srv --a "x\n--token abcdefghij1234\nmore" --b c)\ntail abcdefghij1234';
+    const out = clean(text);
+    expect(out).toBe('NotFound: ChildProcess.spawn (srv …)');
+    expect(out).not.toContain('abcdefghij1234');
+    // A command with no argument keeps what follows it.
+    expect(clean('NotFound: ChildProcess.spawn (uvx) and more')).toBe(
+      'NotFound: ChildProcess.spawn (uvx) and more',
+    );
   });
 
   it('an error without that shape is left as it is, and doing it twice changes nothing', () => {
