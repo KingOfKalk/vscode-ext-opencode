@@ -123,7 +123,7 @@ v1 delivers an OpenCode view container with a Sessions view and native, streamin
 
 **After v1:** Should and Could requirements unless listed above, including quality-of-life features (NG-6) such as Git worktrees for parallel agents (WT).
 
-**Pulled in and planned (owner decisions 2026-12-02 and 2026-12-03):** NFR-DOC-03 and NFR-ENV-04 are delivered with v0.2.0 (the example DevContainer in `docs/examples/devcontainer.json`, PR #39); FR-CFG-05 (provider login) is done by the guided login `opencode.auth.login` (SPEC-INST-03, SPEC-CFG-09); FR-UI-03 and the new FR-CHAT-23 (clock times, Should), FR-CHAT-24 (recall of earlier messages, Should) and FR-PERM-13 (list and remove saved approvals and session grants, Should; owner decision 2026-12-06) are planned for v0.4.0 (#15); NFR-REL-06 is planned for v1.0.0 (#20). NFR-REL-05 is not planned.
+**Pulled in and planned (owner decisions 2026-12-02 and 2026-12-03):** NFR-DOC-03 and NFR-ENV-04 are delivered with v0.2.0 (the example DevContainer in `docs/examples/devcontainer.json`, PR #39); FR-CFG-05 (provider login) is done by the guided login `opencode.auth.login` (SPEC-INST-03, SPEC-CFG-09); FR-UI-03 and the new FR-CHAT-23 (clock times, Should), FR-CHAT-24 (recall of earlier messages, Should) and FR-PERM-13 (list and remove saved approvals and session grants, Should; owner decision 2026-12-06) are planned for v0.4.0 (#15); NFR-REL-06 is deferred after v1.0.0 (#431, owner decision 2026-12-16). NFR-REL-05 is not planned.
 
 ## Functional requirements
 

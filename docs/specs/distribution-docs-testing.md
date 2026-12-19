@@ -53,13 +53,16 @@ relates_to: [overview.md, adr/repository-and-tooling.md]
   6. Known pitfalls (Workspace Trust; files outside the mounted folder in a DevContainer are not visible to the agent; subagents keep running unless cancelled from the extension; models that think without sharing the text, and the Claude thinking option that shows a summary)
   7. Troubleshooting (log channels, restart server, version warnings)
   8. Removing the extension (the files and settings it leaves, where VS Code keeps its storage per OS, the command that deletes the data of a workspace; SPEC-INST-14)
+- Install covers local (Linux, macOS, Windows) and DevContainer, and says what differs in Remote-SSH, WSL and Codespaces: nothing, because the extension runs where the workspace is (`extensionKind: workspace`) and forwards no port (NFR-ENV-03).
+- v1.0.0 (owner decision 8 (a) on #20, #432) adds two sections to the 8: "The Status view" (MCP servers and providers, including the MCP "Log In" action; SPEC-CFG-08) and "Keyboard and screen readers" (SPEC-PLAT-02, SPEC-PLAT-03). Sections 4 and 5 are subsections of "Set up OpenCode" and of "Chat editors" (review modes); the other required sections are `##` headings of the guide.
+- Two unit tests check the tables against the code: `tests/unit/guide-keys.test.ts` (the key table against `package.json` keybindings) and `tests/unit/guide-commands.test.ts` (every command title of `package.nls.json` that is not a dev command, a command of the dev build only, appears in the guide).
 - The guide is packaged in the `.vsix` (`docs/user-guide.md`); "Open install guide" (SPEC-INST-01) opens its Markdown preview. Until v0.3.0 answers permission requests, section 2 says which tools ask by default and how to decide them in the OpenCode config: a `permissions` rule with effect `allow` or `deny` decides reads of `.env` files without a request (2.4.1–2.4.3, `probes-instance` "SPEC-PERM: by default only reads of .env files ask; shell, edits, writes, other reads and subagents run" and "SPEC-DIST-03: a user config rule with effect %s decides reads of .env files without a request").
 - **Doc gate (NFR-DOC-02):** the pull request template has the checkbox "User guide (`docs/user-guide.md`) updated, or not needed"; release notes are generated from Conventional Commits.
 - **Example DevContainer (NFR-DOC-03, Should; delivered with v0.2.0, PR #39):** `docs/examples/devcontainer.json` with OpenCode install, VSIX install and `otherPortsAttributes`; a unit test keeps its versions in step with `opencode-versions.json` and the release.
 
 **Acceptance criteria**
 
-- AC-1 The release checklist confirms each of the 8 sections exists and matches the released behaviour.
+- AC-1 The release checklist confirms each of the 8 sections (and, from v1.0.0, "The Status view" and "Keyboard and screen readers") exists and matches the released behaviour.
 
 ## SPEC-DIST-04 Version pinning and contract tests
 
