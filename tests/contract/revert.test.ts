@@ -138,6 +138,7 @@ const read = (setup: Setup, path: string): string | null => {
 };
 
 describe.each(TARGETS)('OpenCode $version: revert and undo revert', ({ binary, version }) => {
+  // SPEC-CHG-07 AC-1
   it('pre-checks, stages, steps with /undo and /redo, undoes and commits (SPEC-CHG-07, FR-CHG-04, -05, -19)', async () => {
     const setup = await connect(binary, version, { beforeStart: repo });
     const { store } = setup;

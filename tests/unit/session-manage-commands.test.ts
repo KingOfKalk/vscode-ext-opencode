@@ -269,6 +269,7 @@ describe('session management commands', () => {
   describe('opencode.session.rename (FR-SES-02)', () => {
     beforeEach(() => add('a', 'Fix the build'));
 
+    // SPEC-SES-02 AC-4
     it('shows the title selected, and renames to what is typed', async () => {
       mock.input = () => 'Fix the tests';
       await run('opencode.session.rename', 'a');
@@ -407,6 +408,7 @@ describe('session management commands', () => {
       });
     });
 
+    // SPEC-SES-02 AC-5
     it('30 children: the modal names the number; Delete deletes, then closes the chat editors of all 31', async () => {
       const children = Array.from({ length: 30 }, (_, index) => `c${String(index)}`);
       add('a', 'A', children);
@@ -425,6 +427,7 @@ describe('session management commands', () => {
       expect(logger.info).toHaveBeenCalledExactlyOnceWith('Deleted a session and 30 below it');
     });
 
+    // SPEC-SES-02 AC-6
     it('a working session: the modal says so, "Stop and Delete" stops it first, then deletes (decision 7.2)', async () => {
       add('a', 'A', ['b']);
       add('b', 'B', [], true);
@@ -510,6 +513,7 @@ describe('session management commands', () => {
       expect(deleteSession).not.toHaveBeenCalled();
     });
 
+    // SPEC-SES-02 AC-8
     it('a title of 10,000 characters and with control characters stays one short line in the modal', async () => {
       add('long', 'x'.repeat(10_000));
       add('dirty', 'a\nb\u202ec\u0000d');
@@ -572,6 +576,7 @@ describe('session management commands', () => {
       expect(titles[1]).toBe(`Compacting "${'y'.repeat(80)}…"...`);
     });
 
+    // SPEC-SES-02 AC-7
     it('refuses while the session or a subagent works, and sends nothing', async () => {
       add('a', 'A', ['b']);
       add('b', 'B', [], true);

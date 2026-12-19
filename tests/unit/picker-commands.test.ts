@@ -60,6 +60,7 @@ describe('modelDescription and the number formats (SPEC-CFG-07)', () => {
     expect(formatPrice(1e-9, 'en')).toBe('< $0.0001');
   });
 
+  // SPEC-CFG-07 AC-5
   it('puts provider, current, context and price together, and says free for 0 / 0 (#204)', () => {
     // Every model entry names its provider (#204): the Command Palette shows the same entries as the
     // list in the chat.
@@ -282,6 +283,7 @@ describe('the model and agent commands (SPEC-CFG-07)', () => {
     expect(mock.commands.size).toBe(0);
   });
 
+  // SPEC-CFG-07 AC-3
   it("refuses all three in a subagent's chat: its parent chose model and agent", async () => {
     record = { agent: 'explore', parentID: 'ses_parent' };
     for (const [id, ...args] of [

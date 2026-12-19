@@ -271,6 +271,7 @@ describe('ReviewModes', () => {
 
   afterEach(() => modes.dispose());
 
+  // SPEC-CHG-11 AC-3
   it('a new session, and one without the key, shows "per task" (AC-1); a session that says "none" shows it, after a reload too (AC-3)', () => {
     for (const metadata of [
       undefined,

@@ -659,6 +659,7 @@ describe('MentionIndex (SPEC-CHAT-09, decision 4.1 a)', () => {
   });
 
   describe('the filters: ignored, hidden, excluded, confined', () => {
+    // SPEC-CHAT-09 AC-3
     it('an ignored file is not offered; the answer is kept until a .gitignore changes', async () => {
       const fake = fakeHost({
         files: ['ignored.txt', 'kept.txt'],

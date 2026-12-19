@@ -64,6 +64,8 @@ test.describe('the toolbar with every control fits in every width (#229)', () =>
         for (const state of STATES) {
           for (const grants of GRANTS) {
             for (const agents of AGENTS) {
+              // SPEC-CHAT-02 AC-6
+              // SPEC-CHAT-02 AC-7
               test(`${language}, ${String(width)} px, ${state}, ${String(grants)} grants, ${String(agents)} subagents, spacing ${String(spacing)}`, async ({
                 page,
               }) => {

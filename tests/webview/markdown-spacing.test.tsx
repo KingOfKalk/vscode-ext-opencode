@@ -226,6 +226,7 @@ describe('the first block (SPEC-CHAT-03, #97)', () => {
     expect(top(heading)).toBe(0);
   });
 
+  // SPEC-CHAT-03 AC-5
   it('1: a heading first in a quote has no top margin, and none below it', () => {
     const [quote] = quotes(answer('> # Title\n>\n> text'));
     expect(

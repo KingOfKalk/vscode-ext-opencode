@@ -64,6 +64,7 @@ describe('Revert to before this message (FR-CHG-04, -19)', () => {
     expect(log.info).toHaveBeenCalledWith('Reverted a session');
   });
 
+  // SPEC-CHG-07 AC-2
   it('asks first when files changed: Cancel changes nothing, "Revert anyway" stages', async () => {
     const { planner, actions } = setup();
     planner.checkRevert.mockResolvedValue({ ...CLEAN, changed: ['src/a.ts'] });
@@ -97,6 +98,7 @@ describe('Revert to before this message (FR-CHG-04, -19)', () => {
     );
   });
 
+  // SPEC-CHG-07 AC-3
   it('refuses while the session or a subagent works, before any check', async () => {
     const { planner, actions } = setup();
     planner.blocked.mockReturnValue(true);

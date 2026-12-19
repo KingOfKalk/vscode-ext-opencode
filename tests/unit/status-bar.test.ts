@@ -344,6 +344,7 @@ describe('StatusBar', () => {
     expect(item().backgroundColor).toBeUndefined();
   });
 
+  // SPEC-SES-03 AC-3
   it('follows every state at once and trusts only the commands of its tooltip', () => {
     source.set('starting');
     expect(item().text).toBe(`${ICON}   connecting`);

@@ -3035,6 +3035,7 @@ describe('ChatEditors', () => {
       /** What the host asked VS Code to open: the calls of `opencode.subagent.open`. */
       const opened = () => mock.executed.filter(([command]) => command === COMMANDS.subagentOpen);
 
+      // SPEC-SUB-03 AC-3
       it('the webview names the card only: the host opens the subagent of its own pending request, for the session of the chat', async () => {
         await openers.open('ses_a');
         panel().receive({ type: 'ready' });
@@ -4727,6 +4728,7 @@ describe('ChatEditors', () => {
       expect(paths(panel()).map((message) => message.paths)).toEqual([[], ['src/later.ts']]);
     });
 
+    // SPEC-CHAT-12 AC-1
     it('a click runs the command with the path; the host opens the file at its line beside the chat editor', async () => {
       panel().receive({
         type: 'command',
@@ -4826,6 +4828,7 @@ describe('ChatEditors', () => {
       expect(answered.at(-1)).toBe('msg_70');
     });
 
+    // SPEC-CHAT-12 AC-5
     it('checks again on every click: a path that is no file in a workspace folder opens nothing and says so', async () => {
       for (const path of [
         'src/missing.ts',
@@ -5752,6 +5755,7 @@ describe('ChatEditors', () => {
       expect(patches(panel())).toHaveLength(count);
     });
 
+    // SPEC-CHAT-08 AC-1
     it("runs OpenCode's command after the check, with its argument and the chips; never logs its name", async () => {
       await ready();
       editors.addContext('ses_a', [chip]);
@@ -5968,6 +5972,7 @@ describe('ChatEditors', () => {
         expect(lastResult()).toMatchObject({ ok: true, text: '/new Next', contextItems: [] });
       });
 
+      // SPEC-CHAT-08 AC-6
       it('1 chip moves: the old grants shrink, the new hold it, a send in the new chat editor passes', async () => {
         await newWith([file(1)]);
         panel(1).receive({ type: 'ready' });
@@ -6400,6 +6405,7 @@ describe('ChatEditors', () => {
         contextItems: [],
       });
 
+      // SPEC-CHAT-08 AC-3
       it("alone opens the Rename input box of this chat editor's session; the draft leaves, nothing is renamed", async () => {
         await ready();
         await sendText('/rename');

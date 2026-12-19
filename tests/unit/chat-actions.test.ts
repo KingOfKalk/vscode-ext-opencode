@@ -1737,6 +1737,7 @@ describe('ChatActionRunner', () => {
       expect(await actions.removeQueued('ses_a', 'msg_q2')).toEqual({ ok: true, item: 'msg_q2' });
     });
 
+    // SPEC-CHAT-05 AC-4
     it('Remove all: 0, 1, 200 and 1000 messages; a partial failure says how many stayed', async () => {
       expect(await actions.removeAllQueued('ses_a')).toEqual({
         ok: false,

@@ -480,6 +480,7 @@ describe.each(TARGETS)('OpenCode $version: unattended mode', ({ binary, version 
       window.dispose();
     }, 120_000);
 
+    // SPEC-PERM-03 AC-1
     it('as configured and "per task" by default: a grandchild of a session with no modes of its own has none either, and its request waits for the user', async () => {
       const setup = await connect(binary, version, {
         config: deepConfig(2, [rule('shell', 'ask')]),

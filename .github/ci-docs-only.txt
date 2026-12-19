@@ -9,7 +9,7 @@
 #
 # One pattern per line: `**` as a whole segment (any path below), `*` (any part of one name, no
 # `/`), the rest literal; `#` starts a comment line.
-docs/specs/**
+docs/specs/adr/**
 docs/prd/**
 AGENTS.md
 CONTRIBUTING.md

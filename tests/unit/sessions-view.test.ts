@@ -609,6 +609,7 @@ describe('SessionsView', () => {
       expect(treeView().provider.getParent?.(rows()[0] as never)).toBeUndefined();
     });
 
+    // SPEC-SES-01 AC-3
     it('selects the session of the chat editor that becomes active, without focus', () => {
       chat.activate('B');
       expect(shown()).toEqual(['B']);
@@ -712,6 +713,7 @@ describe('SessionsView', () => {
     });
 
     describe('reveal(): a session chosen from a list, also when its chat editor is the active one', () => {
+      // SPEC-SES-01 AC-4
       it('selects the row although the active session did not change', () => {
         chat.activate('B');
         // The user selects another row; the chat editor of B stays the active one.
@@ -740,6 +742,7 @@ describe('SessionsView', () => {
         expect(shown()).toEqual([]);
       });
 
+      // SPEC-SES-01 AC-5
       it('waits for the view to show while it is hidden', () => {
         treeView().setVisible(false);
         view.reveal('B');
@@ -1052,6 +1055,7 @@ describe('SessionsView', () => {
       expect(parent('s10')).toBe('s9');
     });
 
+    // SPEC-SES-01 AC-11
     it('an orphan subagent (its parent is unknown) is a main session row', () => {
       fill(session('A', NOW), child('O', 'gone', NOW - 1000));
       refresh();
@@ -1097,6 +1101,7 @@ describe('SessionsView', () => {
         treeView().setVisible(true);
       });
 
+      // SPEC-SES-01 AC-10
       it('main sessions start collapsed, and none expands while no subagent waits', () => {
         fill(session('A', NOW), child('C', 'A'));
         store.applyEvent({ type: 'session.execution.started', data: { sessionID: 'C' }, raw: {} });

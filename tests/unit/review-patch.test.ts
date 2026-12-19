@@ -530,6 +530,7 @@ describe('compact: the compact diff (SPEC-CHG-03)', () => {
   const changeAt = (index: number) =>
     value(compact(one(full(replacing(lines, new Map([[index, 'changed']])))).hunks));
 
+  // SPEC-CHG-03 AC-1
   it('AC-1: a 400-line file with one changed line shows 8 lines', () => {
     const hunks = changeAt(199);
     expect(hunks).toHaveLength(1);

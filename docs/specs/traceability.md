@@ -209,7 +209,7 @@ Status: "specified" = covered by spec items with acceptance criteria; "extension
 | NFR-COMP-04 | Must | SPEC-DIST-04 | specified; v1.0.0 pins 2.4.1, 2.4.6 and 2.5.1 with their npm integrity (#427) |
 | NFR-COMP-02 | Must | SPEC-API-01, SPEC-API-03, SPEC-API-08, SPEC-CHAT-04, SPEC-DIST-04 | specified; the version differences of 2.4.4 to 2.5.1 recorded in the specs ("Version difference (#427)") and tested per version |
 | NFR-COMP-03 | Must | SPEC-API-02, SPEC-API-07 | specified |
-| NFR-UX-01 | Must | SPEC-PLAT-02 (NFR-UX-01.1), SPEC-PLAT-03 (NFR-UX-01.2), SPEC-PLAT-03 (NFR-UX-01.3) | specified; the chat editor part built in v1.0.0 (#429; `tests/e2e/keyboard-walkthrough.spec.ts`, `tests/e2e/keyboard-sweep.spec.ts`, `tests/webview/announcements.test.tsx`, `tests/unit/guide-keys.test.ts`), the native views too (`tests/integration/suite.ts`; reading with a screen reader, modal dialogs and context menus on the release checklist); a Quick Pick or input box opened right after Enter keeps the focus while the chat editor loads (#457; `src/webview/host-focus.ts`, `tests/webview/host-focus.test.ts`, `tests/integration/suite.ts`) |
+| NFR-UX-01 | Must | SPEC-PLAT-02 (NFR-UX-01.1), SPEC-PLAT-03 (NFR-UX-01.2), SPEC-PLAT-03 (NFR-UX-01.3) | specified; the chat editor part built in v1.0.0 (#429; `tests/e2e/keyboard-walkthrough.spec.ts`, `tests/e2e/keyboard-sweep.spec.ts`, `tests/webview/announcements.test.tsx`, `tests/unit/guide-keys.test.ts`), the native views too (`tests/integration/suite.ts`; reading with a screen reader, modal dialogs and context menus on the release checklist, `RC-A11Y-1` to `RC-A11Y-14`); a Quick Pick or input box opened right after Enter keeps the focus while the chat editor loads (#457; `src/webview/host-focus.ts`, `tests/webview/host-focus.test.ts`, `tests/integration/suite.ts`) |
 | NFR-UX-02 | Must | SPEC-CHAT-17, SPEC-PLAT-01 | specified |
 | NFR-REL-01 | Must | SPEC-API-05, SPEC-API-09, SPEC-CHAT-06 | specified; from OpenCode 2.4.5 on a history read or resync mid-step shows each character of the streaming text once, built in v1.0.0 (#444; `tests/unit/store-replay.test.ts`, `tests/unit/connection.test.ts`, `tests/contract/store.test.ts`) |
 | NFR-REL-02 | Must | SPEC-PLAT-04 | specified |
@@ -236,4 +236,263 @@ Deviations from the PRD wording that the owner accepted. The PRD text is unchang
 
 ## Tests
 
-The column "Test" (acceptance criterion to automated test or release checklist line, SPEC-DIST-05) is not written yet: the test suites exist (`tests/`), but the mapping of each criterion to its tests is added in a later step.
+The column "Test" (SPEC-DIST-05) is written by `npm run traceability` (`scripts/check-traceability.mjs`): every acceptance criterion (AC) of the specs, with the files of the automated tests that name it as `SPEC-X-N AC-M` (anywhere below `tests/`) and the lines of the [release checklist](../release-checklist.md) (`RC-…`) that name it. Do not edit the table by hand: add the reference to the test or the checklist line, then run the script. "Prio" is the highest priority of the PRD rows that list the spec item (`-`: none does). `tests/unit/traceability.test.ts` fails on a Must AC with neither a test nor a checklist line, unless the script lists it as an accepted gap with its reason, and on a table that differs from what the script writes (a renamed test file, a new reference).
+
+| AC | Prio | Test |
+| --- | --- | --- |
+| SPEC-API-01 AC-1 | Must | `tests/unit/api-client.test.ts` |
+| SPEC-API-01 AC-2 | Must | `tests/unit/api-client.test.ts` |
+| SPEC-API-02 AC-1 | Must | `tests/unit/api-events.test.ts`, `tests/unit/connection.test.ts` |
+| SPEC-API-02 AC-2 | Must | `tests/contract/stack.ts`, `tests/contract/store.test.ts`, `tests/unit/connection.test.ts` |
+| SPEC-API-04 AC-1 | Must | `tests/unit/connection.test.ts` |
+| SPEC-API-04 AC-2 | Must | `tests/unit/connection.test.ts` |
+| SPEC-API-05 AC-1 | Must | none (accepted gap, see `scripts/check-traceability.mjs`) |
+| SPEC-API-05 AC-2 | Must | `tests/contract/store.test.ts` |
+| SPEC-API-05 AC-3 | Must | `tests/contract/store.test.ts` |
+| SPEC-API-06 AC-1 | Must | `tests/contract/store.test.ts` |
+| SPEC-API-06 AC-2 | Must | `tests/unit/chat-editors.test.ts` |
+| SPEC-API-06 AC-3 | Must | `tests/unit/store.test.ts` |
+| SPEC-API-07 AC-1 | Must | `tests/contract/store.test.ts`, `tests/unit/store.test.ts` |
+| SPEC-API-08 AC-1 | Must | `tests/unit/store.test.ts` |
+| SPEC-API-08 AC-2 | Must | `tests/unit/chat-tools.test.ts`, `tests/unit/store.test.ts`, `tests/webview/rendering.test.tsx` |
+| SPEC-API-09 AC-1 | Must | `tests/contract/store.test.ts` |
+| SPEC-CHG-01 AC-1 | Must | `tests/contract/review.test.ts` |
+| SPEC-CHG-02 AC-1 | Must | `tests/webview/changes.test.tsx` |
+| SPEC-CHG-02 AC-2 | Must | `tests/webview/changes.test.tsx` |
+| SPEC-CHG-03 AC-1 | Must | `tests/unit/review-patch.test.ts` |
+| SPEC-CHG-03 AC-2 | Must | `tests/webview/changes.test.tsx` |
+| SPEC-CHG-04 AC-1 | Must | `tests/unit/review-documents.test.ts` |
+| SPEC-CHG-04 AC-2 | Must | `tests/unit/review-documents.test.ts` |
+| SPEC-CHG-05 AC-1 | Must | `tests/contract/review.test.ts` |
+| SPEC-CHG-05 AC-2 | Must | `tests/integration/suite.ts` |
+| SPEC-CHG-06 AC-1 | Must | none (accepted gap, see `scripts/check-traceability.mjs`) |
+| SPEC-CHG-07 AC-1 | Must | `tests/contract/revert.test.ts` |
+| SPEC-CHG-07 AC-2 | Must | `tests/unit/review-revert-commands.test.ts` |
+| SPEC-CHG-07 AC-3 | Must | `tests/unit/review-revert-commands.test.ts` |
+| SPEC-CHG-08 AC-1 | Must | `tests/integration/shared.mjs`, `tests/integration/suite.ts` |
+| SPEC-CHG-08 AC-2 | Must | `tests/integration/shared.mjs`, `tests/integration/suite.ts` |
+| SPEC-CHG-09 AC-1 | Must | `tests/contract/probes-per-change.test.ts`, `tests/contract/review-cards.test.ts` |
+| SPEC-CHG-09 AC-2 | Must | `tests/contract/probes-per-change.test.ts`, `tests/contract/review-cards.test.ts` |
+| SPEC-CHG-09 AC-3 | Must | `tests/contract/probes-per-change.test.ts`, `tests/contract/review-cards.test.ts` |
+| SPEC-CHG-10 AC-1 | Must | `tests/contract/review-subagents.test.ts` |
+| SPEC-CHG-10 AC-2 | Must | `tests/unit/signals.test.ts` |
+| SPEC-CHG-10 AC-3 | Must | `tests/contract/review-subagents-background.test.ts` |
+| SPEC-CHG-11 AC-1 | Must | `tests/webview/review-mode.test.tsx` |
+| SPEC-CHG-11 AC-2 | Must | `tests/contract/per-change.test.ts` |
+| SPEC-CHG-11 AC-3 | Must | `tests/unit/review-modes.test.ts` |
+| SPEC-CHAT-01 AC-1 | Must | `tests/integration/suite.ts` |
+| SPEC-CHAT-01 AC-2 | Must | `tests/integration/mock.ts`, `tests/integration/shared.mjs`, `tests/integration/suite.ts` |
+| SPEC-CHAT-01 AC-3 | Must | `tests/integration/suite.ts` |
+| SPEC-CHAT-02 AC-1 | Must | none (accepted gap, see `scripts/check-traceability.mjs`) |
+| SPEC-CHAT-02 AC-2 | Must | `tests/webview/input-bar-app.test.tsx` |
+| SPEC-CHAT-02 AC-3 | Must | `tests/webview/input-bar-app.test.tsx` |
+| SPEC-CHAT-02 AC-4 | Must | `tests/webview/input-bar-app.test.tsx` |
+| SPEC-CHAT-02 AC-5 | Must | `tests/webview/input-bar-app.test.tsx` |
+| SPEC-CHAT-02 AC-6 | Must | `tests/e2e/toolbar-widths.spec.ts` |
+| SPEC-CHAT-02 AC-7 | Must | `tests/e2e/toolbar-widths.spec.ts` |
+| SPEC-CHAT-03 AC-1 | Must | `tests/unit/chat-editors.test.ts`, `tests/webview/rendering.test.tsx` |
+| SPEC-CHAT-03 AC-2 | Must | `tests/webview/rendering.test.tsx` |
+| SPEC-CHAT-03 AC-3 | Must | `tests/webview/app.test.tsx`, `tests/webview/replay.test.tsx`, `tests/webview/styles.test.ts` |
+| SPEC-CHAT-03 AC-4 | Must | `tests/webview/rendering.test.tsx` |
+| SPEC-CHAT-03 AC-5 | Must | `tests/webview/markdown-spacing.test.tsx` |
+| SPEC-CHAT-04 AC-1 | Must | `tests/webview/replay.test.tsx` |
+| SPEC-CHAT-04 AC-2 | Must | `tests/webview/replay.test.tsx` |
+| SPEC-CHAT-04 AC-3 | Must | `tests/webview/rendering.test.tsx` |
+| SPEC-CHAT-04 AC-4 | Must | `tests/webview/step-spacing.test.tsx` |
+| SPEC-CHAT-04 AC-5 | Must | `tests/webview/tool-diffs.test.tsx` |
+| SPEC-CHAT-04 AC-6 | Must | `tests/webview/tool-diffs.test.tsx` |
+| SPEC-CHAT-05 AC-1 | Must | `tests/contract/queue.test.ts` |
+| SPEC-CHAT-05 AC-2 | Must | `tests/contract/queue.test.ts` |
+| SPEC-CHAT-05 AC-3 | Must | `tests/contract/queue.test.ts` |
+| SPEC-CHAT-05 AC-4 | Must | `tests/unit/chat-actions.test.ts` |
+| SPEC-CHAT-06 AC-1 | Must | `tests/webview/app.test.tsx` |
+| SPEC-CHAT-07 AC-1 | Must | `tests/contract/chat.test.ts` |
+| SPEC-CHAT-07 AC-2 | Must | `tests/contract/queue.test.ts` |
+| SPEC-CHAT-07 AC-3 | Must | `tests/contract/queue.test.ts` |
+| SPEC-CHAT-08 AC-1 | Must | `tests/unit/chat-editors.test.ts` |
+| SPEC-CHAT-08 AC-2 | Must | none (accepted gap, see `scripts/check-traceability.mjs`) |
+| SPEC-CHAT-08 AC-3 | Must | `tests/unit/chat-editors.test.ts` |
+| SPEC-CHAT-08 AC-4 | Must | `tests/unit/slash-confirm.test.ts` |
+| SPEC-CHAT-08 AC-5 | Must | `tests/unit/slash-confirm.test.ts` |
+| SPEC-CHAT-08 AC-6 | Must | `tests/unit/chat-editors.test.ts` |
+| SPEC-CHAT-09 AC-1 | Must | `tests/unit/chat-editors.test.ts` |
+| SPEC-CHAT-09 AC-2 | Must | `tests/unit/context-commands.test.ts` |
+| SPEC-CHAT-09 AC-3 | Must | `tests/unit/mentions.test.ts` |
+| SPEC-CHAT-09 AC-4 | Must | `tests/webview/mentions-app.test.tsx` |
+| SPEC-CHAT-09 AC-5 | Must | `tests/webview/rendering.test.tsx` |
+| SPEC-CHAT-10 AC-1 | Must | `tests/e2e/diagram.spec.ts`, `RC-DIAG-1`, `RC-DIAG-2` |
+| SPEC-CHAT-10 AC-2 | Must | `tests/webview/diagram.test.tsx` |
+| SPEC-CHAT-10 AC-3 | Must | `tests/webview/diagram.test.tsx` |
+| SPEC-CHAT-10 AC-4 | Must | `tests/webview/diagram.test.tsx`, `RC-DIAG-1`, `RC-DIAG-2` |
+| SPEC-CHAT-10 AC-5 | Must | `tests/webview/diagram.test.tsx` |
+| SPEC-CHAT-11 AC-1 | Must | `tests/e2e/chat.spec.ts` |
+| SPEC-CHAT-12 AC-1 | Must | `tests/unit/chat-editors.test.ts` |
+| SPEC-CHAT-12 AC-2 | Must | `tests/unit/chat-files.test.ts` |
+| SPEC-CHAT-12 AC-3 | Must | `tests/unit/chat-files.test.ts` |
+| SPEC-CHAT-12 AC-4 | Must | `tests/webview/file-links.test.tsx` |
+| SPEC-CHAT-12 AC-5 | Must | `tests/unit/chat-editors.test.ts` |
+| SPEC-CHAT-12 AC-6 | Must | `tests/unit/chat-files.test.ts` |
+| SPEC-CHAT-13 AC-1 | Must | `tests/contract/todo.test.ts`, `tests/unit/chat-todo-host.test.ts`, `tests/webview/todo.test.tsx` |
+| SPEC-CHAT-14 AC-1 | Must | `tests/unit/chat-metrics.test.ts` |
+| SPEC-CHAT-14 AC-2 | Must | `tests/unit/chat-metrics.test.ts` |
+| SPEC-CHAT-14 AC-3 | Must | `tests/webview/metrics.test.tsx` |
+| SPEC-CHAT-14 AC-4 | Must | `tests/unit/chat-metrics.test.ts` |
+| SPEC-CHAT-15 AC-1 | Must | `tests/unit/chat-metrics.test.ts` |
+| SPEC-CHAT-15 AC-2 | Must | `tests/webview/metrics.test.tsx` |
+| SPEC-CHAT-15 AC-3 | Must | `tests/webview/metrics.test.tsx` |
+| SPEC-CHAT-15 AC-4 | Must | `tests/webview/metrics.test.tsx` |
+| SPEC-CHAT-15 AC-5 | Must | `tests/webview/metrics.test.tsx` |
+| SPEC-CHAT-16 AC-1 | Must | `tests/contract/chat.test.ts`, `tests/unit/chat-view.test.ts`, `tests/webview/app.test.tsx` |
+| SPEC-CHAT-17 AC-1 | Must | `tests/unit/chat-editors.test.ts` |
+| SPEC-CHAT-17 AC-2 | Must | `tests/e2e/grid.spec.ts` |
+| SPEC-CHAT-18 AC-1 | Should | - |
+| SPEC-CHAT-18 AC-2 | Should | - |
+| SPEC-CHAT-18 AC-3 | Should | - |
+| SPEC-CHAT-18 AC-4 | Should | - |
+| SPEC-CHAT-18 AC-5 | Should | - |
+| SPEC-CHAT-18 AC-6 | Should | - |
+| SPEC-CHAT-18 AC-7 | Should | - |
+| SPEC-CHAT-18 AC-8 | Should | - |
+| SPEC-CHAT-18 AC-9 | Should | - |
+| SPEC-CHAT-18 AC-10 | Should | - |
+| SPEC-CHAT-18 AC-11 | Should | - |
+| SPEC-CHAT-19 AC-1 | Must | `tests/unit/context-commands.test.ts` |
+| SPEC-CHAT-19 AC-2 | Must | `tests/unit/context-commands.test.ts` |
+| SPEC-CHAT-19 AC-3 | Must | `tests/unit/context-commands.test.ts` |
+| SPEC-CHAT-19 AC-4 | Must | `tests/unit/context-commands.test.ts` |
+| SPEC-CFG-01 AC-1 | Must | `tests/contract/instructions.test.ts`, `tests/contract/probes-instructions.test.ts` |
+| SPEC-CFG-01 AC-2 | Must | `tests/contract/instructions.test.ts`, `tests/contract/probes-todo.test.ts` |
+| SPEC-CFG-01 AC-3 | Must | `tests/contract/instructions.test.ts`, `tests/contract/probes-todo.test.ts` |
+| SPEC-CFG-03 AC-1 | Must | `tests/unit/instructions-edit.test.ts` |
+| SPEC-CFG-03 AC-2 | Must | `tests/unit/instructions-edit.test.ts` |
+| SPEC-CFG-03 AC-3 | Must | `tests/contract/instructions.test.ts` |
+| SPEC-CFG-04 AC-1 | Must | `tests/contract/instructions.test.ts` |
+| SPEC-CFG-04 AC-2 | Must | `tests/contract/instructions.test.ts`, `tests/contract/probes-instructions.test.ts` |
+| SPEC-CFG-04 AC-3 | Must | `tests/contract/instructions.test.ts`, `tests/contract/probes-instructions.test.ts` |
+| SPEC-CFG-05 AC-1 | Must | `tests/unit/instructions-combined.test.ts` |
+| SPEC-CFG-06 AC-1 | Must | `tests/unit/instructions-view.test.ts` |
+| SPEC-CFG-06 AC-2 | Must | `tests/unit/instructions-view.test.ts` |
+| SPEC-CFG-06 AC-3 | Must | none (accepted gap, see `scripts/check-traceability.mjs`) |
+| SPEC-CFG-06 AC-4 | Must | `tests/unit/instructions-view.test.ts` |
+| SPEC-CFG-07 AC-1 | Must | none (accepted gap, see `scripts/check-traceability.mjs`) |
+| SPEC-CFG-07 AC-2 | Must | `tests/contract/pickers.test.ts` |
+| SPEC-CFG-07 AC-3 | Must | `tests/unit/picker-commands.test.ts` |
+| SPEC-CFG-07 AC-4 | Must | `tests/webview/model-list.test.tsx` |
+| SPEC-CFG-07 AC-5 | Must | `tests/unit/picker-commands.test.ts` |
+| SPEC-CFG-08 AC-1 | Must | `tests/contract/status.test.ts` |
+| SPEC-CFG-08 AC-2 | Must | `tests/unit/status-rows.test.ts` |
+| SPEC-CFG-08 AC-3 | Must | `tests/unit/status-rows.test.ts` |
+| SPEC-CFG-08 AC-4 | Must | `tests/unit/status-reader.test.ts` |
+| SPEC-CFG-09 AC-1 | Must | `tests/webview/app.test.tsx` |
+| SPEC-CFG-09 AC-3 | Must | `tests/unit/provider-check.test.ts` |
+| SPEC-CFG-09 AC-2 | Must | `tests/contract/store.test.ts` |
+| SPEC-DIST-02 AC-1 | Must | `RC-ENV-5` |
+| SPEC-DIST-03 AC-1 | Must | `RC-DOC-1` |
+| SPEC-DIST-04 AC-1 | Must | `tests/contract/baseline.test.ts` |
+| SPEC-DIST-06 AC-1 | - | - |
+| SPEC-DIST-06 AC-2 | - | - |
+| SPEC-DIST-06 AC-3 | - | - |
+| SPEC-DIST-06 AC-3a | - | - |
+| SPEC-DIST-06 AC-3b | - | - |
+| SPEC-DIST-06 AC-4 | - | - |
+| SPEC-PLAT-01 AC-1 | Must | `tests/webview/app.test.tsx` |
+| SPEC-PLAT-01 AC-2 | Must | none (accepted gap, see `scripts/check-traceability.mjs`) |
+| SPEC-PLAT-02 AC-1 | Must | `tests/e2e/keyboard-walkthrough.spec.ts`, `RC-A11Y-2`, `RC-A11Y-4`, `RC-A11Y-5`, `RC-A11Y-6` |
+| SPEC-PLAT-03 AC-1 | Must | `tests/e2e/chat.spec.ts` |
+| SPEC-PLAT-03 AC-2 | Must | `tests/e2e/keyboard-walkthrough.spec.ts`, `RC-A11Y-1` |
+| SPEC-PLAT-04 AC-1 | Must | `tests/contract/store.test.ts`, `tests/unit/instance-host.test.ts`, `tests/unit/log.test.ts` |
+| SPEC-PLAT-05 AC-1 | Must | `tests/integration/canaries.ts`, `tests/integration/connections.ts`, `tests/integration/driver.ts`, `tests/integration/run.mjs`, `tests/integration/shared.mjs`, `tests/integration/suite.ts`, `tests/unit/integration.test.ts` |
+| SPEC-INST-01 AC-1 | Must | `tests/smoke/results.mjs`, `tests/smoke/suite.ts`, `tests/unit/sessions-welcome.test.ts`, `tests/unit/user-guide.test.ts` |
+| SPEC-INST-01 AC-2 | Must | `tests/unit/instance-binary.test.ts`, `tests/unit/instance-manager.test.ts` |
+| SPEC-INST-01 AC-3 | Must | `tests/unit/instance-binary.test.ts`, `tests/unit/instance-warnings.test.ts` |
+| SPEC-INST-02 AC-1 | Must | `tests/smoke/suite.ts`, `tests/unit/status-bar.test.ts` |
+| SPEC-INST-02 AC-2 | Must | `tests/integration/suite.ts`, `tests/smoke/results.mjs`, `tests/smoke/run.mjs`, `tests/smoke/suite.ts`, `tests/unit/sessions-view.test.ts`, `tests/unit/sessions-welcome.test.ts` |
+| SPEC-INST-03 AC-1 | Must | `tests/contract/baseline.test.ts`, `tests/contract/instance.test.ts` |
+| SPEC-INST-03 AC-2 | Must | `tests/contract/baseline.test.ts`, `tests/contract/instance.test.ts` |
+| SPEC-INST-03 AC-3 | Must | `tests/contract/baseline.test.ts`, `tests/contract/instance.test.ts` |
+| SPEC-INST-03 AC-4 | Must | `tests/unit/instance-process.test.ts` |
+| SPEC-INST-04 AC-1 | Must | `tests/contract/instance.test.ts` |
+| SPEC-INST-05 AC-1 | Must | `tests/contract/fixtures/parent.ts`, `tests/contract/instance.test.ts`, `tests/lifecycle/lifecycle.test.ts`, `RC-WIN-2` |
+| SPEC-INST-05 AC-2 | Must | `RC-WIN-1` |
+| SPEC-INST-05 AC-3 | Must | `RC-WIN-1` |
+| SPEC-INST-05 AC-4 | Must | `tests/lifecycle/lifecycle.test.ts` |
+| SPEC-INST-06 AC-1 | Must | `tests/contract/store.test.ts`, `tests/unit/connection.test.ts` |
+| SPEC-INST-06 AC-2 | Must | `tests/unit/instance-messages.test.ts` |
+| SPEC-INST-07 AC-1 | Must | `tests/contract/recovery.test.ts`, `tests/integration/suite.ts` |
+| SPEC-INST-07 AC-2 | Must | `tests/contract/recovery.test.ts` |
+| SPEC-INST-07 AC-3 | Must | `tests/contract/recovery.test.ts` |
+| SPEC-INST-08 AC-1 | Must | `tests/unit/instance-host.test.ts` |
+| SPEC-INST-08 AC-2 | Must | `tests/contract/recovery.test.ts` |
+| SPEC-INST-09 AC-1 | Must | `tests/integration/suite.ts` |
+| SPEC-INST-10 AC-1 | Must | `tests/unit/sessions-view.test.ts`, `tests/unit/sessions-welcome.test.ts` |
+| SPEC-INST-10 AC-2 | Must | `tests/unit/sessions-view.test.ts` |
+| SPEC-INST-11 AC-1 | Must | none (accepted gap, see `scripts/check-traceability.mjs`) |
+| SPEC-INST-11 AC-2 | Must | `tests/unit/user-guide.test.ts` |
+| SPEC-INST-12 AC-1 | Must | `tests/unit/sessions-view.test.ts`, `tests/unit/sessions-welcome.test.ts` |
+| SPEC-INST-13 AC-1 | Must | `tests/contract/instance.test.ts` |
+| SPEC-INST-14 AC-1 | Must | `tests/lifecycle/lifecycle.test.ts` |
+| SPEC-INST-14 AC-2 | Must | none (accepted gap, see `scripts/check-traceability.mjs`) |
+| SPEC-INST-14 AC-3 | Must | `tests/lifecycle/lifecycle.test.ts` |
+| SPEC-INST-15 AC-1 | Must | `RC-ENV-1`, `RC-ENV-2`, `RC-ENV-3`, `RC-ENV-4`, `RC-ENV-5`, `RC-ENV-6`, `RC-ENV-7` |
+| SPEC-PERM-01 AC-1 | Must | `tests/webview/toolbar-compact.test.tsx` |
+| SPEC-PERM-02 AC-1 | Must | `tests/webview/app.test.tsx` |
+| SPEC-PERM-02 AC-2 | Must | `tests/contract/grants.test.ts` |
+| SPEC-PERM-02 AC-3 | Must | `tests/contract/probes-permissions.test.ts` |
+| SPEC-PERM-03 AC-1 | Must | `tests/contract/unattended.test.ts` |
+| SPEC-PERM-04 AC-1 | Must | `tests/contract/unattended.test.ts` |
+| SPEC-PERM-04 AC-2 | Must | `tests/contract/unattended.test.ts` |
+| SPEC-PERM-04 AC-3 | Must | `tests/contract/per-change.test.ts`, `tests/unit/per-change-rules.test.ts`, `tests/webview/saved-edits.test.tsx` |
+| SPEC-PERM-05 AC-1 | Must | `tests/contract/forms.test.ts` |
+| SPEC-PERM-05 AC-2 | Must | none (accepted gap, see `scripts/check-traceability.mjs`) |
+| SPEC-PERM-06 AC-1 | Must | `tests/contract/per-change.test.ts` |
+| SPEC-PERM-06 AC-2 | Must | `tests/contract/per-change.test.ts` |
+| SPEC-PERM-06 AC-3 | Must | `tests/contract/per-change.test.ts` |
+| SPEC-PERM-07 AC-1 | Must | `tests/unit/notifier.test.ts` |
+| SPEC-PERM-07 AC-2 | Must | `tests/unit/notifier.test.ts` |
+| SPEC-PERM-08 AC-1 | Must | `tests/contract/permissions.test.ts` |
+| SPEC-PERM-08 AC-2 | Must | `tests/webview/app.test.tsx` |
+| SPEC-PERM-09 AC-1 | Should | - |
+| SPEC-PERM-09 AC-2 | Should | - |
+| SPEC-PERM-09 AC-3 | Should | - |
+| SPEC-PERM-09 AC-4 | Should | - |
+| SPEC-PERM-09 AC-5 | Should | - |
+| SPEC-PERM-09 AC-6 | Should | - |
+| SPEC-PERM-09 AC-7 | Should | - |
+| SPEC-PERM-09 AC-8 | Should | - |
+| SPEC-PERM-09 AC-9 | Should | - |
+| SPEC-PERM-09 AC-10 | Should | - |
+| SPEC-PERM-09 AC-11 | Should | - |
+| SPEC-SES-01 AC-1 | Must | `tests/unit/session-rows.test.ts`, `tests/unit/sessions-view.test.ts` |
+| SPEC-SES-01 AC-2 | Must | `tests/unit/session-rows.test.ts` |
+| SPEC-SES-01 AC-3 | Must | `tests/unit/sessions-view.test.ts` |
+| SPEC-SES-01 AC-4 | Must | `tests/unit/sessions-view.test.ts` |
+| SPEC-SES-01 AC-5 | Must | `tests/unit/sessions-view.test.ts` |
+| SPEC-SES-01 AC-6 | Must | `tests/unit/sessions-view.test.ts` |
+| SPEC-SES-01 AC-7 | Must | `tests/unit/session-commands.test.ts` |
+| SPEC-SES-01 AC-8 | Must | `tests/unit/session-commands.test.ts` |
+| SPEC-SES-01 AC-9 | Must | `tests/unit/session-commands.test.ts` |
+| SPEC-SES-01 AC-10 | Must | `tests/unit/sessions-view.test.ts` |
+| SPEC-SES-01 AC-11 | Must | `tests/unit/sessions-view.test.ts` |
+| SPEC-SES-02 AC-1 | Must | `tests/contract/store.test.ts`, `tests/integration/suite.ts`, `tests/unit/chat-editors.test.ts`, `tests/unit/session-commands.test.ts`, `tests/webview/app.test.tsx` |
+| SPEC-SES-02 AC-2 | Must | `tests/unit/session-manage-commands.test.ts`, `RC-A11Y-3` |
+| SPEC-SES-02 AC-3 | Must | `tests/unit/session-manage-commands.test.ts` |
+| SPEC-SES-02 AC-4 | Must | `tests/unit/session-manage-commands.test.ts` |
+| SPEC-SES-02 AC-5 | Must | `tests/unit/session-manage-commands.test.ts` |
+| SPEC-SES-02 AC-6 | Must | `tests/unit/session-manage-commands.test.ts` |
+| SPEC-SES-02 AC-7 | Must | `tests/unit/session-manage-commands.test.ts` |
+| SPEC-SES-02 AC-8 | Must | `tests/unit/session-manage-commands.test.ts` |
+| SPEC-SES-02 AC-9 | Must | `tests/webview/toolbar-compact.test.tsx` |
+| SPEC-SES-03 AC-1 | Must | `tests/unit/session-overview.test.ts`, `tests/unit/status-bar.test.ts` |
+| SPEC-SES-03 AC-3 | Must | `tests/unit/status-bar.test.ts` |
+| SPEC-SES-03 AC-2 | Must | `tests/contract/store.test.ts`, `tests/unit/connection.test.ts` |
+| SPEC-SES-04 AC-1 | Must | `tests/unit/chat-editors.test.ts`, `tests/unit/session-overview.test.ts`, `tests/webview/app.test.tsx` |
+| SPEC-SES-05 AC-1 | Must | `tests/contract/store.test.ts`, `tests/unit/session-overview.test.ts` |
+| SPEC-SES-06 AC-1 | Must | none (accepted gap, see `scripts/check-traceability.mjs`) |
+| SPEC-SUB-02 AC-1 | Must | `tests/webview/subagent-block.test.tsx` |
+| SPEC-SUB-02 AC-2 | Must | none (accepted gap, see `scripts/check-traceability.mjs`) |
+| SPEC-SUB-03 AC-1 | Must | `tests/contract/permissions.test.ts` |
+| SPEC-SUB-03 AC-2 | Must | `tests/contract/permissions.test.ts` |
+| SPEC-SUB-03 AC-3 | Must | `tests/unit/chat-editors.test.ts` |
+| SPEC-SUB-04 AC-1 | Must | `tests/contract/chat.test.ts`, `tests/unit/notifier.test.ts` |
+| SPEC-SUB-05 AC-1 | Must | `tests/contract/chat.test.ts` |
+| SPEC-SUB-06 AC-1 | Must | `tests/webview/subagent-chat.test.tsx` |

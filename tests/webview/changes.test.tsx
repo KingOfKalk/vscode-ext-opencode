@@ -186,6 +186,7 @@ describe('the changed files under an answer (SPEC-CHG-02, #228)', () => {
       expect(byID('chat.changes-show-all')).toEqual([]);
     });
 
+    // SPEC-CHG-02 AC-1
     it('a 2 MB PNG: "added, binary, 2.0 MB", no diff to open (AC-1 of SPEC-CHG-02)', async () => {
       await show(
         MESSAGES(
@@ -209,6 +210,7 @@ describe('the changed files under an answer (SPEC-CHG-02, #228)', () => {
       expect(byID('chat.change-lines')).toEqual([]);
     });
 
+    // SPEC-CHG-02 AC-2
     it('a deleted file: "deleted, 1.2 KB", no diff (AC-2 of SPEC-CHG-02, FR-CHG-18)', async () => {
       await show(
         MESSAGES(turn([row('old.ts', { kind: 'deleted', added: 0, removed: 40, size: 1229 })])),
@@ -437,6 +439,7 @@ describe('the changed files under an answer (SPEC-CHG-02, #228)', () => {
       expect(screen.getByText('The last line is cut.')).toBeDefined();
     });
 
+    // SPEC-CHG-03 AC-2
     it('Whole file (opencode.review.toggleWhole) asks for the whole view, and Compact diff back', async () => {
       const query = await open();
       await answerDiff(query, { patch: patchOf(1) });

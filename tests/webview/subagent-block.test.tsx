@@ -390,6 +390,7 @@ describe('the subagent block (SPEC-SUB-02, FR-SUB-01, FR-SUB-02)', () => {
       expect(byId('chat.subagent-earlier')).toHaveLength(0);
     });
 
+    // SPEC-SUB-02 AC-1
     it('1: its state, its label and its text as Markdown', async () => {
       await open([
         message(call({ results: [result('msg_r1', { text: 'Found `src/main.ts`.' })] })),

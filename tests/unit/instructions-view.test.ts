@@ -259,6 +259,7 @@ describe('the combined view: what OpenCode reads (SPEC-CFG-06 AC-1)', () => {
     expect(textBelowRule(text)).toContain(`before${RULE}after${RULE}end`);
   });
 
+  // SPEC-CFG-06 AC-4
   it('the large mark appears only above 100 KB', async () => {
     mock.settings.set(SETTINGS.instructionsUser, 'x'.repeat(LARGE_COMBINED_BYTES - 1000));
     await create().prepare(true);
@@ -300,6 +301,7 @@ describe('the combined view follows the writer', () => {
     expect(textBelowRule(text)).toBe(combinedFile());
   });
 
+  // SPEC-CFG-06 AC-2
   it('a level turned off changes the header and the text; turned on again, both come back', async () => {
     mock.settings.set(SETTINGS.instructionsUser, 'USER-TEXT');
     await create().prepare(true);

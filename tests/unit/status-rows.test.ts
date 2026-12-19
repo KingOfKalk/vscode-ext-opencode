@@ -91,6 +91,7 @@ describe('the MCP servers group (SPEC-CFG-08)', () => {
     });
   });
 
+  // SPEC-CFG-08 AC-2
   it('3 servers in 3 states: "2 of 3 connected", the rows in the order given', () => {
     const { mcp } = rows([
       server('a'),
@@ -198,6 +199,7 @@ describe('what is never shown (SPEC-CFG-08)', () => {
     expect(row?.tooltip.length).toBeLessThan(700);
   });
 
+  // SPEC-CFG-08 AC-3
   it('an error with "Bearer …", "?token=" and a key by prefix shows none of the secret', () => {
     const secrets = [
       'abcDEF123456789xyzSECRET',

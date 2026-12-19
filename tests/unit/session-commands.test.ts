@@ -416,6 +416,7 @@ describe('session commands', () => {
       const click = (id: string) => run('opencode.session.open', { id, click: true });
       afterEach(() => vi.restoreAllMocks());
 
+      // SPEC-SES-01 AC-7
       it('a click opens the chat editor and keeps the focus in the list', async () => {
         await click('b');
         expect(opened).toEqual(['b']);
@@ -468,6 +469,7 @@ describe('session commands', () => {
       const afterTheMoment = () =>
         new Promise((resolve) => setTimeout(resolve, SELECTION_WAIT_MS + 50));
 
+      // SPEC-SES-01 AC-8
       it('Enter ({selected, focus}) opens the row with the keyboard focus, with the focus in the input box', async () => {
         // The selection is a, Down moved the focus to b: list.select selects b and opens it (keep).
         selected = 'a';
@@ -583,6 +585,7 @@ describe('session commands', () => {
         expect(mock.notifications).toEqual([]);
       });
 
+      // SPEC-SES-01 AC-9
       it('with 0, 1 and 200 sessions a click opens its row and keeps the focus in the list', async () => {
         for (const count of [1, 200]) {
           rows = Array.from({ length: count }, (_, i) => row(`s${i}`, `S${i}`, 'Idle'));

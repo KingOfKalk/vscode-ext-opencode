@@ -74,6 +74,7 @@ describe.each(TARGETS)(
       return { ...w, child: child!, task };
     }
 
+    // SPEC-CHG-10 AC-3
     it('P4 (AC-3): the changes of a background subagent after the main session’s last turn are rows of their own: c.ts names the subagent only, a.ts both; the root’s range diff has a.ts only, the subagent’s has both; the root waits for review', async () => {
       const { setup, stack, root, child, task } = await background();
       expect(whoChanged(task.view, { [child]: 'child' })).toEqual({
