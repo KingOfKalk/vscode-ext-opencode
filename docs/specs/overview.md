@@ -1,4 +1,3 @@
-| `opencode.instructions.defaultOverrideBase` (application scope; written by the extension with the override: the SHA-256 of the shipped default it was made from) | `""` | CFG (SPEC-CFG-03, #393, v0.8.0) |
 ---
 title: "Specs overview: OpenCode extension for VSCode"
 doc_type: spec
@@ -39,7 +38,7 @@ The specs describe **how** the extension meets the PRD v0.6 requirements. The PR
 | `sessions-statusbar.md` | Sessions view, Status Bar, badge, Quick Pick, commands (the Status view of MCP servers and providers is SPEC-CFG-08 in `client-instructions-config.md`) | SES, UI |
 | `subagents.md` | Child sessions and subagent blocks | SUB |
 | `client-instructions-config.md` | Client instructions, models, agents, OpenCode config | CFG |
-| `i18n-a11y-logging.md` | Localization, accessibility, logging, bug report | NFR-UX, NFR-REL-02..06 |
+| `i18n-a11y-logging.md` | Localization, accessibility, logging, bug report (deferred after v1.0.0) | NFR-UX, NFR-REL-02..06 |
 | `distribution-docs-testing.md` | Packaging, user guide, test strategy, version pinning | NFR-DIST, NFR-DOC, NFR-COMP-01/-04 |
 | `state-machines.md` | All state machines of the code as diagrams, with what the user sees (no spec items) | |
 | `adr/` | Architecture decision records | |
@@ -109,7 +108,7 @@ flowchart LR
 | Sessions UI | Sessions tree view, Status view (MCP servers and providers, read-only except Log In to MCP Server, SPEC-CFG-08), Status Bar item, Activity Bar badge, Quick Pick, notifications | 06 |
 | Subagent tracker | Parent/child mapping, subagent blocks, task-end detection, cascading cancel | 07 |
 | Instructions manager | Client instruction levels, combined file for the instance, models and agents, config status | 08 |
-| Platform | Commands and keybindings, l10n, accessibility helpers, log channels, bug report | 09 |
+| Platform | Commands and keybindings, l10n, accessibility helpers, log channels, bug report (deferred after v1.0.0) | 09 |
 
 ### 3.3 State ownership
 
@@ -181,6 +180,7 @@ Not used in v1: per-session instruction entries (not inherited by subagents, spi
 | `opencode.diff.maxTextSizeKB` | `512` | CHG (FR-CHG-18) |
 | `opencode.instructions.default.enabled`, `.user.enabled` (application scope), `.workspace.enabled`, `.project.enabled` (window scope) | `true` | CFG (SPEC-CFG-03, v0.8.0) |
 | `opencode.instructions.user`, `opencode.instructions.defaultOverride` (application scope, multi-line text) | `""` | CFG (SPEC-CFG-03, owner decision 2a on #19, v0.8.0) |
+| `opencode.instructions.defaultOverrideBase` (application scope; written by the extension with the override: the SHA-256 of the shipped default it was made from) | `""` | CFG (SPEC-CFG-03, #393, v0.8.0) |
 
 ## 6. Cross-cutting rules
 
