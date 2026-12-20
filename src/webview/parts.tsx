@@ -1,7 +1,7 @@
 // The messages of the history (SPEC-CHAT-03, SPEC-CHAT-04, SPEC-API-08, SPEC-API-09, SPEC-PLAT-03):
 // one `article` per message with its heading; text as Markdown; reasoning in a "Thinking" block,
 // collapsed from the start (issue 476), or a plain row when it has no text (a provider that keeps it
-// to itself); while it streams both read "Thinking... N s" with a counter, then "Thought"; one collapsed block
+// to itself); while it streams both read "Thinking… N s" with a counter, then "Thought"; one collapsed block
 // per tool call (icon, name, target, status, duration; expanded: input and output, the output cut
 // after 200 lines), a `subagent` call with the status and duration of its child (SPEC-SUB-02);
 // a generic block with the JSON of a part of an unknown type. Blocks are disclosure buttons with
@@ -158,11 +158,12 @@ export const thinkingElapsed = (since: number, now: number): number =>
   Math.max(0, Math.floor((now - since) / 1000)) * 1000;
 
 /**
- * "Thinking... 12 s" (SPEC-CHAT-04, issue 476): the label of a Thinking part while it streams, counting
+ * "Thinking… 12 s" (SPEC-CHAT-04, issue 476): the label of a Thinking part while it streams, counting
  * the seconds since the part started (`since`; the time this row first showed when the host did not
  * say). It ticks once a second, only while it is mounted (a part that ended has none, so a history
- * of 200 finished Thinking parts runs no timer), and stops while the view is hidden. The counter is
- * no live region: a screen reader hears no tick; the time is read with the row.
+ * of 200 finished Thinking parts runs no timer), and stops while the view is hidden. It is hidden from
+ * screen readers: a name that changed every second would be read again and again, so the toggle has
+ * a stable `aria-label` and the plain row a stable hidden text (`chat.reasoning-name`) instead.
  */
 function ThinkingClock({
   since,
@@ -171,6 +172,7 @@ function ThinkingClock({
   since: number | undefined;
   context: Pick<PartsContext, 'strings' | 'language'>;
 }) {
+  // The fallback is for a part without `at`; the store sets `created` on `.started`, so it is rare.
   const [start] = useState(() => Date.now());
   const [now, setNow] = useState(() => Date.now());
   useEffect(() => {
@@ -194,9 +196,18 @@ function ThinkingClock({
     };
   }, []);
   return (
-    <span {...elementProps('chat.reasoning-clock')} class="oc-reasoning-clock" aria-live="off">
-      {format(context.strings.thinkingFor, seconds(thinkingElapsed(since ?? start, now), context))}
-    </span>
+    // No text node: the style sheet draws `data-text` (message.css). The button's name is its
+    // `aria-label`, which cannot hold a counter, and a visible text that is no part of it is
+    // what the name of a button must not leave out (WCAG 2.5.3, axe `label-content-name-mismatch`).
+    <span
+      {...elementProps('chat.reasoning-clock')}
+      class="oc-reasoning-clock"
+      aria-hidden="true"
+      data-text={format(
+        context.strings.thinkingFor,
+        seconds(thinkingElapsed(since ?? start, now), context),
+      )}
+    />
   );
 }
 
@@ -569,8 +580,10 @@ function PartView({
         </RowMeta>
       );
       // While it streams the label is the counter (issue 476); the part's start is the host's `at`.
-      const head =
-        part.state === 'streaming' ? <ThinkingClock since={part.at} context={context} /> : ended;
+      // Its stable name for a screen reader: "Thinking…" (the text of `thinkingFor` without its time).
+      const streaming = part.state === 'streaming';
+      const thinkingName = format(strings.thinkingFor, '').trim();
+      const head = streaming ? <ThinkingClock since={part.at} context={context} /> : ended;
       // Whatever can be opened has content: without text (a provider that keeps its reasoning to
       // itself), a plain row with no toggle, no disclosure and no body.
       if (!/\S/.test(part.text)) {
@@ -578,6 +591,14 @@ function PartView({
           <div {...elementProps('chat.reasoning-part', part.state)} class="oc-step oc-reasoning">
             <StepDot state={REASONING_DOTS[part.state]} />
             <p {...elementProps('chat.reasoning-row')} class="oc-part-label oc-reasoning-row">
+              {streaming && (
+                <span
+                  {...elementProps('chat.reasoning-name')}
+                  class="oc-visually-hidden oc-reasoning-name"
+                >
+                  {thinkingName}
+                </span>
+              )}
               {head}
               {hasMeta && ' '}
               {meta(true)}
@@ -603,10 +624,13 @@ function PartView({
               block={block}
               context={context}
               label={
-                // While it streams the name is the visible text, counter included.
-                part.state === 'streaming' || (took === undefined && stamp === undefined)
-                  ? undefined
-                  : [ended, took, stamp, date].filter((piece) => piece !== undefined).join(', ')
+                // While it streams the name is stable, "Thinking…, 09:41 AM": it starts with the
+                // visible text and leaves the ticking counter out (Label in Name).
+                streaming
+                  ? [thinkingName, stamp, date].filter((piece) => piece !== undefined).join(', ')
+                  : took === undefined && stamp === undefined
+                    ? undefined
+                    : [ended, took, stamp, date].filter((piece) => piece !== undefined).join(', ')
               }
             >
               {head}

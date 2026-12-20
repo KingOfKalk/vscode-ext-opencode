@@ -1,4 +1,4 @@
-// SPEC-CHAT-04 AC-7, AC-8, AC-9 (issue 476), FR-CHAT-02, NFR-UX-01: "Thinking" is collapsed from the start, also while the
+// SPEC-CHAT-04 AC-7, AC-8 (issue 476), FR-CHAT-02, NFR-UX-01: "Thinking" is collapsed from the start, also while the
 // model streams its thinking as text; its row says "Thinking… N s" and its step dot pulses while it
 // streams. In the four themes: the row at 0, 3 and 3,600 seconds, a part with text and one without,
 // two parts in one answer, the pulse (and none with reduced motion, the counter still counting) and
@@ -44,7 +44,9 @@ async function open(page: Page, theme: Theme, messages: ViewMessage[]) {
 }
 
 const clocks = (page: Page) =>
-  page.locator('[data-oc-id="chat.reasoning-clock"]').allTextContents();
+  page
+    .locator('[data-oc-id="chat.reasoning-clock"]')
+    .evaluateAll((clocks) => clocks.map((clock) => clock.getAttribute('data-text')));
 const dotAnimation = (page: Page) =>
   page
     .locator('[data-oc-id="chat.reasoning-part"] > [data-oc-id="chat.step-dot"]')
@@ -105,9 +107,9 @@ for (const theme of THEMES) {
           thinking({ at: AT - 61_000 }),
         ]),
       );
-      await expect(page.locator('[data-oc-id="chat.reasoning-row"]')).toContainText(
-        'Thinking… 2 s',
-      );
+      await expect(
+        page.locator('[data-oc-id="chat.reasoning-row"] [data-oc-id="chat.reasoning-clock"]'),
+      ).toHaveAttribute('data-text', 'Thinking… 2 s');
       expect(await clocks(page)).toEqual(['Thinking… 2 s', 'Thinking… 1 min 1 s']);
       await page.clock.runFor(1000);
       expect(await clocks(page)).toEqual(['Thinking… 3 s', 'Thinking… 1 min 2 s']);

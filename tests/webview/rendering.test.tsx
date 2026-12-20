@@ -19,6 +19,7 @@ import MarkdownIt from 'markdown-it';
 import { start } from '../../src/webview/app';
 import { COPIED_MS, lineCount } from '../../src/webview/markdown';
 import { OLDER_RETRY_MS } from '../../src/webview/history';
+import { seenText } from './seen';
 import { MessageView } from '../../src/webview/parts';
 import type { WebviewApi } from '../../src/webview/state';
 import { type Browser, browser, JUMP_ROW, layOut, PADDING, scrollTo, stack } from './layout';
@@ -577,7 +578,7 @@ describe('history rendering', () => {
         ...(state === 'done' ? { duration: 4230 } : {}),
       });
       await show([assistant('msg_1', [reasoning('streaming')], { streaming: true })]);
-      const button = screen.getByRole('button', { name: /^Thinking… 0 s/ });
+      const button = screen.getByRole('button', { name: 'Thinking…' });
       expect(button.getAttribute('aria-expanded')).toBe('false');
       expect(screen.queryByText('options')).toBeNull();
       // The reasoning ended, the step still runs: still collapsed, and it says how long it took.
@@ -666,7 +667,8 @@ describe('history rendering', () => {
         const part = root.querySelector<HTMLElement>('[data-oc-id="chat.reasoning-part"]');
         return {
           state: part?.getAttribute('data-oc-state'),
-          text: part?.textContent,
+          // What is seen: the counter as drawn, without the hidden name for screen readers.
+          text: seenText(part),
           // Nothing to open: no button, no disclosure, no body.
           buttons: part ? within(part).queryAllByRole('button').length : -1,
           expanded: part?.querySelector('[aria-expanded]') ?? null,
@@ -717,10 +719,12 @@ describe('history rendering', () => {
       });
       await show([assistant('msg_1', [reasoning('')], { streaming: true })]);
       expect(screen.queryByRole('button', { name: /^Thinking/ })).toBeNull();
-      expect(screen.getByText('Thinking… 0 s')).toBeTruthy();
+      expect(seenText(root.querySelector('[data-oc-id="chat.reasoning-row"]'))).toBe(
+        'Thinking… 0 s',
+      );
       await patch([assistant('msg_1', [reasoning('Weighing **options**')], { streaming: true })]);
       // Collapsed (AC-2, #476); the plain row is gone.
-      const toggle = screen.getByRole('button', { name: /^Thinking… 0 s/ });
+      const toggle = screen.getByRole('button', { name: 'Thinking…' });
       expect(toggle.getAttribute('aria-expanded')).toBe('false');
       expect(screen.queryByText('options')).toBeNull();
       expect(root.querySelector('[data-oc-id="chat.reasoning-row"]')).toBeNull();

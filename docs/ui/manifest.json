@@ -363,6 +363,7 @@
         "chat.message-heading",
         "chat.reasoning-clock",
         "chat.reasoning-label",
+        "chat.reasoning-name",
         "chat.reasoning-part",
         "chat.reasoning-row",
         "chat.reasoning-text",

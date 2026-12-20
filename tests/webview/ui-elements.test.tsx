@@ -272,6 +272,8 @@ const MESSAGES: ViewMessage[] = [
     streaming: true,
     parts: [
       { kind: 'reasoning', text: 'r', state: 'streaming' },
+      // Reasoning without text that streams (issue 476): its row has a name for screen readers.
+      { kind: 'reasoning', text: '', state: 'streaming' },
       { kind: 'text', text: 't', state: 'streaming', gap: true },
       tool('c1', 'streaming'),
       tool('c2', 'running'),

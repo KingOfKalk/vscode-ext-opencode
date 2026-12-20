@@ -1,5 +1,5 @@
 // @vitest-environment jsdom
-// SPEC-CHAT-04 AC-7, AC-8, AC-9 (issue 476), FR-CHAT-02, NFR-UX-01: "Thinking" is collapsed from the start; while a part
+// SPEC-CHAT-04 AC-7, AC-8 (issue 476), FR-CHAT-02, NFR-UX-01: "Thinking" is collapsed from the start; while a part
 // streams, its row counts the seconds ("Thinking… 12 s"), once a second, only while it streams and
 // the view is visible; reduced motion keeps the counter.
 import { act, fireEvent, screen, within } from '@testing-library/preact';
@@ -9,6 +9,7 @@ import { PROTOCOL } from '../../src/chat/protocol';
 import { chatStrings } from '../../src/chat/strings';
 import de from '../../l10n/bundle.l10n.de.json';
 import { start } from '../../src/webview/app';
+import { clockText, seenText } from './seen';
 import { thinkingElapsed, THINKING_TICK_MS } from '../../src/webview/parts';
 
 process.env.TZ = 'UTC';
@@ -80,7 +81,7 @@ describe('Thinking: collapsed, with a live counter (#476)', () => {
   /** Moves the clock and runs the timers due. */
   const advance = (ms: number) => act(() => void vi.advanceTimersByTime(ms));
   const clocks = () =>
-    [...root.querySelectorAll('[data-oc-id="chat.reasoning-clock"]')].map((el) => el.textContent);
+    [...root.querySelectorAll('[data-oc-id="chat.reasoning-clock"]')].map(clockText);
   const visibility = async (state: 'visible' | 'hidden') => {
     Object.defineProperty(document, 'visibilityState', { configurable: true, get: () => state });
     await act(() => void document.dispatchEvent(new Event('visibilitychange')));
@@ -179,11 +180,11 @@ describe('Thinking: collapsed, with a live counter (#476)', () => {
 
     it('one thinking part with text: collapsed, with a pulsing step dot and the counter in its toggle', async () => {
       await show([assistant('msg_1', [thinking()], { streaming: true })]);
-      const toggle = screen.getByRole('button', { name: /^Thinking… 0 s/ });
+      const toggle = screen.getByRole('button', { name: 'Thinking…, 09:41 AM' });
       expect(toggle.getAttribute('aria-expanded')).toBe('false');
-      expect(
-        toggle.querySelector('[data-oc-id="chat.reasoning-clock"]')?.getAttribute('aria-live'),
-      ).toBe('off');
+      // No text of its own: the counter is drawn, so the visible text of the button is no part of its name.
+      expect(toggle.textContent).not.toMatch(/Thinking/);
+      expect(seenText(toggle)).toMatch(/^Thinking… 0 s/);
       const part = root.querySelector('[data-oc-id="chat.reasoning-part"]');
       expect(part?.getAttribute('data-oc-state')).toBe('streaming');
       expect(
@@ -195,7 +196,7 @@ describe('Thinking: collapsed, with a live counter (#476)', () => {
     it('a part without text (Anthropic style): a plain row with the counter, then "Thought"', async () => {
       await show([assistant('msg_1', [thinking({ text: '' })], { streaming: true })]);
       const row = () => root.querySelector('[data-oc-id="chat.reasoning-row"]');
-      expect(row()?.textContent?.replace(/\s+/g, ' ').trim()).toMatch(/^Thinking… 0 s/);
+      expect(seenText(row())).toMatch(/^Thinking… 0 s/);
       expect(within(row() as HTMLElement).queryAllByRole('button')).toEqual([]);
       await advance(2 * THINKING_TICK_MS);
       expect(clocks()).toEqual(['Thinking… 2 s']);
@@ -271,6 +272,67 @@ describe('Thinking: collapsed, with a live counter (#476)', () => {
       await patch([assistant('msg_999', [thinking()], { streaming: true })]);
       expect(clocks()).toEqual(['Thinking… 0 s']);
       expect(ticking()).toBe(1);
+    });
+  });
+
+  // SPEC-CHAT-04 AC-9
+  describe('screen readers', () => {
+    it('the toggle has the same name across ticks (0 s to 5 s) and the counter is hidden from them', async () => {
+      await show([assistant('msg_1', [thinking()], { streaming: true })]);
+      const toggle = screen.getByRole('button', { name: 'Thinking…, 09:41 AM' });
+      expect(clocks()).toEqual(['Thinking… 0 s']);
+      expect(toggle.getAttribute('aria-label')).toBe('Thinking…, 09:41 AM');
+      await advance(5 * THINKING_TICK_MS);
+      expect(clocks()).toEqual(['Thinking… 5 s']);
+      // The same button, the same name: nothing for a focused screen reader to read again.
+      expect(screen.getByRole('button', { name: 'Thinking…, 09:41 AM' })).toBe(toggle);
+      expect(toggle.getAttribute('aria-label')).toBe('Thinking…, 09:41 AM');
+      const clock = toggle.querySelector('[data-oc-id="chat.reasoning-clock"]');
+      expect(clock?.getAttribute('aria-hidden')).toBe('true');
+      expect(clock?.hasAttribute('aria-live')).toBe(false);
+      // The visible text starts with the name's first words (Label in Name).
+      expect(seenText(toggle).startsWith('Thinking…')).toBe(true);
+    });
+
+    it('the name has no time when the host sent none, and the date when it is not today', async () => {
+      await show([assistant('msg_1', [thinking({ at: undefined })], { streaming: true })]);
+      expect(screen.getByRole('button', { name: 'Thinking…' })).toBeTruthy();
+      await patch([
+        assistant('msg_1', [thinking({ at: AT - 2 * 24 * 3_600_000 })], { streaming: true }),
+      ]);
+      expect(
+        screen.getByRole('button', { name: /^Thinking…, 09:41 AM, on Dec 4, 2026$/ }),
+      ).toBeTruthy();
+    });
+
+    it('German: "Denkt nach…, 09:41"', async () => {
+      await show([assistant('msg_1', [thinking()], { streaming: true })], 'de');
+      expect(screen.getByRole('button', { name: 'Denkt nach…, 09:41' })).toBeTruthy();
+    });
+
+    it('the plain row reads "Thinking…" and its time, never the counter', async () => {
+      await show([assistant('msg_1', [thinking({ text: '' })], { streaming: true })]);
+      const row = root.querySelector('[data-oc-id="chat.reasoning-row"]');
+      const name = row?.querySelector('[data-oc-id="chat.reasoning-name"]');
+      expect(name?.textContent).toBe('Thinking…');
+      expect(name?.classList.contains('oc-visually-hidden')).toBe(true);
+      expect(
+        row?.querySelector('[data-oc-id="chat.reasoning-clock"]')?.getAttribute('aria-hidden'),
+      ).toBe('true');
+      await advance(3 * THINKING_TICK_MS);
+      expect(name?.textContent).toBe('Thinking…');
+      // An ended part has no hidden name.
+      await patch([
+        assistant('msg_1', [thinking({ text: '', state: 'done', duration: 3000 }), answer()]),
+      ]);
+      expect(root.querySelector('[data-oc-id="chat.reasoning-name"]')).toBeNull();
+    });
+
+    it('nothing announces Thinking: no live region comes with it', async () => {
+      await show([assistant('msg_1', [thinking(), thinking({ text: '' })], { streaming: true })]);
+      const part = root.querySelectorAll('[data-oc-id="chat.reasoning-part"]');
+      for (const each of part)
+        expect(each.querySelector('[aria-live], [role="status"]')).toBeNull();
     });
   });
 

@@ -303,7 +303,7 @@ The column "Test" (SPEC-DIST-05) is written by `npm run traceability` (`scripts/
 | SPEC-CHAT-04 AC-6 | Must | `tests/webview/tool-diffs.test.tsx` |
 | SPEC-CHAT-04 AC-7 | Must | `tests/e2e/thinking.spec.ts`, `tests/webview/thinking-clock.test.tsx` |
 | SPEC-CHAT-04 AC-8 | Must | `tests/e2e/thinking.spec.ts`, `tests/webview/thinking-clock.test.tsx` |
-| SPEC-CHAT-04 AC-9 | Must | `tests/e2e/thinking.spec.ts`, `tests/webview/thinking-clock.test.tsx` |
+| SPEC-CHAT-04 AC-9 | Must | `tests/webview/thinking-clock.test.tsx` |
 | SPEC-CHAT-05 AC-1 | Must | `tests/contract/queue.test.ts` |
 | SPEC-CHAT-05 AC-2 | Must | `tests/contract/queue.test.ts` |
 | SPEC-CHAT-05 AC-3 | Must | `tests/contract/queue.test.ts` |

@@ -217,7 +217,7 @@ A Mermaid diagram (SPEC-CHAT-10): a fenced block with the language `mermaid`, dr
 
 ### Thinking
 
-The agent's reasoning: a button with text, a plain row without. Both are closed from the start, also while the agent thinks; while it does, the row counts the seconds ("Thinkingâ¦ 12 s") and its dot pulses (issue 476).
+The agent's reasoning: a button with text, a plain row without. Both are closed from the start, also while the agent thinks; while it does, the row counts the seconds ("Thinking… 12 s") and its dot pulses (issue 476).
 
 ![Reasoning with text, one open and one that streams, and a Thinking row without text](ui/reasoning.png)
 
@@ -225,9 +225,10 @@ The agent's reasoning: a button with text, a plain row without. Both are closed 
 | --- | --- | --- | --- | --- |
 | `chat.reasoning-part` | Reasoning part | assistant message | the agent's reasoning | `streaming`, `done`, `incomplete` |
 | `chat.reasoning-label` | Reasoning label | reasoning part with text | the heading (level 3) that holds the Thinking button | – |
-| `chat.reasoning-row` | Reasoning row | reasoning part without text | a plain row instead of the button, nothing to open: "Thinkingâ¦ 12 s" (the counter, `chat.reasoning-clock`) while it streams, then "Thought" with its duration and time at the right end ("Thought … 4 s · 09:41 AM") | – |
-| `chat.reasoning-toggle` | Thinking button | reasoning label | expands or collapses the reasoning: runs `opencode.chat.toggleBlock`; collapsed from the start, while the step runs and after it, and what the user chose stays. "Thinkingâ¦ 12 s" (the counter, `chat.reasoning-clock`) while it streams, then "Thought"; its duration and time are at the right end (`chat.row-meta`) | `expanded` |
-| `chat.reasoning-clock` | Thinking counter | Thinking button, Thinking row | "Thinkingâ¦ 12 s": the seconds since the part started, once a second, only while the part streams and the page is visible (also with reduced motion); no live region, so a screen reader does not read the ticks | â |
+| `chat.reasoning-row` | Reasoning row | reasoning part without text | a plain row instead of the button, nothing to open: "Thinking… 12 s" (the counter, `chat.reasoning-clock`) while it streams, then "Thought" with its duration and time at the right end ("Thought … 4 s · 09:41 AM") | – |
+| `chat.reasoning-toggle` | Thinking button | reasoning label | expands or collapses the reasoning: runs `opencode.chat.toggleBlock`; collapsed from the start, while the step runs and after it, and what the user chose stays. "Thinking… 12 s" (the counter, `chat.reasoning-clock`) while it streams, then "Thought"; its duration and time are at the right end (`chat.row-meta`) | `expanded` |
+| `chat.reasoning-clock` | Thinking counter | Thinking button, Thinking row | "Thinking… 12 s", drawn from its `data-text` by the style sheet (no text node, so it is not copied): the seconds since the part started, once a second, only while the part streams and the page is visible (also with reduced motion); hidden from screen readers (`aria-hidden`): the toggle has a stable `aria-label` ("Thinking…, 09:41 AM") and the plain row `chat.reasoning-name` instead | – |
+| `chat.reasoning-name` | Thinking name for screen readers | Thinking row | "Thinking…", visually hidden and not copied (`user-select: none`), in front of the counter and the time while a part without text streams; the button of a part with text has its `aria-label` instead | – |
 | `chat.disclosure-icon` | Disclosure chevron | Thinking, tool and unknown part buttons | points right when collapsed, down when expanded | – |
 | `chat.reasoning-text` | Reasoning text | reasoning part | the reasoning text | – |
 

@@ -178,6 +178,17 @@
  * Thinking while it streams (SPEC-CHAT-04, #476): its ring pulses like a running step's dot. Reduced
  * motion (base.css: VS Code's setting, the system's) turns every animation off, this one too.
  */
+/* The counter of Thinking (issue 476) is drawn from its attribute, not text: see ThinkingClock. */
+.oc-reasoning-clock::before {
+  content: attr(data-text);
+}
+
+/* The name of the plain row for screen readers is left out of a copy, as the spoken time is. */
+.oc-reasoning-name {
+  -webkit-user-select: none;
+  user-select: none;
+}
+
 .oc-reasoning[data-oc-state='streaming'] > .oc-dot[data-oc-state='thinking'] {
   animation: oc-pulse 1.2s ease-in-out infinite;
 }
