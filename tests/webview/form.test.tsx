@@ -441,6 +441,49 @@ describe('form cards (SPEC-PERM-05)', () => {
       expect(screen.getByRole<HTMLInputElement>('textbox', { name: 'Port' }).value).toBe('80');
     });
 
+    // SPEC-PERM-05 AC-2
+    it.each([0, 1, 3, 60])(
+      'a boolean that shows %i text fields when checked: they appear only while it is checked',
+      async (count) => {
+        const names = Array.from({ length: count }, (_, i) => `Detail ${String(i)}`);
+        await show([
+          form([
+            { type: 'boolean', key: 'more', title: 'More' },
+            ...names.map((title, i): ViewFormField => ({
+              type: 'string',
+              key: `d${String(i)}`,
+              title,
+              when: [{ key: 'more', op: 'eq', value: true }],
+            })),
+          ]),
+        ]);
+        const more = screen.getByRole<HTMLInputElement>('checkbox', { name: 'More' });
+        const detail = (name: string) => screen.queryByRole('textbox', { name });
+        // Unchecked: no field.
+        expect(more.checked).toBe(false);
+        for (const name of names) expect(detail(name)).toBeNull();
+        // Checking shows them all, unchecking hides them all again; twice over.
+        for (let round = 0; round < 2; round++) {
+          fireEvent.click(more);
+          expect(more.checked).toBe(true);
+          for (const name of names) expect(detail(name)).not.toBeNull();
+          fireEvent.click(more);
+          expect(more.checked).toBe(false);
+          for (const name of names) expect(detail(name)).toBeNull();
+        }
+        // What a hidden field held answers nothing.
+        if (count > 0) {
+          fireEvent.click(more);
+          fireEvent.input(screen.getByRole('textbox', { name: 'Detail 0' }), {
+            target: { value: 'typed' },
+          });
+          fireEvent.click(more);
+          submit();
+          expect(commands()).toEqual([expect.objectContaining({ answer: { more: false } })]);
+        }
+      },
+    );
+
     it('a condition in a loop or on a field there is not never holds', async () => {
       await show([
         form([

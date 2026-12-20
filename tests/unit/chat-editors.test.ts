@@ -50,6 +50,7 @@ import { COMMANDS } from '../../src/ids';
 import { MAX_PATH_LENGTH } from '../../src/chat/paths';
 import { PermissionBroker } from '../../src/permissions/broker';
 import { FormBroker } from '../../src/permissions/forms';
+import type { RevertControl } from '../../src/review/revertCommands';
 import { SessionOpeners } from '../../src/sessions/actions';
 import { MAX_TITLE_LENGTH, SessionManager } from '../../src/sessions/manage';
 import { SessionStore } from '../../src/store/store';
@@ -4446,6 +4447,83 @@ describe('ChatEditors', () => {
         await settle();
         expect(mock.executed).toEqual([]);
       });
+
+      // SPEC-SUB-02 AC-2
+      describe('the chat editor that Open opens shows the child streaming live', () => {
+        const child = { sessionID: 'ses_c', assistantMessageID: 'msg_c1' };
+        /** The click on Open, then what VS Code does with the command it ran. */
+        const clickOpen = async () => {
+          panel(0).receive({
+            type: 'command',
+            command: COMMANDS.subagentOpenCall,
+            sessionID: 'ses_a',
+            call: { message: 'msg_p', part: 'call_s' },
+          });
+          await settle();
+          // The mock's executeCommand only records; VS Code would run the command it names.
+          await openCall('ses_a', { message: 'msg_p', part: 'call_s' });
+          expect(await mock.commands.get(COMMANDS.subagentOpen)?.(opened().at(-1)?.[1])).toBe(true);
+          panel(1).receive({ type: 'ready' });
+          await settle();
+        };
+        const delta = (text: string, ordinal = 0) =>
+          store.applyEvent(ev('session.text.delta', { ...child, ordinal, delta: text }));
+        /** The text of the child's answer as the last patch of its chat editor has it. */
+        const shown = () => {
+          const text: string[] = [];
+          for (const patch of patches(panel(1))) {
+            for (const message of patch.messages ?? []) {
+              for (const part of message.parts ?? [])
+                if (part.kind === 'text') text.push(part.text);
+            }
+          }
+          return text.at(-1);
+        };
+
+        it('0 events: a new tab of the child, with no answer yet; the parent is not changed', async () => {
+          await clickOpen();
+          expect(mock.panels).toHaveLength(2);
+          expect(editors.sessionIDs).toEqual(['ses_a', 'ses_c']);
+          expect(inits(panel(1))[0]?.session).toMatchObject({ id: 'ses_c', presence: 'known' });
+          expect(shown()).toBeUndefined();
+        });
+
+        it.each([1, 3, 50])(
+          'streamed pieces of the answer (%i): each reaches the open tab of the child, in order',
+          async (count) => {
+            await clickOpen();
+            const parentBefore = patches(panel(0)).length;
+            store.applyEvent(ev('session.execution.started', { sessionID: 'ses_c' }));
+            store.applyEvent(ev('session.step.started', { ...child, started: 5 }));
+            let expected = '';
+            for (let i = 0; i < count; i++) {
+              const piece = `w${String(i)} `;
+              expected += piece;
+              delta(piece);
+              vi.advanceTimersByTime(PATCH_INTERVAL_MS);
+              // Live: each piece is on the page after its interval, before the child ends.
+              expect(shown()).toBe(expected);
+            }
+            expect(patches(panel(1)).at(-1)?.messages?.[0]?.parts?.at(-1)).toMatchObject({
+              kind: 'text',
+              state: 'streaming',
+            });
+            // The child's text does not stream into the parent's tab.
+            for (const patch of patches(panel(0)).slice(parentBefore)) {
+              expect(JSON.stringify(patch)).not.toContain('w0 ');
+            }
+          },
+        );
+
+        it('a very large answer (1,000,000 characters) in one event is shown whole', async () => {
+          await clickOpen();
+          store.applyEvent(ev('session.execution.started', { sessionID: 'ses_c' }));
+          store.applyEvent(ev('session.step.started', { ...child, started: 5 }));
+          delta('x'.repeat(1_000_000));
+          vi.advanceTimersByTime(PATCH_INTERVAL_MS);
+          expect(shown()).toHaveLength(1_000_000);
+        });
+      });
     });
 
     describe('the parent link (opencode.session.openParent)', () => {
@@ -5625,6 +5703,8 @@ describe('ChatEditors', () => {
     let renamed: Mock<(sessionID: string, body: { title: string }) => Promise<void>>;
     let manager: SessionManager;
     let managerClient: { updateSession: typeof renamed } | undefined;
+    // SPEC-CHAT-08 AC-2: the revert of /undo and /redo, mocked; without it the commands refuse.
+    let revertDep: RevertControl | undefined;
     const chip = { kind: 'file' as const, uri: 'file:///work/a.ts', label: 'a.ts' };
 
     const make = (
@@ -5665,6 +5745,7 @@ describe('ChatEditors', () => {
             }
           : {}),
         rename: (sessionID, title) => manager.rename(sessionID, title),
+        ...(revertDep ? { revert: revertDep } : {}),
         recheckContext: (items) => recheck(items),
       });
     };
@@ -5714,6 +5795,7 @@ describe('ChatEditors', () => {
         }
         return Promise.resolve(undefined);
       });
+      revertDep = undefined;
       make();
     });
 
@@ -5907,6 +5989,94 @@ describe('ChatEditors', () => {
         ok: false,
         error: 'OpenCode is still working on this session. Wait for it or stop it.',
         contextItems: [],
+      });
+    });
+
+    // SPEC-CHAT-08 AC-2
+    describe('/undo and /redo go to the revert, not to OpenCode', () => {
+      let undo: Mock<RevertControl['undo']>;
+      let redo: Mock<RevertControl['redo']>;
+      const withRevert = () => {
+        undo = vi.fn<RevertControl['undo']>(() => Promise.resolve({ ok: true }));
+        redo = vi.fn<RevertControl['redo']>(() => Promise.resolve({ ok: true }));
+        revertDep = {
+          revert: () => Promise.resolve({ ok: true }),
+          undoRevert: () => Promise.resolve({ ok: true }),
+          undo,
+          redo,
+        };
+        make();
+      };
+
+      it.each([
+        ['undo', 1],
+        ['redo', 1],
+        ['undo', 3],
+        ['redo', 3],
+        ['undo', 200],
+      ] as const)(
+        '/%s sent %i times: the revert steps each time, nothing is sent',
+        async (name, count) => {
+          withRevert();
+          await ready();
+          for (let i = 0; i < count; i++) {
+            await sendText(`/${name}`);
+            expect(lastResult()).toMatchObject({ ok: true, text: `/${name}` });
+          }
+          const [run, other] = name === 'undo' ? [undo, redo] : [redo, undo];
+          expect(run.mock.calls).toEqual(Array.from({ length: count }, () => ['ses_a']));
+          expect(other).not.toHaveBeenCalled();
+          expect(send).not.toHaveBeenCalled();
+          expect(command).not.toHaveBeenCalled();
+          expect(confirm).not.toHaveBeenCalled();
+        },
+      );
+
+      it('an OpenCode command of the same name does not take it: the extension wins', async () => {
+        catalogState = { commands: [{ name: 'undo' }, { name: 'redo' }], more: 0, loaded: true };
+        withRevert();
+        await ready();
+        await sendText('/undo');
+        await sendText('/redo');
+        expect(undo).toHaveBeenCalledTimes(1);
+        expect(redo).toHaveBeenCalledTimes(1);
+        expect(command).not.toHaveBeenCalled();
+        expect(confirm).not.toHaveBeenCalled();
+        expect(send).not.toHaveBeenCalled();
+      });
+
+      it('a revert that cannot step (nothing to undo) answers with its message, the draft stays', async () => {
+        withRevert();
+        undo.mockResolvedValueOnce({ ok: false, error: 'There is nothing to undo.' });
+        await ready();
+        await sendText('/undo');
+        expect(lastResult()).toMatchObject({ ok: false, error: 'There is nothing to undo.' });
+        expect(lastResult()).not.toHaveProperty('text');
+        expect(send).not.toHaveBeenCalled();
+      });
+
+      it('takes no text after it, and is never a message: with a space first it is one', async () => {
+        withRevert();
+        await ready();
+        await sendText('/undo please');
+        expect(lastResult()?.error).toBe(
+          '/undo takes no text after it. To send the text as a message, start it with a space.',
+        );
+        await sendText('/redo again');
+        expect(lastResult()?.error).toBe(
+          '/redo takes no text after it. To send the text as a message, start it with a space.',
+        );
+        expect(undo).not.toHaveBeenCalled();
+        expect(redo).not.toHaveBeenCalled();
+        await sendText(' /undo');
+        expect(send.mock.calls.map((call) => call[1])).toEqual([' /undo']);
+      });
+
+      it('without the revert (not connected) it refuses, and still does not send', async () => {
+        await ready();
+        await sendText('/undo');
+        expect(lastResult()).toMatchObject({ ok: false, error: 'Not connected to OpenCode.' });
+        expect(send).not.toHaveBeenCalled();
       });
     });
 

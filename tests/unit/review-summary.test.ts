@@ -741,6 +741,30 @@ describe('waiting for review (SPEC-CHG-06)', () => {
     },
   );
 
+  // SPEC-CHG-06 AC-1
+  it.each([
+    [1, ['accepted']],
+    [3, ['accepted', 'discarded', 'accepted']],
+    [3, ['discarded', 'discarded', 'discarded']],
+    [200, Array.from({ length: 200 }, (_, i) => (i % 2 === 0 ? 'accepted' : 'discarded'))],
+  ] as const)(
+    'accepted or discarded one by one: the session waits for review until all %i files are resolved',
+    async (count, answers) => {
+      const { store, states } = await finished(count);
+      const files = paths(count);
+      for (let i = 0; i < count; i++) {
+        // Every file but the last one keeps the session waiting for review.
+        expect(flagged(store)).toBe(true);
+        expect(tasks(store).msg_u1?.done).toBeUndefined();
+        const answer = answers[i] ?? 'accepted';
+        await states.set('ses_a', 'msg_u1', 1, new Map([[files[i] ?? '', answer]]));
+        await settle();
+      }
+      expect(flagged(store)).toBe(false);
+      expect(tasks(store).msg_u1?.done).toBe(true);
+    },
+  );
+
   it('Accept all with nothing left to review, or of an unknown task, does nothing', async () => {
     const { summary, accepted } = await finished(1);
     await summary.acceptAll('ses_a', 'msg_u1');
