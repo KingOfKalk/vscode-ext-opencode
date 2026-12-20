@@ -56,6 +56,9 @@ const NOWHERE = 'http://127.0.0.2:9/v1';
  * restart, observed with 1.95.0 and the stable release of the run of #430 (SPEC-INST-14 records
  * both): a change fails the test, so the spec and the guide's "Removing the extension" get updated.
  * Keyed by the folder; `kept` or `removed`.
+ *
+ * SPEC-INST-14 AC-2: after the uninstall and the restart, `workspaceStorage` and `globalStorage`
+ * are kept; the loop over `EXPECTED` in `main` fails the run otherwise.
  */
 const EXPECTED = { globalStorage: 'kept', workspaceStorage: 'kept' };
 

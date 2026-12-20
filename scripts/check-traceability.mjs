@@ -37,68 +37,9 @@ export const TESTS_HEADING = '## Tests';
  * @type {{ ac: string, reason: string }[]}
  */
 export const ACCEPTED_GAPS = [
-  // Nothing covers these, and they can be automated.
-  {
-    ac: 'SPEC-CHAT-02 AC-1',
-    reason:
-      'Tracked in #464: no test scrolls a long history and checks that the header and the input box stay in view; propose an E2E test in chat.spec.ts (200 messages).',
-  },
   {
     ac: 'SPEC-CFG-07 AC-1',
-    reason:
-      'Tracked in #464: no test sets a model on an agent in the config and checks the header for a session of that agent; propose a contract test in pickers.test.ts.',
-  },
-  // A test covers part of the criterion.
-  {
-    ac: 'SPEC-API-05 AC-1',
-    reason:
-      'Tracked in #464: partial; no test of a text typed while connected surviving a disconnect and the resync; propose a webview test in app.test.tsx.',
-  },
-  {
-    ac: 'SPEC-CHG-06 AC-1',
-    reason:
-      'Tracked in #464: partial; no test accepts or discards 3 files one by one and checks that the status ends as done or idle; propose a unit test in review-summary.test.ts.',
-  },
-  {
-    ac: 'SPEC-CHAT-08 AC-2',
-    reason:
-      'Tracked in #464: partial; no test sends /undo or /redo through the chat editor; propose a unit test in chat-editors.test.ts with the revert mocked.',
-  },
-  {
-    ac: 'SPEC-CFG-06 AC-3',
-    reason:
-      'Tracked in #464: partial; no test changes the workspace trust while the combined-instructions view is open; propose a view test.',
-  },
-  {
-    ac: 'SPEC-PERM-05 AC-2',
-    reason:
-      'Tracked in #464: partial; no form test unchecks a boolean trigger to hide a field and clicks a checkbox to show one; propose one case in form.test.tsx.',
-  },
-  {
-    ac: 'SPEC-SUB-02 AC-2',
-    reason:
-      'Tracked in #464: partial; no test feeds child events into the chat editor that Open opens; propose a unit test in chat-editors.test.ts or a checklist line.',
-  },
-  {
-    ac: 'SPEC-PLAT-01 AC-2',
-    reason:
-      'Tracked in #464: partial; only the language-to-text mapping for French is tested, not the whole UI; propose a checklist line (VS Code in French shows English).',
-  },
-  {
-    ac: 'SPEC-INST-11 AC-1',
-    reason:
-      'Tracked in #464: partial; the setting text is tested, not that binaryPath is the first setting of the Settings page; propose a manifest test.',
-  },
-  {
-    ac: 'SPEC-SES-06 AC-1',
-    reason:
-      'Tracked in #464: partial; the manifest and the command list are tested, but the spec names 14 IDs that were renamed; propose updating the spec list.',
-  },
-  // Covered, but only in a file this change does not touch.
-  {
-    ac: 'SPEC-INST-14 AC-2',
-    reason:
-      'Tracked in #464: covered by tests/integration/uninstall.mjs (EXPECTED storage kept after an uninstall), which is not changed here; add the reference there.',
+    reason: 'Product bug: the header shows no model before the first answer. Tracked in #468.',
   },
 ];
 

@@ -151,6 +151,74 @@ describe.each(TARGETS)('OpenCode $version: model and agent pickers', ({ binary, 
     }
   });
 
+  // The part of SPEC-CFG-07's first criterion that holds once an agent has answered. Before its
+  // first answer the header shows no model (a session record has none until then, #464).
+  it('SPEC-CFG-07: the model an agent has in the config is the one its first request carries, and the header shows it once the agent answered; another agent keeps the default', async () => {
+    const setup = await connect(binary, version, {
+      userConfig: (url) => ({
+        ...twoModels(url),
+        agents: { plan: { model: `${PROVIDER}/${SECOND}` } },
+      }),
+    });
+    const { store, mock, connection } = setup;
+    const pickers = catalogOf(setup);
+    try {
+      await until('the lists are there', () => {
+        const { agents, models } = pickers.state;
+        return (
+          agents.some((agent) => agent.name === 'plan') &&
+          models.models.some((model) => model.id === SECOND)
+        );
+      });
+      const client = connection.client;
+      if (!client) throw new Error('not connected');
+      const header = (id: string) =>
+        viewSession(store, {
+          sessionID: id,
+          deleted: false,
+          folder: undefined,
+          t: format,
+          pickers: { models: pickers.state.models.models },
+        });
+      /** A new session with `agent`, one message, and the end of the turn. */
+      const answered = async (agent: string, text: string) => {
+        const created = await client.createSession({
+          location: { directory: setup.sandbox.work },
+          agent,
+        });
+        const id = created?.id;
+        if (typeof id !== 'string') throw new Error('no session created');
+        await until('the store knows the session', () => store.session(id) !== undefined);
+        store.registerOpenSessions(() => [id]);
+        mock.script({ kind: 'text', when: fromUser(text), text: 'Done.' });
+        expect(await setup.actions.send(id, text)).toEqual({ ok: true });
+        await until('the turn ended', idle(setup, id));
+        return id;
+      };
+
+      // The agent with a model in the config: the request and the header have it, no switch made.
+      const planned = await answered('plan', 'PLANNED');
+      expect(mock.turns().find(fromUser('PLANNED'))?.body.model).toBe(SECOND);
+      expect(header(planned)).toMatchObject({
+        model: SECOND,
+        modelLabel: 'Second mock model',
+        agent: 'plan',
+      });
+      // An agent with none keeps the default model of the config.
+      const built = await answered('build', 'BUILT');
+      expect(mock.turns().find(fromUser('BUILT'))?.body.model).toBe(MODEL);
+      expect(header(built)).toMatchObject({ model: MODEL, agent: 'build' });
+      // The setting is the agent's, not the first session's: a second session of plan has it too,
+      // and the first one still does.
+      const again = await answered('plan', 'AGAIN');
+      expect(mock.turns().find(fromUser('AGAIN'))?.body.model).toBe(SECOND);
+      expect(header(again).model).toBe(SECOND);
+      expect(header(planned).model).toBe(SECOND);
+    } finally {
+      pickers.dispose();
+    }
+  });
+
   it('SPEC-CFG-07: an agent the list does not offer is accepted by OpenCode (204) and shows in the store, so the client is the filter', async () => {
     const setup = await connect(binary, version, { userConfig: twoModels });
     const { store, connection } = setup;

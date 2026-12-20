@@ -28,7 +28,12 @@ import {
   parseComputed,
   strayColours,
 } from './colors';
-import { type HostMessage, PROTOCOL, type ViewPending } from '../../src/chat/protocol';
+import {
+  type HostMessage,
+  PROTOCOL,
+  type ViewMessage,
+  type ViewPending,
+} from '../../src/chat/protocol';
 import {
   type CardStepOpen,
   expandTools,
@@ -36,6 +41,7 @@ import {
   FIXTURES,
   expectHistoryShowsEnd,
   FOCUS_RING_STATES,
+  init,
   LONG_LINE_PLACES,
   LONG_TAIL_COMMAND,
   longLine,
@@ -2304,6 +2310,132 @@ test.describe('focus rings in the pending list (issue #117)', () => {
       expect(run.controls, 'controls found').toBeGreaterThan(0);
       expect(run.atTop, 'controls reached at the top edge').toBeGreaterThan(0);
       expect(run.atBottom, 'controls reached at the bottom edge').toBeGreaterThan(0);
+      await expectClean(chat);
+    });
+  }
+});
+
+// SPEC-CHAT-02 AC-1: in a long history, scrolling moves the history only; the header at the top and
+// the input box at the bottom stay where they are, in view, and the page itself never scrolls.
+// 0, 1, 3 and 200 messages (a history that does not fill the window, and one 100 questions long).
+test.describe('the header and the input box stay in view in a long history (SPEC-CHAT-02 AC-1)', () => {
+  const conversation = (count: number): ViewMessage[] =>
+    Array.from({ length: count }, (_, index): ViewMessage => {
+      const turn = String(Math.floor(index / 2) + 1);
+      return index % 2 === 0
+        ? {
+            id: `msg_${String(index)}`,
+            role: 'user',
+            text: `Question ${turn}: what does step ${String(index)} do?`,
+          }
+        : {
+            id: `msg_${String(index)}`,
+            role: 'assistant',
+            parts: [
+              {
+                kind: 'text',
+                text: `Answer ${turn}: it reads the file and runs the tests.`,
+                state: 'done',
+              },
+            ],
+          };
+    });
+  const area = (page: Page, id: string) =>
+    page.locator(`[data-oc-id="${id}"]`).first().boundingBox();
+  /** How many elements with this text are inside the visible part of the history. */
+  const shownInHistory = (page: Page, text: string): Promise<number> =>
+    page.getByText(text).evaluateAll((elements) => {
+      const box = document.querySelector('[data-oc-id="chat.history"]')?.getBoundingClientRect();
+      return elements.filter((element) => {
+        const rect = element.getBoundingClientRect();
+        return box !== undefined && rect.bottom > box.top && rect.top < box.bottom;
+      }).length;
+    });
+
+  for (const count of [0, 1, 3, 200]) {
+    test(`${String(count)} messages: the header and the input box do not move while the history scrolls`, async ({
+      page,
+    }) => {
+      const chat = await openChat(page, DARK_MODERN);
+      await chat.send(init({ messages: conversation(count) }));
+      await settle(page);
+      const history = page.locator('[data-oc-id="chat.history"]');
+      const viewport = page.viewportSize();
+      if (!viewport) throw new Error('no viewport');
+      const header = await area(page, 'chat.header');
+      const input = await area(page, 'chat.input-area');
+      expect(header, 'the header is drawn').not.toBeNull();
+      expect(input, 'the input box is drawn').not.toBeNull();
+      if (!header || !input) return;
+
+      /** Both areas are where they were, whole inside the window, and the page did not scroll. */
+      const expectInView = async (where: string) => {
+        const nowHeader = await area(page, 'chat.header');
+        const nowInput = await area(page, 'chat.input-area');
+        expect(nowHeader, `the header, ${where}`).toEqual(header);
+        expect(nowInput, `the input box, ${where}`).toEqual(input);
+        expect(header.y, `the header starts at the top, ${where}`).toBeGreaterThanOrEqual(0);
+        expect(
+          input.y + input.height,
+          `the input box ends in the window, ${where}`,
+        ).toBeLessThanOrEqual(viewport.height);
+        expect(
+          await page.evaluate(() => ({
+            x: window.scrollX,
+            y: window.scrollY,
+            root: document.scrollingElement?.scrollTop ?? 0,
+          })),
+          `the page itself does not scroll, ${where}`,
+        ).toEqual({ x: 0, y: 0, root: 0 });
+        await expect(page.getByRole('textbox', { name: 'Ask OpenCode' })).toBeInViewport({
+          ratio: 1,
+        });
+      };
+
+      await expectInView('at the end');
+      if (count === 0) {
+        // An empty history says so and fills nothing: it does not overflow either.
+        expect(
+          await history.evaluate((element) => element.scrollHeight > element.clientHeight),
+        ).toBe(false);
+        await expectClean(chat);
+        return;
+      }
+      const overflows = await history.evaluate(
+        (element) => element.scrollHeight > element.clientHeight,
+      );
+      expect(
+        overflows,
+        `a history of ${String(count)} messages ${count === 200 ? 'overflows' : 'fits'}`,
+      ).toBe(count === 200);
+      const scrollTo = (position: 'top' | 'middle' | 'end') =>
+        history.evaluate((element, where) => {
+          const max = element.scrollHeight - element.clientHeight;
+          element.scrollTop = where === 'top' ? 0 : where === 'middle' ? max / 2 : max;
+        }, position);
+      // To the first message, the middle, back to the end; then the wheel up and down.
+      await scrollTo('top');
+      await settle(page);
+      await expectInView('at the first message');
+      expect(await shownInHistory(page, 'Question 1: what does step 0 do?')).toBe(1);
+      if (count === 200) {
+        await scrollTo('middle');
+        await settle(page);
+        await expectInView('in the middle');
+        expect(await shownInHistory(page, 'Question 1: what does step 0 do?')).toBe(0);
+        expect(await shownInHistory(page, 'Answer 100:')).toBe(0);
+      }
+      await scrollTo('end');
+      await settle(page);
+      await expectInView('at the last message');
+      const last =
+        count % 2 === 1 ? `Question ${String((count + 1) / 2)}:` : `Answer ${String(count / 2)}:`;
+      expect(await shownInHistory(page, last)).toBe(1);
+      await history.hover();
+      for (let step = 1; step <= 5; step++) {
+        await page.mouse.wheel(0, step % 2 === 0 ? 400 : -400);
+        await expectInView(`${String(step)} wheel steps`);
+      }
       await expectClean(chat);
     });
   }
