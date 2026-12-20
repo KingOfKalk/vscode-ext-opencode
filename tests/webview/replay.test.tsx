@@ -95,23 +95,26 @@ describe(`a recorded turn of OpenCode ${fixture.opencode}`, () => {
       .filter((button) => button.getAttribute('data-oc-id') === 'chat.tool-toggle')
       .map((button) => button.getAttribute('aria-label'));
 
-  it('streams the turn: reasoning expanded while its step runs, tool blocks, then the answer', async () => {
+  it('streams the turn: reasoning collapsed from the start, tool blocks, then the answer', async () => {
     let sawThinkingOpen = false;
+    let sawThinking = false;
     /** The lengths of the answer while it streamed. */
     const streamed = new Set<number>();
     for (const event of events.slice(1)) {
       store.applyEvent(event);
       await flush();
       const thinking = screen.queryByRole('button', { name: /^(Thinking|Thought)/ });
+      if (thinking) sawThinking = true;
       if (thinking?.getAttribute('aria-expanded') === 'true') sawThinkingOpen = true;
       const answer = root.querySelector('[data-oc-id="chat.text-part"][data-oc-state="streaming"]');
       if (answer) streamed.add(answer.textContent?.length ?? 0);
     }
     // The answer grew delta by delta.
     expect(streamed.size).toBeGreaterThan(2);
-    // SPEC-CHAT-04 AC-2: expanded while the step streamed, collapsed after it, with how long it
+    // SPEC-CHAT-04 AC-2 (#476): collapsed while the step streamed and after it, with how long it
     // took from the times of its events.
-    expect(sawThinkingOpen).toBe(true);
+    expect(sawThinking).toBe(true);
+    expect(sawThinkingOpen).toBe(false);
     expect(
       screen
         .getByRole('button', { name: /^Thought, [\d.]+ s, [\d:]+ [AP]M/ })

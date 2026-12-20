@@ -346,10 +346,14 @@ export const ANSWER_DIAGRAM: Step[] = [
   },
 ];
 
-/** Thinking, open, and a Thinking row without text. */
+/**
+ * Thinking: one that ended and was opened, one that streams (collapsed, with its counter) and a
+ * Thinking row without text. The two that stream start in the future of any page, so their counter
+ * reads "0 s" however long the picture takes.
+ */
 export const REASONING: Step[] = [
   send(
-    'reasoning with text, and one without',
+    'reasoning with text, one that streams, and one without text',
     init({
       session: session(WORKING),
       messages: [
@@ -360,15 +364,30 @@ export const REASONING: Step[] = [
             {
               kind: 'reasoning',
               text: 'Look at the build script first.\n\nThe bundle option is off.',
-              state: 'streaming',
+              state: 'done',
+              duration: 3100,
             },
-            { kind: 'reasoning', text: '', state: 'streaming' },
+            {
+              kind: 'reasoning',
+              text: 'Now check the entry points.',
+              state: 'streaming',
+              at: Date.UTC(2100, 0, 1, 9, 41, 3),
+            },
+            { kind: 'reasoning', text: '', state: 'streaming', at: Date.UTC(2100, 0, 1, 9, 41, 4) },
           ],
           { streaming: true },
         ),
       ],
     }),
   ),
+  // The user opens the first one: it shows its text; the one that streams stays closed.
+  {
+    label: 'the first one opened',
+    act: (page) => toggleBlockOf(page, 'msg_2/reasoning/0'),
+    shows: async (page) => {
+      await expect(page.locator('[data-oc-id="chat.reasoning-text"]')).toHaveCount(1);
+    },
+  },
 ];
 
 /** 09:41:03 UTC on 6 December 2026. */

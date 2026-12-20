@@ -19,6 +19,7 @@ import MarkdownIt from 'markdown-it';
 import { start } from '../../src/webview/app';
 import { COPIED_MS, lineCount } from '../../src/webview/markdown';
 import { OLDER_RETRY_MS } from '../../src/webview/history';
+import { seenText } from './seen';
 import { MessageView } from '../../src/webview/parts';
 import type { WebviewApi } from '../../src/webview/state';
 import { type Browser, browser, JUMP_ROW, layOut, PADDING, scrollTo, stack } from './layout';
@@ -210,6 +211,8 @@ describe('history rendering', () => {
           { streaming: true },
         ),
       ]);
+      // Thinking is collapsed from the start (#476): open it to see its text.
+      await click(screen.getByRole('button', { name: /^Thinking/ }));
       const log = screen.getByRole('log');
       for (const tag of ['img', 'script', 'iframe', 'svg', 'style', 'object', 'embed']) {
         expect(root.querySelector(tag), tag).toBeNull();
@@ -397,6 +400,7 @@ describe('history rendering', () => {
             { streaming: true },
           ),
         ]);
+        await click(screen.getByRole('button', { name: /^Thinking/ }));
         expect(gutters()).toEqual(['1\n2\n3', '1\n2', '1']);
       });
     });
@@ -565,7 +569,8 @@ describe('history rendering', () => {
       }
     });
 
-    it('AC-2: expands "Thinking" while the step runs and collapses it when the step ends', async () => {
+    // SPEC-CHAT-04 AC-2
+    it('AC-2 (#476): "Thinking" is collapsed from the start, while it streams and after it; the user\'s choice wins', async () => {
       const reasoning = (state: 'streaming' | 'done'): ViewPart => ({
         kind: 'reasoning',
         text: 'Weighing **options**',
@@ -573,19 +578,19 @@ describe('history rendering', () => {
         ...(state === 'done' ? { duration: 4230 } : {}),
       });
       await show([assistant('msg_1', [reasoning('streaming')], { streaming: true })]);
-      const button = screen.getByRole('button', { name: 'Thinking' });
-      expect(button.getAttribute('aria-expanded')).toBe('true');
-      expect(screen.getByText('options')).toBeTruthy();
-      // The reasoning ended, the step still runs: still expanded, and it says how long it took.
+      const button = screen.getByRole('button', { name: 'Thinking…' });
+      expect(button.getAttribute('aria-expanded')).toBe('false');
+      expect(screen.queryByText('options')).toBeNull();
+      // The reasoning ended, the step still runs: still collapsed, and it says how long it took.
       await patch([
         assistant('msg_1', [reasoning('done'), text('Answer', 'streaming')], { streaming: true }),
       ]);
       const thought = () => screen.getByRole('button', { name: 'Thought, 4.2 s' });
-      expect(thought().getAttribute('aria-expanded')).toBe('true');
+      expect(thought().getAttribute('aria-expanded')).toBe('false');
       await patch([assistant('msg_1', [reasoning('done'), text('Answer')])]);
       expect(thought().getAttribute('aria-expanded')).toBe('false');
       expect(screen.queryByText('options')).toBeNull();
-      // The user's choice wins: expanded again with toggleBlock.
+      // The user's choice wins: expanded with toggleBlock.
       await click(thought());
       expect(commands()).toEqual([
         {
@@ -596,6 +601,49 @@ describe('history rendering', () => {
         },
       ]);
       expect(thought().getAttribute('aria-expanded')).toBe('true');
+      expect(screen.getByText('options')).toBeTruthy();
+    });
+
+    it('keeps what the user opened open while the thinking streams on and ends (#476)', async () => {
+      const reasoning = (value: string, state: 'streaming' | 'done' = 'streaming'): ViewPart => ({
+        kind: 'reasoning',
+        text: value,
+        state,
+      });
+      await show([assistant('msg_1', [reasoning('Weighing')], { streaming: true })]);
+      await click(screen.getByRole('button', { name: /^Thinking…/ }));
+      expect(screen.getByText('Weighing')).toBeTruthy();
+      await patch([assistant('msg_1', [reasoning('Weighing options')], { streaming: true })]);
+      const toggle = screen.getByRole('button', { name: /^Thinking…/ });
+      expect(toggle.getAttribute('aria-expanded')).toBe('true');
+      expect(screen.getByText('Weighing options')).toBeTruthy();
+      await patch([assistant('msg_1', [reasoning('Weighing options', 'done'), text('Answer')])]);
+      expect(screen.getByRole('button', { name: 'Thought' }).getAttribute('aria-expanded')).toBe(
+        'true',
+      );
+      // Closed by the user, it stays closed too.
+      await click(screen.getByRole('button', { name: 'Thought' }));
+      expect(screen.getByRole('button', { name: 'Thought' }).getAttribute('aria-expanded')).toBe(
+        'false',
+      );
+    });
+
+    it('streamed thinking text (an OpenAI-compatible model) is collapsed while the answer streams (#476)', async () => {
+      await show([
+        assistant(
+          'msg_1',
+          [
+            { kind: 'reasoning', text: 'Weighing options', state: 'done', duration: 2000 },
+            text('The answer so', 'streaming'),
+          ],
+          { streaming: true },
+        ),
+      ]);
+      expect(screen.getByRole('button', { name: /^Thought/ }).getAttribute('aria-expanded')).toBe(
+        'false',
+      );
+      expect(screen.queryByText('Weighing options')).toBeNull();
+      expect(screen.getByText('The answer so')).toBeTruthy();
     });
 
     it('labels reasoning with text that ended "Thought" when its times are unknown', async () => {
@@ -608,7 +656,7 @@ describe('history rendering', () => {
     });
 
     // SPEC-CHAT-04 AC-3
-    it('shows reasoning without text as a plain row with no toggle: "Thinking..." while it streams, then "Thought for N s" (#44)', async () => {
+    it('shows reasoning without text as a plain row with no toggle: "Thinking… N s" while it streams, then "Thought for N s" (#44)', async () => {
       const empty = (state: 'streaming' | 'done' | 'incomplete', duration?: number): ViewPart => ({
         kind: 'reasoning',
         text: '',
@@ -619,7 +667,8 @@ describe('history rendering', () => {
         const part = root.querySelector<HTMLElement>('[data-oc-id="chat.reasoning-part"]');
         return {
           state: part?.getAttribute('data-oc-state'),
-          text: part?.textContent,
+          // What is seen: the counter as drawn, without the hidden name for screen readers.
+          text: seenText(part),
           // Nothing to open: no button, no disclosure, no body.
           buttons: part ? within(part).queryAllByRole('button').length : -1,
           expanded: part?.querySelector('[aria-expanded]') ?? null,
@@ -629,9 +678,9 @@ describe('history rendering', () => {
         };
       };
       const plain = { buttons: 0, expanded: null, body: null, heading: 0, dot: 'thinking' };
-      // While the step runs, a reasoning part with text would be expanded: this one has none.
+      // Thinking… 0 s: the plain row counts too (#476).
       await show([assistant('msg_1', [empty('streaming')], { streaming: true })]);
-      expect(row()).toEqual({ ...plain, state: 'streaming', text: 'Thinking...' });
+      expect(row()).toEqual({ ...plain, state: 'streaming', text: 'Thinking… 0 s' });
       await patch([
         assistant('msg_1', [empty('done', 12_400), text('Answer', 'streaming')], {
           streaming: true,
@@ -649,7 +698,7 @@ describe('history rendering', () => {
         assistant('msg_1', [{ kind: 'reasoning', text: ' \n', state: 'done' }, text('Answer')]),
       ]);
       expect(row()).toEqual({ ...plain, state: 'done', text: 'Thought' });
-      // Cut off by the end of the instance: no longer "Thinking...".
+      // Cut off by the end of the instance: no longer "Thinking…".
       await patch([
         assistant(
           'msg_1',
@@ -669,14 +718,15 @@ describe('history rendering', () => {
         state: 'streaming',
       });
       await show([assistant('msg_1', [reasoning('')], { streaming: true })]);
-      expect(screen.queryByRole('button', { name: 'Thinking' })).toBeNull();
-      expect(screen.getByText('Thinking...')).toBeTruthy();
+      expect(screen.queryByRole('button', { name: /^Thinking/ })).toBeNull();
+      expect(seenText(root.querySelector('[data-oc-id="chat.reasoning-row"]'))).toBe(
+        'Thinking… 0 s',
+      );
       await patch([assistant('msg_1', [reasoning('Weighing **options**')], { streaming: true })]);
-      // Expanded, as any reasoning while its step runs (AC-2); the plain row is gone.
-      const toggle = screen.getByRole('button', { name: 'Thinking' });
-      expect(toggle.getAttribute('aria-expanded')).toBe('true');
-      expect(screen.getByText('options')).toBeTruthy();
-      expect(screen.queryByText('Thinking...')).toBeNull();
+      // Collapsed (AC-2, #476); the plain row is gone.
+      const toggle = screen.getByRole('button', { name: 'Thinking…' });
+      expect(toggle.getAttribute('aria-expanded')).toBe('false');
+      expect(screen.queryByText('options')).toBeNull();
       expect(root.querySelector('[data-oc-id="chat.reasoning-row"]')).toBeNull();
     });
 

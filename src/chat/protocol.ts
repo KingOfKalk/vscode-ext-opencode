@@ -878,10 +878,14 @@ export interface ChatStrings {
   you: string;
   /** Heading of an assistant message. */
   assistant: string;
-  /** Label of a reasoning part with text while it streams: its toggle (SPEC-CHAT-04). */
-  thinking: string;
-  /** "Thinking...": a reasoning part without text while it streams, a plain row. */
-  thinkingNow: string;
+  /**
+   * "Thinking… {0}", {0} the time since the part started ("12 s"): a reasoning part while it
+   * streams, the label of its toggle or, without text, its plain row (SPEC-CHAT-04, issue 476).
+   * It replaces `thinking` and `thinkingNow`, removed because the host and the webview ship in one
+   * extension and the page is not kept when hidden (`retainContextWhenHidden: false`), so no older
+   * webview meets this host.
+   */
+  thinkingFor: string;
   /** "Thought": a reasoning part that ended, its duration unknown. */
   thought: string;
   /** "Thought for {0}": no longer shown since issue 203 (the duration is at the right end of the row); still sent for an older webview. */

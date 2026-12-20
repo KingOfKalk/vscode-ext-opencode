@@ -75,7 +75,7 @@ Status: "specified" = covered by spec items with acceptance criteria; "extension
 | FR-CON-13 | Must | SPEC-API-04 | specified |
 | FR-CON-14 | Must | SPEC-INST-08 (FR-CON-14.1), SPEC-INST-08 (FR-CON-14.2) | specified |
 | FR-CHAT-01 | Must | SPEC-CHAT-01 | specified |
-| FR-CHAT-02 | Must | SPEC-CHAT-04 | specified; the labels of the details column end in a colon, built in v1.0.0 (#437; `tests/webview/rendering.test.tsx`, `tests/webview/subagent-block.test.tsx`); the diffs in the rows of `edit` and `patch` built in v0.5.0 (#234; `tests/unit/chat-tool-diffs.test.ts`, `tests/webview/tool-diffs.test.tsx`, the `tool-diffs` E2E fixture, the tool-row checks of `tests/e2e/diff-scroll.spec.ts`) |
+| FR-CHAT-02 | Must | SPEC-CHAT-04 | specified; the labels of the details column end in a colon, built in v1.0.0 (#437; `tests/webview/rendering.test.tsx`, `tests/webview/subagent-block.test.tsx`); "Thinking" collapsed from the start with a live counter built in v1.0.0 (#476; `tests/webview/thinking-clock.test.tsx`, `tests/webview/rendering.test.tsx`, `tests/e2e/thinking.spec.ts`); the diffs in the rows of `edit` and `patch` built in v0.5.0 (#234; `tests/unit/chat-tool-diffs.test.ts`, `tests/webview/tool-diffs.test.tsx`, the `tool-diffs` E2E fixture, the tool-row checks of `tests/e2e/diff-scroll.spec.ts`) |
 | FR-CHAT-03 | Must | SPEC-CHAT-03 | specified |
 | FR-CHAT-04 | Must | SPEC-CHAT-04 | specified |
 | FR-CHAT-05 | Must | SPEC-CHAT-07 | specified |
@@ -209,7 +209,7 @@ Status: "specified" = covered by spec items with acceptance criteria; "extension
 | NFR-COMP-04 | Must | SPEC-DIST-04 | specified; v1.0.0 pins 2.4.1, 2.4.6 and 2.5.1 with their npm integrity (#427) |
 | NFR-COMP-02 | Must | SPEC-API-01, SPEC-API-03, SPEC-API-08, SPEC-CHAT-04, SPEC-DIST-04 | specified; the version differences of 2.4.4 to 2.5.1 recorded in the specs ("Version difference (#427)") and tested per version |
 | NFR-COMP-03 | Must | SPEC-API-02, SPEC-API-07 | specified |
-| NFR-UX-01 | Must | SPEC-PLAT-02 (NFR-UX-01.1), SPEC-PLAT-03 (NFR-UX-01.2), SPEC-PLAT-03 (NFR-UX-01.3) | specified; the chat editor part built in v1.0.0 (#429; `tests/e2e/keyboard-walkthrough.spec.ts`, `tests/e2e/keyboard-sweep.spec.ts`, `tests/webview/announcements.test.tsx`, `tests/unit/guide-keys.test.ts`), the native views too (`tests/integration/suite.ts`; reading with a screen reader, modal dialogs and context menus on the release checklist, `RC-A11Y-1` to `RC-A11Y-14`); a Quick Pick or input box opened right after Enter keeps the focus while the chat editor loads (#457; `src/webview/host-focus.ts`, `tests/webview/host-focus.test.ts`, `tests/integration/suite.ts`) |
+| NFR-UX-01 | Must | SPEC-PLAT-02 (NFR-UX-01.1), SPEC-PLAT-03 (NFR-UX-01.2), SPEC-PLAT-03 (NFR-UX-01.3), SPEC-CHAT-04 (reduced motion and screen readers of the Thinking counter, #476) | specified; the chat editor part built in v1.0.0 (#429; `tests/e2e/keyboard-walkthrough.spec.ts`, `tests/e2e/keyboard-sweep.spec.ts`, `tests/webview/announcements.test.tsx`, `tests/unit/guide-keys.test.ts`), the native views too (`tests/integration/suite.ts`; reading with a screen reader, modal dialogs and context menus on the release checklist, `RC-A11Y-1` to `RC-A11Y-14`); a Quick Pick or input box opened right after Enter keeps the focus while the chat editor loads (#457; `src/webview/host-focus.ts`, `tests/webview/host-focus.test.ts`, `tests/integration/suite.ts`) |
 | NFR-UX-02 | Must | SPEC-CHAT-17, SPEC-PLAT-01 | specified |
 | NFR-REL-01 | Must | SPEC-API-05, SPEC-API-09, SPEC-CHAT-06 | specified; from OpenCode 2.4.5 on a history read or resync mid-step shows each character of the streaming text once, built in v1.0.0 (#444; `tests/unit/store-replay.test.ts`, `tests/unit/connection.test.ts`, `tests/contract/store.test.ts`) |
 | NFR-REL-02 | Must | SPEC-PLAT-04 | specified |
@@ -296,11 +296,14 @@ The column "Test" (SPEC-DIST-05) is written by `npm run traceability` (`scripts/
 | SPEC-CHAT-03 AC-4 | Must | `tests/webview/rendering.test.tsx` |
 | SPEC-CHAT-03 AC-5 | Must | `tests/webview/markdown-spacing.test.tsx` |
 | SPEC-CHAT-04 AC-1 | Must | `tests/webview/replay.test.tsx` |
-| SPEC-CHAT-04 AC-2 | Must | `tests/webview/replay.test.tsx` |
+| SPEC-CHAT-04 AC-2 | Must | `tests/webview/rendering.test.tsx`, `tests/webview/replay.test.tsx` |
 | SPEC-CHAT-04 AC-3 | Must | `tests/webview/rendering.test.tsx` |
 | SPEC-CHAT-04 AC-4 | Must | `tests/webview/step-spacing.test.tsx` |
 | SPEC-CHAT-04 AC-5 | Must | `tests/webview/tool-diffs.test.tsx` |
 | SPEC-CHAT-04 AC-6 | Must | `tests/webview/tool-diffs.test.tsx` |
+| SPEC-CHAT-04 AC-7 | Must | `tests/e2e/thinking.spec.ts`, `tests/webview/thinking-clock.test.tsx` |
+| SPEC-CHAT-04 AC-8 | Must | `tests/e2e/thinking.spec.ts`, `tests/webview/thinking-clock.test.tsx` |
+| SPEC-CHAT-04 AC-9 | Must | `tests/webview/thinking-clock.test.tsx` |
 | SPEC-CHAT-05 AC-1 | Must | `tests/contract/queue.test.ts` |
 | SPEC-CHAT-05 AC-2 | Must | `tests/contract/queue.test.ts` |
 | SPEC-CHAT-05 AC-3 | Must | `tests/contract/queue.test.ts` |
