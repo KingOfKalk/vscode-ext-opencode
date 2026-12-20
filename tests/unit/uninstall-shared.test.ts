@@ -27,9 +27,9 @@ describe('markedEntries', () => {
     expect(markedEntries('{"kingofkalk.vscode-ext-opencode-0.8.0":true}', ID)).toEqual([
       'kingofkalk.vscode-ext-opencode-0.8.0',
     ]);
-    expect(markedEntries('{"KingOfKalk.vscode-ext-opencode-1.0.0-linux-arm64":true}', ID)).toEqual(
-      ['KingOfKalk.vscode-ext-opencode-1.0.0-linux-arm64'],
-    );
+    expect(markedEntries('{"KingOfKalk.vscode-ext-opencode-1.0.0-linux-arm64":true}', ID)).toEqual([
+      'KingOfKalk.vscode-ext-opencode-1.0.0-linux-arm64',
+    ]);
   });
 
   it('lists every version, sorted, and leaves out other extensions and false entries', () => {

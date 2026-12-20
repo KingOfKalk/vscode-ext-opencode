@@ -183,8 +183,7 @@ function storageState(profile, extensions, id) {
     id,
   );
   const extensionFolders = readdirSync(extensions).filter(
-    (name) =>
-      name.toLowerCase().startsWith(`${id.toLowerCase()}-`) && !name.endsWith(DELETING),
+    (name) => name.toLowerCase().startsWith(`${id.toLowerCase()}-`) && !name.endsWith(DELETING),
   );
   return {
     stage: cleanupStage({
