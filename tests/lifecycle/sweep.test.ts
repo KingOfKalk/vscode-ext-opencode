@@ -9,7 +9,13 @@ import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { setTimeout as sleep } from 'node:timers/promises';
 import { afterAll, describe, expect, it } from 'vitest';
-import { listProcesses, runProcesses, sweepProcesses } from '../../scripts/vscode-run.mjs';
+import {
+  killVerified,
+  listProcesses,
+  type ProcessEntry,
+  runProcesses,
+  sweepProcesses,
+} from '../../scripts/vscode-run.mjs';
 
 const WINDOWS = process.platform === 'win32';
 /** Runs until it is ended. */
@@ -89,6 +95,28 @@ describe.runIf(WINDOWS)('sweepProcesses on Windows (#455)', () => {
     const others = runProcesses(listProcesses(), [other]);
     expect(others.map(({ pid }) => pid)).toContain(stranger.pid);
     expect(others.filter(({ name }) => name === 'node.exe')).toHaveLength(1);
+  });
+
+  // #466: the guard against a reused PID. A target whose creation time is not that of the process
+  // that has its PID now is another process: it stays. With its own creation time it ends.
+  it('killVerified leaves a process whose creation time does not match, and ends it when it does', async () => {
+    const idle = start(IDLE, join(runDir(), 'profile'));
+    let entry: ProcessEntry | undefined;
+    for (let i = 0; i < 60 && entry === undefined; i++) {
+      entry = listProcesses().find(({ pid }) => pid === idle.pid);
+      if (entry === undefined) await sleep(250);
+    }
+    if (entry === undefined) throw new Error('the idle process is not in the process list');
+    expect(entry.created).toMatch(/^\d+$/);
+    const created = BigInt(entry.created);
+    // Created a tick earlier, or a second later: the PID of another process.
+    killVerified([{ ...entry, created: String(created - 1n) }]);
+    killVerified([{ ...entry, created: String(created + 10_000_000n) }]);
+    await sleep(1000);
+    expect(alive(idle.pid)).toBe(true);
+    killVerified([entry]);
+    for (let i = 0; i < 20 && alive(idle.pid); i++) await sleep(250);
+    expect(alive(idle.pid)).toBe(false);
   });
 });
 

@@ -465,9 +465,13 @@ export async function ensureOpencode(version, cacheDir, options = {}) {
   });
 }
 
-/** The cache directory: $OPENCODE_CACHE_DIR, else `.opencode-test/` in the repository. */
+/**
+ * The cache directory: $OPENCODE_CACHE_DIR, else `.opencode-test/` in the repository. Absolute
+ * (a relative $OPENCODE_CACHE_DIR from the working directory): the Windows sweep of the
+ * integration tests names the folder of the binary by its path (#466).
+ */
 export function cacheDir() {
-  return process.env.OPENCODE_CACHE_DIR || join(ROOT, '.opencode-test');
+  return resolve(process.env.OPENCODE_CACHE_DIR || join(ROOT, '.opencode-test'));
 }
 
 // The command downloads and checks the tarballs only; each test run unpacks its own binaries.

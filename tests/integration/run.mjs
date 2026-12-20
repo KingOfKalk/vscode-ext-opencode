@@ -43,6 +43,7 @@ import {
   listProcesses,
   makeRunDir,
   needsXvfb,
+  processCount,
   QUIET_FLAGS,
   QUIET_SETTINGS,
   run,
@@ -92,10 +93,11 @@ const markers = { run: [], instance: [] };
 function killAll() {
   if (process.platform === 'win32') {
     // A child that has not exited still has its PID. The rest by command line, never by an
-    // instance PID of the log, which may belong to another process by now (#455).
+    // instance PID of the log, which may belong to another process by now (#455): those of the
+    // run and of the instances, which can outlive their launcher (an orphaned opencode.exe, #466).
     for (const child of children) child.kill();
     try {
-      sweepProcesses(markers.run);
+      sweepProcesses([...markers.run, ...markers.instance]);
     } catch (error) {
       console.warn(`Warning: could not end the processes of the run: ${describeFailure(error)}`);
     }
@@ -299,15 +301,19 @@ async function endInstancesByCommandLine() {
   /** @type {string[]} */
   const found = [];
   if (left.length > 0) {
-    sweepProcesses(markers.instance);
+    const stuck = sweepProcesses(markers.instance).left;
+    const ending =
+      stuck.length === 0
+        ? 'the runner ended it.'
+        : `the runner could not end ${describeProcesses(stuck)}.`;
     found.push(
-      `OpenCode (${describeProcesses(left)}) still ran ${String(INSTANCE_END_MS / 1000)} s after VS Code ended; the runner ended it.`,
+      `OpenCode (${describeProcesses(left)}) still ran ${String(INSTANCE_END_MS / 1000)} s after VS Code ended; ${ending}`,
     );
   }
   const { ended, left: rest } = sweepProcesses(markers.run);
   if (ended.length > 0) {
     console.log(
-      `Ended ${String(ended.length)} processes of the run that outlived VS Code: ${describeProcesses(ended)}`,
+      `Ended ${processCount(ended.length)} of the run that outlived VS Code: ${describeProcesses(ended)}`,
     );
   }
   if (rest.length > 0) {
