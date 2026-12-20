@@ -1815,6 +1815,57 @@ describe('chat editor webview', () => {
       expect(screen.getByRole<HTMLTextAreaElement>('textbox').value).toBe('');
     });
 
+    // SPEC-API-05 AC-1
+    it.each([
+      ['no text', ''],
+      ['1 character', 'x'],
+      ['3 lines', 'one\ntwo\n  three'],
+      ['the longest text the page takes', 'y'.repeat(MAX_PROMPT_LENGTH)],
+    ])(
+      'text typed while connected (%s) is still in the input box after a disconnect and the resync',
+      async (_name, text) => {
+        await run();
+        typed(text);
+        const box = () => screen.getByRole<HTMLTextAreaElement>('textbox');
+        expect(box().value).toBe(text);
+        for (let round = 0; round < 2; round++) {
+          await host({
+            type: 'patch',
+            protocol: PROTOCOL,
+            connection: { state: 'disconnected', text: 'OpenCode disconnected', retry: true },
+          });
+          expect(box().value).toBe(text);
+          // The resync: the history and the status as they are now, then connected again.
+          await host({
+            type: 'patch',
+            protocol: PROTOCOL,
+            session: { ...init().session, status: 'idle', statusText: 'Idle', icon: 'check' },
+            messages: [
+              {
+                id: 'msg_3',
+                role: 'assistant',
+                parts: [{ kind: 'text', text: 'Final answer', state: 'done' }],
+              },
+            ],
+            order: ['msg_1', 'msg_2', 'msg_3'],
+          });
+          await host({
+            type: 'patch',
+            protocol: PROTOCOL,
+            connection: { state: 'connected', text: '', retry: false },
+          });
+          expect(screen.getByText('Final answer')).toBeTruthy();
+          expect(box().value).toBe(text);
+        }
+        // Nothing was sent by the resync, and the draft is sent whole afterwards.
+        expect(sent()).toEqual([]);
+        if (text.trim() !== '') {
+          await host(sendRun);
+          expect(sent()).toEqual([{ type: 'send', sessionID: 'ses_a', text }]);
+        }
+      },
+    );
+
     it('blocks Send with a hint while not connected and keeps the draft', async () => {
       await run(
         init({ connection: { state: 'disconnected', text: 'OpenCode disconnected', retry: true } }),

@@ -435,6 +435,41 @@ describe('commands', () => {
     ]);
   });
 
+  // SPEC-SES-06 AC-1
+  it('every command the spec names is a contributed command of the category "OpenCode", so the Palette lists it and the Keyboard Shortcuts editor can bind it', () => {
+    const spec = readFileSync(
+      new URL('../../docs/specs/sessions-statusbar.md', import.meta.url),
+      'utf8',
+    );
+    const list = spec.split('\n').find((line) => line.startsWith('- Initial command set'));
+    expect(list).toBeDefined();
+    // The IDs run up to the last one, `chat.close`; what follows is prose that names `guide.open` again.
+    const named = (list ?? '').slice(
+      0,
+      (list ?? '').indexOf('`chat.close`') + '`chat.close`'.length,
+    );
+    const ids = [...named.matchAll(/`([A-Za-z]+(?:\.[A-Za-z]+)?)`/g)].map(
+      (match) => match[1] ?? '',
+    );
+    // 0 would mean the list was not found; n is the whole list (57 when written).
+    expect(ids.length).toBeGreaterThan(50);
+    expect(new Set(ids).size).toBe(ids.length);
+    const contributed = new Map(pkg.contributes.commands.map((one) => [one.command, one]));
+    const missing = ids.filter((id) => !contributed.has(`opencode.${id}`));
+    expect(missing, 'named in the spec, not contributed').toEqual([]);
+    for (const id of ids) {
+      expect(contributed.get(`opencode.${id}`)?.category, id).toBe('OpenCode');
+    }
+    // What the Palette hides altogether is `guide.open` among them, and the spec says so.
+    const hidden = new Set(
+      (pkg.contributes.menus.commandPalette ?? [])
+        .filter((entry) => entry.when === 'false')
+        .map((entry) => entry.command),
+    );
+    expect(ids.filter((id) => hidden.has(`opencode.${id}`))).toEqual(['guide.open']);
+    expect(list).toContain('not `guide.open`');
+  });
+
   it('offers Send to OpenCode in the editor, Explorer and editor tab context menus, for files on disk only (SPEC-CHAT-19)', () => {
     const { menus } = pkg.contributes;
     expect(menus['editor/context']).toEqual([
@@ -746,6 +781,32 @@ describe('settings', () => {
     expect(setting).toMatchObject({ type: 'string', default: '', scope: 'machine' });
     expect(english(setting?.markdownDescription)).toContain(
       'The extension starts its own OpenCode server per window with its own session database. Sessions created here are not visible in an OpenCode TUI started separately; a TUI sees them only when it connects to this server.',
+    );
+  });
+
+  // SPEC-INST-11 AC-1
+  it('opencode.binaryPath is the first setting of the Settings page, and its text needs no expanding', () => {
+    // VS Code lists the settings of one category in the order they are declared, unless one has an
+    // `order`; none has, so the first key is the first setting, under the title "OpenCode" the
+    // filter matches. A `markdownDescription` is shown whole under the setting: no enum, no tag
+    // and no deprecation hides or folds it.
+    const keys = Object.keys(configuration.properties);
+    expect(keys[0]).toBe('opencode.binaryPath');
+    const raw = configuration.properties as unknown as Record<string, Record<string, unknown>>;
+    for (const [key, setting] of Object.entries(raw)) {
+      expect(setting.order, `${key} has an order`).toBeUndefined();
+    }
+    const setting = raw['opencode.binaryPath'] ?? {};
+    for (const hiding of ['tags', 'deprecationMessage', 'markdownDeprecationMessage', 'enum']) {
+      expect(setting[hiding], hiding).toBeUndefined();
+    }
+    expect(setting.description).toBeUndefined();
+    // The text of the guide's section reaches the user in both languages of the Settings page.
+    const german = JSON.parse(
+      readFileSync(new URL('../../package.nls.de.json', import.meta.url), 'utf8'),
+    ) as Record<string, string>;
+    expect(german['config.binaryPath.markdownDescription']).toContain(
+      'Hier erstellte Sitzungen sind in einer separat gestarteten OpenCode-TUI nicht sichtbar',
     );
   });
 

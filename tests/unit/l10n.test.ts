@@ -2,6 +2,7 @@
 import { readdirSync, readFileSync, statSync } from 'node:fs';
 import { join } from 'node:path';
 import { describe, expect, it } from 'vitest';
+import { textLanguage } from '../../src/plural';
 import { duplicateKeys } from './json-keys';
 
 const ROOT = join(import.meta.dirname, '..', '..');
@@ -198,6 +199,55 @@ describe('localization (SPEC-PLAT-01)', () => {
 
   it('points the manifest at the bundles', () => {
     expect(read('package.json').l10n).toBe('./l10n');
+  });
+
+  // SPEC-PLAT-01 AC-2
+  describe('display language French shows English (the fallback of the bundles)', () => {
+    /** The language tags of the files `<prefix>.<tag>.json` in `dir`; `''` for the English default. */
+    const tagsOf = (dir: string, prefix: string) =>
+      readdirSync(join(ROOT, dir))
+        .map((name) =>
+          new RegExp(`^${prefix.replace('.', '\\.')}(?:\\.([A-Za-z-]+))?\\.json$`).exec(name),
+        )
+        .filter((match) => match !== null)
+        .map((match) => match[1] ?? '')
+        .sort();
+
+    it('ships the English default and German only, so every other language falls back to English', () => {
+      expect(tagsOf('l10n', 'bundle.l10n')).toEqual(['', 'de']);
+      expect(tagsOf('.', 'package.nls')).toEqual(['', 'de']);
+      // The default files are the English source: the runtime bundle's texts are their keys.
+      for (const [key, value] of Object.entries(read('l10n/bundle.l10n.json'))) {
+        expect(value).toBe(key);
+      }
+    });
+
+    it.each(['fr', 'fr-FR', 'fr-CA', 'fr-BE', 'FR', 'fr_FR'])(
+      'no file of %s, none that a French tag would pick; the plural and number forms are English',
+      (language) => {
+        for (const [dir, prefix] of [
+          ['l10n', 'bundle.l10n'],
+          ['.', 'package.nls'],
+        ] as const) {
+          const picked = tagsOf(dir, prefix).filter(
+            (tag) =>
+              tag !== '' &&
+              (language.toLowerCase() === tag || language.toLowerCase().startsWith(`${tag}-`)),
+          );
+          expect(picked, `${prefix} for ${language}`).toEqual([]);
+        }
+        expect(textLanguage(language)).toBe('en');
+      },
+    );
+
+    it('picks German for de and de-*, and nothing else', () => {
+      for (const language of ['de', 'de-AT', 'DE-ch', 'de_DE']) {
+        expect(textLanguage(language), language).toBe('de');
+      }
+      for (const language of ['en', 'en-GB', 'fr', 'es', 'deu', 'dex', 'zh-cn', '']) {
+        expect(textLanguage(language), language).toBe('en');
+      }
+    });
   });
 });
 

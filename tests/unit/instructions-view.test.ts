@@ -336,6 +336,59 @@ describe('the combined view follows the writer', () => {
     expect(levelLine(await document(), 1)).toBe('- User: off');
   });
 
+  // SPEC-CFG-06 AC-3
+  describe('the workspace is trusted while the view is open', () => {
+    it('the project level, left out before, is in the header and the text after, without opening the view again', async () => {
+      write(join(root, PROJECT_FILE), 'PROJECT-TEXT');
+      mock.trusted = false;
+      await create().prepare(true);
+      const changed = vi.fn<(uri: Uri) => void>();
+      provider().onDidChange(changed);
+      let text = await document();
+      expect(levelLine(text, 3)).toBe('- Project: on, left out (workspace not trusted)');
+      expect(text).not.toContain('PROJECT-TEXT');
+      mock.grantTrust();
+      await until(() => expect(changed).toHaveBeenCalledTimes(1));
+      expect(changed.mock.calls[0]?.[0].scheme).toBe(COMBINED_SCHEME);
+      text = await document();
+      expect(levelLine(text, 3)).toBe('- Project: on');
+      expect(text).toContain('PROJECT-TEXT');
+      expect(textBelowRule(text)).toBe(combinedFile());
+    });
+
+    it('with no project file: the header follows (the project level no longer left out), the text below the rule stays', async () => {
+      mock.trusted = false;
+      await create().prepare(true);
+      const changed = vi.fn<(uri: Uri) => void>();
+      provider().onDidChange(changed);
+      const before = await document();
+      expect(levelLine(before, 3)).toBe('- Project: on, left out (workspace not trusted)');
+      mock.grantTrust();
+      await until(() => expect(changed).toHaveBeenCalledTimes(1));
+      const after = await document();
+      expect(levelLine(after, 3)).toBe('- Project: on, no text');
+      expect(textBelowRule(after)).toBe(textBelowRule(before));
+      expect(textBelowRule(after)).toBe(combinedFile());
+    });
+
+    it('all levels with text (the user setting, the workspace and a very large project file): the text below the rule is still the file', async () => {
+      mock.settings.set(SETTINGS.instructionsUser, 'USER-TEXT');
+      write(storagePath('workspace.md'), 'WORKSPACE-TEXT');
+      write(join(root, PROJECT_FILE), 'p'.repeat(MAX_LEVEL_BYTES));
+      mock.trusted = false;
+      await create().prepare(true);
+      const changed = vi.fn<(uri: Uri) => void>();
+      provider().onDidChange(changed);
+      expect(textBelowRule(await document())).not.toContain('ppp');
+      mock.grantTrust();
+      await until(() => expect(changed).toHaveBeenCalledTimes(1));
+      const text = await document();
+      expect(levelLine(text, 3)).toMatch(/^- Project: on/);
+      expect(text).toContain('ppp');
+      expect(textBelowRule(text)).toBe(combinedFile());
+    });
+  });
+
   it('nothing changed: no event; a write that finds the same file is no change', async () => {
     await create().prepare(true);
     const changed = vi.fn<(uri: Uri) => void>();

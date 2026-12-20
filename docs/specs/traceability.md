@@ -246,7 +246,7 @@ The column "Test" (SPEC-DIST-05) is written by `npm run traceability` (`scripts/
 | SPEC-API-02 AC-2 | Must | `tests/contract/stack.ts`, `tests/contract/store.test.ts`, `tests/unit/connection.test.ts` |
 | SPEC-API-04 AC-1 | Must | `tests/unit/connection.test.ts` |
 | SPEC-API-04 AC-2 | Must | `tests/unit/connection.test.ts` |
-| SPEC-API-05 AC-1 | Must | none (accepted gap, see `scripts/check-traceability.mjs`) |
+| SPEC-API-05 AC-1 | Must | `tests/webview/app.test.tsx` |
 | SPEC-API-05 AC-2 | Must | `tests/contract/store.test.ts` |
 | SPEC-API-05 AC-3 | Must | `tests/contract/store.test.ts` |
 | SPEC-API-06 AC-1 | Must | `tests/contract/store.test.ts` |
@@ -265,7 +265,7 @@ The column "Test" (SPEC-DIST-05) is written by `npm run traceability` (`scripts/
 | SPEC-CHG-04 AC-2 | Must | `tests/unit/review-documents.test.ts` |
 | SPEC-CHG-05 AC-1 | Must | `tests/contract/review.test.ts` |
 | SPEC-CHG-05 AC-2 | Must | `tests/integration/suite.ts` |
-| SPEC-CHG-06 AC-1 | Must | none (accepted gap, see `scripts/check-traceability.mjs`) |
+| SPEC-CHG-06 AC-1 | Must | `tests/unit/review-summary.test.ts` |
 | SPEC-CHG-07 AC-1 | Must | `tests/contract/revert.test.ts` |
 | SPEC-CHG-07 AC-2 | Must | `tests/unit/review-revert-commands.test.ts` |
 | SPEC-CHG-07 AC-3 | Must | `tests/unit/review-revert-commands.test.ts` |
@@ -283,7 +283,7 @@ The column "Test" (SPEC-DIST-05) is written by `npm run traceability` (`scripts/
 | SPEC-CHAT-01 AC-1 | Must | `tests/integration/suite.ts` |
 | SPEC-CHAT-01 AC-2 | Must | `tests/integration/mock.ts`, `tests/integration/shared.mjs`, `tests/integration/suite.ts` |
 | SPEC-CHAT-01 AC-3 | Must | `tests/integration/suite.ts` |
-| SPEC-CHAT-02 AC-1 | Must | none (accepted gap, see `scripts/check-traceability.mjs`) |
+| SPEC-CHAT-02 AC-1 | Must | `tests/e2e/chat.spec.ts` |
 | SPEC-CHAT-02 AC-2 | Must | `tests/webview/input-bar-app.test.tsx` |
 | SPEC-CHAT-02 AC-3 | Must | `tests/webview/input-bar-app.test.tsx` |
 | SPEC-CHAT-02 AC-4 | Must | `tests/webview/input-bar-app.test.tsx` |
@@ -310,7 +310,7 @@ The column "Test" (SPEC-DIST-05) is written by `npm run traceability` (`scripts/
 | SPEC-CHAT-07 AC-2 | Must | `tests/contract/queue.test.ts` |
 | SPEC-CHAT-07 AC-3 | Must | `tests/contract/queue.test.ts` |
 | SPEC-CHAT-08 AC-1 | Must | `tests/unit/chat-editors.test.ts` |
-| SPEC-CHAT-08 AC-2 | Must | none (accepted gap, see `scripts/check-traceability.mjs`) |
+| SPEC-CHAT-08 AC-2 | Must | `tests/unit/chat-editors.test.ts` |
 | SPEC-CHAT-08 AC-3 | Must | `tests/unit/chat-editors.test.ts` |
 | SPEC-CHAT-08 AC-4 | Must | `tests/unit/slash-confirm.test.ts` |
 | SPEC-CHAT-08 AC-5 | Must | `tests/unit/slash-confirm.test.ts` |
@@ -372,7 +372,7 @@ The column "Test" (SPEC-DIST-05) is written by `npm run traceability` (`scripts/
 | SPEC-CFG-05 AC-1 | Must | `tests/unit/instructions-combined.test.ts` |
 | SPEC-CFG-06 AC-1 | Must | `tests/unit/instructions-view.test.ts` |
 | SPEC-CFG-06 AC-2 | Must | `tests/unit/instructions-view.test.ts` |
-| SPEC-CFG-06 AC-3 | Must | none (accepted gap, see `scripts/check-traceability.mjs`) |
+| SPEC-CFG-06 AC-3 | Must | `tests/unit/instructions-view.test.ts` |
 | SPEC-CFG-06 AC-4 | Must | `tests/unit/instructions-view.test.ts` |
 | SPEC-CFG-07 AC-1 | Must | none (accepted gap, see `scripts/check-traceability.mjs`) |
 | SPEC-CFG-07 AC-2 | Must | `tests/contract/pickers.test.ts` |
@@ -396,7 +396,7 @@ The column "Test" (SPEC-DIST-05) is written by `npm run traceability` (`scripts/
 | SPEC-DIST-06 AC-3b | - | - |
 | SPEC-DIST-06 AC-4 | - | - |
 | SPEC-PLAT-01 AC-1 | Must | `tests/webview/app.test.tsx` |
-| SPEC-PLAT-01 AC-2 | Must | none (accepted gap, see `scripts/check-traceability.mjs`) |
+| SPEC-PLAT-01 AC-2 | Must | `tests/unit/l10n.test.ts` |
 | SPEC-PLAT-02 AC-1 | Must | `tests/e2e/keyboard-walkthrough.spec.ts`, `RC-A11Y-2`, `RC-A11Y-4`, `RC-A11Y-5`, `RC-A11Y-6` |
 | SPEC-PLAT-03 AC-1 | Must | `tests/e2e/chat.spec.ts` |
 | SPEC-PLAT-03 AC-2 | Must | `tests/e2e/keyboard-walkthrough.spec.ts`, `RC-A11Y-1` |
@@ -426,7 +426,7 @@ The column "Test" (SPEC-DIST-05) is written by `npm run traceability` (`scripts/
 | SPEC-INST-09 AC-1 | Must | `tests/integration/suite.ts` |
 | SPEC-INST-10 AC-1 | Must | `tests/unit/sessions-view.test.ts`, `tests/unit/sessions-welcome.test.ts` |
 | SPEC-INST-10 AC-2 | Must | `tests/unit/sessions-view.test.ts` |
-| SPEC-INST-11 AC-1 | Must | none (accepted gap, see `scripts/check-traceability.mjs`) |
+| SPEC-INST-11 AC-1 | Must | `tests/unit/manifest.test.ts` |
 | SPEC-INST-11 AC-2 | Must | `tests/unit/user-guide.test.ts` |
 | SPEC-INST-12 AC-1 | Must | `tests/unit/sessions-view.test.ts`, `tests/unit/sessions-welcome.test.ts` |
 | SPEC-INST-13 AC-1 | Must | `tests/contract/instance.test.ts` |
@@ -443,7 +443,7 @@ The column "Test" (SPEC-DIST-05) is written by `npm run traceability` (`scripts/
 | SPEC-PERM-04 AC-2 | Must | `tests/contract/unattended.test.ts` |
 | SPEC-PERM-04 AC-3 | Must | `tests/contract/per-change.test.ts`, `tests/unit/per-change-rules.test.ts`, `tests/webview/saved-edits.test.tsx` |
 | SPEC-PERM-05 AC-1 | Must | `tests/contract/forms.test.ts` |
-| SPEC-PERM-05 AC-2 | Must | none (accepted gap, see `scripts/check-traceability.mjs`) |
+| SPEC-PERM-05 AC-2 | Must | `tests/webview/form.test.tsx` |
 | SPEC-PERM-06 AC-1 | Must | `tests/contract/per-change.test.ts` |
 | SPEC-PERM-06 AC-2 | Must | `tests/contract/per-change.test.ts` |
 | SPEC-PERM-06 AC-3 | Must | `tests/contract/per-change.test.ts` |
@@ -487,9 +487,9 @@ The column "Test" (SPEC-DIST-05) is written by `npm run traceability` (`scripts/
 | SPEC-SES-03 AC-2 | Must | `tests/contract/store.test.ts`, `tests/unit/connection.test.ts` |
 | SPEC-SES-04 AC-1 | Must | `tests/unit/chat-editors.test.ts`, `tests/unit/session-overview.test.ts`, `tests/webview/app.test.tsx` |
 | SPEC-SES-05 AC-1 | Must | `tests/contract/store.test.ts`, `tests/unit/session-overview.test.ts` |
-| SPEC-SES-06 AC-1 | Must | none (accepted gap, see `scripts/check-traceability.mjs`) |
+| SPEC-SES-06 AC-1 | Must | `tests/unit/manifest.test.ts` |
 | SPEC-SUB-02 AC-1 | Must | `tests/webview/subagent-block.test.tsx` |
-| SPEC-SUB-02 AC-2 | Must | none (accepted gap, see `scripts/check-traceability.mjs`) |
+| SPEC-SUB-02 AC-2 | Must | `tests/unit/chat-editors.test.ts` |
 | SPEC-SUB-03 AC-1 | Must | `tests/contract/permissions.test.ts` |
 | SPEC-SUB-03 AC-2 | Must | `tests/contract/permissions.test.ts` |
 | SPEC-SUB-03 AC-3 | Must | `tests/unit/chat-editors.test.ts` |
