@@ -24,7 +24,7 @@ import {
   writeFileSync,
 } from 'node:fs';
 import { createServer } from 'node:net';
-import { join, resolve } from 'node:path';
+import { dirname, join, resolve } from 'node:path';
 import { setTimeout as sleep } from 'node:timers/promises';
 import { pathToFileURL } from 'node:url';
 import { parseArgs } from 'node:util';
@@ -37,15 +37,19 @@ import {
 } from '../../scripts/vscode.mjs';
 import {
   cleanEnv,
+  describeProcesses,
   installVsix,
   killGroup,
+  listProcesses,
   makeRunDir,
   needsXvfb,
   QUIET_FLAGS,
   QUIET_SETTINGS,
   run,
+  runProcesses,
   spawnGroup,
   startXvfb,
+  sweepProcesses,
   vscodeFlags,
 } from '../../scripts/vscode-run.mjs';
 import { hostProblems, problems, toReport } from '../smoke/results.mjs';
@@ -58,7 +62,7 @@ import {
   readOwnLog,
   withoutCredentials,
 } from './results.mjs';
-import { launcherKind, launcherName, nodeScript, shScript } from './launcher.mjs';
+import { launcherEnv, launcherKind, launcherName, nodeScript, shScript } from './launcher.mjs';
 import { CANARIES, EDITED, FILES, OPENCODE_VERSION, PHASES, TAGGED_CANARIES } from './shared.mjs';
 
 /** @typedef {import('../smoke/results.mjs').CheckResult} CheckResult */
@@ -76,8 +80,27 @@ const INSTANCE_END_MS = 5000;
 const children = new Set();
 /** @type {Set<number>} The OpenCode instances of the phase that ran, each the first of its group. */
 const instances = new Set();
+/**
+ * Windows (#455): what names the processes of this run in their command lines, set once the paths
+ * are known. `run`: the run directory (the profile, the launcher, the workspace: every process of
+ * the run); `instance`: the launcher and the folder of the OpenCode binary unpacked for this run
+ * (the instances only).
+ * @type {{ run: string[], instance: string[] }}
+ */
+const markers = { run: [], instance: [] };
 
 function killAll() {
+  if (process.platform === 'win32') {
+    // A child that has not exited still has its PID. The rest by command line, never by an
+    // instance PID of the log, which may belong to another process by now (#455).
+    for (const child of children) child.kill();
+    try {
+      sweepProcesses(markers.run);
+    } catch (error) {
+      console.warn(`Warning: could not end the processes of the run: ${describeFailure(error)}`);
+    }
+    return;
+  }
   for (const { pid } of children) killGroup(pid);
   for (const pid of instances) killGroup(pid);
 }
@@ -99,13 +122,16 @@ function runVscode(command, args, env) {
   vscode.stderr?.on('data', collect);
   return new Promise((resolve, reject) => {
     const timer = setTimeout(() => {
-      killGroup(vscode.pid);
+      // Windows: Code.exe only; `endInstances` ends the rest by command line (#455).
+      if (process.platform === 'win32') vscode.kill();
+      else killGroup(vscode.pid);
       resolve({ ending: `a timeout after ${TIMEOUT_MS / 1000} s`, output });
     }, TIMEOUT_MS);
     vscode.once('error', reject);
     vscode.once('exit', (code, signal) => {
       clearTimeout(timer);
-      // Not on Windows: the process is gone, and its PID may belong to another one by now.
+      // Not on Windows: the process is gone, and its PID may belong to another one by now;
+      // `endInstances` ends the rest there.
       if (process.platform !== 'win32') killGroup(vscode.pid);
       children.delete(vscode);
       resolve({ ending: signal ?? `exit ${String(code)}`, output });
@@ -205,12 +231,13 @@ async function startStrayRecorder() {
 }
 
 /**
- * Whether a process still runs; a zombie (ended, not yet reaped) does not.
+ * Whether a process still runs; a zombie (ended, not yet reaped) does not. Linux and macOS: on
+ * Windows a PID may belong to another process by now (`endInstancesByCommandLine`).
  * @param {number} pid
  */
 function running(pid) {
-  // /proc shows a zombie; elsewhere a signal of 0 only asks whether the process is there (the
-  // instances are children of init or launchd by now, which reap them).
+  // /proc shows a zombie; on macOS a signal of 0 only asks whether the process is there (the
+  // instances are children of launchd by now, which reaps them).
   if (process.platform !== 'linux') {
     try {
       process.kill(pid, 0);
@@ -231,24 +258,64 @@ function running(pid) {
 
 /**
  * After VS Code ended: waits for the OpenCode instances of the phase to end (the extension stops
- * them when VS Code ends), then kills the group of each one still running.
+ * them when VS Code ends), then kills the group of each one still running. Windows:
+ * `endInstancesByCommandLine`.
  * @param {readonly number[]} pids from the "OpenCode" log of the phase
  * @returns {Promise<string[]>} a problem per instance that had to be killed
  */
 async function endInstances(pids) {
+  if (process.platform === 'win32') return endInstancesByCommandLine();
   for (const pid of pids) instances.add(pid);
   const end = Date.now() + INSTANCE_END_MS;
   while (pids.some(running) && Date.now() < end) await sleep(100);
   const left = pids.filter(running);
   for (const pid of pids) {
-    // Windows may have given the PID of an instance that ended to another process.
-    if (process.platform !== 'win32' || left.includes(pid)) killGroup(pid);
+    killGroup(pid);
     instances.delete(pid);
   }
   return left.map(
     (pid) =>
       `OpenCode (pid ${String(pid)}) still ran ${String(INSTANCE_END_MS / 1000)} s after VS Code ended; the runner killed it.`,
   );
+}
+
+/**
+ * `endInstances` on Windows (#455), by command line instead of PID: a PID of the log may belong
+ * to another process by now, and `taskkill /T` on it would end that one's tree. The instances are
+ * the processes whose command line names the launcher or the OpenCode of this run, and what they
+ * started; the runner waits for them to end, then ends the rest. Then it ends every other process
+ * whose command line names the run directory: helpers of Code.exe that outlive it hold files of
+ * the profile, which the next phase needs.
+ * @returns {Promise<string[]>} the problems: instances that had to be ended, processes that could
+ *   not be ended
+ */
+async function endInstancesByCommandLine() {
+  const end = Date.now() + INSTANCE_END_MS;
+  let left = runProcesses(listProcesses(), markers.instance);
+  while (left.length > 0 && Date.now() < end) {
+    await sleep(250);
+    left = runProcesses(listProcesses(), markers.instance);
+  }
+  /** @type {string[]} */
+  const found = [];
+  if (left.length > 0) {
+    sweepProcesses(markers.instance);
+    found.push(
+      `OpenCode (${describeProcesses(left)}) still ran ${String(INSTANCE_END_MS / 1000)} s after VS Code ended; the runner ended it.`,
+    );
+  }
+  const { ended, left: rest } = sweepProcesses(markers.run);
+  if (ended.length > 0) {
+    console.log(
+      `Ended ${String(ended.length)} processes of the run that outlived VS Code: ${describeProcesses(ended)}`,
+    );
+  }
+  if (rest.length > 0) {
+    found.push(
+      `${describeProcesses(rest)} of the run could not be ended: they may hold the profile.`,
+    );
+  }
+  return found;
 }
 
 /**
@@ -262,26 +329,26 @@ async function endInstances(pids) {
  * extension. Linux: an sh script that `exec`s the binary (same process, group and environment;
  * the guard reads the environment from /proc). macOS and Windows (and Linux with
  * INTEGRATION_LAUNCHER=node): `hold.mjs`, which also writes the environment of the instance for the
- * guard, started by an sh script (macOS) or a `.cmd` (Windows; the extension ends its tree).
+ * guard, started by an sh script (macOS) or a `.cmd` (Windows; the extension ends its tree). The
+ * `.cmd` holds no path: it reads them from the variables of `env`, which VS Code and so the
+ * extension pass on (#455).
  * @param {string} dir the run directory
  * @param {string} binary the real OpenCode
- * @returns {string} the path of the launcher
+ * @returns {{ file: string, env: Record<string, string> }} the path of the launcher, the variables
+ *   it needs
  */
 function holdingBinary(dir, binary) {
   const file = join(dir, launcherName());
-  writeFileSync(
-    file,
-    launcherKind() === 'sh'
-      ? shScript({ dir, binary })
-      : nodeScript({
-          node: process.execPath,
-          hold: join(ROOT, 'tests/integration/hold.mjs'),
-          dir,
-          binary,
-        }),
-  );
+  const sh = launcherKind() === 'sh';
+  const paths = {
+    node: process.execPath,
+    hold: join(ROOT, 'tests/integration/hold.mjs'),
+    dir,
+    binary,
+  };
+  writeFileSync(file, sh ? shScript({ dir, binary }) : nodeScript(paths));
   chmodSync(file, 0o755);
-  return file;
+  return { file, env: sh ? {} : launcherEnv(paths) };
 }
 
 /**
@@ -415,10 +482,13 @@ async function main() {
   mkdirSync(join(profile, 'User'), { recursive: true });
   // The workspace is a Git repository for OpenCode's snapshots (SPEC-CHG-08); the Git extension
   // of VS Code stays off, as it was in a folder without one.
+  const launcher = holdingBinary(dir, opencode);
+  markers.run = [dir];
+  markers.instance = [launcher.file, dirname(opencode)];
   const settings = {
     ...QUIET_SETTINGS,
     'git.enabled': false,
-    'opencode.binaryPath': holdingBinary(dir, opencode),
+    'opencode.binaryPath': launcher.file,
   };
   writeFileSync(join(profile, 'User', 'settings.json'), JSON.stringify(settings));
   // Nothing of OpenCode's own variables or of real providers' credentials gets in.
@@ -444,6 +514,8 @@ async function main() {
     const env = {
       ...isolated,
       ...(display === undefined ? {} : { DISPLAY: display }),
+      // The paths of the `.cmd` launcher (Windows), which holds none itself (#455).
+      ...launcher.env,
       // The extension passes its environment on to OpenCode (SPEC-INST-03).
       [mock.KEY_VARIABLE]: 'mock-key',
       // No models.dev: the catalog in the binary is enough for the mock provider.

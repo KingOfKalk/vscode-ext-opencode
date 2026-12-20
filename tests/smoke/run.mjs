@@ -16,6 +16,7 @@ import {
 } from '../../scripts/vscode.mjs';
 import {
   cleanEnv,
+  describeProcesses,
   installVsix,
   killGroup,
   makeRunDir,
@@ -25,6 +26,7 @@ import {
   run,
   spawnGroup,
   startXvfb,
+  sweepProcesses,
   vscodeFlags,
 } from '../../scripts/vscode-run.mjs';
 import {
@@ -46,14 +48,27 @@ const TIMEOUT_MS = 5 * 60_000;
 
 /** @type {Set<import('node:child_process').ChildProcess>} */
 const children = new Set();
+/** Windows (#455): the run directory, which every process of the run names in its command line. */
+let runDir = '';
 
 function killAll() {
+  if (process.platform === 'win32') {
+    // A child that has not exited still has its PID; the rest by command line, not `taskkill /T`.
+    for (const child of children) child.kill();
+    try {
+      sweepProcesses(runDir === '' ? [] : [runDir]);
+    } catch (error) {
+      console.warn(`Warning: could not end the processes of the run: ${describeFailure(error)}`);
+    }
+    return;
+  }
   for (const { pid } of children) killGroup(pid);
 }
 
 /**
- * Ends VS Code and Xvfb with everything in their process groups, then removes the run directory.
- * A rest that cannot be removed is a warning: the tests have passed.
+ * Ends VS Code and Xvfb with everything in their process groups (Windows: the processes of the
+ * run), then removes the run directory. A rest that cannot be removed is a warning: the tests have
+ * passed.
  * @param {string} dir
  */
 function cleanUp(dir) {
@@ -81,19 +96,36 @@ function runVscode(command, args, env) {
   vscode.stderr?.on('data', collect);
   return new Promise((resolve, reject) => {
     const timer = setTimeout(() => {
-      killGroup(vscode.pid);
+      // Windows: Code.exe only; `endLeftovers` ends the rest by command line (#455).
+      if (process.platform === 'win32') vscode.kill();
+      else killGroup(vscode.pid);
       resolve({ ending: `a timeout after ${TIMEOUT_MS / 1000} s`, output });
     }, TIMEOUT_MS);
     vscode.once('error', reject);
     vscode.once('exit', (code, signal) => {
       clearTimeout(timer);
       // Its zygote and utility processes must not outlive it. Not on Windows: the process is gone
-      // and its PID may belong to another one by now; VS Code ends its own processes there.
+      // and its PID may belong to another one by now; `endLeftovers` ends the rest there.
       if (process.platform !== 'win32') killGroup(vscode.pid);
       children.delete(vscode);
       resolve({ ending: signal ?? `exit ${String(code)}`, output });
     });
   });
+}
+
+/**
+ * Windows, after VS Code ended (#455): ends the processes of the run that outlived it, found by
+ * their command line (helpers of Code.exe hold files of the profile). Elsewhere `runVscode` has
+ * ended its process group.
+ */
+function endLeftovers() {
+  const { ended, left } = sweepProcesses(runDir === '' ? [] : [runDir]);
+  if (ended.length > 0) {
+    console.log(
+      `Ended ${String(ended.length)} processes of the run that outlived VS Code: ${describeProcesses(ended)}`,
+    );
+  }
+  if (left.length > 0) console.warn(`Warning: could not end ${describeProcesses(left)} of the run`);
 }
 
 /** @param {string} text */
@@ -154,6 +186,7 @@ async function main() {
 
   // A short path: VS Code does not start with a profile under a long one.
   const dir = makeRunDir('vsx-');
+  runDir = dir;
   const extensions = join(dir, 'extensions');
   const profile = join(dir, 'profile');
   const driver = join(dir, 'driver');
@@ -184,6 +217,7 @@ async function main() {
     ],
     { ...cleanEnv(home), ...(display === undefined ? {} : { DISPLAY: display }) },
   );
+  endLeftovers();
 
   /** @type {CheckResult[]} none if the suite did not start */
   const results = readJson(join(dir, 'results.json')) ?? [];

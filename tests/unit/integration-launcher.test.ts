@@ -7,7 +7,14 @@ import { join } from 'node:path';
 import { afterEach, beforeEach, describe, expect, it } from 'vitest';
 import { hold, launch, launchedPid } from '../integration/hold.mjs';
 import { instanceEnvironment, withCaseVariants } from '../integration/guard';
-import { launcherKind, launcherName, nodeScript, shScript } from '../integration/launcher.mjs';
+import {
+  LAUNCHER_VARIABLES,
+  launcherEnv,
+  launcherKind,
+  launcherName,
+  nodeScript,
+  shScript,
+} from '../integration/launcher.mjs';
 import { FILES, HOLD_MS } from '../integration/shared.mjs';
 
 let dir: string;
@@ -63,28 +70,66 @@ describe('the launcher files', () => {
     );
   });
 
+  const windowsPaths = {
+    node: 'C:\\Program Files\\nodejs\\node.exe',
+    hold: 'D:\\a\\r\\tests\\integration\\hold.mjs',
+    dir: 'C:\\Users\\runneradmin\\AppData\\Local\\Temp\\vsi-a',
+    binary: 'C:\\cache\\opencode.exe',
+  };
+  const CMD = [
+    '@echo off',
+    `"%${LAUNCHER_VARIABLES.node}%" "%${LAUNCHER_VARIABLES.hold}%" "%${LAUNCHER_VARIABLES.dir}%" "%${LAUNCHER_VARIABLES.binary}%" %*`,
+    'exit /b %ERRORLEVEL%',
+    '',
+  ];
+
   it('Windows: a .cmd with CRLF that passes every argument on and the exit code back', () => {
-    const cmd = nodeScript({
-      platform: 'win32',
-      node: 'C:\\Program Files\\nodejs\\node.exe',
-      hold: 'D:\\a\\r\\tests\\integration\\hold.mjs',
-      dir: 'C:\\Users\\runneradmin\\AppData\\Local\\Temp\\vsi-a',
-      binary: 'C:\\cache\\opencode.exe',
-    });
-    expect(cmd.split('\r\n')).toEqual([
-      '@echo off',
-      '"C:\\Program Files\\nodejs\\node.exe" "D:\\a\\r\\tests\\integration\\hold.mjs" "C:\\Users\\runneradmin\\AppData\\Local\\Temp\\vsi-a" "C:\\cache\\opencode.exe" %*',
-      'exit /b %ERRORLEVEL%',
-      '',
-    ]);
+    const cmd = nodeScript({ platform: 'win32', ...windowsPaths });
+    expect(cmd.split('\r\n')).toEqual(CMD);
     expect(cmd).not.toMatch(/[^\r]\n/);
+    expect(launcherEnv({ platform: 'win32', ...windowsPaths })).toEqual({
+      INTEGRATION_HOLD_NODE: windowsPaths.node,
+      INTEGRATION_HOLD_SCRIPT: windowsPaths.hold,
+      INTEGRATION_HOLD_DIR: windowsPaths.dir,
+      INTEGRATION_HOLD_BINARY: windowsPaths.binary,
+    });
   });
 
-  it.each(['50%', 'a"b', 'a\nb'])('Windows: refuses a path the .cmd cannot quote (%j)', (path) => {
-    expect(() =>
-      nodeScript({ platform: 'win32', node: 'node', hold: 'hold', dir: path, binary: 'b' }),
-    ).toThrow('cannot quote');
+  // cmd.exe reads a batch file in the OEM code page (#455): the .cmd holds no path, so it stays
+  // ASCII and the same whatever the paths are; they go through variables, which keep every
+  // character.
+  it.each([
+    ['a non-ASCII user name', 'C:\\Users\\Jürgen\\AppData\\Local\\Temp\\vsi-ä'],
+    ['CJK characters and an emoji', 'C:\\Users\\山田\\AppData\\Local\\Temp\\vsi-😀'],
+    ['a very long path', `C:\\${'Verzeichnis-ü\\'.repeat(30)}vsi-a`],
+    ['characters cmd.exe interprets outside quotes', 'C:\\a&b\\50%\\c^d (1)!'],
+  ])('Windows: %s stays out of the .cmd and goes through unchanged', (_, dir) => {
+    const binary = `${dir}\\opencode.exe`;
+    const cmd = nodeScript({ platform: 'win32', ...windowsPaths, dir, binary });
+    expect(cmd.split('\r\n')).toEqual(CMD);
+    expect(cmd).toMatch(/^[\x20-\x7e\r\n]*$/);
+    const env = launcherEnv({ platform: 'win32', ...windowsPaths, dir, binary });
+    expect(env.INTEGRATION_HOLD_DIR).toBe(dir);
+    expect(env.INTEGRATION_HOLD_BINARY).toBe(binary);
   });
+
+  it('macOS and Linux: the script holds the paths, no variables are needed', () => {
+    const dir = '/Users/jürgen/tmp/vsi-ä';
+    expect(launcherEnv({ platform: 'darwin', ...windowsPaths, dir })).toEqual({});
+    expect(nodeScript({ platform: 'darwin', ...windowsPaths, dir })).toContain(`'${dir}'`);
+  });
+
+  it.each(['a"b', 'a\nb', 'a\rb', 'a\0b'])(
+    'Windows: refuses a path the .cmd cannot quote (%j)',
+    (path) => {
+      expect(() =>
+        nodeScript({ platform: 'win32', node: 'node', hold: 'hold', dir: path, binary: 'b' }),
+      ).toThrow('cannot quote');
+      expect(() =>
+        launcherEnv({ platform: 'win32', node: 'node', hold: 'hold', dir: 'd', binary: path }),
+      ).toThrow('cannot quote');
+    },
+  );
 });
 
 describe('launchedPid', () => {
