@@ -1,5 +1,57 @@
 # Changelog
 
+## [1.0.0](https://github.com/KingOfKalk/vscode-ext-opencode/compare/v0.8.0...v1.0.0) (2026-12-20)
+
+
+### Features
+
+* **chat:** Thinking collapsed by default, with a live indicator while the model thinks ([#477](https://github.com/KingOfKalk/vscode-ext-opencode/issues/477)) ([0971a71](https://github.com/KingOfKalk/vscode-ext-opencode/commit/0971a71007204b6e1dc422f47b0b708c1d5cb0b2))
+* **instance:** delete a workspace's OpenCode data, and test that an uninstall leaves nothing behind ([#454](https://github.com/KingOfKalk/vscode-ext-opencode/issues/454)) ([c967f9f](https://github.com/KingOfKalk/vscode-ext-opencode/commit/c967f9ffbb163199c697a3df8b9ee09a7e342e28))
+* **manifest:** list the extension under the AI and Chat categories ([#439](https://github.com/KingOfKalk/vscode-ext-opencode/issues/439)) ([47f64ce](https://github.com/KingOfKalk/vscode-ext-opencode/commit/47f64cee513bc0433d6f54da4c76cdfbc01c6fa3))
+* **opencode:** test OpenCode 2.4.6 and 2.5.1, widen the range to &lt;2.6.0, client instructions up to 128 KiB per level ([#443](https://github.com/KingOfKalk/vscode-ext-opencode/issues/443)) ([7cd16fc](https://github.com/KingOfKalk/vscode-ext-opencode/commit/7cd16fcc93d67da3c0484494494bfe15d57e2e58))
+* **status:** read-only Status view of MCP servers and providers ([#453](https://github.com/KingOfKalk/vscode-ext-opencode/issues/453)) ([a78ecdf](https://github.com/KingOfKalk/vscode-ext-opencode/commit/a78ecdfcd984c5329622fc7fad1046607dcb256b))
+
+
+### Bug Fixes
+
+* **a11y:** act on the focused row in the Sessions view, open Status groups with rows, test the native views by keyboard ([#456](https://github.com/KingOfKalk/vscode-ext-opencode/issues/456)) ([e63192f](https://github.com/KingOfKalk/vscode-ext-opencode/commit/e63192fbd5d61aca5e548830380309419f08c822))
+* **chat:** a colon after the labels of the detail column (Prompt, Input, Output, Error) ([#440](https://github.com/KingOfKalk/vscode-ext-opencode/issues/440)) ([2d60bff](https://github.com/KingOfKalk/vscode-ext-opencode/commit/2d60bffa4d828be2eb4782529c5c3d5858fc437d))
+* **chat:** show the agent's configured model in the header before the first answer ([#470](https://github.com/KingOfKalk/vscode-ext-opencode/issues/470)) ([d5f22e9](https://github.com/KingOfKalk/vscode-ext-opencode/commit/d5f22e95a3f6f4da1fd2f1d80da618ab02b41a0b))
+* **log:** redact more credential shapes (URL user info, cookies, quoted values, forge tokens) ([#448](https://github.com/KingOfKalk/vscode-ext-opencode/issues/448)) ([44d3092](https://github.com/KingOfKalk/vscode-ext-opencode/commit/44d30927589b64da4c2fe36e47c288c145356ae2))
+* **permissions:** remaining give-back races between overlapping review mode switches ([#450](https://github.com/KingOfKalk/vscode-ext-opencode/issues/450)) ([81c07ef](https://github.com/KingOfKalk/vscode-ext-opencode/commit/81c07ef63abc0e34d8623ac77bf5c963ec7d746c))
+* **review:** saves during a stream outage while the session is idle ([#452](https://github.com/KingOfKalk/vscode-ext-opencode/issues/452)) ([c9032b0](https://github.com/KingOfKalk/vscode-ext-opencode/commit/c9032b0d38fa0a773c43b1b2a7f889b2401b44e4))
+* **sessions:** keep a Quick Pick or input box open while a chat editor loads ([#460](https://github.com/KingOfKalk/vscode-ext-opencode/issues/460)) ([301210e](https://github.com/KingOfKalk/vscode-ext-opencode/commit/301210e18711192bc0aa9970615a4dcdfd1749e9))
+* **store:** a text delta can show twice after a mid-step history read or a resync (OpenCode 2.4.5+) ([#449](https://github.com/KingOfKalk/vscode-ext-opencode/issues/449)) ([e8283b6](https://github.com/KingOfKalk/vscode-ext-opencode/commit/e8283b6dc8aa6392672fe876f0b010cab0ae23ef))
+
+
+### Documentation
+
+* **guide:** final pass of the user guide for v1.0.0 ([#459](https://github.com/KingOfKalk/vscode-ext-opencode/issues/459)) ([675800d](https://github.com/KingOfKalk/vscode-ext-opencode/commit/675800d3f8540cf25ce1db3d41c8e72c17a78c11))
+* **release:** release checklist for every environment and the Test column of the traceability matrix ([#462](https://github.com/KingOfKalk/vscode-ext-opencode/issues/462)) ([770da55](https://github.com/KingOfKalk/vscode-ext-opencode/commit/770da55c70dfa36feafc4e68781802cbfd4f07d1))
+* **specs:** mark NFR-REL-06 deferred, fix the overview settings table ([#458](https://github.com/KingOfKalk/vscode-ext-opencode/issues/458)) ([a5a5acf](https://github.com/KingOfKalk/vscode-ext-opencode/commit/a5a5acf545e44163b178e7fa9b1c85d5b9206e67))
+
+
+### Tests
+
+* **a11y:** keyboard-only walkthrough, screen reader checks and keyboard reference ([#445](https://github.com/KingOfKalk/vscode-ext-opencode/issues/445)) ([a980d38](https://github.com/KingOfKalk/vscode-ext-opencode/commit/a980d38817600bff5d9ed4ceb20df1b255b2e717))
+* close the traceability gaps found by [#434](https://github.com/KingOfKalk/vscode-ext-opencode/issues/434) ([#467](https://github.com/KingOfKalk/vscode-ext-opencode/issues/467)) ([e4a312b](https://github.com/KingOfKalk/vscode-ext-opencode/commit/e4a312b04d15664302ebfd80e07f7e8b678f6999))
+* **contract:** probe MCP server status and provider logins ([#451](https://github.com/KingOfKalk/vscode-ext-opencode/issues/451)) ([70e5a93](https://github.com/KingOfKalk/vscode-ext-opencode/commit/70e5a9376e74cab456317f379e46a09dd25531b5))
+* **integration:** hold the OpenCode start until the network recording runs in phase 2 ([#441](https://github.com/KingOfKalk/vscode-ext-opencode/issues/441)) ([27949a4](https://github.com/KingOfKalk/vscode-ext-opencode/commit/27949a4ba0d28abfcd2b8cfd0b5acf03d8774774))
+* **uninstall:** wait for VS Code's clean-up, which deletes the extension's globalStorage ([#473](https://github.com/KingOfKalk/vscode-ext-opencode/issues/473)) ([a579261](https://github.com/KingOfKalk/vscode-ext-opencode/commit/a579261c2e1f90014179dd6dbeb6f29fe3fb415d))
+
+
+### Continuous Integration
+
+* harden the Windows process sweep and update the docs after [#455](https://github.com/KingOfKalk/vscode-ext-opencode/issues/455) ([#469](https://github.com/KingOfKalk/vscode-ext-opencode/issues/469)) ([40ad974](https://github.com/KingOfKalk/vscode-ext-opencode/commit/40ad974fa6feed75a6fe44c8cc83c8da7c479ee8))
+* make the Windows and macOS tests required checks ([#463](https://github.com/KingOfKalk/vscode-ext-opencode/issues/463)) ([edac009](https://github.com/KingOfKalk/vscode-ext-opencode/commit/edac0095d8e9843e5ab1cd4ca66411ded91c6b3f))
+* smoke and integration tests with VS Code on Windows and macOS ([#446](https://github.com/KingOfKalk/vscode-ext-opencode/issues/446)) ([41736c6](https://github.com/KingOfKalk/vscode-ext-opencode/commit/41736c61e12c3da564f68758b8e4cdebc24b7a55))
+
+
+### Chores
+
+* **deps:** bump the dev-dependencies group across 1 directory with 3 updates ([#423](https://github.com/KingOfKalk/vscode-ext-opencode/issues/423)) ([25d11f6](https://github.com/KingOfKalk/vscode-ext-opencode/commit/25d11f6b618b9a19943425e30a5827e450e40247))
+* **release:** release as 1.0.0 ([#474](https://github.com/KingOfKalk/vscode-ext-opencode/issues/474)) ([d3fd46d](https://github.com/KingOfKalk/vscode-ext-opencode/commit/d3fd46de35a2f8ab007f2f6216b25e8928673cb4))
+
 ## [0.8.0](https://github.com/KingOfKalk/vscode-ext-opencode/compare/v0.7.0...v0.8.0) (2026-12-15)
 
 
