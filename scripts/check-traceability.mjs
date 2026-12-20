@@ -36,12 +36,7 @@ export const TESTS_HEADING = '## Tests';
  * covered AC fails the check.
  * @type {{ ac: string, reason: string }[]}
  */
-export const ACCEPTED_GAPS = [
-  {
-    ac: 'SPEC-CFG-07 AC-1',
-    reason: 'Product bug: the header shows no model before the first answer. Tracked in #468.',
-  },
-];
+export const ACCEPTED_GAPS = [];
 
 /**
  * @typedef {{ id: string, text: string }} Ac

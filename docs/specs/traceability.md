@@ -374,7 +374,7 @@ The column "Test" (SPEC-DIST-05) is written by `npm run traceability` (`scripts/
 | SPEC-CFG-06 AC-2 | Must | `tests/unit/instructions-view.test.ts` |
 | SPEC-CFG-06 AC-3 | Must | `tests/unit/instructions-view.test.ts` |
 | SPEC-CFG-06 AC-4 | Must | `tests/unit/instructions-view.test.ts` |
-| SPEC-CFG-07 AC-1 | Must | none (accepted gap, see `scripts/check-traceability.mjs`) |
+| SPEC-CFG-07 AC-1 | Must | `tests/contract/pickers.test.ts`, `tests/unit/chat-view.test.ts`, `tests/unit/pickers.test.ts` |
 | SPEC-CFG-07 AC-2 | Must | `tests/contract/pickers.test.ts` |
 | SPEC-CFG-07 AC-3 | Must | `tests/unit/picker-commands.test.ts` |
 | SPEC-CFG-07 AC-4 | Must | `tests/webview/model-list.test.tsx` |

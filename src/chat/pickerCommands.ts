@@ -405,7 +405,11 @@ export class ModelAgentCommands implements vscode.Disposable {
         if (answer === login) await vscode.commands.executeCommand(COMMANDS.login);
         return;
       }
-      const current = sessionChoice(this.deps.store, sessionID).model;
+      const current = sessionChoice(
+        this.deps.store,
+        sessionID,
+        this.deps.catalog.state.agents,
+      ).model;
       const items = modelItems(picks, current, this.deps.language());
       const picked = await vscode.window.showQuickPick(items, {
         placeHolder: t('Select a model. It applies from the next model step.'),

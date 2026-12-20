@@ -3561,6 +3561,7 @@ export class ChatEditors implements vscode.Disposable {
         ? {
             pickers: {
               models: this.deps.pickers.state.models.models,
+              agents: this.deps.pickers.state.agents,
             },
           }
         : {}),
@@ -3726,8 +3727,8 @@ export class ChatEditors implements vscode.Disposable {
     const pickers = this.deps.pickers;
     if (!pickers || !chat.ready || chat.modelsSeq < 0 || chat.modelsReading) return;
     if (this.deps.store.session(chat.sessionID)?.parentID !== undefined) return;
-    const model = sessionChoice(this.deps.store, chat.sessionID).model;
     const lists = pickers.state;
+    const model = sessionChoice(this.deps.store, chat.sessionID, lists.agents).model;
     const current = model ? JSON.stringify([model.providerID, model.id]) : '';
     const sent = chat.modelsSent;
     if (sent?.seq === chat.modelsSeq && sent.lists === lists && sent.current === current) return;

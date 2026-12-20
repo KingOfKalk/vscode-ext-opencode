@@ -15,7 +15,7 @@
 // it, so the lists are read again on those events and, when empty, a few times after the start.
 // No VS Code API here: the unit tests drive it with fakes and fake timers.
 import type { StoreChange } from '../store/store';
-import type { ModelRef } from '../store/model';
+import { modelOf, type ModelRef } from '../store/model';
 import { hasHidden } from '../ui/safeText';
 import { CatalogReader } from './catalogReader';
 import type { ApiClient, Catalog } from './client';
@@ -40,6 +40,11 @@ export const DESCRIPTION_LENGTH = 300;
 export interface PickAgent {
   name: string;
   description?: string;
+  /**
+   * The model the agent has in the config (`Agent.Info.model`, SPEC-CFG-07 AC-1, #468): the one its
+   * first request carries. None for an agent without one (it uses the default model).
+   */
+  model?: ModelRef;
 }
 
 /** A model of the model picker: a usable one. */
@@ -116,6 +121,9 @@ function agentsOfMode(
     const agent: PickAgent = { name };
     const description = str(entry.description)?.trim();
     if (description) agent.description = cut(description, DESCRIPTION_LENGTH);
+    // A model without an ID is none (the header would name nothing).
+    const model = modelOf(entry.model);
+    if (model?.id) agent.model = model;
     agents.push(agent);
   }
   return { agents, more };

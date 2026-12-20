@@ -273,6 +273,133 @@ describe('viewSession and viewConnection (SPEC-CHAT-02)', () => {
     expect(sessionChoice(store, 'ses_unknown')).toEqual({});
   });
 
+  describe('SPEC-CFG-07 AC-1: the model of the agent in the config, before the first answer (#468)', () => {
+    const P = 'prov';
+    const ref = (id: string) => ({ id, providerID: P });
+    /** A new session: no messages, no model of its own. */
+    const fresh = (): SessionStore => {
+      const store = new SessionStore({ debug: () => undefined, warn: () => undefined });
+      store.registerOpenSessions(() => ['ses_a']);
+      store.applySnapshot({
+        sessions: [{ id: 'ses_a', title: 'T', time: { created: 1, updated: 2 } }],
+        active: {},
+        permissions: [],
+        forms: [],
+        messages: new Map(),
+        inbox: new Map(),
+      });
+      return store;
+    };
+    const base = { sessionID: 'ses_a', deleted: false, folder: undefined, t: format };
+    const agents = [
+      { name: 'build' },
+      { name: 'plan', model: ref('model-plan') },
+      { name: 'big', model: ref('m'.repeat(200)) },
+    ];
+    const header = (store: SessionStore, list: typeof agents | null = agents) =>
+      viewSession(store, { ...base, pickers: { models: [], ...(list ? { agents: list } : {}) } });
+    const select = (store: SessionStore, agent: string) =>
+      store.applyEvent(ev('session.agent.selected', { sessionID: 'ses_a', agent }));
+
+    it("shows the model of the session's agent, none for an agent without one, and none for 0 agents", () => {
+      const store = fresh();
+      select(store, 'plan');
+      expect(header(store)).toMatchObject({ model: 'model-plan', agent: 'plan' });
+      select(store, 'build');
+      const built = header(store);
+      expect(built.agent).toBe('build');
+      expect('model' in built).toBe(false);
+      // 0 agents (the catalog has not loaded) and no agent list at all: as before, no model.
+      select(store, 'plan');
+      expect('model' in header(store, [])).toBe(false);
+      expect('model' in header(store, null)).toBe(false);
+      expect(sessionChoice(store, 'ses_a')).toEqual({ agent: 'plan' });
+      // A session without an agent (the default one) shows no model: the header names none it
+      // cannot know.
+      expect('model' in header(fresh())).toBe(false);
+    });
+
+    it('follows a switch of the agent before the first message, to an agent with a model and to one without', () => {
+      const store = fresh();
+      select(store, 'build');
+      expect('model' in header(store)).toBe(false);
+      select(store, 'plan');
+      expect(header(store).model).toBe('model-plan');
+      select(store, 'build');
+      expect('model' in header(store)).toBe(false);
+    });
+
+    it("puts the session's own selection and the latest answer before the agent's model", () => {
+      const store = fresh();
+      select(store, 'plan');
+      store.applyEvent(
+        ev('session.model.selected', { sessionID: 'ses_a', model: ref('model-picked') }),
+      );
+      expect(header(store).model).toBe('model-picked');
+      expect(sessionChoice(store, 'ses_a', agents).model).toEqual(ref('model-picked'));
+      // After the first answer, without a selection of its own: what the answer used.
+      const answered = new SessionStore({ debug: () => undefined, warn: () => undefined });
+      answered.registerOpenSessions(() => ['ses_a']);
+      answered.applySnapshot({
+        sessions: [{ id: 'ses_a', title: 'T', time: { created: 1, updated: 2 } }],
+        active: {},
+        permissions: [],
+        forms: [],
+        messages: new Map([
+          [
+            'ses_a',
+            [
+              {
+                id: 'msg_1',
+                type: 'assistant',
+                agent: 'plan',
+                model: ref('model-answered'),
+                time: { created: 3, completed: 4 },
+                content: [],
+              },
+            ],
+          ],
+        ]),
+        inbox: new Map(),
+      });
+      expect(header(answered)).toMatchObject({ model: 'model-answered', agent: 'plan' });
+    });
+
+    it('names a model that is not in the provider list by its ID, and a 200-character ID whole', () => {
+      const store = fresh();
+      select(store, 'plan');
+      // The provider list is empty: no label, no provider, the ID stands.
+      const plain = header(store);
+      expect(plain.model).toBe('model-plan');
+      expect('modelLabel' in plain || 'provider' in plain).toBe(false);
+      select(store, 'big');
+      const long = header(store);
+      expect(long.model).toBe('m'.repeat(200));
+      expect(long.model).toHaveLength(200);
+      // In the list: its catalog name and provider.
+      select(store, 'plan');
+      const listed = viewSession(store, {
+        ...base,
+        pickers: {
+          models: [{ providerID: P, id: 'model-plan', name: 'Plan Model', providerName: 'Prov' }],
+          agents,
+        },
+      });
+      expect(listed).toMatchObject({
+        model: 'model-plan',
+        modelLabel: 'Plan Model',
+        provider: 'Prov',
+      });
+    });
+
+    it('ignores an agent model without an ID', () => {
+      const store = fresh();
+      select(store, 'plan');
+      const blank = [{ name: 'plan', model: { id: '', providerID: P } }];
+      expect('model' in header(store, blank as typeof agents)).toBe(false);
+    });
+  });
+
   it('names an untitled, an unknown and a deleted session', () => {
     expect(
       viewSession(storeWith(' '), {
