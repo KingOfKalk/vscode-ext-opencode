@@ -4,7 +4,7 @@
 import { spawn, spawnSync } from 'node:child_process';
 import { mkdtempSync, realpathSync } from 'node:fs';
 import { tmpdir } from 'node:os';
-import { join } from 'node:path';
+import { join, win32 } from 'node:path';
 import { vscodeCli, vscodeExecutable } from './vscode.mjs';
 
 /** For a clean profile: no updates, no telemetry, nothing that opens on its own. */
@@ -198,6 +198,37 @@ const comparable = (text) => text.replaceAll('/', '\\').toLowerCase();
 const creationTime = (created) => (/^\d+$/.test(created) ? BigInt(created) : undefined);
 
 /**
+ * A marker in the form `names` compares (#466): absolute, with at least two path components below
+ * its root (`C:\Temp` alone would match every run below it), none `.` or `..`, without a separator
+ * at its end.
+ * @param {string} marker
+ */
+function comparableMarker(marker) {
+  const root = /^(?:[A-Za-z]:[\\/]|[\\/]{1,2})/.exec(marker)?.[0];
+  const parts = root === undefined ? [] : marker.slice(root.length).split(/[\\/]+/);
+  const named = parts.filter((part) => part !== '');
+  if (named.length < 2 || named.some((part) => part === '.' || part === '..')) {
+    throw new Error(`${JSON.stringify(marker)} is no directory of a run`);
+  }
+  return comparable(marker).replace(/\\+$/, '');
+}
+
+/**
+ * Whether a command line names the path `marker` or a path below it (#466): the match must end
+ * where a path does, at the end, a `\`, a quote or a space. `C:\Temp\vsi-aB3` names neither
+ * `C:\Temp\vsi-aB3x` nor `C:\Temp\vsi-aB3.log`. Both already `comparable`.
+ * @param {string} command
+ * @param {string} marker
+ */
+function names(command, marker) {
+  for (let at = command.indexOf(marker); at !== -1; at = command.indexOf(marker, at + 1)) {
+    const next = command.charAt(at + marker.length);
+    if (next === '' || /[\\"'\s]/.test(next)) return true;
+  }
+  return false;
+}
+
+/**
  * The processes of one run (#455): those whose command line names one of `markers`, the run's own
  * directories (unique to it), and every process they started, at any depth. A PID is no identity
  * on Windows: an ended process's PID goes to new ones. So a process counts as the child of another
@@ -205,23 +236,20 @@ const creationTime = (created) => (/^\d+$/.test(created) ? BigInt(created) : und
  * not. A helper that outlived its parent still counts if its own command line names a marker.
  * Pure.
  * @param {readonly ProcessEntry[]} processes
- * @param {readonly string[]} markers absolute paths below a root (`C:\` alone would match all)
+ * @param {readonly string[]} markers absolute paths with at least two components below their root
+ *   (`C:\` or `C:\Temp` alone would match too much); a command line names one only as a whole path
+ *   or the start of a longer one (`names`)
  * @param {number} [self] the process that asks, never listed
  * @returns {ProcessEntry[]} in the order of `processes`
  */
 export function runProcesses(processes, markers, self = process.pid) {
-  for (const marker of markers) {
-    if (!/^(?:[A-Za-z]:[\\/]|[\\/]{1,2})[^\\/]/.test(marker)) {
-      throw new Error(`${JSON.stringify(marker)} is no directory of a run`);
-    }
-  }
-  if (markers.length === 0) return [];
-  const wanted = markers.map(comparable);
+  const wanted = markers.map(comparableMarker);
+  if (wanted.length === 0) return [];
   /** @type {Map<number, ProcessEntry>} */
   const found = new Map();
   for (const entry of processes) {
     const command = comparable(entry.command);
-    if (entry.pid !== self && wanted.some((marker) => command.includes(marker))) {
+    if (entry.pid !== self && wanted.some((marker) => names(command, marker))) {
       found.set(entry.pid, entry);
     }
   }
@@ -242,6 +270,19 @@ export function runProcesses(processes, markers, self = process.pid) {
 }
 
 /**
+ * The Windows PowerShell of the system, by its full path (#466): not the first `powershell.exe` on
+ * PATH, which a folder early on it could provide. Pure.
+ * @param {NodeJS.ProcessEnv} [env] reads `SystemRoot`
+ */
+export function powershellPath(env = process.env) {
+  const root = env.SystemRoot ?? '';
+  if (!/^[A-Za-z]:[\\/]/.test(root)) {
+    throw new Error(`SystemRoot is ${JSON.stringify(root)}: cannot find powershell.exe`);
+  }
+  return win32.join(root, 'System32', 'WindowsPowerShell', 'v1.0', 'powershell.exe');
+}
+
+/**
  * Runs a PowerShell script (Windows), passed encoded so that no quoting can change it. Its output
  * is UTF-8, so command lines with any characters come back as they are.
  * @param {string} script
@@ -255,7 +296,7 @@ function powershell(script, env = process.env) {
     script,
   ].join('\n');
   const result = spawnSync(
-    'powershell.exe',
+    powershellPath(),
     [
       '-NoProfile',
       '-NonInteractive',
@@ -319,27 +360,71 @@ export function parseProcessList(text) {
 }
 
 /**
+ * The most characters of one `SWEEP_TARGETS`: Windows holds 32,767 per variable (#466). About
+ * 1,100 targets of `<pid>:<FILETIME ticks>`.
+ */
+export const SWEEP_TARGETS_MAX = 30_000;
+
+/**
+ * The values of `SWEEP_TARGETS` for `killVerified`: `<pid>:<created>`, joined by commas, split so
+ * that none is longer than `max` (#466). Only processes with a PID and a creation time; in the
+ * order of `targets`. Pure.
+ * @param {readonly ProcessEntry[]} targets
+ * @param {number} [max]
+ * @returns {string[]} none for no target
+ */
+export function sweepBatches(targets, max = SWEEP_TARGETS_MAX) {
+  /** @type {string[]} */
+  const batches = [];
+  let batch = '';
+  for (const { pid, created } of targets) {
+    if (!Number.isInteger(pid) || pid <= 0 || !/^\d+$/.test(created)) continue;
+    const item = `${String(pid)}:${created}`;
+    if (item.length > max) throw new Error(`the target ${item} is longer than ${String(max)}`);
+    if (batch !== '' && batch.length + 1 + item.length > max) {
+      batches.push(batch);
+      batch = '';
+    }
+    batch = batch === '' ? item : `${batch},${item}`;
+  }
+  if (batch !== '') batches.push(batch);
+  return batches;
+}
+
+/**
  * Ends each process, unless its PID now belongs to another one, created at another time (Windows
- * only). Not `taskkill /T`: the tree it walks follows PIDs, which may have been reused.
+ * only). Not `taskkill /T`: the tree it walks follows PIDs, which may have been reused. Each
+ * process is opened first: while the handle is open, Windows gives its PID to no other process.
+ * Then one snapshot of the system decides by the creation time whether the PID is still that
+ * process, and the same handle ends it (#466). A process that cannot be opened is left alone.
  * @param {readonly ProcessEntry[]} targets
  */
 export function killVerified(targets) {
-  const list = targets
-    .filter(({ pid, created }) => Number.isInteger(pid) && pid > 0 && /^\d+$/.test(created))
-    .map(({ pid, created }) => `${String(pid)}:${created}`);
-  if (list.length === 0) return;
-  powershell(
-    [
-      "foreach ($entry in ($env:SWEEP_TARGETS -split ',')) {",
-      "  $id, $created = $entry -split ':'",
-      '  $p = Get-CimInstance Win32_Process -Filter "ProcessId = $id" -ErrorAction SilentlyContinue',
-      '  if ($null -ne $p -and $null -ne $p.CreationDate -and [string]$p.CreationDate.ToFileTimeUtc() -eq $created) {',
-      '    Stop-Process -Id ([int]$id) -Force -ErrorAction SilentlyContinue',
-      '  }',
-      '}',
-    ].join('\n'),
-    { ...process.env, SWEEP_TARGETS: list.join(',') },
-  );
+  for (const batch of sweepBatches(targets)) {
+    powershell(
+      [
+        '$open = @{}',
+        "foreach ($entry in ($env:SWEEP_TARGETS -split ',')) {",
+        "  $id, $created = $entry -split ':'",
+        '  try {',
+        '    $p = [System.Diagnostics.Process]::GetProcessById([int]$id)',
+        '    $null = $p.Handle',
+        '    $open[[int]$id] = @{ Process = $p; Created = $created }',
+        '  } catch {}',
+        '}',
+        'if ($open.Count -gt 0) {',
+        '  foreach ($c in @(Get-CimInstance Win32_Process -ErrorAction Stop)) {',
+        '    $t = $open[[int]$c.ProcessId]',
+        '    if ($null -ne $t -and $null -ne $c.CreationDate -and [string]$c.CreationDate.ToFileTimeUtc() -eq $t.Created) {',
+        '      try { $t.Process.Kill() } catch {}',
+        '    }',
+        '  }',
+        '}',
+        'foreach ($t in $open.Values) { $t.Process.Dispose() }',
+      ].join('\n'),
+      { ...process.env, SWEEP_TARGETS: batch },
+    );
+  }
 }
 
 /** @param {number} ms */
@@ -350,7 +435,9 @@ function pause(ms) {
 /**
  * Ends the processes of a run (`runProcesses`), found by their command line, never by a PID of
  * the past (#455). On Windows only; elsewhere the runs end process groups. Synchronous, so it
- * can run on `exit`. Up to `rounds` rounds, for what a process started while it was ended.
+ * can run on `exit`. Up to `rounds` rounds, for what a process started while it was ended. A
+ * process it tried to end stays a target while it runs, even if nothing of the run names it any
+ * more (a child whose parent ended).
  * @param {readonly string[]} markers see `runProcesses`
  * @param {{
  *   platform?: string,
@@ -359,8 +446,8 @@ function pause(ms) {
  *   wait?: (ms: number) => void,
  *   rounds?: number,
  * }} [options] defaults: this machine, `listProcesses`, `killVerified`, 3 rounds
- * @returns {{ ended: ProcessEntry[], left: ProcessEntry[] }} ended: each process it ended, once;
- *   left: what still ran after the last round
+ * @returns {{ ended: ProcessEntry[], left: ProcessEntry[] }} ended: each process it ended that is
+ *   gone, once (#466); left: what still ran after the last round
  */
 export function sweepProcesses(
   markers,
@@ -373,17 +460,34 @@ export function sweepProcesses(
   } = {},
 ) {
   if (platform !== 'win32' || markers.length === 0) return { ended: [], left: [] };
+  const key = (/** @type {ProcessEntry} */ entry) => `${String(entry.pid)}:${entry.created}`;
   /** @type {Map<string, ProcessEntry>} */
-  const ended = new Map();
+  const tried = new Map();
   for (let round = 0; ; round++) {
-    const targets = runProcesses(list(), markers);
-    if (targets.length === 0 || round === rounds) {
-      return { ended: [...ended.values()], left: targets };
+    const processes = list();
+    const running = new Set(processes.map(key));
+    const targets = new Map(runProcesses(processes, markers).map((entry) => [key(entry), entry]));
+    for (const [id, entry] of tried) {
+      if (running.has(id) && !targets.has(id)) targets.set(id, entry);
     }
-    kill(targets);
-    for (const entry of targets) ended.set(`${String(entry.pid)}:${entry.created}`, entry);
+    if (targets.size === 0 || round === rounds) {
+      return {
+        ended: [...tried].filter(([id]) => !running.has(id)).map(([, entry]) => entry),
+        left: [...targets.values()],
+      };
+    }
+    kill([...targets.values()]);
+    for (const [id, entry] of targets) tried.set(id, entry);
     wait(300);
   }
+}
+
+/**
+ * A number of processes for a log line: `1 process`, `3 processes`.
+ * @param {number} count
+ */
+export function processCount(count) {
+  return `${String(count)} ${count === 1 ? 'process' : 'processes'}`;
 }
 
 /**

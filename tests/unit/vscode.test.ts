@@ -316,6 +316,7 @@ describe('compareVersions', () => {
 describe('resolveCommonVersion', () => {
   afterEach(() => {
     vi.unstubAllGlobals();
+    vi.restoreAllMocks();
   });
 
   /** The update service, with the latest stable release per platform of the URL. */
@@ -379,6 +380,33 @@ describe('resolveCommonVersion', () => {
     await expect(resolveCommonVersion('stable', '^1.95.0', ALL, 0)).rejects.toThrow(
       'no latest stable version',
     );
+  });
+
+  // Fail closed (#466): without the answer of every platform there is no common version.
+  it('fails on a network failure, after its retries', async () => {
+    const warn = vi.spyOn(console, 'warn').mockReturnValue(undefined);
+    const fetch = vi.fn(() => Promise.reject(new TypeError('fetch failed')));
+    vi.stubGlobal('fetch', fetch);
+    await expect(resolveCommonVersion('stable', '^1.95.0', ALL, 0)).rejects.toThrow(
+      /^GET https:\/\/\S+\/api\/update\/linux-x64\/stable\/latest failed$/,
+    );
+    expect(fetch).toHaveBeenCalledTimes(3);
+    expect(warn).toHaveBeenCalledTimes(2);
+  });
+
+  it('fails on a 404 for one platform, without a retry', async () => {
+    const fetch = vi.fn((url: string) =>
+      Promise.resolve(
+        url.includes('/darwin-arm64/')
+          ? new Response('not found', { status: 404 })
+          : Response.json({ productVersion: '1.148.0' }),
+      ),
+    );
+    vi.stubGlobal('fetch', fetch);
+    await expect(resolveCommonVersion('stable', '^1.95.0', ALL, 0)).rejects.toThrow(
+      /\/api\/update\/darwin-arm64\/stable\/latest: HTTP 404$/,
+    );
+    expect(fetch).toHaveBeenCalledTimes(3);
   });
 });
 

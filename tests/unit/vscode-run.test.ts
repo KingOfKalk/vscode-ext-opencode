@@ -10,9 +10,13 @@ import {
   killGroup,
   killVerified,
   parseProcessList,
+  powershellPath,
+  processCount,
   run,
   runProcesses,
   startXvfb,
+  SWEEP_TARGETS_MAX,
+  sweepBatches,
   sweepProcesses,
 } from '../../scripts/vscode-run.mjs';
 
@@ -177,12 +181,60 @@ describe('runProcesses', () => {
     expect(runProcesses([long], [RUN], SELF)).toEqual([long]);
   });
 
-  it.each(['', 'C:\\', '/', 'vsi-aB3', 'C:'])(
-    'refuses the marker %j, which would match too much',
-    (marker) => {
-      expect(() => runProcesses([], [marker], SELF)).toThrow('no directory of a run');
-    },
-  );
+  // #466: a marker names a path, not the start of a longer name.
+  it('finds a marker only where a path ends: one marker is a prefix of another', () => {
+    const longer = proc(`Code.exe --user-data-dir=${RUN}x\\profile`);
+    const log = proc(`notepad.exe ${RUN}.log`);
+    const mine = proc(`Code.exe --user-data-dir=${RUN}\\profile`);
+    expect(runProcesses([longer, log, mine], [RUN], SELF)).toEqual([mine]);
+    expect(runProcesses([longer, log, mine], [`${RUN}x`], SELF)).toEqual([longer]);
+    // The longer name first, the run's own path later in the same command line.
+    const both = proc(`x.exe ${RUN}x ${RUN}`);
+    expect(runProcesses([both], [RUN], SELF)).toEqual([both]);
+  });
+
+  it.each([
+    ['at the end of the command line', `node.exe hold.mjs ${RUN}`],
+    ['in double quotes', `cmd.exe /d /s /c ""${RUN}" serve"`],
+    ['in single quotes', `pwsh.exe -File '${RUN}'`],
+    ['followed by a space', `x.exe ${RUN} --flag`],
+    ['followed by a tab', `x.exe ${RUN}\t--flag`],
+    ['with a slash below it', `x.exe ${RUN}/profile`],
+  ])('finds the marker %s', (_, command) => {
+    const entry = proc(command);
+    expect(runProcesses([entry], [RUN], SELF)).toEqual([entry]);
+  });
+
+  it('finds the same with a marker that ends with a separator', () => {
+    const entry = proc(`x.exe ${RUN}\\profile`);
+    expect(runProcesses([entry, proc(`x.exe ${RUN}x`)], [`${RUN}\\`], SELF)).toEqual([entry]);
+  });
+
+  it('0, 1 and n markers: each finds its own run, none another', () => {
+    const runs = Array.from({ length: 30 }, (_, i) => `${RUN}-${String(i)}`);
+    const entries = runs.map((dir) => proc(`Code.exe --user-data-dir=${dir}\\profile`));
+    expect(runProcesses(entries, [], SELF)).toEqual([]);
+    expect(runProcesses(entries, [runs[1] ?? ''], SELF)).toEqual([entries[1]]);
+    expect(runProcesses(entries, runs.slice(0, 10), SELF)).toEqual(entries.slice(0, 10));
+    expect(runProcesses(entries, runs, SELF)).toEqual(entries);
+  });
+
+  it.each([
+    '',
+    'C:\\',
+    '/',
+    'vsi-aB3',
+    'C:',
+    'C:vsi-aB3\\x',
+    'C:\\Temp',
+    'C:\\Temp\\',
+    '/tmp',
+    '\\\\server',
+    'C:\\Temp\\..',
+    'C:\\.\\vsi-aB3',
+  ])('refuses the marker %j, which would match too much', (marker) => {
+    expect(() => runProcesses([], [marker], SELF)).toThrow('no directory of a run');
+  });
 });
 
 describe('parseProcessList', () => {
@@ -269,9 +321,35 @@ describe('sweepProcesses', () => {
     const fake = system([entry(2), entry(3)], [3]);
     const result = sweepProcesses([RUN], { platform: 'win32', ...fake, rounds: 3 });
     expect(fake.kills).toEqual([[2, 3], [3], [3]]);
-    expect(result.ended).toEqual([entry(2), entry(3)]);
+    // Ended: only what is gone (#466); 3 still runs.
+    expect(result.ended).toEqual([entry(2)]);
     expect(result.left).toEqual([entry(3)]);
-    expect(describeProcesses(result.ended)).toBe('Code.exe, node.exe');
+    expect(describeProcesses(result.ended)).toBe('Code.exe');
+    expect(describeProcesses(result.left)).toBe('node.exe');
+  });
+
+  it('keeps a child whose parent ended as a target while it runs (#466)', () => {
+    // The child names no marker: once its parent is gone, only the sweep's own list knows it.
+    const parent = entry(2);
+    const child = { ...entry(3, '20'), parent: 2, command: 'node.exe hold.mjs' };
+    const fake = system([parent, child], [3]);
+    const result = sweepProcesses([RUN], { platform: 'win32', ...fake, rounds: 3 });
+    expect(fake.kills).toEqual([[2, 3], [3], [3]]);
+    expect(result).toEqual({ ended: [parent], left: [child] });
+  });
+
+  it('counts a process whose PID went to another one as ended', () => {
+    // Killed, then Windows gave PID 2 to a new process of another program.
+    let alive = [entry(2)];
+    const result = sweepProcesses([RUN], {
+      platform: 'win32',
+      list: () => alive,
+      kill: () => {
+        alive = [{ ...entry(2, '99'), command: 'C:\\Windows\\notepad.exe' }];
+      },
+      wait: () => undefined,
+    });
+    expect(result).toEqual({ ended: [entry(2)], left: [] });
   });
 
   it('killVerified starts nothing for no process or one without a creation time', () => {
@@ -279,6 +357,79 @@ describe('sweepProcesses', () => {
       killVerified([]);
       killVerified([entry(2, '')]);
     }).not.toThrow();
+  });
+});
+
+// #466: the targets of killVerified fit into the environment variable of PowerShell.
+describe('sweepBatches', () => {
+  const target = (pid: number, created = '134100000000000000'): ProcessEntry => ({
+    pid,
+    parent: 1,
+    name: 'Code.exe',
+    created,
+    command: '',
+  });
+
+  it('0 and 1 targets: no batch, one batch; leaves out what has no PID or creation time', () => {
+    expect(sweepBatches([])).toEqual([]);
+    expect(
+      sweepBatches([target(0), target(-1), target(1.5), target(7, ''), target(8, 'x')]),
+    ).toEqual([]);
+    expect(sweepBatches([target(7)])).toEqual(['7:134100000000000000']);
+    expect(sweepBatches([target(7), target(8, '')], 10_000)).toEqual(['7:134100000000000000']);
+  });
+
+  it('n targets: one batch while they fit, in their order', () => {
+    expect(sweepBatches([target(7), target(8), target(9)])).toEqual([
+      '7:134100000000000000,8:134100000000000000,9:134100000000000000',
+    ]);
+    // Exactly at the limit: still one.
+    expect(sweepBatches([target(7), target(8)], 41)).toHaveLength(1);
+    expect(sweepBatches([target(7), target(8)], 40)).toEqual([
+      '7:134100000000000000',
+      '8:134100000000000000',
+    ]);
+  });
+
+  it('2,000 targets: split below the limit of a variable, none lost', () => {
+    const many = Array.from({ length: 2_000 }, (_, i) => target(100_000 + i));
+    const batches = sweepBatches(many);
+    expect(batches.length).toBeGreaterThan(1);
+    for (const batch of batches) expect(batch.length).toBeLessThanOrEqual(SWEEP_TARGETS_MAX);
+    expect(SWEEP_TARGETS_MAX).toBeLessThan(32_767);
+    expect(batches.join(',').split(',')).toEqual(
+      many.map(({ pid, created }) => `${String(pid)}:${created}`),
+    );
+  });
+
+  it('refuses a target longer than the limit', () => {
+    expect(() => sweepBatches([target(7)], 10)).toThrow('longer than 10');
+  });
+});
+
+describe('powershellPath', () => {
+  it('is the Windows PowerShell below SystemRoot, never one on PATH', () => {
+    expect(powershellPath({ SystemRoot: 'C:\\Windows', PATH: 'C:\\evil' })).toBe(
+      'C:\\Windows\\System32\\WindowsPowerShell\\v1.0\\powershell.exe',
+    );
+    expect(powershellPath({ SystemRoot: 'D:\\WINNT\\' })).toBe(
+      'D:\\WINNT\\System32\\WindowsPowerShell\\v1.0\\powershell.exe',
+    );
+  });
+
+  it.each([undefined, '', 'Windows', '\\\\server\\share'])('refuses SystemRoot %j', (root) => {
+    expect(() => powershellPath(root === undefined ? {} : { SystemRoot: root })).toThrow(
+      'cannot find powershell.exe',
+    );
+  });
+});
+
+describe('processCount', () => {
+  it('0, 1, n and many', () => {
+    expect(processCount(0)).toBe('0 processes');
+    expect(processCount(1)).toBe('1 process');
+    expect(processCount(3)).toBe('3 processes');
+    expect(processCount(2_000)).toBe('2000 processes');
   });
 });
 
