@@ -15,11 +15,12 @@ import {
   writeFileSync,
 } from 'node:fs';
 import { tmpdir } from 'node:os';
-import { basename, join } from 'node:path';
+import { basename, isAbsolute, join, resolve } from 'node:path';
 import { pathToFileURL } from 'node:url';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import {
   binaryName,
+  cacheDir,
   createRunDir,
   ensureOpencode,
   opencodePlatform,
@@ -635,3 +636,25 @@ function node(body: string): Promise<{ code: number | null; out: string; err: st
     child.on('close', (code) => resolve({ code, out, err }));
   });
 }
+
+// The Windows sweep of the integration tests names the folder of the binary by its absolute path
+// (#466): a relative OPENCODE_CACHE_DIR must not reach it as it is.
+describe('cacheDir', () => {
+  afterEach(() => {
+    vi.unstubAllEnvs();
+  });
+
+  it('is absolute: a relative OPENCODE_CACHE_DIR from the working directory', () => {
+    vi.stubEnv('OPENCODE_CACHE_DIR', join('cache', 'opencode'));
+    expect(cacheDir()).toBe(resolve('cache', 'opencode'));
+    expect(isAbsolute(cacheDir())).toBe(true);
+  });
+
+  it('keeps an absolute OPENCODE_CACHE_DIR, and is .opencode-test/ in the repository without one', () => {
+    const absolute = join(tmpdir(), 'opencode-cache');
+    vi.stubEnv('OPENCODE_CACHE_DIR', absolute);
+    expect(cacheDir()).toBe(resolve(absolute));
+    vi.stubEnv('OPENCODE_CACHE_DIR', '');
+    expect(cacheDir()).toBe(resolve(import.meta.dirname, '..', '..', '.opencode-test'));
+  });
+});

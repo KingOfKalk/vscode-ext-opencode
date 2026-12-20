@@ -21,6 +21,7 @@ import {
   killGroup,
   makeRunDir,
   needsXvfb,
+  processCount,
   QUIET_FLAGS,
   QUIET_SETTINGS,
   run,
@@ -122,7 +123,7 @@ function endLeftovers() {
   const { ended, left } = sweepProcesses(runDir === '' ? [] : [runDir]);
   if (ended.length > 0) {
     console.log(
-      `Ended ${String(ended.length)} processes of the run that outlived VS Code: ${describeProcesses(ended)}`,
+      `Ended ${processCount(ended.length)} of the run that outlived VS Code: ${describeProcesses(ended)}`,
     );
   }
   if (left.length > 0) console.warn(`Warning: could not end ${describeProcesses(left)} of the run`);
