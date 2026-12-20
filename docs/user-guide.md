@@ -581,14 +581,19 @@ OpenCode runs an agent that can read and change files and run commands, so it st
 
 Uninstalling ends the server with the window: VS Code stops the extension when the window closes or reloads, and the server ends with it. The extension never changes your OpenCode configuration (`~/.config/opencode`, `opencode.json`, `AGENTS.md`); approvals you save with **Save for this project** are kept in the database of the workspace.
 
-VS Code does not delete the extension's storage when you uninstall it. To remove the data first, run **OpenCode: Delete Data of This Workspace...** in each workspace before uninstalling:
+What VS Code deletes after you uninstall the extension, and what stays:
+
+- **Windows without a folder:** VS Code deletes their data (the database with their sessions and logins, and their combined client instructions file) together with the extension's own files, at a start of VS Code after the uninstall: at the next start after an uninstall in the Extensions view, at the first or the second start after `code --uninstall-extension`. It does so only for the default profile; with another VS Code profile the data stays (see below).
+- **Workspaces:** VS Code keeps the data of each workspace.
+
+To remove the data of a workspace, run **OpenCode: Delete Data of This Workspace...** in it before uninstalling:
 
 - A dialog names what goes: the OpenCode database of this workspace, with its sessions and the provider logins stored in it (API keys, OAuth tokens), and the client instructions of this workspace with the combined file.
 - **Delete** stops the server of this window first and waits until it has exited; if it does not stop within 15 s, nothing is deleted. The next time the server is needed, it starts with an empty database.
 - **Also Delete Data of Windows Without a Folder** also deletes the database and the combined client instructions file that all windows without a folder share. Close those windows first. In a window without a folder, the command offers only this data.
 - The command deletes only the extension's own folders in VS Code's storage. It removes a link as a link and never follows it out of the storage, and it never deletes your settings, the project file, anything else in the workspace, your home folder or your OpenCode configuration. A program that swaps folders for links while the delete runs is not guarded against (it already has your rights); the command stops where it notices one. If something cannot be deleted (a file in use, missing permissions), the message says what was deleted and what was not, and the **OpenCode** log lists what is left.
 
-The data stays in VS Code's storage, in the profile folder of VS Code:
+The data is in VS Code's storage, in the profile folder of VS Code:
 
 | VS Code | Profile folder |
 | --- | --- |
@@ -603,8 +608,8 @@ The data stays in VS Code's storage, in the profile folder of VS Code:
 In the profile folder:
 
 - per workspace, in `workspaceStorage/<id>/KingOfKalk.vscode-ext-opencode` (VS Code names the workspace's folder in `workspaceStorage/<id>/workspace.json`): `opencode/opencode.db`, the sessions and the logins made with **OpenCode: Log In to a Model Provider**; `instructions/combined.md`, the [client instructions](#client-instructions) the agent gets, and `instructions/workspace.md`, the workspace level, if you wrote one;
-- for windows without a folder, in `globalStorage/kingofkalk.vscode-ext-opencode`: `opencode/no-workspace.db` and `instructions/no-workspace-combined.md`.
-- with a VS Code profile other than the default one, the files of windows without a folder are in `profiles/<id>/globalStorage/kingofkalk.vscode-ext-opencode` instead (one per profile, unless the profile uses the state of the default profile); `workspaceStorage` is shared by all profiles.
+- for windows without a folder, in `globalStorage/kingofkalk.vscode-ext-opencode`: `opencode/no-workspace.db` and `instructions/no-workspace-combined.md` (VS Code deletes this folder after an uninstall, see above).
+- with a VS Code profile other than the default one, the files of windows without a folder are in `profiles/<id>/globalStorage/kingofkalk.vscode-ext-opencode` instead (one per profile, unless the profile uses the state of the default profile); VS Code does not delete this folder after an uninstall. `workspaceStorage` is shared by all profiles.
 
 The **OpenCode** log names the database of a window when its server starts ("Starting OpenCode in …, database …"). You can delete these folders by hand once the window's server has ended.
 
