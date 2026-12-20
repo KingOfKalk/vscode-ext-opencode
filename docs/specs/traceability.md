@@ -223,7 +223,7 @@ Status: "specified" = covered by spec items with acceptance criteria; "extension
 | NFR-REL-04 | Must | SPEC-INST-13 | specified |
 | NFR-REL-05 | Should | - | not planned (owner, 2026-12-02; i18n-a11y-logging) |
 | NFR-REL-06 | Should | - | extension point (i18n-a11y-logging), deferred after v1.0.0 (#431, owner decision 2026-12-16) |
-| NFR-REL-07 | Must | SPEC-DIST-03 (NFR-REL-07.3), SPEC-INST-05 (NFR-REL-07.1), SPEC-INST-14 (NFR-REL-07.1), SPEC-INST-14 (NFR-REL-07.2), SPEC-INST-14 (NFR-REL-07.3) | specified; VS Code 1.95.0 and 1.151.0 keep the extension's storage on uninstall, so v1.0.0 builds "Delete Data of This Workspace" and the guide says where the storage is (#430; `tests/integration/uninstall.mjs`, `tests/lifecycle/lifecycle.test.ts`, `tests/unit/data-delete.test.ts`, `tests/unit/data-command.test.ts`) |
+| NFR-REL-07 | Must | SPEC-DIST-03 (NFR-REL-07.3), SPEC-INST-05 (NFR-REL-07.1), SPEC-INST-14 (NFR-REL-07.1), SPEC-INST-14 (NFR-REL-07.2), SPEC-INST-14 (NFR-REL-07.3) | specified; VS Code 1.95.0 and 1.151.1 keep the extension's `workspaceStorage` on uninstall and delete its `globalStorage` of the default profile at the first or second start after it (#472), so v1.0.0 builds "Delete Data of This Workspace" and the guide says what stays and where (#430, #472; `tests/integration/uninstall.mjs`, `tests/unit/uninstall-shared.test.ts`, `tests/lifecycle/lifecycle.test.ts`, `tests/unit/data-delete.test.ts`, `tests/unit/data-command.test.ts`) |
 
 ## Errata
 
@@ -431,7 +431,7 @@ The column "Test" (SPEC-DIST-05) is written by `npm run traceability` (`scripts/
 | SPEC-INST-12 AC-1 | Must | `tests/unit/sessions-view.test.ts`, `tests/unit/sessions-welcome.test.ts` |
 | SPEC-INST-13 AC-1 | Must | `tests/contract/instance.test.ts` |
 | SPEC-INST-14 AC-1 | Must | `tests/lifecycle/lifecycle.test.ts` |
-| SPEC-INST-14 AC-2 | Must | `tests/integration/uninstall.mjs` |
+| SPEC-INST-14 AC-2 | Must | `tests/integration/uninstall-shared.mjs`, `tests/integration/uninstall.mjs`, `tests/unit/uninstall-shared.test.ts` |
 | SPEC-INST-14 AC-3 | Must | `tests/lifecycle/lifecycle.test.ts` |
 | SPEC-INST-15 AC-1 | Must | `RC-ENV-1`, `RC-ENV-2`, `RC-ENV-3`, `RC-ENV-4`, `RC-ENV-5`, `RC-ENV-6`, `RC-ENV-7` |
 | SPEC-PERM-01 AC-1 | Must | `tests/webview/toolbar-compact.test.tsx` |

@@ -3,10 +3,13 @@
 // folder starts an instance, so the global storage holds `no-workspace.db`. Phase `session`: the
 // extension starts its instance with a new session in a workspace (no prompt is sent; the mock LLM
 // is pinned and the backstop of #404 is on all the same, as in run.mjs). While it runs,
-// `code --uninstall-extension` removes the extension; then VS Code quits. Phase `after`: VS Code starts again on the same
-// profile. Fails if an OpenCode process is left, if the extension still loads, or if the user's
-// OpenCode configuration changed. Reports, and pins (`EXPECTED`), what VS Code does with the
-// extension's folders in `globalStorage` and `workspaceStorage`. Linux only.
+// `code --uninstall-extension` removes the extension; then VS Code quits. Phases `after` (the
+// workspace) and `again` (a window without a folder): VS Code starts twice more on the same
+// profile; at each start the runner waits until VS Code's clean-up of the uninstalled extension
+// has settled (#472). Fails if an OpenCode process is left, if the extension still loads, if the
+// user's OpenCode configuration changed, or if VS Code treats the extension's folders in
+// `globalStorage`, `workspaceStorage` and the extensions directory otherwise than its rule
+// (`EXPECTED_STAGES`, SPEC-INST-14 AC-2). Linux only.
 // Usage: npm run test:uninstall -- [--vscode <min|stable|X.Y.Z>] [<file.vsix>]
 import { build } from 'esbuild';
 import {
@@ -39,7 +42,13 @@ import {
 } from '../../scripts/vscode-run.mjs';
 import { instancePids, logDirs, readOwnLog, withoutCredentials } from './results.mjs';
 import { FILES, OPENCODE_VERSION } from './shared.mjs';
-import { UNINSTALL_FILES } from './uninstall-shared.mjs';
+import {
+  cleanupLines,
+  cleanupStage,
+  EXPECTED_STAGES,
+  markedEntries,
+  UNINSTALL_FILES,
+} from './uninstall-shared.mjs';
 
 /** @typedef {import('./uninstall-shared.mjs').UninstallReport} UninstallReport */
 
@@ -52,15 +61,17 @@ const INSTANCE_END_MS = 5000;
 const NOWHERE = 'http://127.0.0.2:9/v1';
 
 /**
- * What VS Code does with the extension's storage folders after `code --uninstall-extension` and a
- * restart, observed with 1.95.0 and the stable release of the run of #430 (SPEC-INST-14 records
- * both): a change fails the test, so the spec and the guide's "Removing the extension" get updated.
- * Keyed by the folder; `kept` or `removed`.
- *
- * SPEC-INST-14 AC-2: after the uninstall and the restart, `workspaceStorage` and `globalStorage`
- * are kept; the loop over `EXPECTED` in `main` fails the run otherwise.
+ * How long VS Code's clean-up of the uninstalled extension may take at a start before the test
+ * fails (#472); it runs in the shared process right after the start, within seconds.
  */
-const EXPECTED = { globalStorage: 'kept', workspaceStorage: 'kept' };
+const CLEANUP_MS = 60_000;
+/**
+ * How long a stage other than `removed` must hold before the runner takes it as settled: the
+ * clean-up reads `.obsolete` once, right at the start, so a mark it missed stays (#472).
+ */
+const SETTLE_MS = 5000;
+/** The suffix of an extension folder VS Code is deleting (`DELETED_FOLDER_POSTFIX`). */
+const DELETING = '.vsctmp';
 
 /** @type {Set<import('node:child_process').ChildProcess>} */
 const children = new Set();
@@ -166,10 +177,22 @@ function storageState(profile, extensions, id) {
     ? readdirSync(workspaces).flatMap((hash) => named(join(workspaces, hash), id))
     : [];
   const globalFolders = named(join(user, 'globalStorage'), id);
+  const obsolete = join(extensions, '.obsolete');
+  const marked = markedEntries(
+    existsSync(obsolete) ? readFileSync(obsolete, 'utf8') : undefined,
+    id,
+  );
+  const extensionFolders = readdirSync(extensions).filter(
+    (name) => name.toLowerCase().startsWith(`${id.toLowerCase()}-`) && !name.endsWith(DELETING),
+  );
   return {
-    extensionFolders: readdirSync(extensions).filter((name) =>
-      name.toLowerCase().startsWith(`${id.toLowerCase()}-`),
-    ),
+    stage: cleanupStage({
+      marked: marked.length > 0,
+      extensionFolder: extensionFolders.length > 0,
+      globalStorage: globalFolders.length > 0,
+    }),
+    marked,
+    extensionFolders,
     globalStorage: globalFolders.map((dir) => ({
       dir,
       files: fileCount(dir),
@@ -256,6 +279,54 @@ function ownLogSince(profile, before) {
     .filter((name) => !before.includes(name))
     .map((name) => readOwnLog(profile, name))
     .join('');
+}
+
+/**
+ * The lines of every VS Code log of the profile (each start's `main.log`, `sharedprocess.log`, …)
+ * that tell how VS Code removes the uninstalled extension, keyed by `<start>/<file>` (#472).
+ * @param {string} profile
+ * @param {string} id
+ */
+function cleanupLog(profile, id) {
+  const root = join(profile, 'logs');
+  /** @type {Record<string, string[]>} */
+  const found = {};
+  if (!existsSync(root)) return found;
+  for (const start of readdirSync(root).sort()) {
+    const dir = join(root, start);
+    if (!statSync(dir).isDirectory()) continue;
+    for (const name of readdirSync(dir).sort()) {
+      if (!name.endsWith('.log')) continue;
+      const lines = cleanupLines(readFileSync(join(dir, name), 'utf8'), id);
+      if (lines.length > 0) found[`${start}/${name}`] = lines;
+    }
+  }
+  return found;
+}
+
+/**
+ * Waits until VS Code's clean-up of the uninstalled extension has settled at this start (#472):
+ * until the stage is `removed`, or one of `stages` that has held for `SETTLE_MS`; at most
+ * `CLEANUP_MS`, or until VS Code ends. Returns the last state read and how long it took.
+ * @param {() => ReturnType<typeof storageState>} read
+ * @param {readonly string[]} stages
+ * @param {Promise<string>} ended
+ */
+async function settled(read, stages, ended) {
+  let over = false;
+  void ended.then(() => (over = true));
+  const start = Date.now();
+  let state = read();
+  let since = Date.now();
+  while (Date.now() - start < CLEANUP_MS && !over) {
+    if (state.stage === 'removed' && stages.includes('removed')) break;
+    if (stages.includes(state.stage) && Date.now() - since >= SETTLE_MS) break;
+    await sleep(200);
+    const next = read();
+    if (next.stage !== state.stage) since = Date.now();
+    state = next;
+  }
+  return { state, ms: Date.now() - start };
 }
 
 /**
@@ -364,13 +435,15 @@ async function main() {
    * Starts VS Code in `phase` (with `folder` open, else a window without a folder).
    * @param {string} phase
    * @param {string | undefined} folder
+   * @param {string[]} [extra] more flags
    */
-  const startPhase = (phase, folder) => {
+  const startPhase = (phase, folder, extra = []) => {
     writeFileSync(join(dir, UNINSTALL_FILES.phase), phase);
     rmSync(join(dir, UNINSTALL_FILES.ready), { force: true });
     rmSync(join(dir, UNINSTALL_FILES.go), { force: true });
     const logs = logDirs(profile);
-    const started = startVscode(code, folder === undefined ? launch : [...launch, folder], env);
+    const args = [...launch, ...extra, ...(folder === undefined ? [] : [folder])];
+    const started = startVscode(code, args, env);
     return { ...started, pids: () => instancePids(ownLogSince(profile, logs)) };
   };
 
@@ -449,6 +522,8 @@ async function main() {
       env: { ...isolated, ELECTRON_RUN_AS_NODE: '1' },
       timeoutMs: 120_000,
     });
+    // Informational: whether `code --uninstall-extension` marked the extension for removal (#472).
+    observed.afterUninstall = storageState(profile, extensions, id);
     await sleep(2000);
     // Informational: whether VS Code ended the extension (and so its instance) by itself.
     observed.runningAfterUninstall = pids.filter(running).length;
@@ -460,25 +535,70 @@ async function main() {
     }
     observed.afterSession = storageState(profile, extensions, id);
 
-    // Phase `after`: VS Code starts again; the extension must be gone, and nothing starts.
-    const after = startPhase('after', workspace);
-    const second = await checkEnded('after', await after.ended, []);
-    if (
-      second?.installed ||
-      second?.extensions.some((each) => each.toLowerCase() === id.toLowerCase())
-    ) {
-      problems.push(
-        `after: the extension still loads after the uninstall: ${JSON.stringify(second)}`,
+    /**
+     * Phases `after` and `again`: VS Code starts again (with `folder`, else a window without a
+     * folder). The extension must not load and nothing may start. The runner waits until VS
+     * Code's clean-up of the uninstalled extension has settled, then checks its stage against
+     * `EXPECTED_STAGES` (SPEC-INST-14 AC-2, #472), at the release and again after VS Code quit.
+     * At log level debug, so the shared process logs the clean-up's decision (`vscodeLog` of the
+     * report); the extension is gone, so no OpenCode starts whose log level would follow it.
+     * @param {'after' | 'again'} phase
+     * @param {string | undefined} folder
+     */
+    const restart = async (phase, folder) => {
+      const started = startPhase(phase, folder, ['--log=debug']);
+      if (!(await fileOrEnd(join(dir, UNINSTALL_FILES.ready), started.ended))) {
+        problems.push(`${phase}: the driver did not start.`);
+      }
+      const expected = EXPECTED_STAGES[phase];
+      const { state, ms } = await settled(
+        () => storageState(profile, extensions, id),
+        expected,
+        started.ended,
       );
-    }
-    const started = after.pids();
-    if (started.length > 0) {
-      problems.push(`after: OpenCode started after the uninstall: ${JSON.stringify(started)}`);
-    }
+      writeFileSync(join(dir, UNINSTALL_FILES.go), '');
+      const report = await checkEnded(phase, await started.ended, []);
+      if (
+        report?.installed ||
+        report?.extensions.some((each) => each.toLowerCase() === id.toLowerCase())
+      ) {
+        problems.push(
+          `${phase}: the extension still loads after the uninstall: ${JSON.stringify(report)}`,
+        );
+      }
+      if (report && report.released !== true) {
+        problems.push(`${phase}: the driver was not released.`);
+      }
+      const pids = started.pids();
+      if (pids.length > 0) {
+        problems.push(`${phase}: OpenCode started after the uninstall: ${JSON.stringify(pids)}`);
+      }
+      const quit = storageState(profile, extensions, id);
+      observed[phase] = { settledAfterMs: ms, atRelease: state, afterQuit: quit };
+      for (const [when, each] of /** @type {const} */ ([
+        ['at the release', state],
+        ['after VS Code quit', quit],
+      ])) {
+        if (!expected.includes(each.stage)) {
+          problems.push(
+            `${phase}: VS Code ${version} left the uninstalled extension "${each.stage}" ${when}, expected ${expected.map((stage) => `"${stage}"`).join(' or ')} (mark ${JSON.stringify(each.marked)}, extension folder ${String(each.extensionFolders.length)}, globalStorage ${String(each.globalStorage.length)}): update EXPECTED_STAGES, SPEC-INST-14 and the user guide.`,
+          );
+        }
+        if (each.workspaceStorage.length === 0) {
+          problems.push(
+            `${phase}: VS Code ${version} removed the extension's workspaceStorage folder ${when}: update SPEC-INST-14 and the user guide.`,
+          );
+        }
+      }
+    };
+
+    // Phase `after`: VS Code starts again with the workspace; phase `again`: once more, in a
+    // window without a folder (the clean-up runs at every start, whatever the window).
+    await restart('after', workspace);
+    await restart('again', undefined);
+    observed.vscodeLog = cleanupLog(profile, id);
     const left = processesWith(opencode, home);
     if (left.length > 0) problems.push(`OpenCode processes are left: ${JSON.stringify(left)}`);
-    const state = storageState(profile, extensions, id);
-    observed.afterRestart = state;
     const configNow = fingerprint(userConfig);
     if (configNow !== configBefore) {
       // Names only, never the contents.
@@ -500,21 +620,6 @@ async function main() {
       problems.push(
         'The window without a folder left no database in globalStorage: the test proves nothing.',
       );
-    }
-    // Informational: VS Code removes the folder of an uninstalled extension later, not at once.
-    observed.extensionFolderAfterRestart = state.extensionFolders.length > 0 ? 'kept' : 'removed';
-    const seen = {
-      globalStorage: state.globalStorage.length > 0 ? 'kept' : 'removed',
-      workspaceStorage: state.workspaceStorage.length > 0 ? 'kept' : 'removed',
-    };
-    observed.storage = seen;
-    for (const [folder, expected] of Object.entries(EXPECTED)) {
-      const actual = seen[/** @type {keyof typeof seen} */ (folder)];
-      if (actual !== expected) {
-        problems.push(
-          `VS Code ${version} now leaves ${folder} ${actual}, not ${expected}: update EXPECTED, SPEC-INST-14 and the user guide.`,
-        );
-      }
     }
   } finally {
     await llm.close();

@@ -997,13 +997,14 @@ jobs:
       VSCODE_VERSION: ${{ needs.vscode-versions.outputs.stable }}
     steps: *integration-os-steps
 
-  # The uninstall test on Linux (issues #430, #455; SPEC-INST-14, NFR-REL-07.1, NFR-REL-07.2): the
-  # .vsix in the minimum and in the latest stable VS Code (AC-2 names both) under Xvfb with the
+  # The uninstall test on Linux (issues #430, #455, #472; SPEC-INST-14, NFR-REL-07.1, NFR-REL-07.2):
+  # the .vsix in the minimum and in the latest stable VS Code (AC-2 names both) under Xvfb with the
   # newest tested OpenCode and the mock LLM. `code --uninstall-extension` removes the extension while
-  # its instance runs, then VS Code starts again on the same profile. Fails if an OpenCode process
-  # is left, if the extension still loads, if the user's OpenCode configuration changed, or if VS
-  # Code now treats the extension's storage folders otherwise than `EXPECTED` of
-  # tests/integration/uninstall.mjs. Linux only: the test reads /proc.
+  # its instance runs, then VS Code starts twice more on the same profile, each time until its
+  # clean-up of the uninstalled extension has settled. Fails if an OpenCode process is left, if the
+  # extension still loads, if the user's OpenCode configuration changed, or if VS Code now treats
+  # the extension's folders otherwise than `EXPECTED_STAGES` of
+  # tests/integration/uninstall-shared.mjs. Linux only: the test reads /proc.
   uninstall:
     name: Uninstall (${{ matrix.label }})
     needs: [changes, build, vscode-versions]

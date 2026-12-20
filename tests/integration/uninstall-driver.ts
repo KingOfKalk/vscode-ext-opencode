@@ -2,9 +2,10 @@
 // under development, activated with `*`, bundled into the run directory, never into the .vsix.
 // Phases `empty` (a window without a folder) and `session` (the workspace): the extension under
 // test starts its instance with a new session; the driver then waits until the runner has checked
-// it (and, in `session`, uninstalled the extension). Phase `after`: VS Code started again; the driver writes which
-// extensions it sees after a while (VS Code cleans up an uninstalled extension at its start). Each
-// phase ends with the driver quitting VS Code.
+// it (and, in `session`, uninstalled the extension). Phases `after` and `again`: VS Code started
+// again; the driver waits until the runner has seen VS Code's clean-up of the uninstalled extension
+// settle (#472), then writes which extensions it sees. Each phase ends with the driver quitting
+// VS Code.
 import { existsSync, readFileSync, writeFileSync } from 'node:fs';
 import { dirname, join } from 'node:path';
 import * as vscode from 'vscode';
@@ -42,7 +43,9 @@ export function activate(): void {
         // The runner checks the instance (and in `session` uninstalls the extension) first.
         report.released = await until(() => existsSync(join(DIR, UNINSTALL_FILES.go)), 120_000);
       } else {
-        await sleep(15_000);
+        writeFileSync(join(DIR, UNINSTALL_FILES.ready), '');
+        // The runner waits for VS Code's clean-up of the uninstalled extension first (#472).
+        report.released = await until(() => existsSync(join(DIR, UNINSTALL_FILES.go)), 120_000);
         report.installed = vscode.extensions.getExtension(EXTENSION_ID) !== undefined;
       }
       // The extension under test and this driver share the publisher.
