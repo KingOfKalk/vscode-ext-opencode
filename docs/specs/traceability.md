@@ -431,7 +431,7 @@ The column "Test" (SPEC-DIST-05) is written by `npm run traceability` (`scripts/
 | SPEC-INST-12 AC-1 | Must | `tests/unit/sessions-view.test.ts`, `tests/unit/sessions-welcome.test.ts` |
 | SPEC-INST-13 AC-1 | Must | `tests/contract/instance.test.ts` |
 | SPEC-INST-14 AC-1 | Must | `tests/lifecycle/lifecycle.test.ts` |
-| SPEC-INST-14 AC-2 | Must | none (accepted gap, see `scripts/check-traceability.mjs`) |
+| SPEC-INST-14 AC-2 | Must | `tests/integration/uninstall.mjs` |
 | SPEC-INST-14 AC-3 | Must | `tests/lifecycle/lifecycle.test.ts` |
 | SPEC-INST-15 AC-1 | Must | `RC-ENV-1`, `RC-ENV-2`, `RC-ENV-3`, `RC-ENV-4`, `RC-ENV-5`, `RC-ENV-6`, `RC-ENV-7` |
 | SPEC-PERM-01 AC-1 | Must | `tests/webview/toolbar-compact.test.tsx` |

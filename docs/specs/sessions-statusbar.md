@@ -192,4 +192,4 @@ The welcome content of the Sessions view and the states of the Status Bar item a
 
 **Acceptance criteria**
 
-- AC-1 Given the Command Palette filtered by "OpenCode", then every action named above is listed, and each can be assigned a keybinding in the Keyboard Shortcuts editor.
+- AC-1 Given the Command Palette filtered by "OpenCode", then every action named above is listed, except Open User Guide (`guide.open`, which takes the ID of a guide section and is reached from the buttons and links of the views) and the commands of a chat editor, which the Palette lists only while a chat editor is active; and each action can be assigned a keybinding in the Keyboard Shortcuts editor (`tests/unit/manifest.test.ts` pins which commands the Palette hides and that every ID of the list is a contributed command).

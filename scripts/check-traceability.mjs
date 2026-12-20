@@ -37,18 +37,9 @@ export const TESTS_HEADING = '## Tests';
  * @type {{ ac: string, reason: string }[]}
  */
 export const ACCEPTED_GAPS = [
-  // The header names no model before an agent has answered, so a test of the criterion as written
-  // fails; a decision of the owner is waiting.
   {
     ac: 'SPEC-CFG-07 AC-1',
-    reason:
-      'Tracked in #464: the header shows the model of an agent set in the config only after its first answer (the session record has none before), so a test of the criterion as written fails; the part after the first answer is tested in pickers.test.ts. Waiting for a decision on the header or the wording of the criterion.',
-  },
-  // Covered, but only in a file that CI of #455 changes at the same time.
-  {
-    ac: 'SPEC-INST-14 AC-2',
-    reason:
-      'Tracked in #464: covered by tests/integration/uninstall.mjs (EXPECTED storage kept after an uninstall), which is not changed here; add the reference there once #455 is merged.',
+    reason: 'Product bug: the header shows no model before the first answer. Tracked in #468.',
   },
 ];
 
