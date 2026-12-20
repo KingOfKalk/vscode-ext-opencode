@@ -151,9 +151,8 @@ describe.each(TARGETS)('OpenCode $version: model and agent pickers', ({ binary, 
     }
   });
 
-  // The part of SPEC-CFG-07's first criterion that holds once an agent has answered. Before its
-  // first answer the header shows no model (a session record has none until then, #464).
-  it('SPEC-CFG-07: the model an agent has in the config is the one its first request carries, and the header shows it once the agent answered; another agent keeps the default', async () => {
+  // SPEC-CFG-07 AC-1
+  it('SPEC-CFG-07 AC-1: agent `plan` has the second model in the config; a session started with agent `plan` shows it in the header, one with `build` does not, and the first request carries it', async () => {
     const setup = await connect(binary, version, {
       userConfig: (url) => ({
         ...twoModels(url),
@@ -178,10 +177,9 @@ describe.each(TARGETS)('OpenCode $version: model and agent pickers', ({ binary, 
           deleted: false,
           folder: undefined,
           t: format,
-          pickers: { models: pickers.state.models.models },
+          pickers: { models: pickers.state.models.models, agents: pickers.state.agents },
         });
-      /** A new session with `agent`, one message, and the end of the turn. */
-      const answered = async (agent: string, text: string) => {
+      const started = async (agent: string) => {
         const created = await client.createSession({
           location: { directory: setup.sandbox.work },
           agent,
@@ -190,29 +188,38 @@ describe.each(TARGETS)('OpenCode $version: model and agent pickers', ({ binary, 
         if (typeof id !== 'string') throw new Error('no session created');
         await until('the store knows the session', () => store.session(id) !== undefined);
         store.registerOpenSessions(() => [id]);
-        mock.script({ kind: 'text', when: fromUser(text), text: 'Done.' });
-        expect(await setup.actions.send(id, text)).toEqual({ ok: true });
-        await until('the turn ended', idle(setup, id));
         return id;
       };
 
-      // The agent with a model in the config: the request and the header have it, no switch made.
-      const planned = await answered('plan', 'PLANNED');
-      expect(mock.turns().find(fromUser('PLANNED'))?.body.model).toBe(SECOND);
+      // 1: the agent with a model in the config. The header names it before any message.
+      const planned = await started('plan');
+      await eventually('the header shows the model of plan', () =>
+        header(planned).model === SECOND ? true : undefined,
+      );
       expect(header(planned)).toMatchObject({
         model: SECOND,
         modelLabel: 'Second mock model',
         agent: 'plan',
       });
-      // An agent with none keeps the default model of the config.
-      const built = await answered('build', 'BUILT');
-      expect(mock.turns().find(fromUser('BUILT'))?.body.model).toBe(MODEL);
-      expect(header(built)).toMatchObject({ model: MODEL, agent: 'build' });
-      // The setting is the agent's, not the first session's: a second session of plan has it too,
-      // and the first one still does.
-      const again = await answered('plan', 'AGAIN');
-      expect(mock.turns().find(fromUser('AGAIN'))?.body.model).toBe(SECOND);
-      expect(header(again).model).toBe(SECOND);
+      // The next request carries it, with no switch of the user.
+      mock.script({ kind: 'text', when: fromUser('PLANNED'), text: 'Planned.' });
+      expect(await setup.actions.send(planned, 'PLANNED')).toEqual({ ok: true });
+      await until('the turn ended', idle(setup, planned));
+      expect(mock.turns().find(fromUser('PLANNED'))?.body.model).toBe(SECOND);
+      expect(header(planned)).toMatchObject({ model: SECOND, agent: 'plan' });
+
+      // 0: an agent without a model in the config does not get the model of another agent.
+      const built = await started('build');
+      await eventually('the header names the agent', () =>
+        header(built).agent === 'build' ? true : undefined,
+      );
+      expect(header(built).model).not.toBe(SECOND);
+      // n: two sessions of the agent side by side each show it (the setting is the agent's, not
+      // the first session's).
+      const again = await started('plan');
+      await eventually('the header shows the model of plan again', () =>
+        header(again).model === SECOND ? true : undefined,
+      );
       expect(header(planned).model).toBe(SECOND);
     } finally {
       pickers.dispose();

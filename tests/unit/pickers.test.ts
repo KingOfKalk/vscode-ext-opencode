@@ -60,6 +60,24 @@ describe('agentsOf (SPEC-CFG-07): the agents the picker offers', () => {
     expect(agentsOf([{ id: 'x' }, { id: 'y', mode: 'unheard-of' }]).agents).toEqual([]);
   });
 
+  it('SPEC-CFG-07 AC-1: carries the model an agent has in the config, none without one or without an ID (#468)', () => {
+    const model = { providerID: 'p', id: 'm', variant: 'high' };
+    const { agents } = agentsOf([
+      agent('plan', { model }),
+      agent('build'),
+      agent('empty', { model: { providerID: 'p', id: '' } }),
+      agent('junk', { model: 'p/m' }),
+      agent('long', { model: { providerID: 'p', id: 'x'.repeat(200) } }),
+    ]);
+    expect(agents).toEqual([
+      { name: 'plan', model },
+      { name: 'build' },
+      { name: 'empty' },
+      { name: 'junk' },
+      { name: 'long', model: { providerID: 'p', id: 'x'.repeat(200) } },
+    ]);
+  });
+
   it('lists one agent', () => {
     expect(agentsOf([agent('build')]).agents).toEqual([{ name: 'build' }]);
   });

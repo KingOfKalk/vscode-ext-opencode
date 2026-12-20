@@ -648,11 +648,14 @@ export function requesterOf(
 
 /**
  * The model and the agent a session uses (SPEC-CHAT-02, SPEC-CFG-07): its own selection, else what
- * its latest answer used; each is undefined while unknown.
+ * its latest answer used; each is undefined while unknown. The model has a third source, the last
+ * one (AC-1, #468): the model its agent has in the config (`agents`, the agent list of the pickers),
+ * which OpenCode applies to the first request, so the header names it before the first answer.
  */
 export function sessionChoice(
   source: Pick<ViewSource, 'session' | 'messages'>,
   sessionID: string,
+  agents: readonly Pick<PickAgent, 'name' | 'model'>[] = [],
 ): { model?: ModelRef; agent?: string } {
   const record = source.session(sessionID);
   const answer = source
@@ -660,10 +663,11 @@ export function sessionChoice(
     .findLast((message) => message.kind === 'assistant' && (message.model || message.agent));
   const used = answer?.kind === 'assistant' ? answer : undefined;
   const choice: { model?: ModelRef; agent?: string } = {};
-  const model = record?.model?.id ? record.model : used?.model?.id ? used.model : undefined;
-  if (model) choice.model = model;
   const agent = record?.agent || used?.agent;
   if (agent) choice.agent = agent;
+  const configured = agent ? agents.find((one) => one.name === agent)?.model : undefined;
+  const model = [record?.model, used?.model, configured].find((one) => one?.id);
+  if (model) choice.model = model;
   return choice;
 }
 
@@ -703,6 +707,8 @@ export interface SessionInput {
    */
   pickers?: {
     models: readonly PickModel[];
+    /** The agents with their configured models: the header's model before the first answer. */
+    agents?: readonly PickAgent[];
   };
   /**
    * How many session grants (patterns) one session has (`SessionGrants.count`); the view adds up
@@ -850,8 +856,8 @@ export function viewSession(source: ViewSource, input: SessionInput): ViewSessio
   if (input.folder !== undefined) view.folder = input.folder;
   if (record && !input.deleted) {
     // The header's "model · agent" (SPEC-CHAT-02, SPEC-CFG-07): the session's selection, else what
-    // its latest answer used.
-    const choice = sessionChoice(source, sessionID);
+    // its latest answer used, else the model its agent has in the config.
+    const choice = sessionChoice(source, sessionID, input.pickers?.agents);
     const model = choice.model?.id;
     const agent = choice.agent;
     if (model) view.model = model;
