@@ -130,7 +130,7 @@ The messages. An empty session shows a notice; the history scrolls.
 | `chat.user-message` | User message | history | one message of the user (`article`), its text in a box, its time (`chat.time`) in the first line below the box, right-aligned on the right text column | `reverted`: from the boundary of a staged revert on, dimmed with a dashed box (SPEC-CHG-07) |
 | `chat.assistant-message` | Assistant message | history | one step of the agent (`article`): its parts, notes and error block as steps on a timeline on the edge column, their text on the text column, one line (2u) apart, tool calls in a row one unit (u) apart (SPEC-CHAT-04, the layout grid of SPEC-CHAT-17) | `streaming`, `complete`, `incomplete`, `reverted` |
 | `chat.message-heading` | Message heading | top of a message, for screen readers only | "You" or "OpenCode", with ", reverted" after it in a reverted message (level 2 heading); visually hidden and not copied (`user-select: none`) | – |
-| `chat.step-dot` | Step dot | first in each step of an assistant message: text, reasoning, tool call, unknown part, notes, error block | the state of the step on the timeline, by colour and shape; hidden from screen readers where the step says it in words, "Being written" (an image label) on an answer text that streams. An answer text with nothing to show yet is hidden with its dot. `thinking`: reasoning (a ring); `done`: a tool call that ended (a `subagent` row: its child); `running`: a tool call or text that runs or streams, a subagent that works or waits for you (it pulses); `error`: a failed tool call or step (a diamond); `interrupted`: cut off, cancelled or stopped (a ring); none: an answer text that ended, an unknown part | `thinking`, `done`, `running`, `error`, `interrupted` |
+| `chat.step-dot` | Step dot | first in each step of an assistant message: text, reasoning, tool call, unknown part, notes, error block | the state of the step on the timeline, by colour and shape; hidden from screen readers where the step says it in words, "Being written" (an image label) on an answer text that streams. An answer text with nothing to show yet is hidden with its dot. `thinking`: reasoning (a ring; it pulses while the reasoning streams, not with reduced motion); `done`: a tool call that ended (a `subagent` row: its child); `running`: a tool call or text that runs or streams, a subagent that works or waits for you (it pulses); `error`: a failed tool call or step (a diamond); `interrupted`: cut off, cancelled or stopped (a ring); none: an answer text that ended, an unknown part | `thinking`, `done`, `running`, `error`, `interrupted` |
 | `chat.user-text` | User text | user message | the text the user sent | – |
 | `chat.user-chips` | Sent chips | user message, below its text in the box, only when the message went with files, folders, lines or agents and the host sent the strings of the chips | a read-only list named "Context" (`role="list"`) of the chips the message was sent with, files first, then agents, at most 200, wrapping onto more rows; no remove button, no tab stop, nothing to act on (FR-CTX-05); dimmed with the message in a reverted one | – |
 | `chat.user-chip` | Sent chip | sent chips, one per file, folder, lines or agent | one list item, read in words by `chat.user-chip-spoken`; the whole label as the tooltip of its visible label | – |
@@ -217,16 +217,17 @@ A Mermaid diagram (SPEC-CHAT-10): a fenced block with the language `mermaid`, dr
 
 ### Thinking
 
-The agent's reasoning: a button with text, a plain row without.
+The agent's reasoning: a button with text, a plain row without. Both are closed from the start, also while the agent thinks; while it does, the row counts the seconds ("Thinkingâ¦ 12 s") and its dot pulses (issue 476).
 
-![Reasoning with text, open, and a Thinking row without text](ui/reasoning.png)
+![Reasoning with text, one open and one that streams, and a Thinking row without text](ui/reasoning.png)
 
 | ID | Name | Where | What for | States |
 | --- | --- | --- | --- | --- |
 | `chat.reasoning-part` | Reasoning part | assistant message | the agent's reasoning | `streaming`, `done`, `incomplete` |
 | `chat.reasoning-label` | Reasoning label | reasoning part with text | the heading (level 3) that holds the Thinking button | – |
-| `chat.reasoning-row` | Reasoning row | reasoning part without text | a plain row instead of the button, nothing to open: "Thinking..." while it streams, then "Thought" with its duration and time at the right end ("Thought … 4 s · 09:41 AM") | – |
-| `chat.reasoning-toggle` | Thinking button | reasoning label | expands or collapses the reasoning: runs `opencode.chat.toggleBlock`; expanded while the step runs, collapsed after it. "Thinking" while it streams, then "Thought"; its duration and time are at the right end (`chat.row-meta`) | `expanded` |
+| `chat.reasoning-row` | Reasoning row | reasoning part without text | a plain row instead of the button, nothing to open: "Thinkingâ¦ 12 s" (the counter, `chat.reasoning-clock`) while it streams, then "Thought" with its duration and time at the right end ("Thought … 4 s · 09:41 AM") | – |
+| `chat.reasoning-toggle` | Thinking button | reasoning label | expands or collapses the reasoning: runs `opencode.chat.toggleBlock`; collapsed from the start, while the step runs and after it, and what the user chose stays. "Thinkingâ¦ 12 s" (the counter, `chat.reasoning-clock`) while it streams, then "Thought"; its duration and time are at the right end (`chat.row-meta`) | `expanded` |
+| `chat.reasoning-clock` | Thinking counter | Thinking button, Thinking row | "Thinkingâ¦ 12 s": the seconds since the part started, once a second, only while the part streams and the page is visible (also with reduced motion); no live region, so a screen reader does not read the ticks | â |
 | `chat.disclosure-icon` | Disclosure chevron | Thinking, tool and unknown part buttons | points right when collapsed, down when expanded | – |
 | `chat.reasoning-text` | Reasoning text | reasoning part | the reasoning text | – |
 

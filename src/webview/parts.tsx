@@ -1,7 +1,7 @@
 // The messages of the history (SPEC-CHAT-03, SPEC-CHAT-04, SPEC-API-08, SPEC-API-09, SPEC-PLAT-03):
 // one `article` per message with its heading; text as Markdown; reasoning in a "Thinking" block,
-// expanded while its step runs and collapsed afterwards, or a plain row when it has no text (a
-// provider that keeps it to itself): "Thinking...", then "Thought for N s"; one collapsed block
+// collapsed from the start (issue 476), or a plain row when it has no text (a provider that keeps it
+// to itself); while it streams both read "Thinking... N s" with a counter, then "Thought"; one collapsed block
 // per tool call (icon, name, target, status, duration; expanded: input and output, the output cut
 // after 200 lines), a `subagent` call with the status and duration of its child (SPEC-SUB-02);
 // a generic block with the JSON of a part of an unknown type. Blocks are disclosure buttons with
@@ -9,6 +9,7 @@
 // has the webview carry it out (`run`, app.tsx). The user's choice wins over the default. An answer
 // is a timeline: each part, note and error block is a step with a dot for its state (StepDot).
 import { Component } from 'preact';
+import { useEffect, useState } from 'preact/hooks';
 import {
   type ChatStrings,
   type DiffView,
@@ -145,6 +146,59 @@ const TOOL_DOTS: Record<ViewTool['status'], DotState> = {
 };
 
 export { blockKey };
+
+/** SPEC-CHAT-04 (issue 476): how often the counter of a streaming Thinking part ticks. */
+export const THINKING_TICK_MS = 1000;
+
+/**
+ * The whole seconds, as milliseconds, since a Thinking part started; never negative (a clock a
+ * little behind the host's is 0, not less).
+ */
+export const thinkingElapsed = (since: number, now: number): number =>
+  Math.max(0, Math.floor((now - since) / 1000)) * 1000;
+
+/**
+ * "Thinking... 12 s" (SPEC-CHAT-04, issue 476): the label of a Thinking part while it streams, counting
+ * the seconds since the part started (`since`; the time this row first showed when the host did not
+ * say). It ticks once a second, only while it is mounted (a part that ended has none, so a history
+ * of 200 finished Thinking parts runs no timer), and stops while the view is hidden. The counter is
+ * no live region: a screen reader hears no tick; the time is read with the row.
+ */
+function ThinkingClock({
+  since,
+  context,
+}: {
+  since: number | undefined;
+  context: Pick<PartsContext, 'strings' | 'language'>;
+}) {
+  const [start] = useState(() => Date.now());
+  const [now, setNow] = useState(() => Date.now());
+  useEffect(() => {
+    let timer: ReturnType<typeof setInterval> | undefined;
+    const stop = () => {
+      if (timer !== undefined) clearInterval(timer);
+      timer = undefined;
+    };
+    // Visible: show the time at once and tick; hidden: nothing runs until it is visible again.
+    const sync = () => {
+      stop();
+      if (document.visibilityState === 'hidden') return;
+      setNow(Date.now());
+      timer = setInterval(() => setNow(Date.now()), THINKING_TICK_MS);
+    };
+    sync();
+    document.addEventListener('visibilitychange', sync);
+    return () => {
+      stop();
+      document.removeEventListener('visibilitychange', sync);
+    };
+  }, []);
+  return (
+    <span {...elementProps('chat.reasoning-clock')} class="oc-reasoning-clock" aria-live="off">
+      {format(context.strings.thinkingFor, seconds(thinkingElapsed(since ?? start, now), context))}
+    </span>
+  );
+}
 
 const STATUS_ICONS: Record<ViewTool['status'], string> = {
   streaming: 'loading~spin',
@@ -514,7 +568,9 @@ function PartView({
           )}
         </RowMeta>
       );
-      const head = part.state === 'streaming' ? strings.thinking : ended;
+      // While it streams the label is the counter (issue 476); the part's start is the host's `at`.
+      const head =
+        part.state === 'streaming' ? <ThinkingClock since={part.at} context={context} /> : ended;
       // Whatever can be opened has content: without text (a provider that keeps its reasoning to
       // itself), a plain row with no toggle, no disclosure and no body.
       if (!/\S/.test(part.text)) {
@@ -522,7 +578,7 @@ function PartView({
           <div {...elementProps('chat.reasoning-part', part.state)} class="oc-step oc-reasoning">
             <StepDot state={REASONING_DOTS[part.state]} />
             <p {...elementProps('chat.reasoning-row')} class="oc-part-label oc-reasoning-row">
-              {part.state === 'streaming' ? strings.thinkingNow : ended}
+              {head}
               {hasMeta && ' '}
               {meta(true)}
             </p>
@@ -530,9 +586,9 @@ function PartView({
         );
       }
       const block = blockKey(message.id, 'reasoning', index);
-      // SPEC-CHAT-04 AC-2: expanded while its step runs, collapsed when it ended.
-      const open =
-        context.expanded.get(block) ?? (message.streaming === true && message.incomplete !== true);
+      // SPEC-CHAT-04 AC-2 (issue 476): collapsed from the start, while it streams and after it; the
+      // user's own choice wins for this block.
+      const open = context.expanded.get(block) ?? false;
       return (
         <div
           {...elementProps('chat.reasoning-part', part.state)}
@@ -547,9 +603,10 @@ function PartView({
               block={block}
               context={context}
               label={
-                took === undefined && stamp === undefined
+                // While it streams the name is the visible text, counter included.
+                part.state === 'streaming' || (took === undefined && stamp === undefined)
                   ? undefined
-                  : [head, took, stamp, date].filter((piece) => piece !== undefined).join(', ')
+                  : [ended, took, stamp, date].filter((piece) => piece !== undefined).join(', ')
               }
             >
               {head}

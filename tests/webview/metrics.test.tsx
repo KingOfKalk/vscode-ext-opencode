@@ -359,6 +359,8 @@ describe('metrics, clock times and the usage indicator', () => {
     });
 
     it('a thought that streams shows its time and no duration', async () => {
+      vi.useFakeTimers();
+      vi.setSystemTime(AT + 5000);
       await show([
         answer('msg_a', {
           parts: [{ kind: 'reasoning', text: 'Look.', state: 'streaming', at: AT }],
@@ -366,7 +368,7 @@ describe('metrics, clock times and the usage indicator', () => {
       ]);
       const toggle = byID('chat.reasoning-toggle')[0] as HTMLElement;
       expect(pieces(toggle)).toEqual(['chat.time']);
-      expect(toggle.textContent?.replace(/\s+/g, ' ').trim()).toBe('Thinking 09:41 AM');
+      expect(toggle.textContent?.replace(/\s+/g, ' ').trim()).toBe('Thinking… 5 s 09:41 AM');
     });
 
     it('a thought of another day is read with its date, the visible text stays the time', async () => {

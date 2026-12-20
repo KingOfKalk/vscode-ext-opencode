@@ -478,7 +478,7 @@ stateDiagram-v2
 
 | State | Text part | Reasoning part |
 | --- | --- | --- |
-| `streaming` | the text grows; pulsing dot, read as "Being written" | "Thinking", expanded; without text a plain row "Thinking..." |
+| `streaming` | the text grows; pulsing dot, read as "Being written" | "Thinking… N s" (the counter, a pulsing ring), collapsed until the user opens it; without text a plain row "Thinking… N s" |
 | `streaming`, gap | starts with "…" ("The beginning of this text is missing.") | the same, inside "Thinking" |
 | `done` | the text, no dot | "Thought" (its duration and time at the right end), collapsed; without text a plain row |
 | `incomplete` | the text so far, ring dot | "Thought", ring dot |

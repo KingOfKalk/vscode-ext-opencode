@@ -747,6 +747,7 @@ const FIXTURES: (HostMessage | (() => unknown))[] = [
   init({ session: session({ parent: { agent: 'explore', chain: [], deleted: true } }) }),
   // The host named the files of the answer (SPEC-CHAT-12): a file link and a tool row's link.
   { type: 'paths', protocol: PROTOCOL, messageID: 'msg_c', paths: ['a.ts', 'src/a.ts:3'] },
+  expand('msg_c/reasoning/0'),
   expand('msg_c/tool/c3'),
   expand('msg_c/tool/c4'),
   expand('msg_c/unknown/4'),

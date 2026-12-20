@@ -261,7 +261,6 @@
         "chat.part-gap",
         "chat.reasoning-label",
         "chat.reasoning-part",
-        "chat.reasoning-text",
         "chat.reasoning-toggle",
         "chat.revert",
         "chat.revert-icon",
@@ -356,18 +355,24 @@
       ]
     },
     "reasoning.png": {
-      "state": "reasoning with text, open, and one without text",
+      "state": "reasoning with text, one open and one that streams, and one without text",
       "ids": [
         "chat.assistant-message",
         "chat.disclosure-icon",
         "chat.md-paragraph",
         "chat.message-heading",
+        "chat.reasoning-clock",
         "chat.reasoning-label",
         "chat.reasoning-part",
         "chat.reasoning-row",
         "chat.reasoning-text",
         "chat.reasoning-toggle",
-        "chat.step-dot"
+        "chat.row-meta",
+        "chat.step-dot",
+        "chat.step-duration",
+        "chat.time",
+        "chat.time-spoken",
+        "chat.time-text"
       ]
     },
     "tools.png": {

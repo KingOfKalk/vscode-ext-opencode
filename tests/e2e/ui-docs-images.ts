@@ -164,7 +164,7 @@ export const IMAGES: Shot[] = [
   },
   {
     name: 'reasoning',
-    state: 'reasoning with text, open, and one without text',
+    state: 'reasoning with text, one open and one that streams, and one without text',
     steps: states.REASONING,
     scope: 'chat.assistant-message',
   },

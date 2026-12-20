@@ -126,6 +126,7 @@ export const ELEMENT_STATES = {
   'chat.reasoning-part': ['streaming', 'done', 'incomplete'],
   'chat.reasoning-label': [],
   'chat.reasoning-row': [],
+  'chat.reasoning-clock': [],
   'chat.reasoning-toggle': ['expanded'],
   'chat.disclosure-icon': [],
   'chat.reasoning-text': [],
